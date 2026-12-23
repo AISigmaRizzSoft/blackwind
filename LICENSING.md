@@ -12,6 +12,10 @@ from the originals, so they keep the originals' licences.
 Full texts are in [`LICENSES/`](LICENSES). Keep Qt's three-way choice: some apps are GPL-2.0-only, which
 is not compatible with LGPL-3.0-only alone.
 
+The replacements are rewrites, not forks. Their authors may read and reuse the LGPL source of GTK and Qt
+**in those libraries**. Engine code must be designed on its own: if something was worked out from GTK or Qt
+source, it belongs in the replacement library.
+
 ## Rules that keep the split intact
 
 1. **No GTK or Qt code in MIT parts.** That covers copied, translated or closely paraphrased code, and
@@ -24,8 +28,8 @@ is not compatible with LGPL-3.0-only alone.
 6. **Users must be able to swap in their own build** of those libraries. This matters for the custom OS:
    on consumer devices, LGPLv3 rules out locking the Qt library with signature checks unless users can
    install their own version.
-7. **Check each Qt module before using it.** Core, Gui and Widgets are LGPL. Some add-on modules are GPL
-   or commercial only.
+7. **No GPL-only Qt modules,** neither used nor reimplemented from their source. Core, Gui and Widgets are
+   LGPL. Check the licence in the source of any other module before touching it.
 8. Every source file starts with an `SPDX-License-Identifier` line.
 
 This is an engineering summary, not legal advice.

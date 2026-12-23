@@ -14,7 +14,8 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
   build that path first and prove the fast one with a small experiment in parallel.
 - Four parts of the design contradict each other or leave a gap (section 3). Settle those before
   freezing any interface.
-- The language is decided: Rust, with C++ for Qt. Licensing is decided too. Four decisions remain (section 2).
+- The language is decided: Rust, with C++ for Qt. Licensing (MIT, with LGPL toolkit
+  replacements) and rewriting instead of forking are decided too. Three decisions remain (section 2).
 
 ## 2. Decisions needed first
 
@@ -25,7 +26,7 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
 | D3 | How far down does impersonation go? | Replace GTK4, libadwaita, QtGui and QtWidgets. Keep the real GLib/GObject/GIO and QtCore. Experiment 2 shows this split works. | Those lower libraries are not UI. Reimplementing them adds a lot of work and no visible result. |
 | D4 | Licensing | **Decided 2026-12-23:** no clean-room rule. The GTK and Qt replacements keep the LGPL; everything else is MIT. See [LICENSING.md](../LICENSING.md). | It decides who may write the code and whether upstream source may be used. |
 | D5 | Custom OS: what does its kernel offer? | Fill in the OS abstraction checklist in 4.1 | It sets the lowest common denominator for shared memory, handle passing, executable mappings and GPU. |
-| D6 | Rewrite the toolkits, or fork them? | Fork GTK4, libadwaita, QtGui and QtWidgets, and replace layout and drawing with the engine piece by piece. Try it in an experiment first. | Allowed now that D4 is settled. A fork keeps undocumented behaviour, the biggest risk from experiment 2, but means following upstream releases. The design's "clean-room implementation" would be replaced. |
+| D6 | Rewrite the toolkits, or fork them? | **Decided 2026-12-23:** rewrite. Upstream GTK and Qt source may be consulted and reused inside the replacement libraries only. No GPL-only Qt modules. | It sets how the replacements are written. Reading the source also lowers the biggest risk from experiment 2, undocumented behaviour. |
 
 ## 3. Conflicts and gaps in the design
 
@@ -206,7 +207,8 @@ against the stock toolkit.
 Hard parts that symbol counts hide:
 
 - **Undocumented behaviour:** the biggest risk after experiment 2. Mistakes can be silent, such as a close
-  handler that never runs.
+  handler that never runs. Read the upstream source for each feature before writing it, then test it
+  against the stock toolkit.
 
 - **Qt:** apps subclass its classes and compile its header code into themselves. Class sizes, virtual
   function order and inline behaviour must match exactly. Building against the public headers handles
