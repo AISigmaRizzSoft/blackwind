@@ -62,7 +62,11 @@ impl Session {
         let systemb = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("systemb");
         let (ours, theirs) = Channel::pair().map_err(|e| e.to_string())?;
         let args = [file.display().to_string(), "--debug-channel".into()];
-        let systemb = Process::spawn(&systemb, &args, &[], theirs, Some(log))
+        // A private place for sockets, so that sessions can run side by side.
+        let runtime = std::env::temp_dir().join(format!("bwtest-{}", std::process::id()));
+        std::fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
+        let env = [("XDG_RUNTIME_DIR", &*runtime.to_string_lossy())];
+        let systemb = Process::spawn(&systemb, &args, &env, theirs, Some(log))
             .map_err(|e| format!("{}: {e}", systemb.display()))?;
         Ok(Session { bus: Bus::new(ours), systemb })
     }
@@ -171,12 +175,21 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
             }
             Ok(())
         }
-        "key" => {
-            let code = arg.as_i64().ok_or("key needs an evdev code")?;
+        "key" | "key-down" | "key-up" => {
+            let code = arg.as_i64().ok_or(format!("{name} needs an evdev code"))?;
             for pressed in [true, false] {
+                if name != "key" && pressed != (name == "key-down") {
+                    continue;
+                }
                 s.compositor("key", map([("code", code.into()), ("pressed", pressed.into())]))?;
             }
             Ok(())
+        }
+        "scroll" => {
+            // Notches; down and right are positive.
+            let Value::Map(m) = point(arg)? else { unreachable!() };
+            let notches = m.into_iter().map(|(k, v)| (k, (v.int().unwrap_or(0) * 120).into())).collect();
+            s.compositor("scroll", Value::Map(notches)).map(drop)
         }
         "close" => s.compositor("close", map([("title", one()?.into())])).map(drop),
         "expect-screen" => {

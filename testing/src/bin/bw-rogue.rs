@@ -45,7 +45,7 @@ fn records(bus: &mut Bus) -> Res {
         (seed >> 16) as u32 % n
     };
     let mut dropped = 0;
-    for round in 0..210 {
+    for round in 0..220 {
         let (_, mut h) = bus.call("compositor", "connect-layer", map([]), &[])?;
         let channel = Channel::from_handle(h.remove(2));
         if SharedMemory::open(h.remove(1), Access::ReadWrite).is_ok() {
@@ -53,7 +53,7 @@ fn records(bus: &mut Bus) -> Res {
         }
         let memory = SharedMemory::open(h.remove(0), Access::ReadWrite)?;
         let pixels = SharedMemory::create(64 * 64 * 4)?;
-        let bytes = |kind: u32, buffer: u32| [kind.to_le_bytes(), buffer.to_le_bytes()].concat();
+        let bytes = |kind: u32, id: u32| [kind, id, 0].map(u32::to_le_bytes).concat();
         channel.send(&bytes(2, 1), &[&pixels.handle()?])?;
         for _ in 0..50 {
             for _ in 0..random(40) {
@@ -61,7 +61,7 @@ fn records(bus: &mut Bus) -> Res {
                 let value = [random(4), random(70), u32::MAX, random(u32::MAX)][random(4) as usize];
                 memory.store(random(memory.words() as u32) as usize, value);
             }
-            if channel.send(&bytes(1, 0), &[]).is_err() {
+            if channel.send(&bytes(random(8), random(4)), &[]).is_err() {
                 break;
             }
             // Wait for the answer now and then; otherwise just race.
@@ -74,10 +74,13 @@ fn records(bus: &mut Bus) -> Res {
         for w in 3..memory.words() {
             memory.store(w, 0);
         }
-        // Width, height, buffer. The buffer holds 64x64.
-        let faults = [[70, 70, 1], [64, 65, 1], [0, 64, 1], [64, 0, 1], [65536, 65536, 1], [8193, 1, 1], [64, 64, 2]];
-        for (i, value) in [2, 1].into_iter().chain(faults[round % faults.len()]).enumerate() {
-            memory.store(8 + i, value);
+        // A 64x64 window on a 64x64 buffer, then one word changed.
+        let good = [2, 1, 64, 64, 1, 1, 0, 0, 0, 0, 0, 0, 64, 64, 0, 0, 64, 64];
+        let faults =
+            [(2, 70), (3, 65), (2, 0), (3, 0), (2, 65536), (3, 8193), (4, 2), (10, 1), (13, 65), (15, 1), (12, 0)];
+        let (at, value) = faults[round % faults.len()];
+        for (i, v) in good.into_iter().enumerate() {
+            memory.store(8 + i, if i == at { value } else { v });
         }
         let _ = channel.send(&bytes(1, 0), &[]);
         loop {
@@ -88,7 +91,7 @@ fn records(bus: &mut Bus) -> Res {
             }
         }
     }
-    eprintln!("rogue: dropped {dropped} of 210 times");
+    eprintln!("rogue: dropped {dropped} of 220 times");
     Ok(())
 }
 

@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: MIT
+//! The Wayland interface layer: apps connect here as if this were a Wayland
+//! compositor, and their windows are passed on to the real one.
+//!
+//!     bw-wayland SOCKET_NAME
+//!
+//! The socket goes in `XDG_RUNTIME_DIR`. It exists once this is ready, so apps
+//! should start after it, with `WAYLAND_DISPLAY` set to its name. The keyboard
+//! layout comes from the usual `XKB_DEFAULT_LAYOUT` and related variables.
+//!
+//! One process serves all Wayland apps, so nothing an app does may crash it or
+//! make the compositor drop it.
+mod clipboard;
+mod output;
+mod positioner;
+mod seat;
+mod shell;
+mod surface;
+
+use bwbus::{map, until_session_ends, Bus};
+use bwos::unix::Watch;
+use bwos::{wait, Wait};
+use bwwm::{Client, Event};
+use std::collections::BTreeMap;
+use std::io::{Error, Result};
+use std::os::fd::AsFd;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use surface::Surface;
+use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+use wayland_server::protocol::wl_callback::WlCallback;
+use wayland_server::protocol::wl_output::WlOutput;
+use wayland_server::{Display, DisplayHandle, ListeningSocket};
+
+/// Surfaces are known by number. Numbers are never reused.
+type Id = u32;
+
+struct State {
+    display: DisplayHandle,
+    compositor: Client,
+    /// Set when the compositor can't be reached any more.
+    lost: Option<Error>,
+    surfaces: BTreeMap<Id, Surface>,
+    last_id: Id,
+    /// Windows and popups, by their surface.
+    windows: BTreeMap<Id, shell::Window>,
+    /// Which surface each record shows. None until the compositor lets go.
+    slots: BTreeMap<u32, Option<Id>>,
+    last_buffer: u32,
+    buffer_words: usize,
+    seat: seat::Seat,
+    clipboard: clipboard::Clipboard,
+    screen: (u32, u32),
+    outputs: Vec<WlOutput>,
+    /// Frame callbacks of things that aren't in a window, such as cursors.
+    later: Vec<WlCallback>,
+    started: Instant,
+}
+
+impl State {
+    fn time(&self) -> u32 {
+        self.started.elapsed().as_millis() as u32
+    }
+
+    /// Remember if talking to the compositor failed; the main loop stops then.
+    fn sent(&mut self, result: Result<()>) {
+        if let Err(e) = result {
+            self.lost.get_or_insert(e);
+        }
+    }
+
+    fn window_at(&mut self, slot: u32) -> Option<Id> {
+        *self.slots.get(&slot)?
+    }
+
+    fn event(&mut self, event: Event) {
+        let slot = match event {
+            Event::Screen { width, height } => return self.resize_screen(width, height),
+            Event::Removed { window } => {
+                self.slots.remove(&window);
+                return;
+            }
+            Event::Presented { window, .. }
+            | Event::PointerMove { window, .. }
+            | Event::PointerLeave { window }
+            | Event::Button { window, .. }
+            | Event::Scroll { window, .. }
+            | Event::Key { window, .. }
+            | Event::Focus { window, .. }
+            | Event::Held { window, .. }
+            | Event::Close { window }
+            | Event::Configure { window, .. }
+            | Event::Moved { window, .. } => window,
+        };
+        // Late news about a window that is gone.
+        let Some(id) = self.window_at(slot) else { return };
+        match event {
+            Event::Presented { serial, .. } => self.presented(id, serial),
+            Event::PointerMove { x, y, .. } => self.pointer_moved(id, x, y),
+            Event::PointerLeave { .. } => self.pointer_left(),
+            Event::Button { button, pressed, x, y, .. } => {
+                self.pointer_moved(id, x, y);
+                self.button(button, pressed);
+            }
+            Event::Scroll { x, y, .. } => self.scroll(x, y),
+            Event::Key { code, pressed, .. } => self.key(code, pressed),
+            Event::Held { code, .. } => self.key_held(code),
+            Event::Focus { focused, .. } => self.focus(id, focused),
+            Event::Close { .. } => self.close(id),
+            Event::Configure { width, height, state, .. } => self.configure(id, width, height, state),
+            Event::Moved { x, y, .. } => {
+                if let Some(w) = self.windows.get_mut(&id) {
+                    w.at = (x, y);
+                }
+            }
+            Event::Screen { .. } | Event::Removed { .. } => {}
+        }
+    }
+}
+
+struct App;
+
+impl ClientData for App {
+    fn initialized(&self, _: ClientId) {}
+    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+}
+
+fn run(name: &str) -> Result<()> {
+    let mut bus = Bus::connect()?;
+    let (_, handles) = bus.call("compositor", "connect-layer", map([]), &[])?;
+    let mut compositor = Client::new(handles)?;
+    let screen = loop {
+        match compositor.next_event()? {
+            Some(Event::Screen { width, height }) => break (width, height),
+            Some(_) => {}
+            None => drop(wait(&[Wait::read(compositor.source())], None)?),
+        }
+    };
+
+    let mut display = Display::<State>::new().map_err(Error::other)?;
+    let handle = display.handle();
+    surface::globals(&handle);
+    shell::globals(&handle);
+    seat::globals(&handle);
+    clipboard::globals(&handle);
+    output::globals(&handle);
+    let socket = ListeningSocket::bind(name).map_err(|e| Error::other(format!("socket {name}: {e}")))?;
+    let mut state = State {
+        display: handle,
+        compositor,
+        lost: None,
+        surfaces: BTreeMap::new(),
+        last_id: 0,
+        windows: BTreeMap::new(),
+        slots: BTreeMap::new(),
+        last_buffer: 0,
+        buffer_words: 0,
+        seat: seat::Seat::new()?,
+        clipboard: Default::default(),
+        screen,
+        outputs: vec![],
+        later: vec![],
+        started: Instant::now(),
+    };
+    bus.ready()?;
+
+    loop {
+        while let Some(event) = state.compositor.next_event()? {
+            state.event(event);
+        }
+        while let Some(call) = bus.next_call()? {
+            bus.reply(&call, Err("no methods here".into()))?;
+        }
+        // Not fatal: the app may be gone already, or be out of handles.
+        while let Ok(Some(stream)) = socket.accept() {
+            let _ = display.handle().insert_client(stream, Arc::new(App));
+        }
+        display.dispatch_clients(&mut state)?;
+        state.draw_waiting();
+        display.flush_clients()?;
+        if let Some(e) = state.lost.take() {
+            return Err(e);
+        }
+        let timeout = (!state.later.is_empty()).then_some(Duration::from_millis(16));
+        let (apps, new) = (Watch(display.as_fd()), Watch(socket.as_fd()));
+        let sources =
+            [Wait::read(state.compositor.source()), Wait::read(bus.source()), Wait::read(&apps), Wait::read(&new)];
+        if !wait(&sources, timeout)?.contains(&true) {
+            let time = state.time();
+            state.later.drain(..).for_each(|c| c.done(time));
+        }
+    }
+}
+
+fn main() {
+    let result = match std::env::args().nth(1) {
+        Some(name) if !name.contains('/') => until_session_ends(run(&name)),
+        _ => Err(Error::other("usage: bw-wayland SOCKET_NAME")),
+    };
+    if let Err(e) = result {
+        eprintln!("wayland: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// Handles that no app data hangs on.
+fn keep_alive<T: wayland_server::Resource>(list: &mut Vec<T>) {
+    list.retain(|r| r.is_alive());
+}

@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: MIT
+//! Windows and popups (xdg-shell), and how they become BlackWind windows.
+use crate::positioner::Placement;
+use crate::surface::{Rect, Role};
+use crate::{Id, State};
+use bwos::SharedMemory;
+use bwwm::{Area, Popup, Record, FULLSCREEN, MAXIMIZED, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_WINDOWS, RESIZING};
+use std::sync::Mutex;
+use wayland_protocols::xdg::shell::server::{
+    xdg_popup::{self, XdgPopup},
+    xdg_positioner::XdgPositioner,
+    xdg_surface::{self, XdgSurface},
+    xdg_toplevel::{self, State as Mark, WmCapabilities, XdgToplevel},
+    xdg_wm_base::{self, XdgWmBase},
+};
+use wayland_server::backend::ClientId;
+use wayland_server::protocol::wl_callback::WlCallback;
+use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
+
+/// Limits for one app, so that it can't use up what all of them share.
+const APP_WINDOWS: usize = MAX_WINDOWS / 4;
+const APP_BUFFER_WORDS: usize = MAX_BUFFER_WORDS / 4;
+
+enum Kind {
+    None,
+    Toplevel {
+        resource: XdgToplevel,
+        title: String,
+        /// Maximized and full screen, as far as we know.
+        state: u32,
+        resizing: bool,
+        /// Last size asked for. Zero lets the app choose.
+        size: (i32, i32),
+    },
+    Popup {
+        resource: XdgPopup,
+        parent: Id,
+        placement: Placement,
+        /// Relative to the parent's geometry.
+        rect: Rect,
+        /// Takes the keyboard, and closes when the user looks elsewhere.
+        grab: bool,
+    },
+}
+
+pub struct Window {
+    resource: XdgSurface,
+    kind: Kind,
+    /// The part that counts as the window, relative to the main surface.
+    geometry: Option<Rect>,
+    next_geometry: Option<Rect>,
+    /// The app has been told a size, and has agreed to it.
+    configured: bool,
+    agreed: bool,
+
+    /// Its record. None while the window isn't shown.
+    slot: Option<u32>,
+    /// Drawn to in turns.
+    buffers: [Option<(u32, SharedMemory)>; 2],
+    front: usize,
+    serial: u32,
+    /// What we last sent is on screen, so the other buffer is free.
+    presented: bool,
+    /// Something changed since, and whether that includes the picture.
+    changed: bool,
+    redraw: bool,
+    /// Some of the picture is see-through.
+    alpha: bool,
+    waiting: Vec<WlCallback>,
+    /// What the buffer covers, relative to the main surface.
+    pub area: Rect,
+    /// Where the geometry of a toplevel is on screen.
+    pub at: (i32, i32),
+}
+
+const NOWHERE: Rect = Rect { x: 0, y: 0, w: 0, h: 0 };
+
+impl Window {
+    fn new(resource: XdgSurface) -> Window {
+        Window {
+            resource,
+            kind: Kind::None,
+            geometry: None,
+            next_geometry: None,
+            configured: false,
+            agreed: false,
+            slot: None,
+            buffers: [None, None],
+            front: 0,
+            serial: 0,
+            presented: true,
+            changed: false,
+            redraw: false,
+            alpha: false,
+            waiting: vec![],
+            area: NOWHERE,
+            at: (0, 0),
+        }
+    }
+
+    fn words(&self) -> usize {
+        self.buffers.iter().flatten().map(|(_, b)| b.words()).sum()
+    }
+}
+
+/// A rectangle within `area`, counted from its corner.
+fn within(r: Rect, area: Rect) -> Area {
+    Area { x: (r.x - area.x) as u32, y: (r.y - area.y) as u32, w: r.w as u32, h: r.h as u32 }
+}
+
+impl State {
+    fn owner(&self, id: Id) -> Option<ClientId> {
+        Some(self.surfaces.get(&id)?.resource.client()?.id())
+    }
+
+    /// Something about a window's surfaces was committed.
+    pub fn window_changed(&mut self, id: Id, redraw: bool) {
+        let shown = self.surfaces.get(&id).is_some_and(|s| s.content.is_some());
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        let geometry = w.next_geometry.take();
+        let redraw = redraw || geometry.is_some() && geometry != w.geometry;
+        w.geometry = geometry.or(w.geometry);
+        if !shown {
+            if w.slot.is_some() {
+                // Hidden. Showing it again starts from the beginning.
+                (w.configured, w.agreed) = (false, false);
+                self.hide(id);
+            } else if !w.configured && !matches!(w.kind, Kind::None) {
+                w.configured = true;
+                self.send_configure(id);
+            }
+            if let Some(s) = self.surfaces.get_mut(&id) {
+                self.later.append(&mut s.frames);
+            }
+            return;
+        }
+        if matches!(w.kind, Kind::None) {
+            return w.resource.post_error(xdg_surface::Error::NotConstructed, "surface has no role yet");
+        }
+        if !w.agreed {
+            return w.resource.post_error(xdg_surface::Error::UnconfiguredBuffer, "drew before the first configure");
+        }
+        w.changed = true;
+        w.redraw |= redraw;
+        if w.slot.is_none() {
+            self.show(id);
+        }
+    }
+
+    /// Give a window a record. It appears once drawn.
+    fn show(&mut self, id: Id) {
+        if let Kind::Popup { parent, resource, .. } = &self.windows[&id].kind {
+            if self.windows.get(parent).is_none_or(|p| p.slot.is_none()) {
+                return resource.popup_done();
+            }
+        }
+        let owner = self.owner(id);
+        let theirs = self.windows.iter().filter(|(i, w)| w.slot.is_some() && self.owner(**i) == owner).count();
+        let slot = (0..MAX_WINDOWS as u32).find(|s| !self.slots.contains_key(s));
+        let w = self.windows.get_mut(&id).unwrap();
+        let Some(slot) = slot.filter(|_| theirs < APP_WINDOWS) else {
+            return w.resource.post_error(xdg_surface::Error::NotConstructed, "too many windows");
+        };
+        w.slot = Some(slot);
+        w.redraw = true;
+        self.slots.insert(slot, Some(id));
+        let surface = &self.surfaces[&id].resource;
+        for o in self.outputs.iter().filter(|o| o.id().same_client_as(&surface.id())) {
+            surface.enter(o);
+        }
+    }
+
+    /// Take a window off the screen, along with popups on it.
+    fn hide(&mut self, id: Id) {
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        let Some(slot) = w.slot.take() else { return };
+        self.later.append(&mut w.waiting);
+        (w.presented, w.changed, w.serial) = (true, false, 0);
+        self.buffer_words -= w.words();
+        let old: Vec<u32> = w.buffers.iter_mut().filter_map(Option::take).map(|(n, _)| n).collect();
+        self.slots.insert(slot, None);
+        let r = self.compositor.remove(slot as usize);
+        self.sent(r);
+        for n in old {
+            let r = self.compositor.detach(n);
+            self.sent(r);
+        }
+        self.dismiss_popups(id);
+        if self.has_focus(id) {
+            self.set_focus(id, false);
+        }
+        self.update_keyboard();
+    }
+
+    fn popups_on(&self, id: Id) -> Vec<Id> {
+        let on = |w: &Window| w.slot.is_some() && matches!(w.kind, Kind::Popup { parent, .. } if parent == id);
+        self.windows.iter().filter(|(_, w)| on(w)).map(|(id, _)| *id).collect()
+    }
+
+    fn dismiss_popups(&mut self, id: Id) {
+        // Ends even if an app made a loop, since each one is hidden first.
+        for p in self.popups_on(id) {
+            self.close(p);
+        }
+    }
+
+    /// The user wants this gone. An app may ask questions first, but a popup
+    /// just disappears.
+    pub fn close(&mut self, id: Id) {
+        match self.windows.get(&id).map(|w| &w.kind) {
+            Some(Kind::Toplevel { resource, .. }) => resource.close(),
+            Some(Kind::Popup { resource, .. }) => {
+                let resource = resource.clone();
+                // Popups on top of it go first, as the protocol wants.
+                self.hide(id);
+                resource.popup_done();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn remove_window(&mut self, id: Id) {
+        self.hide(id);
+        self.windows.remove(&id);
+    }
+
+    /// The last opened popup on a window that wants the keyboard.
+    pub fn grabbing_popup(&self, id: Id) -> Option<Id> {
+        let (mut at, mut found) = (id, None);
+        // Limited in case an app made a loop.
+        for _ in 0..MAX_WINDOWS {
+            let grabs = |p: &Id| matches!(self.windows[p].kind, Kind::Popup { grab: true, .. });
+            let Some(p) = self.popups_on(at).into_iter().filter(grabs).max() else { break };
+            (at, found) = (p, Some(p));
+        }
+        found
+    }
+
+    /// Where a window's geometry is on screen.
+    fn origin(&self, mut id: Id) -> (i32, i32) {
+        let (mut x, mut y) = (0i32, 0i32);
+        for _ in 0..MAX_WINDOWS {
+            let Some(w) = self.windows.get(&id) else { break };
+            let Kind::Popup { parent, rect, .. } = &w.kind else {
+                return (x.saturating_add(w.at.0), y.saturating_add(w.at.1));
+            };
+            (x, y) = (x.saturating_add(rect.x), y.saturating_add(rect.y));
+            id = *parent;
+        }
+        (x, y)
+    }
+
+    fn send_configure(&mut self, id: Id) {
+        let (serial, focused, screen) = (self.serial(), self.has_focus(id), self.screen);
+        let Some(w) = self.windows.get(&id) else { return };
+        match &w.kind {
+            Kind::None => return,
+            Kind::Toplevel { resource, state, resizing, size, .. } => {
+                let marks = [
+                    (state & MAXIMIZED != 0, Mark::Maximized),
+                    (state & FULLSCREEN != 0, Mark::Fullscreen),
+                    (*resizing, Mark::Resizing),
+                    (focused, Mark::Activated),
+                ];
+                let marks = marks.iter().filter(|(on, _)| *on).flat_map(|(_, m)| (*m as u32).to_ne_bytes());
+                let (width, height) = if *state != 0 { (screen.0 as i32, screen.1 as i32) } else { *size };
+                resource.configure(width, height, marks.collect());
+            }
+            Kind::Popup { resource, rect, .. } => resource.configure(rect.x, rect.y, rect.w, rect.h),
+        }
+        w.resource.configure(serial);
+    }
+
+    /// The compositor wants a different size or state.
+    pub fn configure(&mut self, id: Id, width: u32, height: u32, bits: u32) {
+        if let Some(Kind::Toplevel { state, resizing, size, .. }) = self.windows.get_mut(&id).map(|w| &mut w.kind) {
+            *state = bits & (MAXIMIZED | FULLSCREEN);
+            *resizing = bits & RESIZING != 0;
+            *size = (width as i32, height as i32);
+            self.send_configure(id);
+        }
+    }
+
+    pub fn focus(&mut self, id: Id, focused: bool) {
+        if !focused {
+            for p in self.popups_on(id) {
+                if matches!(self.windows[&p].kind, Kind::Popup { grab: true, .. }) {
+                    self.close(p);
+                }
+            }
+        }
+        self.set_focus(id, focused);
+        self.send_configure(id);
+    }
+
+    /// The app wants to turn a state on or off.
+    fn want_state(&mut self, id: Id, bit: u32, on: bool) {
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        let Kind::Toplevel { state, .. } = &mut w.kind else { return };
+        *state = if on { *state | bit } else { *state & !bit };
+        let (state, slot, configured) = (*state, w.slot, w.configured);
+        if let Some(slot) = slot.filter(|_| w.serial > 0) {
+            // The compositor answers with the new size.
+            let r = self.compositor.set_state(slot as usize, state);
+            self.sent(r);
+        } else if configured {
+            self.send_configure(id);
+        }
+    }
+
+    pub fn presented(&mut self, id: Id, serial: u32) {
+        let time = self.time();
+        if let Some(w) = self.windows.get_mut(&id).filter(|w| w.serial == serial) {
+            w.presented = true;
+            w.waiting.drain(..).for_each(|c| c.done(time));
+        }
+    }
+
+    /// Send windows that changed to the compositor.
+    pub fn draw_waiting(&mut self) {
+        let due = |w: &Window| w.slot.is_some() && w.changed && w.presented;
+        let ids: Vec<Id> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
+        for id in ids {
+            // An earlier one may have taken this one down.
+            if self.windows.get(&id).is_some_and(due) {
+                self.draw(id);
+            }
+        }
+    }
+
+    fn draw(&mut self, id: Id) {
+        let parts = self.parts(id);
+        let Some(area) = self.bounds(&parts) else { return };
+        let w = &self.windows[&id];
+        let slot = w.slot.unwrap() as usize;
+        let mut record = Record { width: area.w as u32, height: area.h as u32, ..Default::default() };
+        let geometry = w.geometry.and_then(|g| g.overlap(&area)).unwrap_or(area);
+        record.geometry = within(geometry, area);
+        record.input =
+            self.input_bounds(&parts).and_then(|r| r.overlap(&area)).map_or(Area::default(), |r| within(r, area));
+        match &w.kind {
+            Kind::Toplevel { title, .. } => record.title = title.clone(),
+            Kind::Popup { parent, rect, .. } => {
+                // `hide` takes popups down before their parent.
+                let Some(parent) = self.windows.get(parent).and_then(|p| p.slot) else { return };
+                record.popup = Some(Popup { parent, x: rect.x, y: rect.y });
+            }
+            Kind::None => return,
+        }
+
+        let mut old = None;
+        if w.redraw {
+            let (pixels, alpha) = self.compose(&parts, area);
+            let (need, back) = (pixels.len(), w.front ^ 1);
+            let have = w.buffers[back].as_ref().map_or(0, |(_, b)| b.words());
+            if have < need || have > need * 4 {
+                // A little extra, so that resizing doesn't need one each time.
+                let size = need + need / 8;
+                let owner = self.owner(id);
+                let theirs: usize =
+                    self.windows.iter().filter(|(i, _)| self.owner(**i) == owner).map(|(_, w)| w.words()).sum();
+                let slots = self.slots.len() * 2 + 2;
+                if theirs + size > APP_BUFFER_WORDS
+                    || self.buffer_words + size > MAX_BUFFER_WORDS
+                    || slots > MAX_BUFFERS
+                {
+                    return w.resource.post_error(xdg_surface::Error::InvalidSize, "windows use too much memory");
+                }
+                self.last_buffer = self.last_buffer.wrapping_add(1);
+                let n = self.last_buffer;
+                let memory = match SharedMemory::create(size * 4) {
+                    Ok(m) => m,
+                    Err(e) => return self.sent(Err(e)),
+                };
+                let r = self.compositor.attach(n, &memory);
+                self.sent(r);
+                self.buffer_words += memory.words();
+                self.buffer_words -= have;
+                old = self.windows.get_mut(&id).unwrap().buffers[back].replace((n, memory));
+            }
+            let w = self.windows.get_mut(&id).unwrap();
+            w.front = back;
+            w.redraw = false;
+            w.area = area;
+            w.buffers[back].as_ref().unwrap().1.copy_in(0, &pixels);
+            w.alpha = alpha;
+        }
+
+        let w = self.windows.get_mut(&id).unwrap();
+        for (part, ..) in &parts {
+            w.waiting.append(&mut self.surfaces.get_mut(part).unwrap().frames);
+        }
+        let first = w.serial == 0;
+        w.serial += 1;
+        (w.changed, w.presented) = (false, false);
+        record.serial = w.serial;
+        record.alpha = w.alpha;
+        record.buffer = w.buffers[w.front].as_ref().unwrap().0;
+        let state = if let Kind::Toplevel { state, .. } = w.kind { state } else { 0 };
+        self.compositor.write(slot, &record);
+        let mut r = self.compositor.commit(slot);
+        if let Some((n, _)) = old {
+            r = r.and(self.compositor.detach(n));
+        }
+        if first && state != 0 {
+            r = r.and(self.compositor.set_state(slot, state));
+        }
+        self.sent(r);
+        if first {
+            self.update_keyboard();
+        }
+    }
+}
+
+pub fn globals(display: &DisplayHandle) {
+    display.create_global::<State, XdgWmBase, ()>(5, ());
+}
+
+impl GlobalDispatch<XdgWmBase, ()> for State {
+    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, new: New<XdgWmBase>, _: &(), init: &mut DataInit<'_, Self>) {
+        init.init(new, ());
+    }
+}
+
+impl Dispatch<XdgWmBase, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        base: &XdgWmBase,
+        request: xdg_wm_base::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_wm_base::Request::CreatePositioner { id } => drop(init.init(id, Mutex::new(Placement::default()))),
+            xdg_wm_base::Request::GetXdgSurface { id, surface } => {
+                let n = surface.data::<Id>().copied().unwrap_or(0);
+                let resource = init.init(id, n);
+                let taken = state.windows.contains_key(&n);
+                match state.surfaces.get_mut(&n).map(|s| &mut s.role) {
+                    Some(role @ (Role::None | Role::Window)) if !taken => *role = Role::Window,
+                    _ => return base.post_error(xdg_wm_base::Error::Role, "surface already has a role"),
+                }
+                state.windows.insert(n, Window::new(resource));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, Id> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &XdgSurface,
+        request: xdg_surface::Request,
+        id: &Id,
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let taken = state.windows.get(id).is_none_or(|w| !matches!(w.kind, Kind::None));
+        let fail = || resource.post_error(xdg_surface::Error::AlreadyConstructed, "surface already has a role");
+        match request {
+            xdg_surface::Request::GetToplevel { id: new } => {
+                let toplevel = init.init(new, *id);
+                if taken {
+                    return fail();
+                }
+                if toplevel.version() >= 5 {
+                    let can = [WmCapabilities::Maximize, WmCapabilities::Fullscreen];
+                    toplevel.wm_capabilities(can.iter().flat_map(|c| (*c as u32).to_ne_bytes()).collect());
+                }
+                let kind = Kind::Toplevel {
+                    resource: toplevel,
+                    title: String::new(),
+                    state: 0,
+                    resizing: false,
+                    size: (0, 0),
+                };
+                state.windows.get_mut(id).unwrap().kind = kind;
+            }
+            xdg_surface::Request::GetPopup { id: new, parent, positioner } => {
+                let popup = init.init(new, *id);
+                if taken {
+                    return fail();
+                }
+                let parent = parent.and_then(|p| p.data::<Id>().copied()).filter(|p| p != id);
+                let Some(parent) = parent.filter(|p| state.windows.contains_key(p)) else {
+                    return resource.post_error(xdg_wm_base::Error::InvalidPopupParent, "popup needs a parent");
+                };
+                let Some(placement) = placement(&positioner) else {
+                    return resource.post_error(xdg_wm_base::Error::InvalidPositioner, "positioner is incomplete");
+                };
+                let rect = placement.place(state.origin(parent), state.screen);
+                state.windows.get_mut(id).unwrap().kind =
+                    Kind::Popup { resource: popup, parent, placement, rect, grab: false };
+            }
+            xdg_surface::Request::SetWindowGeometry { x, y, width: w, height: h } => {
+                if w < 1 || h < 1 {
+                    return resource.post_error(xdg_surface::Error::InvalidSize, "geometry must have a size");
+                }
+                if let Some(window) = state.windows.get_mut(id) {
+                    window.next_geometry = Some(Rect { x, y, w, h });
+                }
+            }
+            xdg_surface::Request::AckConfigure { .. } => {
+                if let Some(w) = state.windows.get_mut(id) {
+                    w.agreed = w.configured;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &XdgSurface, id: &Id) {
+        state.remove_window(*id);
+    }
+}
+
+fn placement(positioner: &XdgPositioner) -> Option<Placement> {
+    let p = *positioner.data::<Mutex<Placement>>()?.lock().unwrap();
+    p.is_complete().then_some(p)
+}
+
+/// The window's role object is gone, but its surface may get a new one.
+fn strip(state: &mut State, id: Id) {
+    state.hide(id);
+    if let Some(w) = state.windows.get_mut(&id) {
+        *w = Window::new(w.resource.clone());
+    }
+}
+
+impl Dispatch<XdgToplevel, Id> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &XdgToplevel,
+        request: xdg_toplevel::Request,
+        id: &Id,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let Some(w) = state.windows.get_mut(id) else { return };
+        let slot = w.slot.map(|s| s as usize);
+        match request {
+            xdg_toplevel::Request::SetTitle { title: new } => {
+                if let Kind::Toplevel { title, .. } = &mut w.kind {
+                    w.changed |= *title != new;
+                    *title = new;
+                }
+            }
+            // The compositor checks that the user is holding a button.
+            xdg_toplevel::Request::Move { .. } => {
+                if let Some(slot) = slot {
+                    let r = state.compositor.start_move(slot);
+                    state.sent(r);
+                }
+            }
+            xdg_toplevel::Request::Resize { edges, .. } => {
+                // These have the same bits as ours.
+                let edges = edges.into_result().map_or(0, |e| e as u32);
+                if let Some(slot) = slot {
+                    let r = state.compositor.start_resize(slot, edges);
+                    state.sent(r);
+                }
+            }
+            xdg_toplevel::Request::SetMaximized => state.want_state(*id, MAXIMIZED, true),
+            xdg_toplevel::Request::UnsetMaximized => state.want_state(*id, MAXIMIZED, false),
+            xdg_toplevel::Request::SetFullscreen { .. } => state.want_state(*id, FULLSCREEN, true),
+            xdg_toplevel::Request::UnsetFullscreen => state.want_state(*id, FULLSCREEN, false),
+            // Parents, app ids, size limits and minimizing mean nothing here yet.
+            _ => {}
+        }
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &XdgToplevel, id: &Id) {
+        strip(state, *id);
+    }
+}
+
+impl Dispatch<XdgPopup, Id> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &XdgPopup,
+        request: xdg_popup::Request,
+        id: &Id,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let Some(Kind::Popup { parent, .. }) = state.windows.get(id).map(|w| &w.kind) else { return };
+        let origin = state.origin(*parent);
+        let screen = state.screen;
+        let Some(Kind::Popup { placement: current, rect, grab, .. }) = state.windows.get_mut(id).map(|w| &mut w.kind)
+        else {
+            return;
+        };
+        match request {
+            xdg_popup::Request::Grab { .. } => {
+                *grab = true;
+                state.update_keyboard();
+            }
+            xdg_popup::Request::Reposition { positioner, token } => {
+                let Some(new) = placement(&positioner) else {
+                    return resource.post_error(xdg_wm_base::Error::InvalidPositioner, "positioner is incomplete");
+                };
+                *current = new;
+                *rect = new.place(origin, screen);
+                resource.repositioned(token);
+                state.send_configure(*id);
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &XdgPopup, id: &Id) {
+        strip(state, *id);
+    }
+}

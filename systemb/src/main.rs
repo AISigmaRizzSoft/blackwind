@@ -75,7 +75,9 @@ impl Broker {
         runtime.starts.retain(|t| t.elapsed() < RESTART_WINDOW);
         runtime.starts.push(Instant::now());
         let started = Channel::pair().and_then(|(ours, theirs)| {
-            Ok((ours, Process::spawn(&find(&program.run), &program.args, &[("BW_NAME", name)], theirs, None)?))
+            let mut env: Vec<(&str, &str)> = program.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            env.push(("BW_NAME", name));
+            Ok((ours, Process::spawn(&find(&program.run), &program.args, &env, theirs, None)?))
         });
         match started {
             Ok((ours, process)) => {

@@ -11,12 +11,16 @@
 //! - [`Process`]: a started program.
 //! - [`wait`]: sleep until any [`Source`] is ready.
 //!
-//! Nothing outside this crate may use platform APIs directly.
+//! Nothing outside this crate may use platform APIs directly. Interface layers
+//! whose protocol is itself tied to a platform get what they need from a module
+//! named after it, such as `unix`. Nothing else may use those.
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::*;
+#[cfg(target_os = "linux")]
+pub mod unix;
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("bwos has no implementation for this platform yet");

@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+//! For interface layers whose protocol passes file descriptors around, such as
+//! Wayland and X11.
+use crate::{Handle, Source};
+use std::fs::File;
+use std::io::{Error, ErrorKind, Result};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::FileExt;
+
+impl From<OwnedFd> for Handle {
+    fn from(fd: OwnedFd) -> Self {
+        Handle(fd)
+    }
+}
+
+impl From<Handle> for OwnedFd {
+    fn from(h: Handle) -> Self {
+        h.0
+    }
+}
+
+/// Lets [`crate::wait`] watch any file descriptor.
+pub struct Watch<T: AsFd>(pub T);
+
+impl<T: AsFd> Source for Watch<T> {
+    fn raw(&self) -> RawFd {
+        self.0.as_fd().as_raw_fd()
+    }
+}
+
+/// A read-only file that holds these bytes, to hand to apps.
+pub fn sealed_file(bytes: &[u8]) -> Result<OwnedFd> {
+    let fd = unsafe { libc::memfd_create(c"blackwind".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
+    if fd < 0 {
+        return Err(Error::last_os_error());
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    file.write_all_at(bytes, 0)?;
+    let seals = libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
+    if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(file.into())
+}
+
+/// Memory an app shares with us, which it may shrink at any time.
+///
+/// It is read with file reads and never mapped: touching a mapping of a file
+/// that shrank would kill this process, and with it every other app.
+pub struct AppMemory(File);
+
+impl AppMemory {
+    /// Refuses files that aren't in memory, since reading them could block.
+    pub fn new(fd: OwnedFd) -> Result<Self> {
+        // Only memory files support seals.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) } < 0 {
+            return Err(Error::new(ErrorKind::InvalidData, "not a memory file"));
+        }
+        Ok(AppMemory(File::from(fd)))
+    }
+
+    /// Fails if the app has made the file too small.
+    pub fn read(&self, offset: u64, to: &mut [u32]) -> Result<()> {
+        // Any bytes are valid pixels.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(to.as_mut_ptr().cast::<u8>(), to.len() * 4) };
+        self.0.read_exact_at(bytes, offset)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_memory_survives_shrinking() {
+        let fd = unsafe { libc::memfd_create(c"app".as_ptr(), libc::MFD_CLOEXEC) };
+        let file = unsafe { File::from_raw_fd(fd) };
+        file.set_len(4096).unwrap();
+        let memory = AppMemory::new(file.try_clone().unwrap().into()).unwrap();
+        let mut to = [1; 8];
+        memory.read(4000, &mut to).unwrap();
+        assert_eq!(to, [0; 8]);
+        file.set_len(4004).unwrap();
+        assert!(memory.read(4000, &mut to).is_err());
+        assert!(AppMemory::new(File::open("/dev/zero").unwrap().into()).is_err());
+    }
+}

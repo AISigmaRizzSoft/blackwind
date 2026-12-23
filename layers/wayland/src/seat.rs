@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: MIT
+//! Pointer and keyboard.
+use crate::surface::Role;
+use crate::{keep_alive, Id, State};
+use bwos::unix::sealed_file;
+use std::collections::BTreeSet;
+use std::io::{Error, Result};
+use std::os::fd::{AsFd, OwnedFd};
+use wayland_server::protocol::{
+    wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard},
+    wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer},
+    wl_seat::{self, Capability, WlSeat},
+    wl_surface::WlSurface,
+};
+use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
+use xkbcommon::xkb;
+
+/// Keys repeat this often per second, after this many milliseconds.
+const REPEAT: (i32, i32) = (25, 600);
+
+pub struct Seat {
+    keymap: OwnedFd,
+    keymap_size: u32,
+    xkb: xkb::State,
+    /// Keys pressed while an app of ours had the focus.
+    held: BTreeSet<u32>,
+    pointers: Vec<WlPointer>,
+    keyboards: Vec<WlKeyboard>,
+    /// The toplevel the compositor gave the focus to.
+    focus: Option<Id>,
+    /// The surface that gets keys: the focused one, or a menu on it.
+    keyboard_on: Option<Id>,
+    /// Surface under the pointer and position on it.
+    pointer_on: Option<(Id, i32, i32)>,
+    buttons: BTreeSet<u32>,
+    last_serial: u32,
+}
+
+impl Seat {
+    pub fn new() -> Result<Seat> {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        // Empty names mean the XKB_DEFAULT_* variables, or else a US keyboard.
+        let keymap = xkb::Keymap::new_from_names(&context, "", "", "", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS)
+            .ok_or_else(|| Error::other("can't load the keyboard layout"))?;
+        let mut text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1).into_bytes();
+        text.push(0);
+        Ok(Seat {
+            keymap: sealed_file(&text)?,
+            keymap_size: text.len() as u32,
+            xkb: xkb::State::new(&keymap),
+            held: BTreeSet::new(),
+            pointers: vec![],
+            keyboards: vec![],
+            focus: None,
+            keyboard_on: None,
+            pointer_on: None,
+            buttons: BTreeSet::new(),
+            last_serial: 0,
+        })
+    }
+
+    fn turn(&mut self, code: u32, pressed: bool) {
+        let direction = if pressed { xkb::KeyDirection::Down } else { xkb::KeyDirection::Up };
+        // Wayland keymaps count from 8, for historical reasons.
+        self.xkb.update_key((code + 8).into(), direction);
+    }
+
+    fn modifiers(&self) -> [u32; 4] {
+        let mods = |kind| self.xkb.serialize_mods(kind);
+        [
+            mods(xkb::STATE_MODS_DEPRESSED),
+            mods(xkb::STATE_MODS_LATCHED),
+            mods(xkb::STATE_MODS_LOCKED),
+            self.xkb.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE),
+        ]
+    }
+}
+
+fn same_client(a: &impl Resource, b: &WlSurface) -> bool {
+    a.id().same_client_as(&b.id())
+}
+
+fn frame(p: &WlPointer) {
+    if p.version() >= 5 {
+        p.frame();
+    }
+}
+
+impl State {
+    pub fn serial(&mut self) -> u32 {
+        self.seat.last_serial = self.seat.last_serial.wrapping_add(1);
+        self.seat.last_serial
+    }
+
+    pub fn keyboard_client(&self) -> Option<Client> {
+        self.surfaces.get(&self.seat.keyboard_on?)?.resource.client()
+    }
+
+    pub fn has_focus(&self, id: Id) -> bool {
+        self.seat.focus == Some(id)
+    }
+
+    fn keyboards_on(&self, surface: &WlSurface) -> impl Iterator<Item = &WlKeyboard> {
+        let surface = surface.clone();
+        self.seat.keyboards.iter().filter(move |k| k.is_alive() && same_client(*k, &surface))
+    }
+
+    fn send_modifiers(&mut self) {
+        let serial = self.serial();
+        let [depressed, latched, locked, group] = self.seat.modifiers();
+        let Some(s) = self.seat.keyboard_on.and_then(|id| self.surfaces.get(&id)) else { return };
+        self.keyboards_on(&s.resource).for_each(|k| k.modifiers(serial, depressed, latched, locked, group));
+    }
+
+    pub fn set_focus(&mut self, id: Id, focused: bool) {
+        if focused {
+            self.seat.focus = Some(id);
+        } else if self.seat.focus == Some(id) {
+            self.seat.focus = None;
+        }
+        if self.seat.focus.is_none() {
+            // Their release will go to someone else.
+            for code in std::mem::take(&mut self.seat.held) {
+                self.seat.turn(code, false);
+            }
+        }
+        self.update_keyboard();
+    }
+
+    /// Move the keyboard to the surface that should have it now.
+    pub fn update_keyboard(&mut self) {
+        let target = self.seat.focus.map(|f| self.grabbing_popup(f).unwrap_or(f));
+        let target = target.filter(|t| self.surfaces.contains_key(t));
+        let old = self.seat.keyboard_on;
+        if target == old {
+            return;
+        }
+        let before = self.keyboard_client().map(|c| c.id());
+        let serial = self.serial();
+        if let Some(s) = old.and_then(|id| self.surfaces.get(&id)) {
+            self.keyboards_on(&s.resource).for_each(|k| k.leave(serial, &s.resource));
+        }
+        self.seat.keyboard_on = target;
+        keep_alive(&mut self.seat.keyboards);
+        // Before entering, as the protocol wants.
+        if self.keyboard_client().map(|c| c.id()) != before {
+            self.offer_clipboard();
+        }
+        if let Some(s) = target.and_then(|id| self.surfaces.get(&id)) {
+            self.keyboards_on(&s.resource).for_each(|k| k.enter(serial, &s.resource, vec![]));
+            self.send_modifiers();
+        }
+    }
+
+    pub fn key(&mut self, code: u32, pressed: bool) {
+        // Skip releases of keys that were pressed elsewhere.
+        if if pressed { !self.seat.held.insert(code) } else { !self.seat.held.remove(&code) } {
+            return;
+        }
+        let (serial, time) = (self.serial(), self.time());
+        let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+        if let Some(s) = self.seat.keyboard_on.and_then(|id| self.surfaces.get(&id)) {
+            self.keyboards_on(&s.resource).for_each(|k| k.key(serial, time, code, state));
+        }
+        let before = self.seat.modifiers();
+        self.seat.turn(code, pressed);
+        if self.seat.modifiers() != before {
+            self.send_modifiers();
+        }
+    }
+
+    /// A modifier that was already down when we got the focus.
+    pub fn key_held(&mut self, code: u32) {
+        if self.seat.held.insert(code) {
+            self.seat.turn(code, true);
+            self.send_modifiers();
+        }
+    }
+
+    fn pointers_on(&self, id: Id) -> (Option<&WlSurface>, Vec<&WlPointer>) {
+        let Some(s) = self.surfaces.get(&id).map(|s| &s.resource) else { return (None, vec![]) };
+        (Some(s), self.seat.pointers.iter().filter(|p| p.is_alive() && same_client(*p, s)).collect())
+    }
+
+    /// The pointer is at this point of a window's pixels.
+    pub fn pointer_moved(&mut self, window: Id, x: i32, y: i32) {
+        let Some(area) = self.windows.get(&window).map(|w| w.area) else { return };
+        let (x, y) = (x + area.x, y + area.y);
+        let parts = self.parts(window);
+        // While a button is held, everything goes where it was pressed.
+        let held = self.seat.pointer_on.filter(|_| !self.seat.buttons.is_empty());
+        let target = parts
+            .iter()
+            .rev()
+            .map(|(id, dx, dy)| (*id, x.saturating_sub(*dx), y.saturating_sub(*dy)))
+            .find(|(id, x, y)| held.map_or_else(|| self.takes(*id, *x, *y), |(h, ..)| h == *id));
+        let old = self.seat.pointer_on;
+        if target == old {
+            return;
+        }
+        if target.map(|t| t.0) != old.map(|o| o.0) {
+            self.leave_pointer();
+            self.seat.pointer_on = target;
+            let serial = self.serial();
+            let Some((id, x, y)) = target else { return };
+            if let (Some(s), pointers) = self.pointers_on(id) {
+                for p in pointers {
+                    p.enter(serial, s, x as f64, y as f64);
+                    frame(p);
+                }
+            }
+        } else if let Some((id, x, y)) = target {
+            self.seat.pointer_on = target;
+            let time = self.time();
+            for p in self.pointers_on(id).1 {
+                p.motion(time, x as f64, y as f64);
+                frame(p);
+            }
+        }
+    }
+
+    fn leave_pointer(&mut self) {
+        let Some((id, ..)) = self.seat.pointer_on.take() else { return };
+        let serial = self.serial();
+        if let (Some(s), pointers) = self.pointers_on(id) {
+            for p in pointers {
+                p.leave(serial, s);
+                frame(p);
+            }
+        }
+    }
+
+    pub fn pointer_left(&mut self) {
+        // The compositor only takes the pointer away from a held button when it
+        // starts a move or resize. The release won't come.
+        self.seat.buttons.clear();
+        self.leave_pointer();
+    }
+
+    pub fn button(&mut self, button: u32, pressed: bool) {
+        // evdev codes for left, middle and right.
+        let Some(code) = [0x110, 0x112, 0x111].get(button.wrapping_sub(1) as usize).copied() else { return };
+        if if pressed { !self.seat.buttons.insert(code) } else { !self.seat.buttons.remove(&code) } {
+            return;
+        }
+        let (serial, time) = (self.serial(), self.time());
+        let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
+        let Some((id, ..)) = self.seat.pointer_on else { return };
+        for p in self.pointers_on(id).1 {
+            p.button(serial, time, code, state);
+            frame(p);
+        }
+    }
+
+    pub fn scroll(&mut self, x: i32, y: i32) {
+        let time = self.time();
+        let Some((id, ..)) = self.seat.pointer_on else { return };
+        for p in self.pointers_on(id).1 {
+            if p.version() >= 5 {
+                p.axis_source(AxisSource::Wheel);
+            }
+            for (axis, amount) in [(Axis::VerticalScroll, y), (Axis::HorizontalScroll, x)] {
+                if amount == 0 {
+                    continue;
+                }
+                if p.version() >= 5 && amount % 120 == 0 {
+                    p.axis_discrete(axis, amount / 120);
+                }
+                p.axis(time, axis, amount as f64 / 8.0);
+            }
+            frame(p);
+        }
+    }
+
+    /// Forget a surface that no longer exists.
+    pub fn surface_gone(&mut self, id: Id) {
+        if self.seat.pointer_on.is_some_and(|(p, ..)| p == id) {
+            self.seat.pointer_on = None;
+            self.seat.buttons.clear();
+        }
+        if self.seat.focus == Some(id) {
+            self.set_focus(id, false);
+        }
+        self.update_keyboard();
+    }
+}
+
+pub fn globals(display: &DisplayHandle) {
+    display.create_global::<State, WlSeat, ()>(7, ());
+}
+
+impl GlobalDispatch<WlSeat, ()> for State {
+    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlSeat>, _: &(), init: &mut DataInit<'_, Self>) {
+        let seat = init.init(new, ());
+        seat.capabilities(Capability::Pointer | Capability::Keyboard);
+        if seat.version() >= 2 {
+            seat.name("seat0".into());
+        }
+    }
+}
+
+impl Dispatch<WlSeat, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        seat: &WlSeat,
+        request: wl_seat::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            wl_seat::Request::GetPointer { id } => {
+                let p = init.init(id, ());
+                let serial = state.serial();
+                if let Some((id, x, y)) = state.seat.pointer_on {
+                    if let Some(s) = state.surfaces.get(&id).filter(|s| same_client(&p, &s.resource)) {
+                        p.enter(serial, &s.resource, x as f64, y as f64);
+                        frame(&p);
+                    }
+                }
+                keep_alive(&mut state.seat.pointers);
+                state.seat.pointers.push(p);
+            }
+            wl_seat::Request::GetKeyboard { id } => {
+                let k = init.init(id, ());
+                k.keymap(KeymapFormat::XkbV1, state.seat.keymap.as_fd(), state.seat.keymap_size);
+                if k.version() >= 4 {
+                    k.repeat_info(REPEAT.0, REPEAT.1);
+                }
+                let serial = state.serial();
+                let on = state.seat.keyboard_on.and_then(|id| state.surfaces.get(&id));
+                if let Some(s) = on.filter(|s| same_client(&k, &s.resource)) {
+                    k.enter(serial, &s.resource, vec![]);
+                    let [depressed, latched, locked, group] = state.seat.modifiers();
+                    k.modifiers(serial, depressed, latched, locked, group);
+                }
+                keep_alive(&mut state.seat.keyboards);
+                state.seat.keyboards.push(k);
+            }
+            wl_seat::Request::GetTouch { .. } => {
+                seat.post_error(wl_seat::Error::MissingCapability, "there is no touch screen");
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        pointer: &WlPointer,
+        request: wl_pointer::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        // Nothing draws a cursor yet, so only note what the surface is for.
+        if let wl_pointer::Request::SetCursor { surface: Some(surface), .. } = request {
+            let id = surface.data::<Id>().copied().unwrap_or(0);
+            match state.surfaces.get_mut(&id).map(|s| &mut s.role) {
+                Some(role @ (Role::None | Role::Cursor)) => *role = Role::Cursor,
+                _ => pointer.post_error(wl_pointer::Error::Role, "surface already has a role"),
+            }
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlKeyboard,
+        _: wl_keyboard::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}

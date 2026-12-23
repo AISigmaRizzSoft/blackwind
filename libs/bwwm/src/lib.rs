@@ -15,31 +15,86 @@
 use bwos::{Access, Channel, Handle, Received, SharedMemory, Source};
 use std::io::{Error, ErrorKind, Result};
 
-pub const VERSION: u32 = 1;
-pub const MAX_WINDOWS: usize = 64;
+pub const VERSION: u32 = 2;
+pub const MAX_WINDOWS: usize = 256;
+/// Most buffers a layer may have attached, and their total size.
+pub const MAX_BUFFERS: usize = 1024;
+pub const MAX_BUFFER_WORDS: usize = 512 << 20; // 2 GiB
 pub const MAX_SIZE: u32 = 8192;
 const MAGIC: u32 = 0x4d57_5742;
 const HEADER: usize = 8;
-const RECORD: usize = 32;
-const TITLE_AT: usize = 8;
+const RECORD: usize = 40;
+const TITLE_AT: usize = 18;
 const TITLE_BYTES: usize = 64;
 const EVENTS: u32 = 256;
 const EVENT: usize = 8;
+
+const USED: u32 = 1;
+const ALPHA: u32 = 2;
+const POPUP: u32 = 4;
+
+/// Window states, combined with `|`.
+pub const MAXIMIZED: u32 = 1;
+pub const FULLSCREEN: u32 = 2;
+/// The user is dragging an edge.
+pub const RESIZING: u32 = 4;
+
+/// Edges, combined with `|`.
+pub const TOP: u32 = 1;
+pub const BOTTOM: u32 = 2;
+pub const LEFT: u32 = 4;
+pub const RIGHT: u32 = 8;
+
+/// Part of a window, in its own pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Area {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// A window that belongs to another one, such as a menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Popup {
+    /// Must already be committed.
+    pub parent: u32,
+    /// Offset between the two geometries.
+    pub x: i32,
+    pub y: i32,
+}
 
 /// State of one window, as its layer wants it.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Record {
     pub width: u32,
     pub height: u32,
-    /// Buffer to show: `width * height` pixels, 0xRRGGBB.
+    /// Buffer to show: `width * height` pixels, 0xAARRGGBB.
     pub buffer: u32,
     /// Changes whenever there is something new to show.
     pub serial: u32,
+    /// Pixels have transparency, with colors premultiplied. Otherwise the top
+    /// byte is ignored.
+    pub alpha: bool,
+    /// The part the user thinks of as the window, without shadows.
+    pub geometry: Area,
+    /// The part that takes the pointer.
+    pub input: Area,
+    pub popup: Option<Popup>,
     /// At most 64 bytes are kept.
     pub title: String,
 }
 
-/// Coordinates are relative to the window. `window` is the record's index.
+impl Record {
+    /// An opaque window with no shadow.
+    pub fn plain(width: u32, height: u32) -> Record {
+        let all = Area { x: 0, y: 0, w: width, h: height };
+        Record { width, height, geometry: all, input: all, ..Default::default() }
+    }
+}
+
+/// Positions in pointer events count from the corner of the window's pixels.
+/// `window` is the record's index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The content with this serial is on screen. Buffers it doesn't use are
@@ -48,16 +103,26 @@ pub enum Event {
         window: u32,
         serial: u32,
     },
+    /// The first one after a leave also means the pointer entered.
     PointerMove {
         window: u32,
         x: i32,
         y: i32,
+    },
+    PointerLeave {
+        window: u32,
     },
     /// Button 1 is left, 2 middle, 3 right.
     Button {
         window: u32,
         button: u32,
         pressed: bool,
+        x: i32,
+        y: i32,
+    },
+    /// 120 is one notch of a wheel; down and right are positive.
+    Scroll {
+        window: u32,
         x: i32,
         y: i32,
     },
@@ -71,9 +136,38 @@ pub enum Event {
         window: u32,
         focused: bool,
     },
-    /// The user wants the window closed.
+    /// This modifier key was already down when the window got focus.
+    Held {
+        window: u32,
+        code: u32,
+    },
+    /// The user wants the window closed. A popup should just go away.
     Close {
         window: u32,
+    },
+    /// Please change to this geometry size and these states. Zero means the
+    /// layer may choose.
+    Configure {
+        window: u32,
+        width: u32,
+        height: u32,
+        state: u32,
+    },
+    /// Where the window's geometry is on screen.
+    Moved {
+        window: u32,
+        x: i32,
+        y: i32,
+    },
+    /// The answer to [`Client::remove`]. Nothing more will come about the old
+    /// window, so its record may be used for another one.
+    Removed {
+        window: u32,
+    },
+    /// Size of the screen. Sent first, and when it changes.
+    Screen {
+        width: u32,
+        height: u32,
     },
 }
 
@@ -86,6 +180,13 @@ impl Event {
             Event::Key { window, code, pressed } => [4, window, code, pressed as u32, 0, 0],
             Event::Focus { window, focused } => [5, window, focused as u32, 0, 0, 0],
             Event::Close { window } => [6, window, 0, 0, 0, 0],
+            Event::PointerLeave { window } => [7, window, 0, 0, 0, 0],
+            Event::Scroll { window, x, y } => [8, window, x as u32, y as u32, 0, 0],
+            Event::Held { window, code } => [9, window, code, 0, 0, 0],
+            Event::Configure { window, width, height, state } => [10, window, width, height, state, 0],
+            Event::Moved { window, x, y } => [11, window, x as u32, y as u32, 0, 0],
+            Event::Screen { width, height } => [12, 0, width, height, 0, 0],
+            Event::Removed { window } => [13, window, 0, 0, 0, 0],
         }
     }
 
@@ -97,6 +198,13 @@ impl Event {
             4 => Event::Key { window, code: a, pressed: b != 0 },
             5 => Event::Focus { window, focused: a != 0 },
             6 => Event::Close { window },
+            7 => Event::PointerLeave { window },
+            8 => Event::Scroll { window, x: a as i32, y: b as i32 },
+            9 => Event::Held { window, code: a },
+            10 => Event::Configure { window, width: a, height: b, state: c },
+            11 => Event::Moved { window, x: a as i32, y: b as i32 },
+            12 => Event::Screen { width: a, height: b },
+            13 => Event::Removed { window },
             _ => return None,
         })
     }
@@ -104,8 +212,14 @@ impl Event {
 
 /// What a layer says over the channel.
 pub enum Request {
-    /// Records changed.
-    Commit,
+    /// This window's record changed.
+    Commit {
+        window: u32,
+    },
+    /// The window is closed.
+    Remove {
+        window: u32,
+    },
     Attach {
         buffer: u32,
         memory: SharedMemory,
@@ -113,11 +227,29 @@ pub enum Request {
     Detach {
         buffer: u32,
     },
+    /// Let the user drag the window. Ignored unless they hold a button on it.
+    Move {
+        window: u32,
+    },
+    /// The same for resizing by these edges.
+    Resize {
+        window: u32,
+        edges: u32,
+    },
+    /// The window asks to be in these states.
+    SetState {
+        window: u32,
+        state: u32,
+    },
 }
 
 const COMMIT: u32 = 1;
 const ATTACH: u32 = 2;
 const DETACH: u32 = 3;
+const MOVE: u32 = 4;
+const RESIZE: u32 = 5;
+const SET_STATE: u32 = 6;
+const REMOVE: u32 = 7;
 
 fn invalid(text: &str) -> Error {
     Error::new(ErrorKind::InvalidData, text)
@@ -127,8 +259,8 @@ fn words(bytes: &[u8]) -> Vec<u32> {
     bytes.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
 }
 
-fn request_bytes(kind: u32, buffer: u32) -> Vec<u8> {
-    [kind, buffer].iter().flat_map(|w| w.to_le_bytes()).collect()
+fn request_bytes(kind: u32, id: u32, arg: u32) -> Vec<u8> {
+    [kind, id, arg].iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
 /// Reading a window record.
@@ -176,11 +308,17 @@ impl Server {
             Received::Empty => return Ok(None),
             Received::Closed => return Err(Error::new(ErrorKind::BrokenPipe, "disconnected")),
         };
-        let [kind, buffer] = words(&bytes)[..] else { return Err(invalid("bad request")) };
+        let [kind, id, arg] = words(&bytes)[..] else { return Err(invalid("bad request")) };
         Ok(Some(match (kind, handles.len()) {
-            (COMMIT, 0) => Request::Commit,
-            (ATTACH, 1) => Request::Attach { buffer, memory: SharedMemory::open(handles.remove(0), Access::ReadOnly)? },
-            (DETACH, 0) => Request::Detach { buffer },
+            (COMMIT, 0) => Request::Commit { window: id },
+            (REMOVE, 0) => Request::Remove { window: id },
+            (ATTACH, 1) => {
+                Request::Attach { buffer: id, memory: SharedMemory::open(handles.remove(0), Access::ReadOnly)? }
+            }
+            (DETACH, 0) => Request::Detach { buffer: id },
+            (MOVE, 0) => Request::Move { window: id },
+            (RESIZE, 0) => Request::Resize { window: id, edges: arg },
+            (SET_STATE, 0) => Request::SetState { window: id, state: arg },
             _ => return Err(invalid("bad request")),
         }))
     }
@@ -196,16 +334,22 @@ impl Server {
                 std::hint::spin_loop();
                 continue;
             }
-            if copy[1] == 0 {
+            if copy[1] & USED == 0 {
                 return Slot::Unused;
             }
             let title: Vec<u8> = copy[TITLE_AT..][..TITLE_BYTES / 4].iter().flat_map(|w| w.to_le_bytes()).collect();
             let title = &title[..(copy[6] as usize).min(TITLE_BYTES)];
+            let area = |i: usize| Area { x: copy[i], y: copy[i + 1], w: copy[i + 2], h: copy[i + 3] };
+            let popup = Popup { parent: copy[7], x: copy[8] as i32, y: copy[9] as i32 };
             return Slot::Used(Record {
                 width: copy[2],
                 height: copy[3],
                 buffer: copy[4],
                 serial: copy[5],
+                alpha: copy[1] & ALPHA != 0,
+                geometry: area(10),
+                input: area(14),
+                popup: (copy[1] & POPUP != 0).then_some(popup),
                 title: String::from_utf8_lossy(title).into_owned(),
             });
         }
@@ -273,19 +417,19 @@ impl Client {
     }
 
     pub fn attach(&self, buffer: u32, memory: &SharedMemory) -> Result<()> {
-        self.channel.send(&request_bytes(ATTACH, buffer), &[&memory.handle()?])
+        self.channel.send(&request_bytes(ATTACH, buffer, 0), &[&memory.handle()?])
     }
 
     pub fn detach(&self, buffer: u32) -> Result<()> {
-        self.channel.send(&request_bytes(DETACH, buffer), &[])
+        self.channel.send(&request_bytes(DETACH, buffer, 0), &[])
     }
 
-    /// Set a window's state, or None to remove it. Shown after [`Client::commit`].
-    pub fn write(&self, window: usize, record: Option<&Record>) {
+    fn write_slot(&self, window: usize, record: Option<&Record>) {
         let at = HEADER + window * RECORD;
         let seq = self.records.load(at);
         self.records.store(at, seq.wrapping_add(1) | 1);
-        self.records.store(at + 1, record.is_some() as u32);
+        let flags = record.map_or(0, |r| USED | (r.alpha as u32 * ALPHA) | (r.popup.is_some() as u32 * POPUP));
+        self.records.store(at + 1, flags);
         if let Some(r) = record {
             // Cut at a character boundary.
             let mut n = r.title.len().min(TITLE_BYTES);
@@ -294,7 +438,10 @@ impl Client {
             }
             let mut title = [0; TITLE_BYTES];
             title[..n].copy_from_slice(&r.title.as_bytes()[..n]);
-            for (i, w) in [r.width, r.height, r.buffer, r.serial, n as u32].into_iter().enumerate() {
+            let p = r.popup.unwrap_or(Popup { parent: 0, x: 0, y: 0 });
+            let head = [r.width, r.height, r.buffer, r.serial, n as u32, p.parent, p.x as u32, p.y as u32];
+            let areas = [r.geometry, r.input].into_iter().flat_map(|a| [a.x, a.y, a.w, a.h]);
+            for (i, w) in head.into_iter().chain(areas).enumerate() {
                 self.records.store(at + 2 + i, w);
             }
             for (i, w) in words(&title).into_iter().enumerate() {
@@ -304,8 +451,32 @@ impl Client {
         self.records.store(at, (seq.wrapping_add(1) | 1).wrapping_add(1));
     }
 
-    pub fn commit(&self) -> Result<()> {
-        self.channel.send(&request_bytes(COMMIT, 0), &[])
+    /// Change a window's record. The compositor looks at it after
+    /// [`Client::commit`].
+    pub fn write(&self, window: usize, record: &Record) {
+        self.write_slot(window, Some(record));
+    }
+
+    /// Close a window. Leave its record alone until [`Event::Removed`].
+    pub fn remove(&self, window: usize) -> Result<()> {
+        self.write_slot(window, None);
+        self.channel.send(&request_bytes(REMOVE, window as u32, 0), &[])
+    }
+
+    pub fn commit(&self, window: usize) -> Result<()> {
+        self.channel.send(&request_bytes(COMMIT, window as u32, 0), &[])
+    }
+
+    pub fn start_move(&self, window: usize) -> Result<()> {
+        self.channel.send(&request_bytes(MOVE, window as u32, 0), &[])
+    }
+
+    pub fn start_resize(&self, window: usize, edges: u32) -> Result<()> {
+        self.channel.send(&request_bytes(RESIZE, window as u32, edges), &[])
+    }
+
+    pub fn set_state(&self, window: usize, state: u32) -> Result<()> {
+        self.channel.send(&request_bytes(SET_STATE, window as u32, state), &[])
     }
 
     /// The next event. Call until None before waiting on [`Client::source`].
@@ -344,21 +515,35 @@ mod tests {
     fn records_round_trip() {
         let (s, c) = pair();
         assert_eq!(s.read(5), Slot::Unused);
-        let r = Record { width: 3, height: 4, buffer: 5, serial: 6, title: "Hé".into() };
-        c.write(5, Some(&r));
-        c.commit().unwrap();
-        assert!(matches!(s.next_request().unwrap(), Some(Request::Commit)));
+        let area = |x| Area { x, y: x + 1, w: x + 2, h: x + 3 };
+        let popup = Some(Popup { parent: 7, x: -8, y: 9 });
+        let title = "Hé".into();
+        let r = Record {
+            width: 3,
+            height: 4,
+            buffer: 5,
+            serial: 6,
+            alpha: true,
+            geometry: area(10),
+            input: area(20),
+            popup,
+            title,
+        };
+        c.write(5, &r);
+        c.commit(5).unwrap();
+        assert!(matches!(s.next_request().unwrap(), Some(Request::Commit { window: 5 })));
         assert_eq!(s.read(5), Slot::Used(r));
-        c.write(5, None);
+        c.remove(5).unwrap();
+        assert!(matches!(s.next_request().unwrap(), Some(Request::Remove { window: 5 })));
         assert_eq!(s.read(5), Slot::Unused);
     }
 
     #[test]
     fn long_titles_are_cut_between_characters() {
         let (s, c) = pair();
-        c.write(0, Some(&Record { title: "é".repeat(40), ..Default::default() }));
+        c.write(0, &Record { title: "é".repeat(40), ..Default::default() });
         assert!(matches!(s.read(0), Slot::Used(r) if r.title == "é".repeat(32)));
-        c.write(0, Some(&Record { title: format!("a{}", "é".repeat(40)), ..Default::default() }));
+        c.write(0, &Record { title: format!("a{}", "é".repeat(40)), ..Default::default() });
         assert!(matches!(s.read(0), Slot::Used(r) if r.title == format!("a{}", "é".repeat(31))));
     }
 
@@ -377,7 +562,7 @@ mod tests {
             scope.spawn(move || {
                 let c = c;
                 for i in 0..200_000u32 {
-                    c.0.write(0, Some(&Record { width: i, height: i, buffer: i, serial: i, title: String::new() }));
+                    c.0.write(0, &Record { width: i, height: i, buffer: i, serial: i, ..Default::default() });
                 }
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
             });

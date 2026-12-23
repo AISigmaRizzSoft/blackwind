@@ -1,0 +1,720 @@
+// SPDX-License-Identifier: MIT
+//! Surfaces: what apps draw on. A window can consist of several, stacked as
+//! subsurfaces; they are put together here so that the compositor only sees
+//! whole windows.
+//!
+//! Pixels are copied out of the app's memory as soon as they are committed.
+//! After that the app can do what it likes with its buffer.
+use crate::{Id, State};
+use bwos::unix::AppMemory;
+use bwwm::MAX_SIZE;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use wayland_server::protocol::{
+    wl_buffer::{self, WlBuffer},
+    wl_callback::{self, WlCallback},
+    wl_compositor::{self, WlCompositor},
+    wl_region::{self, WlRegion},
+    wl_shm::{self, Format, WlShm},
+    wl_shm_pool::{self, WlShmPool},
+    wl_subcompositor::{self, WlSubcompositor},
+    wl_subsurface::{self, WlSubsurface},
+    wl_surface::{self, WlSurface},
+};
+use wayland_server::{
+    backend::ClientId, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+};
+
+/// How deep subsurfaces may be nested. Limits recursion.
+const MAX_DEPTH: usize = 16;
+const MAX_SUBSURFACES: usize = 256;
+const MAX_RECTS: usize = 1024;
+/// Pixels one app may have in all its surfaces: 1 GiB.
+const MAX_PIXELS: usize = 256 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    pub fn right(&self) -> i32 {
+        self.x.saturating_add(self.w)
+    }
+    pub fn bottom(&self) -> i32 {
+        self.y.saturating_add(self.h)
+    }
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+    pub fn union(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        let (r, b) = (self.right().max(o.right()), self.bottom().max(o.bottom()));
+        Rect { x, y, w: r.saturating_sub(x), h: b.saturating_sub(y) }
+    }
+    pub fn overlap(&self, o: &Rect) -> Option<Rect> {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        let (r, b) = (self.right().min(o.right()), self.bottom().min(o.bottom()));
+        (r > x && b > y).then(|| Rect { x, y, w: r - x, h: b - y })
+    }
+}
+
+/// Rectangles added (true) or removed (false), in order.
+type Region = Vec<(bool, Rect)>;
+
+/// What a surface shows.
+#[derive(Clone)]
+pub struct Content {
+    pub w: i32,
+    pub h: i32,
+    /// Ignore the top byte of each pixel.
+    opaque: bool,
+    pixels: Rc<Vec<u32>>,
+}
+
+/// Changes that take effect together.
+#[derive(Default)]
+struct Changes {
+    content: Option<Option<Content>>,
+    input: Option<Option<Region>>,
+    frames: Vec<WlCallback>,
+}
+
+impl Changes {
+    fn add(&mut self, newer: Changes) {
+        self.content = newer.content.or(self.content.take());
+        self.input = newer.input.or(self.input.take());
+        self.frames.extend(newer.frames);
+    }
+}
+
+#[derive(Default, PartialEq)]
+pub enum Role {
+    #[default]
+    None,
+    Cursor,
+    /// Has an entry in `State::windows`.
+    Window,
+    Sub {
+        parent: Id,
+        sync: bool,
+    },
+}
+
+pub struct Surface {
+    pub resource: WlSurface,
+    pub role: Role,
+    pub content: Option<Content>,
+    /// None takes input everywhere.
+    input: Option<Region>,
+    pub frames: Vec<WlCallback>,
+    /// Subsurfaces from back to front, with their positions. Includes the
+    /// surface itself, at zero.
+    stack: Vec<(Id, i32, i32)>,
+    /// The same, to take effect on the next commit.
+    next_stack: Option<Vec<(Id, i32, i32)>>,
+
+    // Not committed yet:
+    buffer: Option<Option<WlBuffer>>,
+    next_scale: i32,
+    pending: Changes,
+    /// Committed, but waiting for the parent's commit.
+    cached: Option<Changes>,
+}
+
+pub struct Pool {
+    memory: AppMemory,
+    size: Mutex<i32>,
+}
+
+pub struct BufferInfo {
+    pool: Arc<Pool>,
+    offset: i32,
+    w: i32,
+    h: i32,
+    stride: i32,
+    opaque: bool,
+}
+
+impl BufferInfo {
+    fn read(&self, scale: i32) -> std::io::Result<Content> {
+        let (w, h, stride) = (self.w as usize, self.h as usize, self.stride as usize / 4);
+        let mut all = vec![0; stride * (h - 1) + w];
+        self.pool.memory.read(self.offset as u64, &mut all)?;
+        let scale = scale as usize;
+        if scale > 1 {
+            // Our screen has scale 1. Taking every nth pixel will do.
+            let row = |y: usize| &all[y * scale * stride..][..w];
+            all = (0..h / scale).flat_map(|y| row(y).iter().step_by(scale).take(w / scale).copied()).collect();
+        } else if stride > w {
+            for y in 1..h {
+                all.copy_within(y * stride..y * stride + w, y * w);
+            }
+            all.truncate(w * h);
+        }
+        let pixels = Rc::new(all);
+        Ok(Content { w: (w / scale) as i32, h: (h / scale) as i32, opaque: self.opaque, pixels })
+    }
+}
+
+/// Put one premultiplied color over another.
+fn over(top: u32, under: u32) -> u32 {
+    let a = 255 - (top >> 24);
+    let channel = |s: u32| ((top >> s & 255) + ((under >> s & 255) * a + 127) / 255).min(255) << s;
+    channel(24) | channel(16) | channel(8) | channel(0)
+}
+
+/// Draw one surface into a picture covering `area`.
+fn blend(content: &Content, x: i32, y: i32, area: Rect, to: &mut [u32]) {
+    let Some(r) = area.overlap(&Rect { x, y, w: content.w, h: content.h }) else { return };
+    for line in r.y..r.bottom() {
+        let from = &content.pixels[((line - y) * content.w + r.x - x) as usize..][..r.w as usize];
+        let to = &mut to[((line - area.y) * area.w + r.x - area.x) as usize..][..r.w as usize];
+        for (t, f) in to.iter_mut().zip(from) {
+            *t = match f >> 24 {
+                _ if content.opaque => f | 0xff000000,
+                255 => *f,
+                0 if *f == 0 => *t,
+                _ => over(*f, *t),
+            };
+        }
+    }
+}
+
+impl State {
+    /// The surface at the bottom of a pile of subsurfaces.
+    pub fn root(&self, mut id: Id) -> Id {
+        // `get_subsurface` limits the depth and refuses loops.
+        while let Some(Surface { role: Role::Sub { parent, .. }, .. }) = self.surfaces.get(&id) {
+            id = *parent;
+        }
+        id
+    }
+
+    fn depth_above(&self, id: Id) -> usize {
+        let stack = self.surfaces.get(&id).map_or(&[][..], |s| s.next_stack.as_ref().unwrap_or(&s.stack));
+        1 + stack.iter().filter(|(c, ..)| *c != id).map(|(c, ..)| self.depth_above(*c)).max().unwrap_or(0)
+    }
+
+    fn depth_below(&self, mut id: Id) -> usize {
+        let mut n = 1;
+        while let Some(Surface { role: Role::Sub { parent, .. }, .. }) = self.surfaces.get(&id) {
+            id = *parent;
+            n += 1;
+        }
+        n
+    }
+
+    /// All visible parts of a window from back to front, with positions
+    /// relative to the main surface.
+    pub fn parts(&self, id: Id) -> Vec<(Id, i32, i32)> {
+        fn add(s: &State, id: Id, x: i32, y: i32, to: &mut Vec<(Id, i32, i32)>) {
+            // A surface with nothing to show hides everything on it.
+            let Some(surface) = s.surfaces.get(&id).filter(|s| s.content.is_some()) else { return };
+            for (child, dx, dy) in &surface.stack {
+                if *child == id {
+                    to.push((id, x, y));
+                } else {
+                    add(s, *child, x.saturating_add(*dx), y.saturating_add(*dy), to);
+                }
+            }
+        }
+        let mut list = vec![];
+        add(self, id, 0, 0, &mut list);
+        list
+    }
+
+    /// Area covered by a window's surfaces.
+    pub fn bounds(&self, parts: &[(Id, i32, i32)]) -> Option<Rect> {
+        let main = parts.iter().find(|(_, x, y)| (*x, *y) == (0, 0))?;
+        let rect = |&(id, x, y): &(Id, i32, i32)| {
+            let c = self.surfaces[&id].content.as_ref()?;
+            Some(Rect { x, y, w: c.w, h: c.h })
+        };
+        let all = parts.iter().filter_map(rect).reduce(|a, b| a.union(&b))?;
+        // Cut off what makes the window too large, but keep the main surface.
+        let max = MAX_SIZE as i32;
+        let main = rect(main)?;
+        let limit = Rect { x: main.right() - max, y: main.bottom() - max, w: 2 * max - main.w, h: 2 * max - main.h };
+        let mut all = all.overlap(&limit)?;
+        (all.w, all.h) = (all.w.min(max), all.h.min(max));
+        Some(all)
+    }
+
+    /// Put a window together. The result is `area.w * area.h` pixels, and
+    /// whether any of it is see-through.
+    pub fn compose(&self, parts: &[(Id, i32, i32)], area: Rect) -> (Vec<u32>, bool) {
+        let mut out = vec![0; (area.w * area.h) as usize];
+        for (id, x, y) in parts {
+            if let Some(c) = &self.surfaces[id].content {
+                blend(c, *x, *y, area, &mut out);
+            }
+        }
+        let alpha = out.iter().fold(u32::MAX, |a, p| a & p) >> 24 != 255;
+        (out, alpha)
+    }
+
+    /// Whether a surface takes input at a point within it.
+    pub fn takes(&self, id: Id, x: i32, y: i32) -> bool {
+        let Some(s) = self.surfaces.get(&id) else { return false };
+        let inside = s.content.as_ref().is_some_and(|c| Rect { x: 0, y: 0, w: c.w, h: c.h }.contains(x, y));
+        inside
+            && match &s.input {
+                None => true,
+                Some(r) => r.iter().rev().find(|(_, r)| r.contains(x, y)).is_some_and(|(add, _)| *add),
+            }
+    }
+
+    /// Smallest rectangle around everything that takes input.
+    pub fn input_bounds(&self, parts: &[(Id, i32, i32)]) -> Option<Rect> {
+        let mut all: Option<Rect> = None;
+        for (id, x, y) in parts {
+            let s = &self.surfaces[id];
+            let Some(c) = &s.content else { continue };
+            let whole = Rect { x: 0, y: 0, w: c.w, h: c.h };
+            let rects: Vec<Rect> = match &s.input {
+                None => vec![whole],
+                Some(r) => r.iter().filter(|(add, _)| *add).filter_map(|(_, r)| r.overlap(&whole)).collect(),
+            };
+            for r in rects {
+                let r = Rect { x: r.x.saturating_add(*x), y: r.y.saturating_add(*y), ..r };
+                all = Some(all.map_or(r, |a| a.union(&r)));
+            }
+        }
+        all
+    }
+
+    fn waits_for_parent(&self, mut id: Id) -> bool {
+        while let Some(Surface { role: Role::Sub { parent, sync }, .. }) = self.surfaces.get(&id) {
+            if *sync {
+                return true;
+            }
+            id = *parent;
+        }
+        false
+    }
+
+    fn commit(&mut self, id: Id) {
+        let Some(s) = self.surfaces.get_mut(&id) else { return };
+        let mut changes = std::mem::take(&mut s.pending);
+        let (resource, scale) = (s.resource.clone(), s.next_scale);
+        match s.buffer.take() {
+            None => {}
+            Some(None) => changes.content = Some(None),
+            Some(Some(buffer)) => {
+                let Some(info) = buffer.data::<BufferInfo>() else { return };
+                if info.w % scale != 0 || info.h % scale != 0 {
+                    return resource
+                        .post_error(wl_surface::Error::InvalidSize, "buffer size is not a multiple of its scale");
+                }
+                let owner = resource.client().map(|c| c.id());
+                let theirs = self.surfaces.values().filter(|s| s.resource.client().map(|c| c.id()) == owner);
+                let used: usize = theirs.filter_map(|s| s.content.as_ref()).map(|c| c.pixels.len()).sum();
+                if used + (info.w * info.h) as usize > MAX_PIXELS {
+                    return buffer.post_error(wl_shm::Error::InvalidFd, "too many pixels in use");
+                }
+                match info.read(scale) {
+                    Ok(content) => changes.content = Some(Some(content)),
+                    Err(e) => return buffer.post_error(wl_shm::Error::InvalidFd, format!("can't read buffer: {e}")),
+                }
+                buffer.release();
+            }
+        }
+        if self.waits_for_parent(id) {
+            let s = self.surfaces.get_mut(&id).unwrap();
+            s.cached.get_or_insert_default().add(changes);
+            return;
+        }
+        let redraw = self.apply(id, changes);
+        self.committed(id, redraw);
+    }
+
+    /// Put changes into effect, along with those of subsurfaces that waited for
+    /// them. Returns whether there is anything new to see.
+    fn apply(&mut self, id: Id, changes: Changes) -> bool {
+        let Some(s) = self.surfaces.get_mut(&id) else { return false };
+        let mut earlier = s.cached.take().unwrap_or_default();
+        earlier.add(changes);
+        let mut redraw = earlier.content.is_some() || earlier.input.is_some();
+        if let Some(c) = earlier.content {
+            s.content = c;
+        }
+        if let Some(i) = earlier.input {
+            s.input = i;
+        }
+        s.frames.extend(earlier.frames);
+        if let Some(stack) = s.next_stack.take() {
+            redraw |= stack != s.stack;
+            s.stack = stack;
+        }
+        let children: Vec<Id> = s.stack.iter().map(|(c, ..)| *c).filter(|c| *c != id).collect();
+        for c in children {
+            if self.surfaces.get(&c).is_some_and(|s| s.cached.is_some()) {
+                redraw |= self.apply(c, Changes::default());
+            }
+        }
+        redraw
+    }
+
+    /// Tell whatever a surface belongs to that it changed.
+    fn committed(&mut self, id: Id, redraw: bool) {
+        let root = self.root(id);
+        if self.windows.contains_key(&root) {
+            self.window_changed(root, redraw);
+        } else if let Some(s) = self.surfaces.get_mut(&id) {
+            self.later.append(&mut s.frames);
+        }
+    }
+
+    fn edit_stack(&mut self, parent: Id, edit: impl FnOnce(&mut Vec<(Id, i32, i32)>)) {
+        if let Some(p) = self.surfaces.get_mut(&parent) {
+            edit(p.next_stack.get_or_insert_with(|| p.stack.clone()));
+        }
+    }
+
+    fn set_sync(&mut self, id: Id, on: bool) {
+        if let Some(Role::Sub { sync, .. }) = self.surfaces.get_mut(&id).map(|s| &mut s.role) {
+            *sync = on;
+        }
+    }
+
+    /// Take a subsurface off its parent, at once.
+    fn detach(&mut self, id: Id) {
+        let Some(s) = self.surfaces.get_mut(&id) else { return };
+        let Role::Sub { parent, .. } = std::mem::take(&mut s.role) else { return };
+        if let Some(p) = self.surfaces.get_mut(&parent) {
+            p.stack.retain(|(c, ..)| *c != id);
+            if let Some(n) = &mut p.next_stack {
+                n.retain(|(c, ..)| *c != id);
+            }
+            self.committed(parent, true);
+        }
+    }
+
+    fn remove_surface(&mut self, id: Id) {
+        self.remove_window(id);
+        self.detach(id);
+        if let Some(s) = self.surfaces.remove(&id) {
+            // Its subsurfaces are on their own now, and invisible.
+            for (child, ..) in s.stack.iter().chain(s.next_stack.iter().flatten()) {
+                if let Some(c) = self.surfaces.get_mut(child) {
+                    c.role = Role::None;
+                }
+            }
+        }
+        self.surface_gone(id);
+    }
+}
+
+pub fn globals(display: &DisplayHandle) {
+    display.create_global::<State, WlCompositor, ()>(5, ());
+    display.create_global::<State, WlSubcompositor, ()>(1, ());
+    display.create_global::<State, WlShm, ()>(1, ());
+}
+
+impl GlobalDispatch<WlCompositor, ()> for State {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<WlCompositor>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        init.init(new, ());
+    }
+}
+
+impl Dispatch<WlCompositor, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &WlCompositor,
+        request: wl_compositor::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            wl_compositor::Request::CreateSurface { id } => {
+                state.last_id += 1;
+                let n = state.last_id;
+                let surface = Surface {
+                    resource: init.init(id, n),
+                    role: Role::None,
+                    content: None,
+                    input: None,
+                    frames: vec![],
+                    stack: vec![(n, 0, 0)],
+                    next_stack: None,
+                    buffer: None,
+                    next_scale: 1,
+                    pending: Changes::default(),
+                    cached: None,
+                };
+                state.surfaces.insert(n, surface);
+            }
+            wl_compositor::Request::CreateRegion { id } => drop(init.init(id, Mutex::default())),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlRegion, Mutex<Region>> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlRegion,
+        request: wl_region::Request,
+        region: &Mutex<Region>,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let (add, r) = match request {
+            wl_region::Request::Add { x, y, width: w, height: h } => (true, Rect { x, y, w, h }),
+            wl_region::Request::Subtract { x, y, width: w, height: h } => (false, Rect { x, y, w, h }),
+            _ => return,
+        };
+        let mut region = region.lock().unwrap();
+        if r.w > 0 && r.h > 0 && region.len() < MAX_RECTS {
+            region.push((add, r));
+        }
+    }
+}
+
+impl Dispatch<WlSurface, Id> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &WlSurface,
+        request: wl_surface::Request,
+        id: &Id,
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let Some(s) = state.surfaces.get_mut(id) else { return };
+        match request {
+            wl_surface::Request::Attach { buffer, .. } => s.buffer = Some(buffer),
+            wl_surface::Request::Frame { callback } => s.pending.frames.push(init.init(callback, ())),
+            wl_surface::Request::SetInputRegion { region } => {
+                let copy = region.and_then(|r| Some(r.data::<Mutex<Region>>()?.lock().unwrap().clone()));
+                s.pending.input = Some(copy);
+            }
+            wl_surface::Request::SetBufferScale { scale } => {
+                if scale < 1 {
+                    resource.post_error(wl_surface::Error::InvalidScale, "scale must be positive");
+                } else {
+                    s.next_scale = scale;
+                }
+            }
+            wl_surface::Request::Commit => state.commit(*id),
+            // Damage and opaque regions are hints we don't need yet, and we
+            // never ask for a rotated buffer.
+            _ => {}
+        }
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &WlSurface, id: &Id) {
+        state.remove_surface(*id);
+    }
+}
+
+impl Dispatch<WlCallback, ()> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlCallback,
+        _: wl_callback::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+impl GlobalDispatch<WlSubcompositor, ()> for State {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<WlSubcompositor>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        init.init(new, ());
+    }
+}
+
+impl Dispatch<WlSubcompositor, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &WlSubcompositor,
+        request: wl_subcompositor::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let wl_subcompositor::Request::GetSubsurface { id, surface, parent } = request else { return };
+        let (Some(&child), Some(&parent)) = (surface.data::<Id>(), parent.data::<Id>()) else { return };
+        init.init(id, child);
+        let fail = |why: &str| resource.post_error(wl_subcompositor::Error::BadSurface, why);
+        if state.surfaces.get(&child).is_none_or(|s| s.role != Role::None) {
+            return fail("surface already has a role");
+        }
+        if state.root(parent) == child {
+            return fail("surface can't be on itself");
+        }
+        if state.depth_below(parent) + state.depth_above(child) > MAX_DEPTH {
+            return fail("subsurfaces are nested too deeply");
+        }
+        let mut full = false;
+        state.edit_stack(parent, |s| {
+            full = s.len() > MAX_SUBSURFACES;
+            s.push((child, 0, 0));
+        });
+        if let Some(s) = state.surfaces.get_mut(&child) {
+            s.role = Role::Sub { parent, sync: true };
+        }
+        if full {
+            fail("too many subsurfaces");
+        }
+    }
+}
+
+impl Dispatch<WlSubsurface, Id> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &WlSubsurface,
+        request: wl_subsurface::Request,
+        id: &Id,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let Some(&Role::Sub { parent, .. }) = state.surfaces.get(id).map(|s| &s.role) else { return };
+        let restack = |state: &mut State, sibling: WlSurface, above: usize| {
+            let sibling = sibling.data::<Id>().copied().unwrap_or(0);
+            let mut found = false;
+            state.edit_stack(parent, |s| {
+                found = sibling != *id && s.iter().any(|(c, ..)| *c == sibling);
+                if let Some(i) = s.iter().position(|(c, ..)| c == id).filter(|_| found) {
+                    let me = s.remove(i);
+                    let at = s.iter().position(|(c, ..)| *c == sibling).unwrap();
+                    s.insert(at + above, me);
+                }
+            });
+            if !found {
+                resource.post_error(wl_subsurface::Error::BadSurface, "not a sibling or the parent");
+            }
+        };
+        match request {
+            wl_subsurface::Request::SetPosition { x, y } => state.edit_stack(parent, |s| {
+                if let Some(me) = s.iter_mut().find(|(c, ..)| c == id) {
+                    *me = (*id, x, y);
+                }
+            }),
+            wl_subsurface::Request::PlaceAbove { sibling } => restack(state, sibling, 1),
+            wl_subsurface::Request::PlaceBelow { sibling } => restack(state, sibling, 0),
+            wl_subsurface::Request::SetSync => state.set_sync(*id, true),
+            wl_subsurface::Request::SetDesync => {
+                state.set_sync(*id, false);
+                // What was held back may go now.
+                if !state.waits_for_parent(*id) && state.surfaces[id].cached.is_some() {
+                    let redraw = state.apply(*id, Changes::default());
+                    state.committed(*id, redraw);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &WlSubsurface, id: &Id) {
+        state.detach(*id);
+    }
+}
+
+impl GlobalDispatch<WlShm, ()> for State {
+    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlShm>, _: &(), init: &mut DataInit<'_, Self>) {
+        let shm = init.init(new, ());
+        shm.format(Format::Argb8888);
+        shm.format(Format::Xrgb8888);
+    }
+}
+
+impl Dispatch<WlShm, ()> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        shm: &WlShm,
+        request: wl_shm::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let wl_shm::Request::CreatePool { id, fd, size } = request else { return };
+        match AppMemory::new(fd) {
+            Ok(memory) if size > 0 => drop(init.init(id, Arc::new(Pool { memory, size: Mutex::new(size) }))),
+            Ok(_) => shm.post_error(wl_shm::Error::InvalidStride, "size must be positive"),
+            Err(e) => shm.post_error(wl_shm::Error::InvalidFd, e.to_string()),
+        }
+    }
+}
+
+impl Dispatch<WlShmPool, Arc<Pool>> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        resource: &WlShmPool,
+        request: wl_shm_pool::Request,
+        pool: &Arc<Pool>,
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let mut limit = pool.size.lock().unwrap();
+        match request {
+            wl_shm_pool::Request::CreateBuffer { id, offset, width: w, height: h, stride, format } => {
+                let opaque = match format {
+                    WEnum::Value(Format::Argb8888) => false,
+                    WEnum::Value(Format::Xrgb8888) => true,
+                    _ => return resource.post_error(wl_shm::Error::InvalidFormat, "unsupported pixel format"),
+                };
+                let max = MAX_SIZE as i32;
+                let size = offset as i64 + stride as i64 * h as i64;
+                let good = (1..=max).contains(&w)
+                    && (1..=max).contains(&h)
+                    && offset >= 0
+                    && stride % 4 == 0
+                    && (w * 4..=max * 16).contains(&stride)
+                    && size <= *limit as i64;
+                if !good {
+                    return resource.post_error(wl_shm::Error::InvalidStride, "buffer doesn't fit");
+                }
+                init.init(id, BufferInfo { pool: pool.clone(), offset, w, h, stride, opaque });
+            }
+            wl_shm_pool::Request::Resize { size } => {
+                if size < *limit {
+                    return resource.post_error(wl_shm::Error::InvalidFd, "pools can't shrink");
+                }
+                *limit = size;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlBuffer, BufferInfo> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlBuffer,
+        _: wl_buffer::Request,
+        _: &BufferInfo,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}

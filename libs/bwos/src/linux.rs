@@ -20,7 +20,7 @@ fn check(r: i32) -> Result<i32> {
     }
 }
 
-pub struct Handle(OwnedFd);
+pub struct Handle(pub(crate) OwnedFd);
 
 /// Something [`wait`] can watch.
 pub trait Source {

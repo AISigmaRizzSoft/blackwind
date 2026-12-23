@@ -7,7 +7,7 @@
 //! Apps never connect here, only interface layers. Bus methods:
 //!
 //! - `connect-layer` (needs `layer`): returns the handles for `bwwm::Client`.
-//! - `windows`, `screenshot`, `pointer`, `button`, `key`, `close` (need
+//! - `windows`, `screenshot`, `pointer`, `button`, `scroll`, `key`, `close` (need
 //!   `debug`): inspect and drive the desktop. Input takes the same path that
 //!   real devices will.
 mod desktop;
@@ -17,6 +17,9 @@ use bwbus::{map, until_session_ends, Bus, Call, Value};
 use bwos::{wait, Handle, Wait};
 use desktop::Desktop;
 use screen::Screen;
+use std::time::{Duration, Instant};
+
+const FRAME: Duration = Duration::from_micros(16_667);
 
 type Answer = Result<(Value, Vec<Handle>), String>;
 
@@ -30,7 +33,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
     };
     if call.member == "connect-layer" {
         need("layer")?;
-        return Ok((map([]), desktop.add_layer(&call.from).map_err(|e| e.to_string())?));
+        return Ok((map([]), desktop.add_layer(&call.from, screen).map_err(|e| e.to_string())?));
     }
     need("debug")?;
     let int = |key: &str| {
@@ -49,12 +52,16 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
                     ("width", (w.rect.w as i64).into()),
                     ("height", (w.rect.h as i64).into()),
                     ("focused", focused.into()),
+                    ("popup", w.record.popup.is_some().into()),
+                    ("maximized", (w.state != 0).into()),
                 ])
             });
             return Ok((Value::List(list.collect()), vec![]));
         }
         "screenshot" => {
-            desktop.finish(screen);
+            if desktop.needs_drawing() {
+                desktop.present(screen);
+            }
             let handle = screen.capture().and_then(|m| m.handle()).map_err(|e| e.to_string())?;
             return Ok((
                 map([("width", (screen.w as i64).into()), ("height", (screen.h as i64).into())]),
@@ -66,7 +73,8 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
             b @ 1..=3 => desktop.press_button(b, pressed()?),
             _ => return Err("button must be 1, 2 or 3".into()),
         },
-        "key" => desktop.press_key(unsigned("code")?, pressed()?),
+        "scroll" => desktop.scroll(int("x")?, int("y")?),
+        "key" => desktop.press_key(unsigned("code")?, pressed()?, screen),
         "close" => {
             let title = call.body.get("title").and_then(Value::str).ok_or("title must be text")?;
             if desktop.close(title) == 0 {
@@ -89,15 +97,23 @@ fn run(w: i32, h: i32) -> std::io::Result<()> {
     let mut desktop = Desktop::default();
     let mut bus = Bus::connect()?;
     bus.ready()?;
+    let mut shown = Instant::now() - FRAME;
     loop {
         while let Some(call) = bus.next_call()? {
             let answer = serve(&call, &mut desktop, &mut screen);
             bus.reply(&call, answer)?;
         }
-        desktop.finish(&mut screen);
+        // Pace drawing like a real display would.
+        let due = shown + FRAME;
+        if desktop.needs_drawing() && Instant::now() >= due {
+            desktop.present(&mut screen);
+            shown = Instant::now();
+        }
+        desktop.flush();
+        let timeout = desktop.needs_drawing().then(|| due.max(shown + FRAME).saturating_duration_since(Instant::now()));
         let (ids, mut waits): (Vec<u32>, Vec<Wait>) = desktop.sources().map(|(id, s)| (id, Wait::read(s))).unzip();
         waits.push(Wait::read(bus.source()));
-        let ready = wait(&waits, None)?;
+        let ready = wait(&waits, timeout)?;
         for (id, _) in ids.into_iter().zip(ready).filter(|(_, r)| *r) {
             desktop.read_layer(id, &screen);
         }

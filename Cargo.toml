@@ -16,6 +16,10 @@ bwwm = { path = "libs/bwwm" }
 bw-native = { path = "layers/native" }
 libc = "0.2"
 png = "0.18"
+wayland-client = "0.31"
+wayland-protocols = "0.32"
+wayland-server = "0.31"
+xkbcommon = { version = "0.9", default-features = false }
 yaml-rust2 = { version = "0.11", default-features = false }
 
 [profile.dev]

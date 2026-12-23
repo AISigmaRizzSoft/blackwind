@@ -14,6 +14,8 @@ const GRANTS: [&str; 2] = ["layer", "debug"];
 pub struct Program {
     pub run: String,
     pub args: Vec<String>,
+    /// Added to systemb's own environment.
+    pub env: BTreeMap<String, String>,
     /// Start once all of these are ready.
     pub after: Vec<String>,
     pub grants: Vec<String>,
@@ -48,6 +50,14 @@ pub fn parse(text: &str) -> Result<BTreeMap<String, Program>> {
             Some(Value::Str(s)) if !s.is_empty() => s,
             _ => return Err(format!("{name}: run must name a program")),
         };
+        let mut env = BTreeMap::new();
+        for (k, v) in m.remove("env").map_or(Ok(BTreeMap::new()), |v| entries(v, &format!("{name}: env")))? {
+            let Value::Str(v) = v else { return Err(format!("{name}: env: {k} must be text; quote numbers")) };
+            if k.is_empty() || k.contains(['=', '\0']) || k.starts_with("BW_") || v.contains('\0') {
+                return Err(format!("{name}: env: {k} can't be set"));
+            }
+            env.insert(k, v);
+        }
         let mut list = |key: &str| match m.remove(key) {
             None => Ok(vec![]),
             Some(Value::List(l)) => Ok(l.iter().filter_map(|v| v.str().map(String::from)).collect()),
@@ -64,7 +74,7 @@ pub fn parse(text: &str) -> Result<BTreeMap<String, Program>> {
         if let Some(g) = grants.iter().find(|g| !GRANTS.contains(&g.as_str())) {
             return Err(format!("{name}: unknown grant {g}"));
         }
-        programs.insert(name, Program { run, args, after, grants, essential, restart });
+        programs.insert(name, Program { run, args, env, after, grants, essential, restart });
     }
     check_order(&programs)?;
     Ok(programs)
@@ -143,9 +153,10 @@ mod tests {
 
     #[test]
     fn reads_a_session() {
-        let p = parse("version: 1\nprograms:\n  a: {run: x, args: [no, '1'], essential: true}\n  b: {run: y, after: [a], grants: [layer]}").unwrap();
+        let p = parse("version: 1\nprograms:\n  a: {run: x, args: [no, '1'], env: {HOME: /x}, essential: true}\n  b: {run: y, after: [a], grants: [layer]}").unwrap();
         // YAML 1.2: `no` is text, not false.
         assert_eq!(p["a"].args, ["no", "1"]);
+        assert_eq!(p["a"].env["HOME"], "/x");
         assert!(p["a"].essential && !p["a"].restart);
         assert_eq!((&p["b"].after[..], &p["b"].grants[..]), (&["a".to_string()][..], &["layer".to_string()][..]));
     }
@@ -162,6 +173,8 @@ mod tests {
     #[test]
     fn refuses_mistakes() {
         assert!(error("  a: {run: x, grnats: [layer]}").contains("unknown setting grnats"));
+        assert!(error("  a: {run: x, env: {A: 1}}").contains("must be text"));
+        assert!(error("  a: {run: x, env: {BW_NAME: b}}").contains("can't be set"));
         assert!(error("  a: {run: x, grants: [root]}").contains("unknown grant root"));
         assert!(error("  a: {run: x, after: [b]}").contains("unknown program b"));
         assert!(error("  a: {run: x, after: [b]}\n  b: {run: x, after: [a]}").contains("wait for each other: a, b"));

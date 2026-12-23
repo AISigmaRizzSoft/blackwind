@@ -8,11 +8,14 @@ use bwbus::{map, Bus};
 use bwos::{wait, SharedMemory, Wait};
 pub use bwwm::Event;
 use bwwm::{Client, Record, MAX_SIZE, MAX_WINDOWS};
+use std::collections::BTreeSet;
 use std::io::{Error, Result};
 
 pub struct Display {
     client: Client,
     windows: Vec<Option<Window>>,
+    /// Records of closed windows that can't be used yet.
+    closing: BTreeSet<u32>,
     next_buffer: u32,
 }
 
@@ -27,7 +30,7 @@ struct Window {
 impl Display {
     pub fn open(bus: &mut Bus) -> Result<Display> {
         let (_, handles) = bus.call("compositor", "connect-layer", map([]), &[])?;
-        Ok(Display { client: Client::new(handles)?, windows: vec![], next_buffer: 0 })
+        Ok(Display { client: Client::new(handles)?, windows: vec![], closing: BTreeSet::new(), next_buffer: 0 })
     }
 
     /// Create a window. It appears after the first [`Display::draw`].
@@ -35,7 +38,8 @@ impl Display {
         if width == 0 || height == 0 || width > MAX_SIZE || height > MAX_SIZE {
             return Err(Error::other("window size out of range"));
         }
-        let slot = self.windows.iter().position(Option::is_none).unwrap_or(self.windows.len());
+        let free = |(i, w): (usize, &Option<Window>)| w.is_none() && !self.closing.contains(&(i as u32));
+        let slot = self.windows.iter().enumerate().position(free).unwrap_or(self.windows.len());
         if slot == MAX_WINDOWS {
             return Err(Error::other("too many windows"));
         }
@@ -46,7 +50,7 @@ impl Display {
             Ok::<_, Error>((self.next_buffer, memory))
         };
         let buffers = [buffer()?, buffer()?];
-        let record = Record { width, height, buffer: buffers[0].0, serial: 0, title: title.into() };
+        let record = Record { buffer: buffers[0].0, title: title.into(), ..Record::plain(width, height) };
         let window = Some(Window { record, buffers, front: 0, presented: true });
         if slot == self.windows.len() {
             self.windows.push(window);
@@ -74,15 +78,15 @@ impl Display {
         w.record.buffer = *id;
         w.record.serial = w.record.serial.wrapping_add(1);
         w.presented = false;
-        self.client.write(window as usize, Some(&w.record));
-        self.client.commit()?;
+        self.client.write(window as usize, &w.record);
+        self.client.commit(window as usize)?;
         Ok(true)
     }
 
     pub fn destroy(&mut self, window: u32) -> Result<()> {
         if let Some(w) = self.windows.get_mut(window as usize).and_then(Option::take) {
-            self.client.write(window as usize, None);
-            self.client.commit()?;
+            self.client.remove(window as usize)?;
+            self.closing.insert(window);
             for (id, _) in &w.buffers {
                 self.client.detach(*id)?;
             }
@@ -93,6 +97,9 @@ impl Display {
     /// The next event. Call until None, then [`Display::wait`].
     pub fn next_event(&mut self) -> Result<Option<Event>> {
         let event = self.client.next_event()?;
+        if let Some(Event::Removed { window }) = event {
+            self.closing.remove(&window);
+        }
         if let Some(Event::Presented { window, serial }) = event {
             if let Some(Some(w)) = self.windows.get_mut(window as usize) {
                 w.presented |= w.record.serial == serial;

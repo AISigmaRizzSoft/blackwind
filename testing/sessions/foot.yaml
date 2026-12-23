@@ -1,0 +1,16 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  foot:
+    run: foot
+    args: [-T, Terminal, sh]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0, PS1: "$ "}
