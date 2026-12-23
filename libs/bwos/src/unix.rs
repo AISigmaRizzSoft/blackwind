@@ -5,7 +5,8 @@ use crate::{Handle, Source};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{DirBuilderExt, FileExt};
+use std::path::Path;
 
 impl From<OwnedFd> for Handle {
     fn from(fd: OwnedFd) -> Self {
@@ -26,6 +27,11 @@ impl<T: AsFd> Source for Watch<T> {
     fn raw(&self) -> RawFd {
         self.0.as_fd().as_raw_fd()
     }
+}
+
+/// Create a folder that other users can't look into.
+pub fn private_dir(path: &Path) -> Result<()> {
+    std::fs::DirBuilder::new().mode(0o700).create(path)
 }
 
 /// A read-only file that holds these bytes, to hand to apps.

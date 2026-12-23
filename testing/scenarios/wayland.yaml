@@ -1,0 +1,50 @@
+# A Wayland app: menus, dragging, resizing, maximizing and closing.
+session: ../sessions/wayland.yaml
+steps:
+  - wait-focus: Hello
+  - expect-screen: opened
+  - move: [260, 195]
+  - click: left
+  - expect-screen: menu
+  - move: [250, 245]
+  - click: left
+  - expect-screen: chosen
+  - key: 30
+  - expect-screen: typed
+  # Clicking elsewhere closes the menu and does nothing else.
+  - move: [260, 195]
+  - click: left
+  - expect-screen: menu-again
+  - move: [10, 10]
+  - click: left
+  - expect-screen: typed
+  # By its title bar.
+  - move: [300, 130]
+  - press: left
+  - wait-drag: Hello
+  - move: [400, 60]
+  - release: left
+  - expect-screen: moved
+  # By its corner.
+  - move: [535, 205]
+  - press: left
+  - wait-drag: Hello
+  - move: [600, 300]
+  - release: left
+  - expect-screen: resized
+  # Super+M
+  - key-down: 125
+  - key: 50
+  - expect-screen: maximized
+  - key: 50
+  - expect-screen: resized
+  # Super+right drag near the top left. The other corner stays put.
+  - move: [310, 60]
+  - press: right
+  - move: [200, 100]
+  - release: right
+  - key-up: 125
+  - expect-screen: resized-again
+  - close: Hello
+  - wait-no-window: Hello
+  - wait-program: {name: window, state: exited, code: 0}

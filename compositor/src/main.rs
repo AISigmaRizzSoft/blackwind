@@ -53,6 +53,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
                     ("height", (w.rect.h as i64).into()),
                     ("focused", focused.into()),
                     ("popup", w.record.popup.is_some().into()),
+                    ("dragged", desktop.is_dragged(w).into()),
                     ("maximized", (w.state != 0).into()),
                 ])
             });

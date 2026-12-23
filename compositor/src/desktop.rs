@@ -57,8 +57,8 @@ pub struct Window {
     place: Option<(i32, i32)>,
     /// While resizing by the left or top, the opposite edges stay put.
     anchor: Option<(u32, Rect)>,
-    /// When a size was asked for that has not been drawn yet.
-    asked: Option<Instant>,
+    /// A size asked for that has not been drawn yet, and when.
+    asked: Option<(Instant, (i32, i32))>,
     /// Position its layer knows about.
     told: Option<(i32, i32)>,
     /// Size to ask for next.
@@ -79,6 +79,8 @@ pub struct Desktop {
     placed: i32,
     focus: Option<Key>,
     pointer: (i32, i32),
+    /// Where the pointer was when the button went down.
+    pressed_at: (i32, i32),
     /// The window that believes the pointer is on it.
     hover: Option<Key>,
     /// The window a button was pressed on keeps the pointer until all buttons
@@ -330,11 +332,11 @@ impl Desktop {
     fn ask(&mut self, key: Key) {
         let resizing = matches!(self.drag, Some(Drag::Resize { window, .. }) if window == key);
         let Some(w) = self.find_mut(key) else { return };
-        if w.asked.is_some_and(|t| t.elapsed() < RESIZE_TIME) {
+        if w.asked.is_some_and(|(t, _)| t.elapsed() < RESIZE_TIME) {
             return;
         }
         if let Some((width, height)) = w.want.take() {
-            w.asked = Some(Instant::now());
+            w.asked = Some((Instant::now(), (width, height)));
             let state = w.state | if resizing { RESIZING } else { 0 };
             let (width, height) = (width as u32, height as u32);
             self.send(key, Event::Configure { window: key.1, width, height, state });
@@ -365,27 +367,31 @@ impl Desktop {
     }
 
     fn start_move(&mut self, key: Key) {
-        let (x, y) = self.pointer;
+        // Apps ask a little after the press. Catch up with what they missed.
+        let ((x, y), (now_x, now_y)) = (self.pressed_at, self.pointer);
         let Some(w) = self.find_mut(key).filter(|w| w.state == 0) else { return };
         w.anchor = None;
+        let to = (w.rect.x + now_x - x, w.rect.y + now_y - y);
         self.drag = Some(Drag::Move { window: key, dx: x - w.rect.x, dy: y - w.rect.y });
         self.grab = None;
+        self.move_to(key, to.0, to.1);
     }
 
     fn start_resize(&mut self, key: Key, edges: u32) {
-        let from = self.pointer;
+        let from = self.pressed_at;
         let Some(w) = self.find_mut(key).filter(|w| w.state == 0) else { return };
         let rect = w.rect;
         w.anchor = Some((edges, rect));
         self.drag = Some(Drag::Resize { window: key, edges, from, rect });
         self.grab = None;
+        self.continue_drag();
     }
 
     fn end_drag(&mut self) {
         if let Some(Drag::Resize { window, .. }) = self.drag.take() {
             // Say once more, without the resizing state.
             if let Some(w) = self.find_mut(window) {
-                let size = w.want.unwrap_or((w.rect.w, w.rect.h));
+                let size = w.want.or(w.asked.map(|(_, size)| size)).unwrap_or((w.rect.w, w.rect.h));
                 w.want = Some(size);
                 w.asked = None;
             }
@@ -490,8 +496,8 @@ impl Desktop {
         }
     }
 
-    pub fn move_pointer(&mut self, x: i32, y: i32, screen: &Screen) {
-        self.pointer = (x.clamp(0, screen.w - 1), y.clamp(0, screen.h - 1));
+    /// Bring the dragged window up to date with the pointer.
+    fn continue_drag(&mut self) {
         let (x, y) = self.pointer;
         match self.drag {
             Some(Drag::Move { window, dx, dy }) => self.move_to(window, x - dx, y - dy),
@@ -508,6 +514,16 @@ impl Desktop {
             }
             None => {}
         }
+    }
+
+    /// Whether the user is moving or resizing this window.
+    pub fn is_dragged(&self, w: &Window) -> bool {
+        matches!(self.drag, Some(Drag::Move { window, .. } | Drag::Resize { window, .. }) if window == w.key)
+    }
+
+    pub fn move_pointer(&mut self, x: i32, y: i32, screen: &Screen) {
+        self.pointer = (x.clamp(0, screen.w - 1), y.clamp(0, screen.h - 1));
+        self.continue_drag();
         self.update_pointer(true);
     }
 
@@ -541,6 +557,7 @@ impl Desktop {
         if self.grab.is_none() {
             let root = self.root(k);
             self.grab = Some(k);
+            self.pressed_at = self.pointer;
             self.raise(root);
             self.set_focus(Some(root));
             if key::SUPER.iter().any(|s| self.keys.contains(s)) && (button == 1 || button == 3) {

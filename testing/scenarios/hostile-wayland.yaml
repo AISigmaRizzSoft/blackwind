@@ -1,0 +1,13 @@
+# Apps that send nonsense must not affect other apps.
+session: ../sessions/hostile-wayland.yaml
+steps:
+  - wait-program: {name: rogue-1, state: exited, code: 0}
+  - wait-program: {name: rogue-2, state: exited, code: 0}
+  - wait-program: {name: rogue-3, state: exited, code: 0}
+  - wait-program: {name: rogue-windows, state: exited, code: 0}
+  - wait-program: {name: rogue-states, state: exited, code: 0}
+  - wait-program: {name: wayland, state: ready, starts: 1}
+  - wait-focus: Hello
+  - key: 30
+  - close: Hello
+  - wait-program: {name: window, state: exited, code: 0}

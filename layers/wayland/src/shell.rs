@@ -26,8 +26,12 @@ enum Kind {
     Toplevel {
         resource: XdgToplevel,
         title: String,
-        /// Maximized and full screen, as far as we know.
+        /// Maximized and full screen, as the app was last told or has asked.
         state: u32,
+        /// The state to ask the compositor for, and whether it still has to
+        /// answer. One at a time, or an app could flood the event queue.
+        asked: bool,
+        ask: bool,
         resizing: bool,
         /// Last size asked for. Zero lets the app choose.
         size: (i32, i32),
@@ -151,19 +155,25 @@ impl State {
     fn show(&mut self, id: Id) {
         if let Kind::Popup { parent, resource, .. } = &self.windows[&id].kind {
             if self.windows.get(parent).is_none_or(|p| p.slot.is_none()) {
+                let resource = resource.clone();
+                self.windows.get_mut(&id).unwrap().changed = false;
                 return resource.popup_done();
             }
         }
         let owner = self.owner(id);
         let theirs = self.windows.iter().filter(|(i, w)| w.slot.is_some() && self.owner(**i) == owner).count();
+        // Counts closed ones too, until the compositor is done with them.
+        let slots = self.slots.values().filter(|(o, _)| *o == owner).count();
         let slot = (0..MAX_WINDOWS as u32).find(|s| !self.slots.contains_key(s));
         let w = self.windows.get_mut(&id).unwrap();
-        let Some(slot) = slot.filter(|_| theirs < APP_WINDOWS) else {
+        if theirs >= APP_WINDOWS {
             return w.resource.post_error(xdg_surface::Error::NotConstructed, "too many windows");
-        };
+        }
+        // If there is none now, `draw_waiting` tries again.
+        let Some(slot) = slot.filter(|_| slots < APP_WINDOWS) else { return };
         w.slot = Some(slot);
         w.redraw = true;
-        self.slots.insert(slot, Some(id));
+        self.slots.insert(slot, (owner, Some(id)));
         let surface = &self.surfaces[&id].resource;
         for o in self.outputs.iter().filter(|o| o.id().same_client_as(&surface.id())) {
             surface.enter(o);
@@ -178,7 +188,9 @@ impl State {
         (w.presented, w.changed, w.serial) = (true, false, 0);
         self.buffer_words -= w.words();
         let old: Vec<u32> = w.buffers.iter_mut().filter_map(Option::take).map(|(n, _)| n).collect();
-        self.slots.insert(slot, None);
+        if let Some((_, shows)) = self.slots.get_mut(&slot) {
+            *shows = None;
+        }
         let r = self.compositor.remove(slot as usize);
         self.sent(r);
         for n in old {
@@ -264,6 +276,10 @@ impl State {
                 ];
                 let marks = marks.iter().filter(|(on, _)| *on).flat_map(|(_, m)| (*m as u32).to_ne_bytes());
                 let (width, height) = if *state != 0 { (screen.0 as i32, screen.1 as i32) } else { *size };
+                if resource.version() >= 4 {
+                    // Apps that remember a larger size should shrink to fit.
+                    resource.configure_bounds(screen.0 as i32, screen.1 as i32);
+                }
                 resource.configure(width, height, marks.collect());
             }
             Kind::Popup { resource, rect, .. } => resource.configure(rect.x, rect.y, rect.w, rect.h),
@@ -273,9 +289,14 @@ impl State {
 
     /// The compositor wants a different size or state.
     pub fn configure(&mut self, id: Id, width: u32, height: u32, bits: u32) {
-        if let Some(Kind::Toplevel { state, resizing, size, .. }) = self.windows.get_mut(&id).map(|w| &mut w.kind) {
-            *state = bits & (MAXIMIZED | FULLSCREEN);
+        if let Some(Kind::Toplevel { state, asked, ask, resizing, size, .. }) =
+            self.windows.get_mut(&id).map(|w| &mut w.kind)
+        {
+            if !*ask {
+                *state = bits & (MAXIMIZED | FULLSCREEN);
+            }
             *resizing = bits & RESIZING != 0;
+            *asked = false;
             *size = (width as i32, height as i32);
             self.send_configure(id);
         }
@@ -296,14 +317,12 @@ impl State {
     /// The app wants to turn a state on or off.
     fn want_state(&mut self, id: Id, bit: u32, on: bool) {
         let Some(w) = self.windows.get_mut(&id) else { return };
-        let Kind::Toplevel { state, .. } = &mut w.kind else { return };
+        let Kind::Toplevel { state, ask, .. } = &mut w.kind else { return };
         *state = if on { *state | bit } else { *state & !bit };
-        let (state, slot, configured) = (*state, w.slot, w.configured);
-        if let Some(slot) = slot.filter(|_| w.serial > 0) {
+        if w.slot.is_some() {
             // The compositor answers with the new size.
-            let r = self.compositor.set_state(slot as usize, state);
-            self.sent(r);
-        } else if configured {
+            *ask = true;
+        } else if w.configured {
             self.send_configure(id);
         }
     }
@@ -318,12 +337,30 @@ impl State {
 
     /// Send windows that changed to the compositor.
     pub fn draw_waiting(&mut self) {
+        // Windows that had to wait for a record.
+        let due = |w: &Window| w.slot.is_none() && w.changed;
+        let ids: Vec<Id> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
+        for id in ids {
+            if self.windows.get(&id).is_some_and(due) {
+                self.show(id);
+            }
+        }
         let due = |w: &Window| w.slot.is_some() && w.changed && w.presented;
         let ids: Vec<Id> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
         for id in ids {
             // An earlier one may have taken this one down.
             if self.windows.get(&id).is_some_and(due) {
                 self.draw(id);
+            }
+        }
+        for w in self.windows.values_mut().filter(|w| w.serial > 0) {
+            if let (Kind::Toplevel { state, asked: asked @ false, ask: ask @ true, .. }, Some(slot)) =
+                (&mut w.kind, w.slot)
+            {
+                (*asked, *ask) = (true, false);
+                if let Err(e) = self.compositor.set_state(slot as usize, *state) {
+                    self.lost.get_or_insert(e);
+                }
             }
         }
     }
@@ -396,14 +433,16 @@ impl State {
         record.serial = w.serial;
         record.alpha = w.alpha;
         record.buffer = w.buffers[w.front].as_ref().unwrap().0;
-        let state = if let Kind::Toplevel { state, .. } = w.kind { state } else { 0 };
+        if let Kind::Toplevel { state, ask, asked, .. } = &mut w.kind {
+            if first {
+                // It may have been maximized before it was shown.
+                (*ask, *asked) = (*state != 0, false);
+            }
+        }
         self.compositor.write(slot, &record);
         let mut r = self.compositor.commit(slot);
         if let Some((n, _)) = old {
             r = r.and(self.compositor.detach(n));
-        }
-        if first && state != 0 {
-            r = r.and(self.compositor.set_state(slot, state));
         }
         self.sent(r);
         if first {
@@ -475,6 +514,8 @@ impl Dispatch<XdgSurface, Id> for State {
                     resource: toplevel,
                     title: String::new(),
                     state: 0,
+                    asked: false,
+                    ask: false,
                     resizing: false,
                     size: (0, 0),
                 };
@@ -546,7 +587,7 @@ impl Dispatch<XdgToplevel, Id> for State {
         match request {
             xdg_toplevel::Request::SetTitle { title: new } => {
                 if let Kind::Toplevel { title, .. } = &mut w.kind {
-                    w.changed |= *title != new;
+                    w.changed |= slot.is_some() && *title != new;
                     *title = new;
                 }
             }

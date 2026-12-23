@@ -12,6 +12,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libxkbcommon-dev foot wl-clipboard fonts-dejavu-core
       - run: rustup toolchain install # the version in rust-toolchain.toml
       - run: ./check.sh
       - if: failure()

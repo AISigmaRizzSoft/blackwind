@@ -3,12 +3,13 @@
 A full-stack, system-portable desktop environment, built mainly to flex and troll,
 that a COSMIC user should still be able to daily drive.
 
-Status: **M1, the headless skeleton**. A session starts, opens windows, and takes clicks and keys, but only
-on a screen in memory. There is nothing to log into yet.
+Status: **M2a, Wayland apps**. Terminals, GTK 4 and Qt 6 apps and Chromium run, with menus, a clipboard, and
+moving, resizing and maximizing, but only on a screen in memory. There is nothing to log into yet.
 
 ## Try it
 
-Needs Rust on Linux 5.4 or later.
+Needs Rust on Linux 5.4 or later, and libxkbcommon (`libxkbcommon-dev` on Debian and Ubuntu). With `foot` and
+`wl-clipboard` installed, it also tests those.
 
 ```bash
 ./check.sh
@@ -28,6 +29,8 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
  bw-compositor   components        shell, greeter, tests
           \     /
      shared memory, one per layer  windows, pixels, input
+
+     Wayland apps -- bw-wayland    is such a component, and a layer for all of them
 ```
 
 | Directory | What it is |
@@ -38,7 +41,15 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
 | `systemb` | Session broker |
 | `compositor` | Windows, focus, input, drawing |
 | `layers/native` | Library for BlackWind's own windows |
+| `layers/wayland` | `bw-wayland`, which Wayland apps connect to |
 | `testing` | `bwtest`, its scenarios, and programs for it to run |
+
+| Shortcut | Action |
+|---|---|
+| Alt+Tab | Next window |
+| Super+Q | Close |
+| Super+M | Maximize or restore |
+| Super+left drag, Super+right drag | Move, resize |
 
 A program can only do what its session file grants: `layer` to open windows, `debug` to watch and control
 the session. systemb stamps every call with its sender and grants, so programs can't claim others.

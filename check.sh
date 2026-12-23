@@ -8,3 +8,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --quiet
 cargo build --workspace --locked
 target/debug/bwtest testing/scenarios/*.yaml
+if command -v foot >/dev/null && command -v wl-copy >/dev/null; then
+    target/debug/bwtest testing/apps/*.yaml
+else
+    echo "skipped testing/apps: needs foot and wl-clipboard"
+fi

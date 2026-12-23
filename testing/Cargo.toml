@@ -11,6 +11,8 @@ bwbus.workspace = true
 bwwm.workspace = true
 bw-native.workspace = true
 png.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }
 yaml-rust2.workspace = true
 
 [[bin]]

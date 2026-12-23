@@ -55,6 +55,7 @@ impl Image {
 struct Session {
     bus: Bus,
     systemb: Process,
+    runtime: PathBuf,
 }
 
 impl Session {
@@ -63,12 +64,13 @@ impl Session {
         let (ours, theirs) = Channel::pair().map_err(|e| e.to_string())?;
         let args = [file.display().to_string(), "--debug-channel".into()];
         // A private place for sockets, so that sessions can run side by side.
-        let runtime = std::env::temp_dir().join(format!("bwtest-{}", std::process::id()));
-        std::fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
+        let since = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+        let runtime = std::env::temp_dir().join(format!("bwtest-{}-{since}", std::process::id()));
+        bwos::unix::private_dir(&runtime).map_err(|e| e.to_string())?;
         let env = [("XDG_RUNTIME_DIR", &*runtime.to_string_lossy())];
         let systemb = Process::spawn(&systemb, &args, &env, theirs, Some(log))
             .map_err(|e| format!("{}: {e}", systemb.display()))?;
-        Ok(Session { bus: Bus::new(ours), systemb })
+        Ok(Session { bus: Bus::new(ours), systemb, runtime })
     }
 
     fn compositor(&mut self, member: &str, body: Value) -> Res<Value> {
@@ -94,11 +96,12 @@ impl Session {
 
     /// End the session and check that everything shut down.
     fn finish(self) -> Res<()> {
-        let Session { bus, mut systemb } = self;
+        let Session { bus, mut systemb, runtime } = self;
         drop(bus);
         bwos::wait(&[Wait::read(&systemb)], Some(TIME_LIMIT)).map_err(|e| e.to_string())?;
         match systemb.exit_code().map_err(|e| e.to_string())? {
-            Some(0) => Ok(()),
+            // We made this folder, and only for the sockets.
+            Some(0) => std::fs::remove_dir_all(&runtime).map_err(|e| format!("{}: {e}", runtime.display())),
             Some(c) => Err(format!("systemb exited with {c}")),
             None => Err("systemb did not exit".into()),
         }
@@ -143,11 +146,13 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
             let title = one()?;
             eventually(|| Ok(find(s, title)?.map(|_| format!("{title} is still open"))))
         }
-        "wait-focus" => {
+        "wait-focus" | "wait-drag" => {
             let title = one()?;
             eventually(|| {
-                let focused = find(s, title)?.and_then(|w| w.get("focused")?.bool());
-                Ok((focused != Some(true)).then(|| format!("{title} is not focused")))
+                let focused = find(s, title)?
+                    .and_then(|w| w.get(if name == "wait-focus" { "focused" } else { "dragged" })?.bool());
+                Ok((focused != Some(true))
+                    .then(|| format!("{title} is not {}", if name == "wait-focus" { "focused" } else { "dragged" })))
             })
         }
         "wait-program" => {

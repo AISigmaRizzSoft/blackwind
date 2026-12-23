@@ -281,7 +281,8 @@ flowchart LR
 |---|---|---|
 | **M0** | Decisions D1–D6 and the three experiments below | Each experiment has a written yes or no |
 | **M1, done** | `libbwos` for Linux, systemb, shared memory protocol, headless compositor, test framework | A script starts a session, opens a native window, clicks it and checks a screenshot, in CI |
-| **M2** | Real displays and input, Wayland layer, basic window management | A terminal and a browser are usable on real hardware |
+| **M2a, done** | Wayland layer, basic window management, still on a screen in memory | A terminal, GTK 4 and Qt 6 apps and a browser run, take input and open menus |
+| **M2b, needs a machine to test on** | Real displays and input, cursors, GPU buffers | A terminal and a browser are usable on real hardware |
 | **M3** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4** | Shell, greeter/locker, Xwayland, D-Bus bridge, portals, section 4.10 | A COSMIC user works on it for a week without switching back |
 | **M5** | GTK4/libadwaita and Qt6 in parallel, growing the tested app list | First target: GNOME Console and qpwgraph run unmodified |
@@ -294,10 +295,17 @@ M5 never blocks having a working desktop.
 **Left out of M1 on purpose,** to be added when something needs it:
 
 - Bus signals, and interface descriptions with versions
-- Window resizing, clipboard, cursors and damage tracking
-- Frame pacing. The headless screen draws as soon as something changes, so a misbehaving layer can keep
-  the compositor busy. Real displays in M2 set the pace.
 - Session files in the registry. The YAML reader already refuses what the registry can't hold.
+
+**Left out of M2a:**
+
+- Everything that needs hardware: displays, input devices, the cursor, and buffers in GPU memory. Until
+  then apps draw in software, and the headless screen runs at a fixed 60 frames a second.
+- Damage tracking. Any change redraws the whole window and the whole screen, which is simple but slow at
+  high resolutions.
+- Drag and drop, fractional scale, input methods, pasting by middle click, touch, and window decorations
+  for apps that don't draw their own
+- Dialogs staying on top of their parent, minimizing, and tiling
 
 ## 6. First experiments
 

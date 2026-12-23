@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: MIT
+//! A Wayland app that sends random requests, most of them senseless and many of
+//! them against the rules. Used to check that the layer survives.
+//!
+//!     bw-rogue-wayland SEED CONNECTIONS
+//!     bw-rogue-wayland windows|states
+//!
+//! The second form keeps to the rules, but does one thing as fast as it can:
+//! open and close windows, or maximize and restore.
+use bwos::unix::sealed_file;
+use std::fs::File;
+use std::os::fd::AsFd;
+use wayland_client::protocol::{
+    wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_data_device::WlDataDevice,
+    wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer, wl_data_source::WlDataSource,
+    wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer, wl_region::WlRegion, wl_registry,
+    wl_seat::WlSeat, wl_shm::Format, wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_subcompositor::WlSubcompositor,
+    wl_subsurface::WlSubsurface, wl_surface::WlSurface,
+};
+use wayland_client::{delegate_noop, event_created_child, globals::*, Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::xdg::shell::client::{
+    xdg_popup::XdgPopup, xdg_positioner::*, xdg_surface, xdg_surface::XdgSurface, xdg_toplevel::*,
+    xdg_wm_base::XdgWmBase,
+};
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % n.max(1)
+    }
+
+    fn pick<T: Clone>(&mut self, list: &[T]) -> Option<T> {
+        // Mostly recent ones, which are more likely to be in use.
+        let n = list.len().min(if self.below(4) == 0 { usize::MAX } else { 6 });
+        (n > 0).then(|| list[list.len() - 1 - self.below(n)].clone())
+    }
+
+    fn number(&mut self) -> i32 {
+        let extremes = [0, 1, -1, i32::MAX, i32::MIN, 8192, 8193, 65536];
+        if self.below(12) == 0 {
+            extremes[self.below(extremes.len())]
+        } else {
+            self.below(200) as i32
+        }
+    }
+}
+
+/// Acknowledges configures, so that windows get to appear.
+struct Quiet;
+
+impl Dispatch<XdgSurface, ()> for Quiet {
+    fn event(_: &mut Self, x: &XdgSurface, e: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_surface::Event::Configure { serial } = e {
+            x.ack_configure(serial);
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Quiet {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WlDataDevice, ()> for Quiet {
+    fn event(
+        _: &mut Self,
+        _: &WlDataDevice,
+        _: <WlDataDevice as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+    event_created_child!(Quiet, WlDataDevice, [0 => (WlDataOffer, ())]);
+}
+
+macro_rules! ignore { ($($t:ty),*) => { $(delegate_noop!(Quiet: ignore $t);)* } }
+ignore!(WlBuffer, WlCallback, WlCompositor, WlDataDeviceManager, WlDataOffer, WlDataSource, WlKeyboard);
+ignore!(WlOutput, WlPointer, WlRegion, WlSeat, WlShm, WlShmPool, WlSubcompositor, WlSubsurface, WlSurface);
+ignore!(XdgPopup, XdgPositioner, XdgToplevel, XdgWmBase);
+
+/// Returns how many requests it got through before it was thrown out.
+fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
+    let connection = Connection::connect_to_env()?;
+    let (globals, mut queue) = registry_queue_init::<Quiet>(&connection)?;
+    let q = queue.handle();
+    let compositor: WlCompositor = globals.bind(&q, 1..=5, ())?;
+    let subs: WlSubcompositor = globals.bind(&q, 1..=1, ())?;
+    let shm: WlShm = globals.bind(&q, 1..=1, ())?;
+    let shell: XdgWmBase = globals.bind(&q, 1..=5, ())?;
+    let seat: WlSeat = globals.bind(&q, 1..=7, ())?;
+    let clipboard: WlDataDeviceManager = globals.bind(&q, 1..=3, ())?;
+    let _output: WlOutput = globals.bind(&q, 1..=4, ())?;
+    let pointer = seat.get_pointer(&q, ());
+    let _keyboard = seat.get_keyboard(&q, ());
+    let device = clipboard.get_data_device(&seat, &q, ());
+
+    let (mut surfaces, mut xdgs, mut tops, mut popups) = (vec![], vec![], vec![], vec![]);
+    let (mut children, mut buffers): (Vec<WlSubsurface>, Vec<WlBuffer>) = (vec![], vec![]);
+    let mut windows = vec![];
+    let file = sealed_file(&vec![0x90; 256 * 256 * 4])?;
+    let pool = shm.create_pool(file.as_fd(), 256 * 256 * 4, &q, ());
+    // Says it is larger than it is.
+    let short = shm.create_pool(sealed_file(&[1; 64])?.as_fd(), 1 << 24, &q, ());
+    // How careful to be. A careless one is thrown out early, a careful one gets
+    // into deeper states.
+    let careless = [3, 40, 400, 4000][r.below(4)];
+    for n in 0..3000 {
+        let slip = r.below(careless) == 0;
+        match r.below(30) {
+            0 | 1 => surfaces.push(compositor.create_surface(&q, ())),
+            2 | 3 => {
+                // The usual way to a window.
+                let s = compositor.create_surface(&q, ());
+                let x = shell.get_xdg_surface(&s, &q, ());
+                let parent: Option<XdgSurface> = r.pick(&xdgs);
+                let (mut top, mut popup) = (None, None);
+                if let Some(parent) = parent.filter(|_| r.below(2) == 0) {
+                    let p = shell.create_positioner(&q, ());
+                    let mut n = || if slip { r.number() } else { 1 + r.below(300) as i32 };
+                    p.set_size(n(), n());
+                    p.set_anchor_rect(n(), n(), n(), n());
+                    p.set_offset(n(), n());
+                    p.set_constraint_adjustment(ConstraintAdjustment::from_bits_truncate(n() as u32));
+                    popup = Some(x.get_popup(Some(&parent), &p, &q, ()));
+                } else {
+                    top = Some(x.get_toplevel(&q, ()));
+                }
+                tops.extend(top.clone());
+                popups.extend(popup.clone());
+                windows.push((s.clone(), x.clone(), top, popup));
+                s.commit();
+                queue.roundtrip(&mut Quiet)?;
+                if let Some(b) = r.pick(&buffers) {
+                    s.attach(Some(&b), 0, 0);
+                    s.commit();
+                }
+                surfaces.push(s);
+                xdgs.push(x);
+            }
+            4 | 5 => {
+                let (w, h) =
+                    if slip { (r.number(), r.number()) } else { (1 + r.below(256) as i32, 1 + r.below(256) as i32) };
+                let from = if slip && r.below(2) == 0 { &short } else { &pool };
+                let format = if r.below(2) == 0 { Format::Argb8888 } else { Format::Xrgb8888 };
+                buffers.push(from.create_buffer(0, w, h, w.wrapping_mul(4), format, &q, ()));
+            }
+            6..=9 => {
+                if let (Some(s), Some(b)) = (r.pick(&surfaces), r.pick(&buffers)) {
+                    if r.below(10) == 0 {
+                        // Hide it. A window has to start over after that.
+                        s.attach(None, 0, 0);
+                        s.commit();
+                        s.commit();
+                        queue.roundtrip(&mut Quiet)?;
+                    }
+                    s.attach(Some(&b), 0, 0);
+                    s.commit();
+                }
+            }
+            10 | 11 => {
+                if let (Some(a), Some(b)) = (r.pick(&surfaces), r.pick(&surfaces)) {
+                    let s = if slip { b } else { compositor.create_surface(&q, ()) };
+                    children.push(subs.get_subsurface(&s, &a, &q, ()));
+                    surfaces.push(s);
+                }
+            }
+            12 => drop(r.pick(&children).map(|c| c.set_position(r.number(), r.number()))),
+            13 => drop(r.pick(&children).map(|c| if r.below(2) == 0 { c.set_sync() } else { c.set_desync() })),
+            14 if slip => {
+                if let (Some(c), Some(s)) = (r.pick(&children), r.pick(&surfaces)) {
+                    c.place_below(&s);
+                }
+            }
+            15 => drop(r.pick(&surfaces).map(|s| s.frame(&q, ()))),
+            16 => {
+                if let Some(s) = r.pick(&surfaces) {
+                    let region = compositor.create_region(&q, ());
+                    (0..r.below(5)).for_each(|_| region.add(r.number(), r.number(), r.number(), r.number()));
+                    s.set_input_region(Some(&region));
+                    s.commit();
+                }
+            }
+            17 => drop(r.pick(&surfaces).map(|s| s.set_buffer_scale(if slip { r.number() } else { 1 }))),
+            18 => {
+                if let Some(x) = r.pick(&xdgs) {
+                    let size = |r: &mut Random| if slip { r.number() } else { 1 + r.below(500) as i32 };
+                    x.set_window_geometry(r.number(), r.number(), size(r), size(r));
+                }
+            }
+            19 | 20 => {
+                if let Some(t) = r.pick(&tops) {
+                    match r.below(8) {
+                        0 => t.set_title("x".repeat(r.below(300))),
+                        1 => t.set_maximized(),
+                        2 => t.unset_maximized(),
+                        3 => t.set_fullscreen(None),
+                        4 => t.unset_fullscreen(),
+                        5 => t.resize(&seat, 0, ResizeEdge::Left),
+                        6 => t._move(&seat, 0),
+                        _ => t.set_title("é".repeat(r.below(80))),
+                    }
+                }
+            }
+            21 => drop(r.pick(&popups).map(|p| p.grab(&seat, 0))),
+            22 if slip => {
+                // Destroying in the wrong order is allowed to cost the connection.
+                match r.below(6) {
+                    0 => drop(popups.pop().map(|p| p.destroy())),
+                    1 => drop(tops.pop().map(|t| t.destroy())),
+                    2 => drop(children.pop().map(|c| c.destroy())),
+                    3 => drop(surfaces.pop().map(|s: WlSurface| s.destroy())),
+                    4 => drop(xdgs.pop().map(|x| x.destroy())),
+                    _ => drop(buffers.pop().map(|b| b.destroy())),
+                }
+            }
+            22 if !windows.is_empty() => {
+                let i = r.below(windows.len());
+                let (s, x, top, popup) = windows.swap_remove(i);
+                top.inspect(|t: &XdgToplevel| t.destroy());
+                popup.inspect(|p: &XdgPopup| p.destroy());
+                x.destroy();
+                s.destroy();
+                surfaces.retain(|o| *o != s);
+                xdgs.retain(|o| *o != x);
+                tops.retain(|o| o.is_alive());
+                popups.retain(|o| o.is_alive());
+            }
+            23 => {
+                let source = clipboard.create_data_source(&q, ());
+                source.offer("text/plain".into());
+                device.set_selection(Some(&source), 0);
+                if r.below(2) == 0 {
+                    source.destroy();
+                }
+            }
+            24 if slip => drop(r.pick(&surfaces).map(|s| pointer.set_cursor(0, Some(&s), 0, 0))),
+            25 if slip => drop(shm.create_pool(File::open("/dev/zero")?.as_fd(), r.number(), &q, ())),
+            26 | 27 => drop(queue.roundtrip(&mut Quiet).map_err(|_| n)),
+            _ => {}
+        }
+        if connection.protocol_error().is_some() || connection.flush().is_err() {
+            return Ok(n);
+        }
+    }
+    let _ = queue.roundtrip(&mut Quiet);
+    Ok(3000)
+}
+
+fn flood(states: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let connection = Connection::connect_to_env()?;
+    let (globals, mut queue) = registry_queue_init::<Quiet>(&connection)?;
+    let q = queue.handle();
+    let compositor: WlCompositor = globals.bind(&q, 1..=5, ())?;
+    let shm: WlShm = globals.bind(&q, 1..=1, ())?;
+    let shell: XdgWmBase = globals.bind(&q, 1..=5, ())?;
+    let pool = shm.create_pool(sealed_file(&[0xff; 64])?.as_fd(), 64, &q, ());
+    let buffer = pool.create_buffer(0, 4, 4, 16, Format::Argb8888, &q, ());
+    let open = || {
+        let s = compositor.create_surface(&q, ());
+        let x = shell.get_xdg_surface(&s, &q, ());
+        let t = x.get_toplevel(&q, ());
+        s.commit();
+        x.ack_configure(0);
+        s.attach(Some(&buffer), 0, 0);
+        s.commit();
+        (s, x, t)
+    };
+    let (_s, _x, t) = open();
+    queue.roundtrip(&mut Quiet)?;
+    for i in 0..20_000 {
+        if states {
+            t.set_maximized();
+            t.unset_maximized();
+        } else {
+            let (s, x, t) = open();
+            t.destroy();
+            x.destroy();
+            s.destroy();
+        }
+        if i % 100 == 0 {
+            // Full is fine: requests queue up on our side.
+            let _ = connection.flush();
+        }
+        if i % 5000 == 0 {
+            queue.roundtrip(&mut Quiet)?;
+        }
+    }
+    queue.roundtrip(&mut Quiet)?;
+    Ok(())
+}
+
+fn main() {
+    if let Some(kind @ ("windows" | "states")) = std::env::args().nth(1).as_deref() {
+        // Being thrown out is fine. The scenario checks on everyone else.
+        eprintln!("rogue: {kind}: {:?}", flood(kind == "states"));
+        return;
+    }
+    let arg = |i| std::env::args().nth(i).and_then(|a: String| a.parse::<u64>().ok()).expect("SEED CONNECTIONS");
+    let mut r = Random(arg(1).wrapping_mul(0x9e3779b97f4a7c15) | 1);
+    let (mut total, mut finished) = (0, 0);
+    for i in 0..arg(2) {
+        match abuse(&mut r) {
+            Ok(n) => {
+                total += n;
+                finished += (n == 3000) as u32;
+            }
+            // Thrown out while waiting for an answer. Fine, unless the layer is
+            // gone altogether.
+            Err(e) if Connection::connect_to_env().is_err() => {
+                eprintln!("rogue: the layer is gone after {i} connections: {e}");
+                std::process::exit(1);
+            }
+            Err(_) => {}
+        }
+    }
+    eprintln!("rogue: {total} steps, {finished} connections lasted to the end");
+}

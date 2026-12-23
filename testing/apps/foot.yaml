@@ -1,0 +1,14 @@
+# A real terminal with a real clipboard tool. Needs foot and wl-clipboard.
+# No screenshots, since those depend on the installed fonts.
+session: ../sessions/foot.yaml
+steps:
+  - wait-focus: Terminal
+  # "Hi", with Shift
+  - key-down: 42
+  - key: 35
+  - key-up: 42
+  - key: 23
+  - key: 28
+  - wait-window: pasted Hi and more
+  - key: 28
+  - wait-program: {name: foot, state: exited, code: 0}

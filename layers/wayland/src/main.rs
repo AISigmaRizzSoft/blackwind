@@ -44,8 +44,9 @@ struct State {
     last_id: Id,
     /// Windows and popups, by their surface.
     windows: BTreeMap<Id, shell::Window>,
-    /// Which surface each record shows. None until the compositor lets go.
-    slots: BTreeMap<u32, Option<Id>>,
+    /// Records in use: whose they are and what they show. That is None while
+    /// waiting for the compositor to let go of a closed window.
+    slots: BTreeMap<u32, (Option<ClientId>, Option<Id>)>,
     last_buffer: u32,
     buffer_words: usize,
     seat: seat::Seat,
@@ -70,7 +71,7 @@ impl State {
     }
 
     fn window_at(&mut self, slot: u32) -> Option<Id> {
-        *self.slots.get(&slot)?
+        self.slots.get(&slot)?.1
     }
 
     fn event(&mut self, event: Event) {

@@ -26,7 +26,11 @@ const HEADER: usize = 8;
 const RECORD: usize = 40;
 const TITLE_AT: usize = 18;
 const TITLE_BYTES: usize = 64;
-const EVENTS: u32 = 256;
+/// Room for everything a layer can cause by itself: a few events for each of
+/// its windows, if it waits for the answers.
+const EVENTS: u32 = 4096;
+/// Pointer movement is dropped when this much is waiting.
+const EVENTS_BEHIND: u32 = 128;
 const EVENT: usize = 8;
 
 const USED: u32 = 1;
@@ -358,8 +362,8 @@ impl Server {
 
     /// Queue an event. False means the layer has stopped reading.
     ///
-    /// Pointer movement is dropped once the ring is half full, so a slow layer
-    /// still has room for events that matter.
+    /// Pointer movement is dropped for layers that are behind, so that they catch
+    /// up sooner and have room for events that matter.
     #[must_use]
     pub fn push(&mut self, event: Event) -> bool {
         // The layer writes its position, so it may be nonsense.
@@ -367,7 +371,7 @@ impl Server {
         if waiting >= EVENTS {
             return false;
         }
-        if waiting >= EVENTS / 2 && matches!(event, Event::PointerMove { .. }) {
+        if waiting >= EVENTS_BEHIND && matches!(event, Event::PointerMove { .. }) {
             return true;
         }
         let at = HEADER + (self.head % EVENTS) as usize * EVENT;
@@ -586,11 +590,11 @@ mod tests {
         }
         assert_eq!(c.next_event().unwrap(), None);
         // Movement alone never fills the ring.
-        for _ in 0..1000 {
+        for _ in 0..2 * EVENTS {
             assert!(s.push(Event::PointerMove { window: 0, x: -1, y: 2 }));
         }
-        let taken = (0..1000).take_while(|_| s.push(Event::Close { window: 0 })).count();
-        assert_eq!(taken as u32, EVENTS / 2);
+        let taken = (0..2 * EVENTS).take_while(|_| s.push(Event::Close { window: 0 })).count();
+        assert_eq!(taken as u32, EVENTS - EVENTS_BEHIND);
     }
 
     #[test]

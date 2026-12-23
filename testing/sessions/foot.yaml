@@ -11,6 +11,12 @@ programs:
     grants: [layer]
   foot:
     run: foot
-    args: [-T, Terminal, sh]
+    # Shows what was typed, then what comes back from the clipboard.
+    args:
+      - -T
+      - Terminal
+      - sh
+      - -c
+      - 'title() { printf "\033]2;%s\007" "$1"; }; read a; title "typed $a"; echo "$a and more" | wl-copy; title "pasted $(wl-paste)"; read b'
     after: [wayland]
-    env: {WAYLAND_DISPLAY: blackwind-0, PS1: "$ "}
+    env: {WAYLAND_DISPLAY: blackwind-0, LC_ALL: C.UTF-8}

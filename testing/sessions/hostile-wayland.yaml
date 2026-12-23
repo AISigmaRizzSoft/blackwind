@@ -1,0 +1,41 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  window:
+    run: bw-test-wayland
+    args: [Hello]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}
+  rogue-1:
+    run: bw-rogue-wayland
+    args: ["1", "15"]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}
+  rogue-2:
+    run: bw-rogue-wayland
+    args: ["2", "15"]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}
+  rogue-3:
+    run: bw-rogue-wayland
+    args: ["3", "15"]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}
+  rogue-windows:
+    run: bw-rogue-wayland
+    args: [windows]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}
+  rogue-states:
+    run: bw-rogue-wayland
+    args: [states]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}
