@@ -1,0 +1,19 @@
+[package]
+name = "tasklet-roundtrip"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libc = "0.2"
+object = { version = "0.36", default-features = false, features = ["read", "std", "elf"] }
+
+# Overflow and pointer checks call into std, so the extractor would refuse
+# tasklets built with them.
+[profile.dev]
+opt-level = 2
+debug-assertions = false
+overflow-checks = false
+strip = "none"
+[profile.release]
+strip = "none"

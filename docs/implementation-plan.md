@@ -14,13 +14,13 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
   build that path first and prove the fast one with a small experiment in parallel.
 - Four parts of the design contradict each other or leave a gap (section 3). Settle those before
   freezing any interface.
-- Five decisions block the first real code (section 2).
+- The language is decided: Rust, with C++ for Qt. Four decisions remain (section 2).
 
 ## 2. Decisions needed first
 
 | # | Decision | Proposal | Why it blocks |
 |---|---|---|---|
-| D1 | Implementation language | Rust for the core, C++ for the Qt interface, C shims for GTK's variadic functions | Everything. Qt6 apps need the C++ ABI whatever the core uses. Check that the custom OS can host the chosen toolchain. |
+| D1 | Implementation language | **Decided 2026-12-23:** Rust for the core, C++ for the Qt interface, C shims for GTK's variadic functions | Everything. Qt6 apps need the C++ ABI whatever the core uses. Check that the custom OS can host the chosen toolchain. |
 | D2 | Is NT a real target, or is the registry only an example? | Treat NT as out of scope until after the custom OS | On NT, the system's own window manager owns windows, so the compositor would need a different design. |
 | D3 | How far down does impersonation go? | Replace GTK4, libadwaita, QtGui and QtWidgets. Keep the real GLib/GObject/GIO and QtCore. | Those lower libraries are not UI. Reimplementing them adds a lot of work and no visible result. |
 | D4 | How strict is "clean-room"? | Written spec from public headers, docs and observed app behaviour. Implementers have not read the toolkit source. | It decides who may write the code. AI models, including the one that drafted this plan, may have seen GTK and Qt source in training, so AI-written code may not meet a strict standard. Get legal advice if this matters. |
@@ -144,6 +144,10 @@ format without breaking apps, because it supplies the code that talks to it.
 So the real client is libknight, and the server is the interface layer, because the compositor
 takes no app connections.
 
+**Measured:** [experiment 1](../experiments/tasklet-roundtrip/README.md) found a tasklet no faster than an
+ordinary shared memory ring or batched messages. All three avoid waking the server for every operation,
+and that is where the time goes. So the second benefit is the real reason to have tasklets.
+
 **Generating the DLL.** Tested here with GCC on x86-64: a normally linked program keeps *no*
 relocation records for a marked section, so the engine cannot find that code's dependencies. Linking
 with `--emit-relocs` keeps them. The test showed all three of a function's dependencies: a helper, a
@@ -261,7 +265,7 @@ flowchart LR
 | **M3** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4** | Shell, greeter/locker, Xwayland, D-Bus bridge, portals, section 4.10 | A COSMIC user works on it for a week without switching back |
 | **M5** | GTK4/libadwaita and Qt6 in parallel, growing the tested app list | First target: GNOME Console and qpwgraph run unmodified |
-| **M6** | Lazy drawing for libknight windows, tasklets for the busiest messages | Both beat the ordinary path in a benchmark, and turning either off breaks nothing |
+| **M6** | Lazy drawing for libknight windows, tasklets for the busiest messages | Lazy drawing beats the ordinary path in a benchmark, a server can change its ring format without breaking a running app, and turning either off breaks nothing |
 | **M7** | Custom OS port, Wine driver | Changes stay inside `libbwos` and the new layer |
 
 M5 is what makes BlackWind BlackWind. M4 is what makes it usable. Keeping them separate means a slow
@@ -271,7 +275,7 @@ M5 never blocks having a working desktop.
 
 Each is throwaway code that answers one question.
 
-1. **Tasklet round trip.** Extract a marked function and its dependencies, send it to another process,
+1. **Tasklet round trip. Done: [it works in Rust, but is not faster than a plain ring](../experiments/tasklet-roundtrip/README.md).** Extract a marked function and its dependencies, send it to another process,
    map it, call it. Compare with a plain message and with an ordinary shared memory ring.
    *If the ring is just as fast, tasklets are about format flexibility and flex, not speed. That is still
    a valid reason, but the design should say so.*
@@ -306,6 +310,7 @@ shell/
 greeter/
 testing/         test framework and scenarios
 tools/           developer utilities
+experiments/     throwaway code from section 6
 docs/
 ```
 
