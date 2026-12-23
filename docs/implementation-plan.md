@@ -127,6 +127,13 @@ torn reads, and one event ring per direction. The compositor treats all of it as
 - The compositor now parses data that originated in apps. It needs limits on size, depth and drawing
   cost, plus fuzzing. Otherwise one bad app can freeze or crash the desktop.
 
+[Experiment 3](../experiments/lazy-window/README.md) confirmed these and added four more:
+
+- Send layout *rules*, not positions. The compositor can then resize a window while its app is busy.
+- Parts whose layout runs app code can't do that. They need the app or a buffer node.
+- Limit drawing by time. Limits on counts and area still allowed a scene that took about four frames.
+- Share fonts between windows, and never parse an app's own font file in the compositor process.
+
 ### 4.4 Interface layers
 
 | Layer | Size | Approach |
@@ -294,7 +301,7 @@ Each is throwaway code that answers one question.
 2. **Smallest impersonation. Done: [both run on one engine, pixel-identical](../experiments/button-impersonation/README.md).** One button window in GTK4 and in Qt6, unmodified binaries, one shared
    layout engine. *This is the riskiest assumption in the project. If Qt's binary layout is too
    costly, find out here.*
-3. **Lazy window.** One process sends a layout tree, another draws it, with one buffer node inside.
+3. **Lazy window. Done: [it works, and resizing no longer waits for the app](../experiments/lazy-window/README.md).** One process sends a layout tree, another draws it, with one buffer node inside.
    Compare memory use and resize behaviour with an ordinary buffer.
 
 ## 7. Proposed non-goals
