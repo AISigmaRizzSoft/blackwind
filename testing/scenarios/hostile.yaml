@@ -1,0 +1,15 @@
+# Programs that misbehave must not affect the rest of the session.
+session: ../sessions/hostile.yaml
+steps:
+  - wait-program: {name: ungranted-program, state: exited, code: 0}
+  - wait-program: {name: records, state: exited, code: 0}
+  - wait-program: {name: malformed, state: exited, code: 0}
+  # Crashes every time, so systemb gives up after five starts.
+  - wait-program: {name: crash, state: exited, code: 134, starts: 5}
+  - wait-program: {name: missing, state: exited, code: 127}
+  - wait-program: {name: window, state: ready}
+  - wait-focus: Hello
+  - expect-screen: unharmed
+  - move: [320, 228]
+  - click: left
+  - expect-screen: still-works

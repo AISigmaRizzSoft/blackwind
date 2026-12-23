@@ -1,0 +1,18 @@
+[package]
+name = "bwtest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bwos.workspace = true
+bwbus.workspace = true
+bwwm.workspace = true
+bw-native.workspace = true
+png.workspace = true
+yaml-rust2.workspace = true
+
+[[bin]]
+name = "bwtest"
+path = "src/main.rs"

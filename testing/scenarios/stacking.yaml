@@ -1,0 +1,20 @@
+# Overlapping windows: clicking one raises and focuses it, and closing it gives
+# focus back.
+session: ../sessions/two-windows.yaml
+steps:
+  - wait-window: First
+  - wait-window: Second
+  - wait-focus: Second
+  - expect-screen: opened
+  - move: [210, 140]
+  - click: left
+  - wait-focus: First
+  - expect-screen: raised
+  # Only the focused window gets keys and clicks.
+  - move: [320, 228]
+  - click: left
+  - expect-screen: clicked
+  - close: First
+  - wait-no-window: First
+  - wait-focus: Second
+  - expect-screen: closed

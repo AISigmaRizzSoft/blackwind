@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["libs/*", "systemb", "compositor", "layers/*", "testing"]
+exclude = ["experiments"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+bwos = { path = "libs/bwos" }
+bwbus = { path = "libs/bwbus" }
+bwwm = { path = "libs/bwwm" }
+bw-native = { path = "layers/native" }
+libc = "0.2"
+png = "0.18"
+yaml-rust2 = { version = "0.11", default-features = false }
+
+[profile.dev]
+opt-level = 1

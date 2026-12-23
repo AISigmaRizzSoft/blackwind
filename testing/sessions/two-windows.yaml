@@ -1,0 +1,16 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  first:
+    run: bw-test-window
+    args: [First]
+    after: [compositor]
+    grants: [layer]
+  second:
+    run: bw-test-window
+    args: [Second, "274838"]
+    after: [compositor, first]
+    grants: [layer]

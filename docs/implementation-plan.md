@@ -33,8 +33,9 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
 **3.1 The compositor takes no app connections, but the greeter, shell and test framework need it.**
 The greeter uses "special compositor APIs", alt-tab needs the window list and thumbnails, and the
 test framework needs surface and event data.
-*Proposal:* add a fourth interface layer, `native`, beside X11, Wayland and win32. Only components
-that systemb started and granted a named capability (`lock`, `shell`, `debug`) may use it. The
+*Done in M1:* a fourth interface layer, `native`, beside X11, Wayland and win32. It is a library, so each
+component using it is a layer of its own. Only components that systemb started and granted `layer` may
+use it. The test tool uses a separate `debug` grant. The
 compositor still never sees an ordinary app.
 
 **3.2 "Writes its own records" and "has full access to the records" are different rules.**
@@ -279,7 +280,7 @@ flowchart LR
 | Milestone | Contents | Done when |
 |---|---|---|
 | **M0** | Decisions D1–D6 and the three experiments below | Each experiment has a written yes or no |
-| **M1** | `libbwos` for Linux, systemb, shared memory protocol, headless compositor, test framework | A script starts a session, opens a native window, clicks it and checks a screenshot, in CI |
+| **M1, done** | `libbwos` for Linux, systemb, shared memory protocol, headless compositor, test framework | A script starts a session, opens a native window, clicks it and checks a screenshot, in CI |
 | **M2** | Real displays and input, Wayland layer, basic window management | A terminal and a browser are usable on real hardware |
 | **M3** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4** | Shell, greeter/locker, Xwayland, D-Bus bridge, portals, section 4.10 | A COSMIC user works on it for a week without switching back |
@@ -289,6 +290,14 @@ flowchart LR
 
 M5 is what makes BlackWind BlackWind. M4 is what makes it usable. Keeping them separate means a slow
 M5 never blocks having a working desktop.
+
+**Left out of M1 on purpose,** to be added when something needs it:
+
+- Bus signals, and interface descriptions with versions
+- Window resizing, clipboard, cursors and damage tracking
+- Frame pacing. The headless screen draws as soon as something changes, so a misbehaving layer can keep
+  the compositor busy. Real displays in M2 set the pace.
+- Session files in the registry. The YAML reader already refuses what the registry can't hold.
 
 ## 6. First experiments
 
@@ -319,12 +328,13 @@ Create each directory when its first code lands.
 
 ```
 libs/bwos        OS abstraction
+libs/bwbus       messages and client for the systemb bus
 libs/bwwm        shared memory protocol, used by layers and compositor
 libs/tasklet     tasklet runtime and build step
 libs/knight      engine, plus gtk4/, adwaita/ and qt6/ interfaces
 systemb/         session broker
 compositor/
-layers/          native, wayland, x11, win32
+layers/          native (a library), wayland, x11, win32
 shell/
 greeter/
 testing/         test framework and scenarios

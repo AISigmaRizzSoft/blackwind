@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: MIT
+//! Linux: Unix sockets, sealed memory files, pidfds and poll.
+use crate::{Access, Received, Wait, MAX_HANDLES, MAX_MESSAGE};
+use std::fs::File;
+use std::io::{Error, ErrorKind, Result};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+const CHANNEL_VAR: &str = "BW_CHANNEL";
+
+fn check(r: i32) -> Result<i32> {
+    if r < 0 {
+        Err(Error::last_os_error())
+    } else {
+        Ok(r)
+    }
+}
+
+pub struct Handle(OwnedFd);
+
+/// Something [`wait`] can watch.
+pub trait Source {
+    #[doc(hidden)]
+    fn raw(&self) -> RawFd;
+}
+
+/// Sleep until a source is ready or closed. Returns readiness per source; all
+/// false means the timeout passed.
+pub fn wait(sources: &[Wait], timeout: Option<Duration>) -> Result<Vec<bool>> {
+    let mut fds: Vec<libc::pollfd> = sources
+        .iter()
+        .map(|w| libc::pollfd {
+            fd: w.source.raw(),
+            events: libc::POLLIN | if w.writable { libc::POLLOUT } else { 0 },
+            revents: 0,
+        })
+        .collect();
+    let deadline = timeout.map(|t| Instant::now() + t);
+    loop {
+        let ms = match deadline {
+            // Round up, so a short timeout doesn't become a busy loop.
+            Some(d) => {
+                d.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000).min(i32::MAX as u128) as i32
+            }
+            None => -1,
+        };
+        match check(unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, ms) }) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            r => r?,
+        };
+        return Ok(fds.iter().map(|f| f.revents != 0).collect());
+    }
+}
+
+pub struct Channel(OwnedFd);
+
+impl Source for Channel {
+    fn raw(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl Channel {
+    pub fn pair() -> Result<(Channel, Channel)> {
+        let mut fds = [0; 2];
+        let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+        check(unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, fds.as_mut_ptr()) })?;
+        Ok(unsafe { (Channel(OwnedFd::from_raw_fd(fds[0])), Channel(OwnedFd::from_raw_fd(fds[1]))) })
+    }
+
+    /// The channel this process was started with. Can be taken once.
+    pub fn inherited() -> Result<Channel> {
+        static TAKEN: AtomicBool = AtomicBool::new(false);
+        let missing = || Error::new(ErrorKind::NotFound, "not started by systemb");
+        let fd: RawFd = std::env::var(CHANNEL_VAR).ok().and_then(|v| v.parse().ok()).ok_or_else(missing)?;
+        if TAKEN.swap(true, Ordering::Relaxed) {
+            return Err(Error::other("channel already taken"));
+        }
+        check(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
+        Ok(Channel(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    pub fn into_handle(self) -> Handle {
+        Handle(self.0)
+    }
+
+    pub fn from_handle(h: Handle) -> Channel {
+        Channel(h.0)
+    }
+
+    /// Send without blocking. False means the channel is full.
+    pub fn try_send(&self, bytes: &[u8], handles: &[&Handle]) -> Result<bool> {
+        if bytes.is_empty() || bytes.len() > MAX_MESSAGE || handles.len() > MAX_HANDLES {
+            return Err(Error::new(ErrorKind::InvalidInput, "message size"));
+        }
+        let mut control = [0u64; 8];
+        let mut iov = libc::iovec { iov_base: bytes.as_ptr() as *mut _, iov_len: bytes.len() };
+        let r = unsafe {
+            let mut m: libc::msghdr = std::mem::zeroed();
+            m.msg_iov = &mut iov;
+            m.msg_iovlen = 1;
+            if !handles.is_empty() {
+                let size = 4 * handles.len() as u32;
+                m.msg_control = control.as_mut_ptr().cast();
+                m.msg_controllen = libc::CMSG_SPACE(size) as _;
+                assert!(m.msg_controllen as usize <= size_of_val(&control));
+                let c = libc::CMSG_FIRSTHDR(&m);
+                (*c).cmsg_level = libc::SOL_SOCKET;
+                (*c).cmsg_type = libc::SCM_RIGHTS;
+                (*c).cmsg_len = libc::CMSG_LEN(size) as _;
+                for (i, h) in handles.iter().enumerate() {
+                    libc::CMSG_DATA(c).cast::<RawFd>().add(i).write_unaligned(h.0.as_raw_fd());
+                }
+            }
+            check(libc::sendmsg(self.raw(), &m, libc::MSG_NOSIGNAL) as i32)
+        };
+        match r {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Send, waiting for room if needed.
+    pub fn send(&self, bytes: &[u8], handles: &[&Handle]) -> Result<()> {
+        while !self.try_send(bytes, handles)? {
+            wait(&[Wait { source: self, writable: true }], None)?;
+        }
+        Ok(())
+    }
+
+    pub fn recv(&self) -> Result<Received> {
+        let mut bytes = vec![0u8; MAX_MESSAGE];
+        let mut control = [0u64; 8];
+        let mut handles = Vec::new();
+        let mut iov = libc::iovec { iov_base: bytes.as_mut_ptr().cast(), iov_len: bytes.len() };
+        let (n, flags) = unsafe {
+            let mut m: libc::msghdr = std::mem::zeroed();
+            m.msg_iov = &mut iov;
+            m.msg_iovlen = 1;
+            m.msg_control = control.as_mut_ptr().cast();
+            m.msg_controllen = libc::CMSG_SPACE(4 * MAX_HANDLES as u32) as _;
+            let n = match check(libc::recvmsg(self.raw(), &mut m, libc::MSG_CMSG_CLOEXEC) as i32) {
+                Ok(n) => n as usize,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(Received::Empty),
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => return Ok(Received::Closed),
+                Err(e) => return Err(e),
+            };
+            let mut c = libc::CMSG_FIRSTHDR(&m);
+            while !c.is_null() {
+                if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                    let count = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / 4;
+                    for i in 0..count {
+                        let fd = libc::CMSG_DATA(c).cast::<RawFd>().add(i).read_unaligned();
+                        handles.push(Handle(OwnedFd::from_raw_fd(fd)));
+                    }
+                }
+                c = libc::CMSG_NXTHDR(&m, c);
+            }
+            (n, m.msg_flags)
+        };
+        // Empty messages can't be sent, so zero bytes means end of stream.
+        if n == 0 || flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 {
+            return Ok(Received::Closed);
+        }
+        bytes.truncate(n);
+        Ok(Received::Message(bytes, handles))
+    }
+}
+
+/// Memory shared between processes, accessed as 32-bit words.
+///
+/// The other side may write at any time, so every access is atomic and bounds
+/// checked. The size is fixed when it is created and can't change, because
+/// touching memory that shrank would kill the reader.
+pub struct SharedMemory {
+    file: OwnedFd,
+    at: *mut AtomicU32,
+    words: usize,
+    access: Access,
+}
+
+const FIXED_SIZE: i32 = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+
+impl SharedMemory {
+    /// `bytes` is rounded up to a whole word.
+    pub fn create(bytes: usize) -> Result<Self> {
+        let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+        let file = unsafe { File::from_raw_fd(check(libc::memfd_create(c"blackwind".as_ptr(), flags))?) };
+        file.set_len(bytes.div_ceil(4) as u64 * 4)?;
+        check(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, FIXED_SIZE) })?;
+        Self::open(Handle(file.into()), Access::ReadWrite)
+    }
+
+    /// Map memory received from another process. Refuses anything that isn't
+    /// fixed-size shared memory.
+    pub fn open(handle: Handle, access: Access) -> Result<Self> {
+        let seals = check(unsafe { libc::fcntl(handle.0.as_raw_fd(), libc::F_GET_SEALS) })?;
+        if seals & FIXED_SIZE != FIXED_SIZE {
+            return Err(Error::new(ErrorKind::InvalidData, "memory size is not fixed"));
+        }
+        let file = File::from(handle.0);
+        let words = file.metadata()?.len() as usize / 4;
+        if words == 0 {
+            return Err(Error::new(ErrorKind::InvalidData, "memory is empty"));
+        }
+        let prot = libc::PROT_READ | if access == Access::ReadWrite { libc::PROT_WRITE } else { 0 };
+        let at = unsafe { libc::mmap(std::ptr::null_mut(), words * 4, prot, libc::MAP_SHARED, file.as_raw_fd(), 0) };
+        if at == libc::MAP_FAILED {
+            return Err(Error::last_os_error());
+        }
+        Ok(SharedMemory { file: file.into(), at: at.cast(), words, access })
+    }
+
+    /// A handle to send to another process.
+    pub fn handle(&self) -> Result<Handle> {
+        Ok(Handle(self.file.try_clone()?))
+    }
+
+    /// From now on nobody else can open this for writing. Existing mappings,
+    /// including this one, are not affected.
+    pub fn restrict_writes(&self) -> Result<()> {
+        check(unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_FUTURE_WRITE) })?;
+        Ok(())
+    }
+
+    /// Size in 32-bit words.
+    pub fn words(&self) -> usize {
+        self.words
+    }
+
+    fn atoms(&self) -> &[AtomicU32] {
+        // The mapping is valid for `words`, never moves and lives as long as self.
+        unsafe { std::slice::from_raw_parts(self.at, self.words) }
+    }
+
+    fn writable(&self) -> &[AtomicU32] {
+        assert!(self.access == Access::ReadWrite, "memory is read-only");
+        self.atoms()
+    }
+
+    /// Everything the other side stored before the value read here is visible.
+    pub fn load(&self, word: usize) -> u32 {
+        self.atoms()[word].load(Ordering::Acquire)
+    }
+
+    pub fn store(&self, word: usize, value: u32) {
+        self.writable()[word].store(value, Ordering::Release)
+    }
+
+    /// Bulk copy with no ordering, for pixels.
+    pub fn copy_out(&self, start: usize, to: &mut [u32]) {
+        let from = &self.atoms()[start..start + to.len()];
+        to.iter_mut().zip(from).for_each(|(t, f)| *t = f.load(Ordering::Relaxed));
+    }
+
+    pub fn copy_in(&self, start: usize, from: &[u32]) {
+        let to = &self.writable()[start..start + from.len()];
+        to.iter().zip(from).for_each(|(t, f)| t.store(*f, Ordering::Relaxed));
+    }
+}
+
+impl Drop for SharedMemory {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.at.cast(), self.words * 4) };
+    }
+}
+
+/// A started program. Dropping it kills the program.
+pub struct Process {
+    child: Child,
+    pidfd: OwnedFd,
+}
+
+/// Readable once the process has exited.
+impl Source for Process {
+    fn raw(&self) -> RawFd {
+        self.pidfd.as_raw_fd()
+    }
+}
+
+impl Process {
+    /// Start a program that can pick up `channel` with [`Channel::inherited`].
+    /// Its output, and that of programs it starts, goes to `log` or else where
+    /// ours goes.
+    pub fn spawn(
+        program: &Path,
+        args: &[String],
+        env: &[(&str, &str)],
+        channel: Channel,
+        log: Option<File>,
+    ) -> Result<Process> {
+        let fd = channel.raw();
+        let mut command = Command::new(program);
+        command.args(args).envs(env.iter().copied()).env(CHANNEL_VAR, fd.to_string()).stdin(Stdio::null());
+        if let Some(log) = log {
+            command.stdout(log.try_clone()?).stderr(log);
+        }
+        // Runs in the child only; fcntl is safe between fork and exec.
+        unsafe { command.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)).map(|_| ())) };
+        let mut child = command.spawn()?;
+        let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) } as RawFd;
+        match check(pidfd) {
+            Ok(fd) => Ok(Process { child, pidfd: unsafe { OwnedFd::from_raw_fd(fd) } }),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(e)
+            }
+        }
+    }
+
+    /// None while running. Death by signal N is reported as 128 + N.
+    pub fn exit_code(&mut self) -> Result<Option<i32>> {
+        Ok(self.child.try_wait()?.map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))))
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

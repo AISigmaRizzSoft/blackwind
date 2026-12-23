@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: MIT
+//! Windows for BlackWind's own components: the shell, the greeter and tests.
+//!
+//! Each program using this is an interface layer of its own, with memory no
+//! other layer can touch. It needs the `layer` grant in the session file.
+//! Ordinary apps go through the Wayland, X11 and win32 layers instead.
+use bwbus::{map, Bus};
+use bwos::{wait, SharedMemory, Wait};
+pub use bwwm::Event;
+use bwwm::{Client, Record, MAX_SIZE, MAX_WINDOWS};
+use std::io::{Error, Result};
+
+pub struct Display {
+    client: Client,
+    windows: Vec<Option<Window>>,
+    next_buffer: u32,
+}
+
+struct Window {
+    record: Record,
+    buffers: [(u32, SharedMemory); 2],
+    /// Which buffer the record shows.
+    front: usize,
+    presented: bool,
+}
+
+impl Display {
+    pub fn open(bus: &mut Bus) -> Result<Display> {
+        let (_, handles) = bus.call("compositor", "connect-layer", map([]), &[])?;
+        Ok(Display { client: Client::new(handles)?, windows: vec![], next_buffer: 0 })
+    }
+
+    /// Create a window. It appears after the first [`Display::draw`].
+    pub fn create(&mut self, title: &str, width: u32, height: u32) -> Result<u32> {
+        if width == 0 || height == 0 || width > MAX_SIZE || height > MAX_SIZE {
+            return Err(Error::other("window size out of range"));
+        }
+        let slot = self.windows.iter().position(Option::is_none).unwrap_or(self.windows.len());
+        if slot == MAX_WINDOWS {
+            return Err(Error::other("too many windows"));
+        }
+        let mut buffer = || {
+            self.next_buffer += 1;
+            let memory = SharedMemory::create((width * height * 4) as usize)?;
+            self.client.attach(self.next_buffer, &memory)?;
+            Ok::<_, Error>((self.next_buffer, memory))
+        };
+        let buffers = [buffer()?, buffer()?];
+        let record = Record { width, height, buffer: buffers[0].0, serial: 0, title: title.into() };
+        let window = Some(Window { record, buffers, front: 0, presented: true });
+        if slot == self.windows.len() {
+            self.windows.push(window);
+        } else {
+            self.windows[slot] = window;
+        }
+        Ok(slot as u32)
+    }
+
+    /// Show new content: `width * height` pixels, 0xRRGGBB. Returns false and
+    /// does nothing if the previous frame isn't on screen yet. Try again after
+    /// [`Event::Presented`].
+    pub fn draw(&mut self, window: u32, pixels: &[u32]) -> Result<bool> {
+        let missing = || Error::other("no such window");
+        let w = self.windows.get_mut(window as usize).and_then(Option::as_mut).ok_or_else(missing)?;
+        if pixels.len() != (w.record.width * w.record.height) as usize {
+            return Err(Error::other("wrong number of pixels"));
+        }
+        if !w.presented {
+            return Ok(false);
+        }
+        w.front ^= 1;
+        let (id, memory) = &w.buffers[w.front];
+        memory.copy_in(0, pixels);
+        w.record.buffer = *id;
+        w.record.serial = w.record.serial.wrapping_add(1);
+        w.presented = false;
+        self.client.write(window as usize, Some(&w.record));
+        self.client.commit()?;
+        Ok(true)
+    }
+
+    pub fn destroy(&mut self, window: u32) -> Result<()> {
+        if let Some(w) = self.windows.get_mut(window as usize).and_then(Option::take) {
+            self.client.write(window as usize, None);
+            self.client.commit()?;
+            for (id, _) in &w.buffers {
+                self.client.detach(*id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The next event. Call until None, then [`Display::wait`].
+    pub fn next_event(&mut self) -> Result<Option<Event>> {
+        let event = self.client.next_event()?;
+        if let Some(Event::Presented { window, serial }) = event {
+            if let Some(Some(w)) = self.windows.get_mut(window as usize) {
+                w.presented |= w.record.serial == serial;
+            }
+        }
+        Ok(event)
+    }
+
+    /// Sleep until there may be events or bus calls.
+    pub fn wait(&self, bus: &Bus) -> Result<()> {
+        wait(&[Wait::read(self.client.source()), Wait::read(bus.source())], None).map(|_| ())
+    }
+}

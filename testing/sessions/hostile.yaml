@@ -1,0 +1,31 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  window:
+    run: bw-test-window
+    args: [Hello]
+    after: [compositor]
+    grants: [layer]
+  ungranted-program:
+    run: bw-rogue
+    args: [ungranted]
+    after: [window]
+  records:
+    run: bw-rogue
+    args: [records]
+    after: [window]
+    grants: [layer]
+  malformed:
+    run: bw-rogue
+    args: [malformed]
+    after: [window]
+  crash:
+    run: bw-rogue
+    args: [crash]
+    after: [window]
+    restart: true
+  missing:
+    run: no-such-program

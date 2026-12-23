@@ -1,0 +1,11 @@
+[package]
+name = "systemb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bwos.workspace = true
+bwbus.workspace = true
+yaml-rust2.workspace = true

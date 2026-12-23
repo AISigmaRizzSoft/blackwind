@@ -1,0 +1,31 @@
+# Start a session, open a window, click it, and check what is on screen.
+session: ../sessions/window.yaml
+steps:
+  - wait-window: Hello
+  - wait-focus: Hello
+  - expect-screen: opened
+  - move: [320, 228]
+  - press: left
+  - expect-screen: pressed
+  - release: left
+  - expect-screen: clicked
+  # Pressing and then leaving the button is not a click.
+  - press: left
+  - move: [320, 150]
+  - release: left
+  - expect-screen: clicked
+  # The window still hears about a release outside it.
+  - move: [320, 228]
+  - press: left
+  - expect-screen: clicked-pressed
+  - move: [10, 10]
+  - release: left
+  - expect-screen: clicked
+  - move: [320, 228]
+  - click: left
+  - expect-screen: twice
+  - key: 14
+  - expect-screen: opened
+  - close: Hello
+  - wait-no-window: Hello
+  - wait-program: {name: window, state: exited, code: 0}
