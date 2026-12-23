@@ -1,0 +1,312 @@
+# BlackWind implementation plan
+
+Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anything marked
+**Proposal** is a suggestion that goes beyond the design and needs a yes or no from the author.
+
+## 1. Summary
+
+- The design is buildable on Linux. It is really three projects: a compositor and session, a UI
+  toolkit, and a binary-compatible replacement for GTK4/libadwaita and Qt6. **The third is by far
+  the largest.**
+- Order the work so the desktop is usable *before* impersonation is finished. Ordinary Wayland apps
+  using their own GTK and Qt can run on it from early on.
+- libtasklet and lazy drawing are both accelerations. Each needs a slower path that always works, so
+  build that path first and prove the fast one with a small experiment in parallel.
+- Four parts of the design contradict each other or leave a gap (section 3). Settle those before
+  freezing any interface.
+- Five decisions block the first real code (section 2).
+
+## 2. Decisions needed first
+
+| # | Decision | Proposal | Why it blocks |
+|---|---|---|---|
+| D1 | Implementation language | Rust for the core, C++ for the Qt interface, C shims for GTK's variadic functions | Everything. Qt6 apps need the C++ ABI whatever the core uses. Check that the custom OS can host the chosen toolchain. |
+| D2 | Is NT a real target, or is the registry only an example? | Treat NT as out of scope until after the custom OS | On NT, the system's own window manager owns windows, so the compositor would need a different design. |
+| D3 | How far down does impersonation go? | Replace GTK4, libadwaita, QtGui and QtWidgets. Keep the real GLib/GObject/GIO and QtCore. | Those lower libraries are not UI. Reimplementing them adds a lot of work and no visible result. |
+| D4 | How strict is "clean-room"? | Written spec from public headers, docs and observed app behaviour. Implementers have not read the toolkit source. | It decides who may write the code. AI models, including the one that drafted this plan, may have seen GTK and Qt source in training, so AI-written code may not meet a strict standard. Get legal advice if this matters. |
+| D5 | Custom OS: what does its kernel offer? | Fill in the OS abstraction checklist in 4.1 | It sets the lowest common denominator for shared memory, handle passing, executable mappings and GPU. |
+
+## 3. Conflicts and gaps in the design
+
+**3.1 The compositor takes no app connections, but the greeter, shell and test framework need it.**
+The greeter uses "special compositor APIs", alt-tab needs the window list and thumbnails, and the
+test framework needs surface and event data.
+*Proposal:* add a fourth interface layer, `native`, beside X11, Wayland and win32. Only components
+that systemb started and granted a named capability (`lock`, `shell`, `debug`) may use it. The
+compositor still never sees an ordinary app.
+
+**3.2 "Writes its own records" and "has full access to the records" are different rules.**
+With full access, one bug in the X11 layer exposes every window, including the lock screen.
+*Proposal:* one shared memory segment per layer, writable only by that layer, with the compositor
+owning global state such as stacking and focus. Layers lose nothing they need.
+
+This also answers the design's open question. **Yes, put the shared memory interface in a library**
+(`libbwwm`), so each layer doesn't reimplement it. But a library inside the layer's process can
+only prevent mistakes. The compositor must still copy each record once, then validate the copy.
+
+**3.3 Nothing owns window management.** Placement, tiling, workspaces, shortcuts, focus, decorations
+and multi-monitor policy appear nowhere, and COSMIC users will expect tiling in particular.
+*Proposal:* a policy module inside the compositor with a narrow internal interface. Focus and
+stacking change on every click, so a separate process would add latency.
+
+**3.4 "Works on any OS with IPC" is not enough for libtasklet.** The receiver must also be allowed
+to map new executable code. Hardened kernels, some sandboxes and some app settings forbid this.
+*Proposal:* every tasklet has an ordinary IPC equivalent, and refusal is a normal outcome.
+
+## 4. Components
+
+Sizes are relative: S, M, L, XL. They are judgement, not measurement.
+
+### 4.1 OS abstraction library, `libbwos` (L)
+
+A C-compatible interface with one implementation per platform, chosen at build time. It must cover:
+
+- processes, threads, wait/wake, timers, event loop
+- shared memory, **passing handles between processes**, local sockets, peer identity
+- mapping executable code, and reporting that it is forbidden
+- files, paths, configuration store (YAML or registry)
+- displays, GPU buffers, input devices, seat and session control
+- authentication, power and suspend
+
+On Linux this means memfd, Unix sockets, epoll, DRM/KMS, GBM, libinput, logind and PAM.
+
+Notes:
+
+- Shared memory cannot carry GPU buffer handles. The compositor protocol needs a socket beside it.
+- Require a software renderer from day one. The custom OS may have no GPU driver at first, and
+  automated tests need it too.
+- It is statically linked into libraries loaded by other people's apps, so hide all its symbols and
+  avoid global state. One process may contain several copies.
+
+### 4.2 systemb (M)
+
+- Start, order, supervise and restart session programs; report readiness; shut down cleanly
+- Message bus: names, calls, signals, handle passing, versioned schemas, per-program capabilities
+- Session environment, autostart entries, crash-loop limits
+- **D-Bus coexistence.** Linux apps expect a D-Bus session bus for notifications, tray icons, media
+  keys and portals. Run a normal one as a child and bridge what BlackWind needs.
+
+**Registry quirks (the design's open question).** These break the 1:1 mapping:
+
+| Registry | YAML |
+|---|---|
+| No lists, except lists of strings, and those cannot hold an empty string | Lists of anything, including maps |
+| No boolean, float or null type | Has all three |
+| Names ignore case | Names are case-sensitive |
+| A key can hold a value and a subkey with the same name | A name appears once |
+| Every key can have an unnamed default value | No equivalent |
+| Key names cannot contain a backslash and have a length limit | No such limits |
+| Order is not kept | Order matters in lists |
+| 32-bit and 64-bit programs can see different views | One file |
+
+*Proposal:* define one typed schema and support only what both can express: strings, integers,
+booleans (stored as 0/1), lists of non-empty strings, and maps. Reject names that differ only by
+case. Write lists of objects as maps with named entries. Use YAML 1.2 rules, so `no` stays a string.
+
+### 4.3 Compositor (XL)
+
+- Outputs: mode setting, hotplug, scaling, variable refresh, colour, direct scanout
+- Rendering: damage tracking, occlusion, GPU and software renderers
+- Scene: window records, stacking, focus, input routing, grabs, cursors
+- Window management policy (3.3)
+- Lock state, screen capture, clipboard and drag-and-drop *across* layers
+- Headless mode with virtual displays and input, for tests
+
+**Shared memory protocol.** Fixed-size versioned records, a sequence counter per record to detect
+torn reads, and one event ring per direction. The compositor treats all of it as untrusted.
+
+**Lazy drawing** needs more than sending a layout tree:
+
+- Some content cannot be described as layout: video, games, custom-painted widgets. The tree
+  needs *buffer nodes*, so one window can mix both.
+- Fonts and images must match exactly, so pass them as handles instead of names.
+- The app and the compositor may load different libknight versions during an upgrade. The format
+  needs a version, and a mismatch must fall back to a normal buffer.
+- The compositor now parses data that originated in apps. It needs limits on size, depth and drawing
+  cost, plus fuzzing. Otherwise one bad app can freeze or crash the desktop.
+
+### 4.4 Interface layers
+
+| Layer | Size | Approach |
+|---|---|---|
+| Native | S | For the shell, greeter and tests (3.1) |
+| Wayland | L | First app layer. Core protocol, xdg-shell, dmabuf, fractional scale, text input, clipboard, plus a private extension for libknight layout data |
+| X11 | M, then L | Start with Xwayland on the Wayland layer. A direct X server backend can follow. |
+| win32 | L | A Wine display driver. Until then, Wine runs through X11 or Wayland. |
+
+### 4.5 libtasklet (L)
+
+**Purpose, precisely.** Wayland and X11 apps already share pixel buffers, so the saving is in the
+messages around them. A second benefit may matter more: the server can change its shared memory
+format without breaking apps, because it supplies the code that talks to it.
+
+**Who uses it.** Unmodified apps will never ask for a tasklet, but libknight can ask on their behalf.
+So the real client is libknight, and the server is the interface layer, because the compositor
+takes no app connections.
+
+**Generating the DLL.** Tested here with GCC on x86-64: a normally linked program keeps *no*
+relocation records for a marked section, so the engine cannot find that code's dependencies. Linking
+with `--emit-relocs` keeps them. The test showed all three of a function's dependencies: a helper, a
+constant table and a writable global.
+
+*Proposal:* resolve dependencies in a build step after linking, embed the finished tasklets, and let
+the API call choose one. This catches errors at build time and can include a 32-bit version for 32-bit
+apps, which a running 64-bit program cannot extract from itself. Truly generating at run time is also
+possible and flashier, but it ships larger binaries and moves failures to users.
+
+**Rules for tasklet code:** no writable globals (state arrives through a pointer), no thread-local
+storage, no exceptions across the boundary, and no library imports beyond a small supplied table. The
+app may use a different C library from the server.
+
+**Delivery on Linux:** a sealed memory file sent over the socket. With no imports, the receiver can map
+it directly without the system's dynamic loader, which also helps on the custom OS.
+
+**Trust:** the app must verify that the sender is its interface layer. In return, the server must
+treat everything a tasklet writes as untrusted, because it runs inside the app. A tasklet can never
+enforce security.
+
+### 4.6 libknight (XL, the largest)
+
+1. **Engine:** layout, CSS cascade and theming, text shaping, bidirectional text, images, animation,
+   drawing, the versioned layout format
+2. **Interaction:** hit testing, focus, input methods, clipboard, drag-and-drop, accessibility
+3. **GTK4 + libadwaita interface**
+4. **Qt6 interface**
+
+**How big are the interfaces?** Measured with [`tools/abi_census.py`](../tools/abi_census.py) on
+Ubuntu 24.04 packages (GTK 4.14.5, libadwaita 1.5.0, Qt 6.4.2):
+
+| Library | Public exports | Imported by sample | Imported by only one app | Apps |
+|---|---:|---:|---:|---:|
+| GTK4 | 5,265 | 1,378 | 795 | 11 |
+| libadwaita | 1,102 | 232 | 123 | 11 |
+| QtCore | 5,655 | 1,062 | 681 | 4 |
+| QtGui | 5,226 | 381 | 259 | 4 |
+| QtWidgets | 7,170 | 1,778 | 978 | 4 |
+
+What this says:
+
+- Working from what apps import is the right method: 11 GTK apps need about a quarter of GTK4.
+- **The long tail is long.** More than half of the imported GTK4 functions are used by just one app,
+  so each new app brings new work. Four apps is too few to predict Qt coverage.
+- Some apps are cheap first targets: GNOME Console needs 75 GTK functions, GNOME Clocks 82.
+  GNOME Settings needs 646.
+- These are lower bounds. They miss interface XML, properties and signals, and everything below.
+
+Hard parts that symbol counts hide:
+
+- **Qt:** apps subclass its classes and compile its header code into themselves. Class sizes, virtual
+  function order and inline behaviour must match exactly.
+- **QML:** many modern Qt apps, including much of KDE, use Qt Quick instead of widgets. That is a
+  separate engine. *Proposal:* leave it out of the first version.
+- **Private Qt interfaces:** one of the four apps, qt6ct, imports 28 private QtGui symbols.
+- **Flatpak:** these apps bring their own toolkit, so replacing the system library does nothing.
+  They need a BlackWind runtime or extension, and many libadwaita apps ship this way.
+
+*Proposal:* choose real or impersonated toolkit **per app** from a tested list, defaulting to the real one.
+
+### 4.7 Shell (L)
+
+Wallpaper, icons, panels, panel menus and alt-tab, built on libknight's own API, making the shell its
+first real user. *Proposal on the open question:* skip the full screen overview at first. It uses the
+same thumbnails and window list as alt-tab, so it is easy to add later.
+
+### 4.8 Greeter and locker (M)
+
+"Single process" cannot span login and lock: before login it runs as a system account, afterwards as
+the user. *Proposal:* **one program, two modes.** A small privileged helper handles authentication, so
+the drawing code never runs as root.
+
+The compositor, not the locker, holds the lock. If the locker crashes, the screen stays locked.
+
+### 4.9 Testing framework (M, build first)
+
+- Script format, input injection, waiting on *state* instead of sleeping, screenshots
+- Record a session and replay it; controllable clock
+- Log, layout tree, surface and event dumps
+- Runs headless in CI and on a real session
+
+These interfaces can read every keystroke and window. They must be off by default, need explicit
+enabling by the user, and never work while locked.
+
+### 4.10 Missing for daily driving
+
+COSMIC provides these and the design doesn't mention them:
+
+- **BlackWind must build:** settings, notifications, launcher, portals (file picker, screenshots,
+  screen sharing), permission prompts, display and keyboard configuration, idle and power handling,
+  and panel controls for sound, network, Bluetooth and battery
+- **Can be borrowed at first:** file manager, terminal, text editor, app store, screenshot tool
+
+## 5. Build order
+
+```mermaid
+flowchart LR
+  M0[M0 Decisions and experiments] --> M1[M1 Headless skeleton]
+  M1 --> M2[M2 Real screen, Wayland apps]
+  M1 --> K[M3 libknight engine]
+  M2 --> M4[M4 Daily-drivable session]
+  K --> M4
+  K --> M5[M5 Impersonation]
+  M4 --> M6[M6 Lazy drawing and tasklets]
+  M5 --> M6
+  M4 --> M7[M7 Custom OS, win32]
+```
+
+| Milestone | Contents | Done when |
+|---|---|---|
+| **M0** | Decisions D1–D5 and the three experiments below | Each experiment has a written yes or no |
+| **M1** | `libbwos` for Linux, systemb, shared memory protocol, headless compositor, test framework | A script starts a session, opens a native window, clicks it and checks a screenshot, in CI |
+| **M2** | Real displays and input, Wayland layer, basic window management | A terminal and a browser are usable on real hardware |
+| **M3** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
+| **M4** | Shell, greeter/locker, Xwayland, D-Bus bridge, portals, section 4.10 | A COSMIC user works on it for a week without switching back |
+| **M5** | GTK4/libadwaita and Qt6 in parallel, growing the tested app list | First target: GNOME Console and qpwgraph run unmodified |
+| **M6** | Lazy drawing for libknight windows, tasklets for the busiest messages | Both beat the ordinary path in a benchmark, and turning either off breaks nothing |
+| **M7** | Custom OS port, Wine driver | Changes stay inside `libbwos` and the new layer |
+
+M5 is what makes BlackWind BlackWind. M4 is what makes it usable. Keeping them separate means a slow
+M5 never blocks having a working desktop.
+
+## 6. First experiments
+
+Each is throwaway code that answers one question.
+
+1. **Tasklet round trip.** Extract a marked function and its dependencies, send it to another process,
+   map it, call it. Compare with a plain message and with an ordinary shared memory ring.
+   *If the ring is just as fast, tasklets are about format flexibility and flex, not speed. That is still
+   a valid reason, but the design should say so.*
+2. **Smallest impersonation.** One button window in GTK4 and in Qt6, unmodified binaries, one shared
+   layout engine. *This is the riskiest assumption in the project. If Qt's binary layout is too
+   costly, find out here.*
+3. **Lazy window.** One process sends a layout tree, another draws it, with one buffer node inside.
+   Compare memory use and resize behaviour with an ordinary buffer.
+
+## 7. Proposed non-goals
+
+The design leaves this blank. Suggested for the first version:
+
+- Qt Quick/QML, Qt5 and GTK3 impersonation (these apps still run with their real toolkits)
+- Replacing the window manager on Windows
+- Injecting code into a process that did not ask for it
+- Being a general init system or a D-Bus replacement for other software
+
+## 8. Proposed repository layout
+
+Create each directory when its first code lands.
+
+```
+libs/bwos        OS abstraction
+libs/bwwm        shared memory protocol, used by layers and compositor
+libs/tasklet     tasklet runtime and build step
+libs/knight      engine, plus gtk4/, adwaita/ and qt6/ interfaces
+systemb/         session broker
+compositor/
+layers/          native, wayland, x11, win32
+shell/
+greeter/
+testing/         test framework and scenarios
+tools/           developer utilities
+docs/
+```
+
+Also needed before outside contributions: a licence, and written clean-room rules (D4).
