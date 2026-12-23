@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Memory files and passing them over a Unix socket.
 use std::fs::File;
 use std::io::{Error, Result, Write};

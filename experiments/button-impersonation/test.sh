@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: MIT
 # Runs the same two binaries on the stock toolkits and on libknight, clicks the
 # button three times with a real pointer, then closes the window.
 cd "$(dirname "$0")" && mkdir -p build/shots

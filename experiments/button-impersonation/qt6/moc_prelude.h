@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 // moc output needs complete types, and calls these private slots, which the
 // public headers name in Q_PRIVATE_SLOT. Nothing here uses them.
 #pragma once

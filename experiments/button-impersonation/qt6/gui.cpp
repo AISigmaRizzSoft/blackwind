@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 // The part of QtGui that a one-button app touches. QtCore is the real one.
 #include <QCloseEvent>
 #include <QFont>

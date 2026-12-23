@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Ask a window to close, as a window manager would. */
 #include <X11/Xlib.h>
 #include <stdlib.h>

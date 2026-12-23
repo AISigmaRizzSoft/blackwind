@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Software drawing into a BGRX buffer.
 use fontdue::{Font, FontSettings};
 use std::sync::OnceLock;

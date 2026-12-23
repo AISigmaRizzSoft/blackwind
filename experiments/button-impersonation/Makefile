@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 LIB   := /usr/lib/x86_64-linux-gnu
 INC   := /usr/include/x86_64-linux-gnu/qt6
 MOC   := /usr/lib/qt6/libexec/moc

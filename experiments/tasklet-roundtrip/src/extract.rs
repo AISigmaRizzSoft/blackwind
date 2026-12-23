@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Copy a marked function and everything it needs out of the running executable.
 use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolKind};
 use std::collections::BTreeMap;

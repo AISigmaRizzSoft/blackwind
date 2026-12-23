@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! The operation under test: write one message to a shared ring.
 use std::sync::atomic::{AtomicU64, Ordering::*};
 

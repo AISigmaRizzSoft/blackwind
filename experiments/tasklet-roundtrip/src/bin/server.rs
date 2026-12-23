@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Extracts the tasklet, starts the app, consumes what it sends.
 use std::io::{Read, Write};
 use std::os::{fd::OwnedFd, unix::net::UnixStream};

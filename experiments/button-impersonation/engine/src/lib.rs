@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Layout, drawing and input for both toolkit interfaces. See knight.h.
 //! Single-threaded, X11 only, software drawn.
 #![allow(clippy::missing_safety_doc)]

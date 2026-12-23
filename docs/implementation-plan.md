@@ -14,7 +14,7 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
   build that path first and prove the fast one with a small experiment in parallel.
 - Four parts of the design contradict each other or leave a gap (section 3). Settle those before
   freezing any interface.
-- The language is decided: Rust, with C++ for Qt. Four decisions remain (section 2).
+- The language is decided: Rust, with C++ for Qt. Licensing is decided too. Four decisions remain (section 2).
 
 ## 2. Decisions needed first
 
@@ -23,8 +23,9 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
 | D1 | Implementation language | **Decided 2026-12-23:** Rust for the core, C++ for the Qt interface, C shims for GTK's variadic functions | Everything. Qt6 apps need the C++ ABI whatever the core uses. Check that the custom OS can host the chosen toolchain. |
 | D2 | Is NT a real target, or is the registry only an example? | Treat NT as out of scope until after the custom OS | On NT, the system's own window manager owns windows, so the compositor would need a different design. |
 | D3 | How far down does impersonation go? | Replace GTK4, libadwaita, QtGui and QtWidgets. Keep the real GLib/GObject/GIO and QtCore. Experiment 2 shows this split works. | Those lower libraries are not UI. Reimplementing them adds a lot of work and no visible result. |
-| D4 | How strict is "clean-room"? | Written spec from public headers, docs and observed app behaviour. Implementers have not read the toolkit source. | It decides who may write the code. AI models, including the one that drafted this plan, may have seen GTK and Qt source in training, so AI-written code may not meet a strict standard. Get legal advice if this matters. |
+| D4 | Licensing | **Decided 2026-12-23:** no clean-room rule. The GTK and Qt replacements keep the LGPL; everything else is MIT. See [LICENSING.md](../LICENSING.md). | It decides who may write the code and whether upstream source may be used. |
 | D5 | Custom OS: what does its kernel offer? | Fill in the OS abstraction checklist in 4.1 | It sets the lowest common denominator for shared memory, handle passing, executable mappings and GPU. |
+| D6 | Rewrite the toolkits, or fork them? | Fork GTK4, libadwaita, QtGui and QtWidgets, and replace layout and drawing with the engine piece by piece. Try it in an experiment first. | Allowed now that D4 is settled. A fork keeps undocumented behaviour, the biggest risk from experiment 2, but means following upstream releases. The design's "clean-room implementation" would be replaced. |
 
 ## 3. Conflicts and gaps in the design
 
@@ -268,7 +269,7 @@ flowchart LR
 
 | Milestone | Contents | Done when |
 |---|---|---|
-| **M0** | Decisions D1–D5 and the three experiments below | Each experiment has a written yes or no |
+| **M0** | Decisions D1–D6 and the three experiments below | Each experiment has a written yes or no |
 | **M1** | `libbwos` for Linux, systemb, shared memory protocol, headless compositor, test framework | A script starts a session, opens a native window, clicks it and checks a screenshot, in CI |
 | **M2** | Real displays and input, Wayland layer, basic window management | A terminal and a browser are usable on real hardware |
 | **M3** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
@@ -323,4 +324,4 @@ experiments/     throwaway code from section 6
 docs/
 ```
 
-Also needed before outside contributions: a licence, and written clean-room rules (D4).
+Licences per directory are in [LICENSING.md](../LICENSING.md).

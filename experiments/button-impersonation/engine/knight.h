@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Toolkit-neutral engine API. Single-threaded. */
 #pragma once
 #ifdef __cplusplus

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Count how much of GTK4, libadwaita and Qt6 a set of apps really imports.
 
     mkdir debs root && cd debs

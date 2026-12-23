@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // An ordinary Qt6 app. Knows nothing about BlackWind.
 #include <QApplication>
 #include <QCloseEvent>

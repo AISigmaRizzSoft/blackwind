@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 // The part of QtWidgets that a one-button app touches, on top of the engine.
 // Written against Qt's public headers. Virtuals, sizes and moc data come from
 // compiling those headers; our own state lives in side tables.

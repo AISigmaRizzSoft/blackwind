@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Fill in the rest of a real library's interface.
 
     stubs.py REAL_LIBRARY OUT_PREFIX OBJECT...

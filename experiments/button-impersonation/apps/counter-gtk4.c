@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* An ordinary GTK4 app. Knows nothing about BlackWind. */
 #include <gtk/gtk.h>
 

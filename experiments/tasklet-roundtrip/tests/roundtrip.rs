@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /// Covers refusal of bad tasklets, installation, and data arriving intact.
 #[test]
 fn round_trip() {

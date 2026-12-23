@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* The part of GTK4's interface that a one-button app touches, on top of the
  * engine. Written against GTK's public headers; GLib is the real one. */
 #include <glib-unix.h>

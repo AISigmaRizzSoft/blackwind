@@ -66,6 +66,7 @@ need is larger.
 Keyboard, focus, CSS, custom drawing, text shaping, horizontal layouts, high-DPI, Wayland, event filters,
 libadwaita, and any toolkit version other than GTK 4.14 and Qt 6.4.
 
-**This is not clean-room code.** It was written by an AI model that may have seen GTK and Qt source in
-training, against headers that carry their own licences. Keep it as evidence. Do not copy it into
-libknight unless decision D4 allows that.
+## Licence
+
+`gtk4/` and `qt6/` carry the licences of the toolkits they replace. Everything else here is MIT. See
+[LICENSING.md](../../LICENSING.md).

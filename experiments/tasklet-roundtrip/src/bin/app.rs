@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Installs the tasklet it is sent, then times it against the alternatives.
 use std::io::{Read, Write};
 use std::os::{fd::{FromRawFd, OwnedFd}, unix::net::UnixStream};
