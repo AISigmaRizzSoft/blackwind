@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: MIT
+ * The look that comes with the engine. Themes can change all of it; most only
+ * need other colors. */
+@define-color window_bg #211d2e;
+@define-color window_fg #f1eef9;
+@define-color view_bg #2b263b;
+@define-color headerbar_bg #2a2539;
+@define-color line alpha(@window_fg, 0.13);
+@define-color control alpha(@window_fg, 0.09);
+@define-color accent #8b6cff;
+@define-color accent_fg #ffffff;
+
+window {
+    background: @window_bg;
+    color: @window_fg;
+    border: 1px solid @line;
+    border-radius: 12px;
+}
+window.maximized { border: none; border-radius: 0 }
+*:disabled { opacity: 0.45 }
+
+.headerbar {
+    background: @headerbar_bg;
+    border-bottom: 1px solid @line;
+    border-radius: 11px 11px 0 0;
+    padding: 6px 8px 6px 16px;
+    min-height: 34px;
+}
+window.maximized .headerbar { border-radius: 0 }
+.headerbar > label { font-weight: bold }
+window:backdrop .headerbar > label { opacity: 0.6 }
+
+.title { font-size: 145%; font-weight: bold }
+.dim { opacity: 0.65 }
+
+.card {
+    background: @view_bg;
+    border: 1px solid @line;
+    border-radius: 10px;
+    padding: 4px 14px;
+}
+.card > box { padding: 9px 0; border-top: 1px solid @line }
+.card > box:first-child { border-top: none }
+
+button {
+    background: @control;
+    border-radius: 7px;
+    padding: 6px 14px;
+    outline-offset: 2px;
+}
+button:hover { background: alpha(@window_fg, 0.15) }
+button:active, button:checked { background: alpha(@window_fg, 0.24) }
+button.suggested { background: @accent; color: @accent_fg }
+button.suggested:hover { background: lighter(@accent) }
+button.suggested:active { background: darker(@accent) }
+button.flat { background: transparent; padding: 4px 9px }
+button.flat:hover { background: @control }
+button:focus-visible, switch:focus-visible, scale:focus-visible { outline: 2px solid @accent }
+
+switch {
+    background: alpha(@window_fg, 0.2);
+    border-radius: 13px;
+    outline-offset: 2px;
+}
+switch:hover { background: alpha(@window_fg, 0.27) }
+switch:checked { background: @accent }
+switch slider {
+    background: white;
+    border-radius: 10px;
+    margin: 3px;
+    min-width: 20px;
+    min-height: 20px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+scale { border-radius: 6px; outline-offset: 3px }
+scale trough { background: alpha(@window_fg, 0.2); border-radius: 3px; min-height: 6px }
+scale highlight { background: @accent; border-radius: 3px }
+scale slider {
+    background: white;
+    border-radius: 10px;
+    min-width: 20px;
+    min-height: 20px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+entry {
+    background: @control;
+    border: 1px solid @line;
+    border-radius: 7px;
+    padding: 5px 9px;
+}
+entry:focus { border-color: @accent; box-shadow: 0 0 0 1px @accent }
+entry selection { background: alpha(@accent, 0.5) }
+entry placeholder { opacity: 0.5 }

@@ -3,8 +3,11 @@
 A full-stack, system-portable desktop environment, built mainly to flex and troll,
 that a COSMIC user should still be able to daily drive.
 
-Status: **M2a, Wayland apps**. Terminals, GTK 4 and Qt 6 apps and Chromium run, with menus, a clipboard, and
-moving, resizing and maximizing, but only on a screen in memory. There is nothing to log into yet.
+Status: **M3, libknight engine**. BlackWind has its own UI engine, and a settings window made with it.
+Terminals, GTK 4 and Qt 6 apps and Chromium run too. All of it is still on a screen in memory, so there is
+nothing to log into yet.
+
+![The settings window](testing/scenarios/settings-opened.png)
 
 ## Try it
 
@@ -38,10 +41,13 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
 | `libs/bwos` | The only code that calls the operating system |
 | `libs/bwbus` | Messages and client for systemb's bus |
 | `libs/bwwm` | Shared memory protocol between compositor and interface layers |
+| `libs/knight` | libknight's engine: widgets, CSS, layout, text, drawing, input, accessibility |
+| `libs/bw-app` | Connects the engine to a window, the keyboard and the user's settings |
 | `systemb` | Session broker |
 | `compositor` | Windows, focus, input, drawing |
 | `layers/native` | Library for BlackWind's own windows |
 | `layers/wayland` | `bw-wayland`, which Wayland apps connect to |
+| `shell/settings` | The settings window |
 | `testing` | `bwtest`, its scenarios, and programs for it to run |
 
 | Shortcut | Action |
@@ -53,6 +59,20 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
 
 A program can only do what its session file grants: `layer` to open windows, `debug` to watch and control
 the session. systemb stamps every call with its sender and grants, so programs can't claim others.
+
+## Making a window
+
+[`shell/settings`](shell/settings/src/main.rs) shows how. The look is CSS: colors and widgets are in
+[`base.css`](libs/knight/src/base.css), and the user can override anything in
+`~/.config/blackwind/theme.css`. For example:
+
+```css
+@define-color accent #ff5c8a;
+button { border-radius: 0 }
+```
+
+The keyboard layout comes from `XKB_DEFAULT_LAYOUT` and the related variables. Ctrl+Space turns on a small
+input method for Japanese kana, which is there to test input methods with. It can't write kanji.
 
 ## Documents
 

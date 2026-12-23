@@ -67,7 +67,9 @@ impl Session {
         let since = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
         let runtime = std::env::temp_dir().join(format!("bwtest-{}-{since}", std::process::id()));
         bwos::unix::private_dir(&runtime).map_err(|e| e.to_string())?;
-        let env = [("XDG_RUNTIME_DIR", &*runtime.to_string_lossy())];
+        // Settings must not come from or end up in the user's own.
+        let (dir, config) = (runtime.to_string_lossy(), runtime.join("config"));
+        let env = [("XDG_RUNTIME_DIR", &*dir), ("XDG_CONFIG_HOME", &*config.to_string_lossy())];
         let systemb = Process::spawn(&systemb, &args, &env, theirs, Some(log))
             .map_err(|e| format!("{}: {e}", systemb.display()))?;
         Ok(Session { bus: Bus::new(ours), systemb, runtime })

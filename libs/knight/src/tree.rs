@@ -1,0 +1,538 @@
+// SPDX-License-Identifier: MIT
+//! The widget tree and the interface for building it.
+use crate::css::{Element, Problem, States};
+use crate::input::Action;
+use crate::style::{Origin, Style, Styles};
+use crate::text::Fonts;
+use cosmic_text::Buffer;
+use std::rc::Rc;
+
+/// Names a widget. Stays valid until the widget is removed, and is never
+/// reused after that.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct Id {
+    pub(crate) index: u32,
+    pub(crate) age: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+
+    /// Smaller by this much at the top, right, bottom and left.
+    pub fn shrink(&self, [t, r, b, l]: [f32; 4]) -> Rect {
+        Rect { x: self.x + l, y: self.y + t, w: (self.w - l - r).max(0.0), h: (self.h - t - b).max(0.0) }
+    }
+
+    pub fn overlap(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        let (r, b) = ((self.x + self.w).min(o.x + o.w), (self.y + self.h).min(o.y + o.h));
+        Rect { x, y, w: (r - x).max(0.0), h: (b - y).max(0.0) }
+    }
+}
+
+/// What to do with space a widget doesn't need.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Align {
+    #[default]
+    Fill,
+    Start,
+    Center,
+    End,
+}
+
+/// What pressing a button does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Press {
+    Click,
+    /// Stays down until pressed again.
+    Toggle,
+    /// Like toggle, but lets go of the others with the same parent.
+    Radio,
+}
+
+/// The text being edited in an entry.
+#[derive(Default)]
+pub(crate) struct Field {
+    pub text: String,
+    pub placeholder: String,
+    /// Byte positions. The selection is between the two.
+    pub cursor: usize,
+    pub anchor: usize,
+    /// Text an input method is still working on, and the cursor in it.
+    pub preedit: (String, usize),
+    /// How far the text is moved left to keep the cursor in view.
+    pub scroll: f32,
+}
+
+pub(crate) enum Kind {
+    Box { vertical: bool, spacing: f32 },
+    Label { text: String, wrap: bool },
+    Button { press: Press, on: bool },
+    Switch { on: bool },
+    Slider { min: f64, max: f64, step: f64, value: f64 },
+    Entry(Field),
+    Scroll { offset: f32, content: f32 },
+}
+
+pub(crate) struct Node {
+    pub parent: Option<Id>,
+    pub children: Vec<Id>,
+    pub kind: Kind,
+    pub name: String,
+    pub css_id: String,
+    pub classes: Vec<String>,
+    pub states: States,
+    pub visible: bool,
+    pub expand: (bool, bool),
+    pub align: (Align, Align),
+    /// Name for assistive technology, if the content doesn't provide one.
+    pub label: Option<String>,
+    pub style: Rc<Style>,
+    /// Styles of parts that are not widgets of their own.
+    pub parts: Vec<(&'static str, Rc<Style>)>,
+    /// The border box, in the window.
+    pub rect: Rect,
+    /// Laid out text, and the width it was laid out for.
+    pub lines: Option<(Option<f32>, Buffer)>,
+    pub widths: Option<(f32, f32)>,
+}
+
+impl Node {
+    pub fn part(&self, name: &str) -> &Rc<Style> {
+        self.parts.iter().find(|(n, _)| *n == name).map_or(&self.style, |(_, s)| s)
+    }
+
+    pub fn enabled(&self) -> bool {
+        !self.states.has(States::DISABLED)
+    }
+
+    /// The box inside border and padding.
+    pub fn content(&self) -> Rect {
+        let (b, p) = (self.style.border.0, self.style.padding.0);
+        self.rect.shrink(std::array::from_fn(|i| b[i] + p[i]))
+    }
+}
+
+pub struct Ui {
+    nodes: Vec<(u32, Option<Node>)>,
+    free: Vec<u32>,
+    root: Id,
+    pub(crate) styles: Styles,
+    pub(crate) fonts: Fonts,
+    pub(crate) focus: Option<Id>,
+    pub(crate) hover: Option<Id>,
+    /// The widget the mouse button went down on.
+    pub(crate) grab: Option<Id>,
+    /// Show where the focus is, because the keyboard was used last.
+    pub(crate) show_focus: bool,
+    pub(crate) actions: Vec<Action>,
+    pub(crate) size: (f32, f32),
+    restyle: bool,
+    pub(crate) relayout: bool,
+    pub(crate) redraw: bool,
+}
+
+/// Names of the parts of each kind, outermost first.
+fn parts_of(kind: &Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Switch { .. } => &["slider"],
+        Kind::Slider { .. } => &["trough", "highlight", "slider"],
+        Kind::Entry(_) => &["selection", "placeholder"],
+        _ => &[],
+    }
+}
+
+impl Ui {
+    /// A window with a vertical box in it.
+    pub fn new(fonts: Fonts, title: &str) -> Ui {
+        let mut ui = Ui {
+            nodes: vec![],
+            free: vec![],
+            root: Id { index: 0, age: 0 },
+            styles: Styles::default(),
+            fonts,
+            focus: None,
+            hover: None,
+            grab: None,
+            show_focus: false,
+            actions: vec![],
+            size: (0.0, 0.0),
+            restyle: true,
+            relayout: true,
+            redraw: true,
+        };
+        let problems = ui.set_css(Origin::Base, crate::BASE_THEME);
+        debug_assert!(problems.is_empty(), "{problems:?}");
+        ui.root = ui.create("window", Kind::Box { vertical: true, spacing: 0.0 });
+        ui.set_label(ui.root, title);
+        ui
+    }
+
+    pub fn root(&self) -> Id {
+        self.root
+    }
+
+    fn create(&mut self, name: &str, kind: Kind) -> Id {
+        let node = Node {
+            parent: None,
+            children: vec![],
+            kind,
+            name: name.into(),
+            css_id: String::new(),
+            classes: vec![],
+            states: States::default(),
+            visible: true,
+            expand: (false, false),
+            align: Default::default(),
+            label: None,
+            style: Rc::default(),
+            parts: vec![],
+            rect: Rect::default(),
+            lines: None,
+            widths: None,
+        };
+        self.restyle = true;
+        if let Some(index) = self.free.pop() {
+            let slot = &mut self.nodes[index as usize];
+            slot.1 = Some(node);
+            return Id { index, age: slot.0 };
+        }
+        self.nodes.push((0, Some(node)));
+        Id { index: self.nodes.len() as u32 - 1, age: 0 }
+    }
+
+    pub fn exists(&self, id: Id) -> bool {
+        self.nodes.get(id.index as usize).is_some_and(|(age, n)| *age == id.age && n.is_some())
+    }
+
+    /// Panics if the widget was removed, like indexing a list out of bounds.
+    pub(crate) fn node(&self, id: Id) -> &Node {
+        assert!(self.exists(id), "widget was removed");
+        self.nodes[id.index as usize].1.as_ref().unwrap()
+    }
+
+    pub(crate) fn node_mut(&mut self, id: Id) -> &mut Node {
+        assert!(self.exists(id), "widget was removed");
+        self.nodes[id.index as usize].1.as_mut().unwrap()
+    }
+
+    // Creating widgets. They appear once added to something.
+
+    pub fn row(&mut self, spacing: f32) -> Id {
+        self.create("box", Kind::Box { vertical: false, spacing })
+    }
+
+    pub fn column(&mut self, spacing: f32) -> Id {
+        self.create("box", Kind::Box { vertical: true, spacing })
+    }
+
+    /// Text that stays on one line.
+    pub fn text(&mut self, text: &str) -> Id {
+        self.create("label", Kind::Label { text: text.into(), wrap: false })
+    }
+
+    /// Text that may take several lines.
+    pub fn paragraph(&mut self, text: &str) -> Id {
+        self.create("label", Kind::Label { text: text.into(), wrap: true })
+    }
+
+    /// A button with nothing in it.
+    pub fn empty_button(&mut self, press: Press) -> Id {
+        self.create("button", Kind::Button { press, on: false })
+    }
+
+    pub fn button(&mut self, text: &str) -> Id {
+        let b = self.empty_button(Press::Click);
+        let label = self.text(text);
+        self.set_align(label, Align::Center, Align::Center);
+        self.set_expand(label, true, false);
+        self.add(b, label);
+        b
+    }
+
+    pub fn switch(&mut self, on: bool) -> Id {
+        let s = self.create("switch", Kind::Switch { on });
+        self.node_mut(s).states.set(States::CHECKED, on);
+        self.set_align(s, Align::Fill, Align::Center);
+        s
+    }
+
+    pub fn slider(&mut self, min: f64, max: f64, step: f64, value: f64) -> Id {
+        assert!(min < max && step > 0.0, "slider needs a range");
+        let value = value.clamp(min, max);
+        self.create("scale", Kind::Slider { min, max, step, value })
+    }
+
+    pub fn entry(&mut self, text: &str, placeholder: &str) -> Id {
+        let field = Field { placeholder: placeholder.into(), ..Default::default() };
+        let e = self.create("entry", Kind::Entry(field));
+        self.set_text(e, text);
+        e
+    }
+
+    /// Shows its child, and scrolls when that is too tall.
+    pub fn scroll(&mut self) -> Id {
+        self.create("scrolledwindow", Kind::Scroll { offset: 0.0, content: 0.0 })
+    }
+
+    // Changing the tree.
+
+    pub fn add(&mut self, parent: Id, child: Id) {
+        assert!(self.node(child).parent.is_none(), "widget already has a parent");
+        assert!(!self.ancestors(parent).contains(&child), "widget can't contain itself");
+        self.node_mut(parent).children.push(child);
+        self.node_mut(child).parent = Some(parent);
+        self.restyle = true;
+    }
+
+    /// Remove a widget and everything in it.
+    pub fn remove(&mut self, id: Id) {
+        assert!(id != self.root, "the window can't be removed");
+        if let Some(p) = self.node(id).parent {
+            self.node_mut(p).children.retain(|c| *c != id);
+        }
+        let mut list = vec![id];
+        while let Some(id) = list.pop() {
+            let slot = &mut self.nodes[id.index as usize];
+            list.extend(slot.1.take().unwrap().children);
+            slot.0 += 1;
+            self.free.push(id.index);
+            for gone in [&mut self.focus, &mut self.hover, &mut self.grab] {
+                gone.take_if(|g| *g == id);
+            }
+        }
+        self.restyle = true;
+    }
+
+    /// The widget itself, its parent, and so on up to the root.
+    pub(crate) fn ancestors(&self, id: Id) -> Vec<Id> {
+        std::iter::successors(Some(id), |id| self.node(*id).parent).collect()
+    }
+
+    // Properties.
+
+    pub fn set_css_id(&mut self, id: Id, name: &str) {
+        self.node_mut(id).css_id = name.into();
+        self.restyle = true;
+    }
+
+    pub fn set_class(&mut self, id: Id, class: &str, on: bool) {
+        let classes = &mut self.node_mut(id).classes;
+        if classes.iter().any(|c| c == class) != on {
+            classes.retain(|c| c != class);
+            if on {
+                classes.push(class.into());
+            }
+            self.restyle = true;
+        }
+    }
+
+    pub fn set_expand(&mut self, id: Id, horizontal: bool, vertical: bool) {
+        self.node_mut(id).expand = (horizontal, vertical);
+        self.relayout = true;
+    }
+
+    pub fn set_align(&mut self, id: Id, horizontal: Align, vertical: Align) {
+        self.node_mut(id).align = (horizontal, vertical);
+        self.relayout = true;
+    }
+
+    pub fn set_visible(&mut self, id: Id, on: bool) {
+        self.node_mut(id).visible = on;
+        self.restyle = true;
+        if !on {
+            self.forget_hidden();
+        }
+    }
+
+    pub fn set_enabled(&mut self, id: Id, on: bool) {
+        self.set_state(id, States::DISABLED, !on);
+        if !on {
+            self.forget_hidden();
+        }
+    }
+
+    /// Take focus and pointer away from widgets that can't have them any more.
+    fn forget_hidden(&mut self) {
+        if self.focus.is_some_and(|f| !self.can_use(f)) {
+            self.focus(None);
+        }
+        if self.grab.is_some_and(|g| !self.can_use(g)) {
+            self.grab = None;
+        }
+    }
+
+    /// Name for assistive technology. For the window this is its title.
+    pub fn set_label(&mut self, id: Id, label: &str) {
+        self.node_mut(id).label = Some(label.into());
+    }
+
+    pub fn set_text(&mut self, id: Id, new: &str) {
+        let node = self.node_mut(id);
+        match &mut node.kind {
+            Kind::Label { text, .. } => *text = new.into(),
+            Kind::Entry(f) => {
+                let new = crate::input::one_line(new);
+                *f = Field {
+                    cursor: new.len(),
+                    anchor: new.len(),
+                    text: new,
+                    placeholder: std::mem::take(&mut f.placeholder),
+                    ..Default::default()
+                }
+            }
+            _ => panic!("widget has no text"),
+        }
+        self.text_changed(id);
+    }
+
+    pub(crate) fn text_changed(&mut self, id: Id) {
+        let node = self.node_mut(id);
+        (node.lines, node.widths) = (None, None);
+        self.relayout = true;
+    }
+
+    /// Text of a label or entry.
+    pub fn text_of(&self, id: Id) -> &str {
+        match &self.node(id).kind {
+            Kind::Label { text, .. } => text,
+            Kind::Entry(f) => &f.text,
+            _ => "",
+        }
+    }
+
+    pub fn is_on(&self, id: Id) -> bool {
+        matches!(self.node(id).kind, Kind::Switch { on: true } | Kind::Button { on: true, .. })
+    }
+
+    /// Turn a switch or toggle on or off.
+    pub fn set_on(&mut self, id: Id, new: bool) {
+        let node = self.node_mut(id);
+        let mut radio = false;
+        match &mut node.kind {
+            Kind::Switch { on } => *on = new,
+            Kind::Button { on, press } => {
+                *on = new;
+                radio = *press == Press::Radio;
+            }
+            _ => panic!("widget can't be on or off"),
+        }
+        self.set_state(id, States::CHECKED, new);
+        if radio && new {
+            for other in self.radio_group(id).into_iter().filter(|o| *o != id && self.is_on(*o)).collect::<Vec<_>>() {
+                self.set_on(other, false);
+            }
+        }
+    }
+
+    pub(crate) fn radio_group(&self, id: Id) -> Vec<Id> {
+        let Some(parent) = self.node(id).parent else { return vec![id] };
+        let radio = |c: &Id| matches!(self.node(*c).kind, Kind::Button { press: Press::Radio, .. });
+        self.node(parent).children.iter().copied().filter(radio).collect()
+    }
+
+    /// Value of a slider.
+    pub fn value(&self, id: Id) -> f64 {
+        match self.node(id).kind {
+            Kind::Slider { value, .. } => value,
+            _ => 0.0,
+        }
+    }
+
+    /// Set a slider to the nearest step. Returns whether that changed it.
+    pub fn set_value(&mut self, id: Id, to: f64) -> bool {
+        let Kind::Slider { min, max, step, value } = &mut self.node_mut(id).kind else { return false };
+        let to = if to.is_finite() { to } else { *min };
+        let to = (*min + ((to - *min) / *step).round() * *step).clamp(*min, *max);
+        let changed = to != *value;
+        *value = to;
+        self.redraw |= changed;
+        changed
+    }
+
+    /// Where a widget is, without its margin. Up to date after `layout`.
+    pub fn rect(&self, id: Id) -> Rect {
+        self.node(id).rect
+    }
+
+    // Styling.
+
+    /// Replace the style sheet of one origin. Returns what was wrong with it;
+    /// the rest of it applies.
+    pub fn set_css(&mut self, origin: Origin, css: &str) -> Vec<Problem> {
+        self.restyle = true;
+        self.styles.set(origin, css)
+    }
+
+    /// Values that made no sense, found while styling.
+    pub fn take_css_problems(&mut self) -> Vec<Problem> {
+        std::mem::take(&mut self.styles.problems)
+    }
+
+    pub(crate) fn set_state(&mut self, id: Id, state: States, on: bool) {
+        let states = &mut self.node_mut(id).states;
+        if states.has(state) != on {
+            states.set(state, on);
+            self.restyle = true;
+        }
+    }
+
+    pub(crate) fn update_styles(&mut self) {
+        if !std::mem::take(&mut self.restyle) {
+            return;
+        }
+        self.redraw = true;
+        let mut path = vec![(self.root, 0, 1)];
+        self.style_node(&mut path, &Rc::default());
+    }
+
+    /// Style the last node in the path, then everything in it.
+    fn style_node(&mut self, path: &mut Vec<(Id, usize, usize)>, parent: &Rc<Style>) {
+        let id = path.last().unwrap().0;
+        let elements: Vec<Element> = path
+            .iter()
+            .map(|(id, index, count)| {
+                let n = self.nodes[id.index as usize].1.as_ref().unwrap();
+                let (index, count) = (*index, *count);
+                Element { name: &n.name, id: &n.css_id, classes: &n.classes, states: n.states, index, count }
+            })
+            .collect();
+        let style = self.styles.style(&elements, parent);
+        // Parts are inside one another, except for a slider's handle.
+        let mut parts: Vec<(&'static str, Rc<Style>)> = vec![];
+        let mut elements = elements;
+        let states = elements.last().unwrap().states;
+        for part in parts_of(&self.nodes[id.index as usize].1.as_ref().unwrap().kind) {
+            elements.push(Element { name: part, id: "", classes: &[], states, index: 0, count: 1 });
+            parts.push((part, self.styles.style(&elements, &style)));
+            elements.pop();
+        }
+        let node = self.node_mut(id);
+        let changed = *node.style != *style || node.parts != parts;
+        if changed {
+            (node.lines, node.widths) = (None, None);
+            node.style = style.clone();
+            node.parts = parts;
+            self.relayout = true;
+        }
+        let children = self.node(id).children.clone();
+        let shown: Vec<Id> = children.into_iter().filter(|c| self.node(*c).visible).collect();
+        self.relayout |= shown.is_empty();
+        let count = shown.len();
+        for (i, child) in shown.into_iter().enumerate() {
+            path.push((child, i, count));
+            self.style_node(path, &style);
+            path.pop();
+        }
+    }
+}

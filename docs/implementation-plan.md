@@ -283,7 +283,7 @@ flowchart LR
 | **M1, done** | `libbwos` for Linux, systemb, shared memory protocol, headless compositor, test framework | A script starts a session, opens a native window, clicks it and checks a screenshot, in CI |
 | **M2a, done** | Wayland layer, basic window management, still on a screen in memory | A terminal, GTK 4 and Qt 6 apps and a browser run, take input and open menus |
 | **M2b, needs a machine to test on** | Real displays and input, cursors, GPU buffers | A terminal and a browser are usable on real hardware |
-| **M3** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
+| **M3, done** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4** | Shell, greeter/locker, Xwayland, D-Bus bridge, portals, section 4.10 | A COSMIC user works on it for a week without switching back |
 | **M5** | GTK4/libadwaita and Qt6 in parallel, growing the tested app list | First target: GNOME Console and qpwgraph run unmodified |
 | **M6** | Lazy drawing for libknight windows, tasklets for the busiest messages | Lazy drawing beats the ordinary path in a benchmark, a server can change its ring format without breaking a running app, and turning either off breaks nothing |
@@ -306,6 +306,22 @@ M5 never blocks having a working desktop.
 - Drag and drop, fractional scale, input methods, pasting by middle click, touch, and window decorations
   for apps that don't draw their own
 - Dialogs staying on top of their parent, minimizing, and tiling
+
+**Left out of M3:**
+
+- Images, animation, drag and drop, menus and other popups, lists with many rows, text over several lines
+  that can be edited, and undo
+- The versioned layout format, which nothing reads before lazy drawing in M6
+- A connection to screen readers. The engine describes its windows in AccessKit's terms and carries out
+  requests, but nothing passes them to AT-SPI yet. That needs the D-Bus session from M4.
+- Real input methods. The engine supports unfinished text and says where the cursor is, but the only input
+  method is a small built-in one for kana. IBus and Fcitx also need D-Bus.
+- A clipboard shared between programs. Copying works inside a libknight window, and between Wayland apps,
+  but not from one to the other.
+- Mirroring the layout for right-to-left languages. The text itself is handled.
+- Fading a widget fades each part by itself, so overlapping parts show through. The CSS is a subset:
+  no `calc()`, animations, `+` or `~`, attributes, or nested rules.
+- Windows are drawn at scale 1, though the engine can draw at any scale
 
 ## 6. First experiments
 

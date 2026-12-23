@@ -33,3 +33,8 @@ source, it belongs in the replacement library.
 8. Every source file starts with an `SPDX-License-Identifier` line.
 
 This is an engineering summary, not legal advice.
+
+## Fonts for tests
+
+`testing/fonts` holds fonts under their own free licenses, which are next to them. Tests use them so that
+text looks the same on every machine. They are not part of what gets installed.

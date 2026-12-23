@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT
+//! From physical keys to what they mean and type.
+use knight::{Key, Modifiers};
+use std::io::{Error, Result};
+use xkbcommon::xkb::{self, compose, keysyms as sym};
+
+pub struct Keyboard {
+    keymap: xkb::Keymap,
+    state: xkb::State,
+    /// For keys such as ´ that wait for a letter.
+    compose: Option<compose::State>,
+}
+
+/// A key press.
+#[derive(Debug, PartialEq, Default)]
+pub struct Stroke {
+    pub key: Option<Key>,
+    pub modifiers: Modifiers,
+    /// What it types. Empty for shortcuts.
+    pub text: String,
+}
+
+impl Keyboard {
+    /// The layout comes from the `XKB_DEFAULT_*` variables, or else is US.
+    pub fn new() -> Result<Keyboard> {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
+        let keymap = xkb::Keymap::new_from_names(&context, "", "", "", "", None, flags)
+            .ok_or_else(|| Error::other("can't load the keyboard layout"))?;
+        let language = ["LC_ALL", "LC_CTYPE", "LANG"].iter().find_map(std::env::var_os);
+        // Does without where there are no such tables.
+        let table =
+            compose::Table::new_from_locale(&context, &language.unwrap_or("C.UTF-8".into()), compose::COMPILE_NO_FLAGS);
+        let compose = table.ok().map(|t| compose::State::new(&t, compose::STATE_NO_FLAGS));
+        Ok(Keyboard { state: xkb::State::new(&keymap), keymap, compose })
+    }
+
+    /// All keys are up, as far as this window knows.
+    pub fn reset(&mut self) {
+        self.state = xkb::State::new(&self.keymap);
+        self.compose.iter_mut().for_each(|c| c.reset());
+    }
+
+    pub fn update(&mut self, code: u32, pressed: bool) {
+        let direction = if pressed { xkb::KeyDirection::Down } else { xkb::KeyDirection::Up };
+        self.state.update_key((code + 8).into(), direction);
+    }
+
+    /// Whether holding this key repeats it.
+    pub fn repeats(&self, code: u32) -> bool {
+        self.keymap.key_repeats((code + 8).into())
+    }
+
+    /// What pressing a key means now.
+    pub fn stroke(&mut self, code: u32) -> Stroke {
+        let code = xkb::Keycode::new(code + 8);
+        let on = |name| self.state.mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE);
+        let modifiers =
+            Modifiers { shift: on(xkb::MOD_NAME_SHIFT), ctrl: on(xkb::MOD_NAME_CTRL), alt: on(xkb::MOD_NAME_ALT) };
+        let shortcut = modifiers.ctrl || modifiers.alt || on(xkb::MOD_NAME_LOGO);
+        let symbol = self.state.key_get_one_sym(code);
+        let key = match symbol.raw() {
+            sym::KEY_Tab | sym::KEY_ISO_Left_Tab => Some(Key::Tab),
+            sym::KEY_Return | sym::KEY_KP_Enter => Some(Key::Enter),
+            sym::KEY_Escape => Some(Key::Escape),
+            sym::KEY_space => Some(Key::Space),
+            sym::KEY_BackSpace => Some(Key::Backspace),
+            sym::KEY_Delete | sym::KEY_KP_Delete => Some(Key::Delete),
+            sym::KEY_Left | sym::KEY_KP_Left => Some(Key::Left),
+            sym::KEY_Right | sym::KEY_KP_Right => Some(Key::Right),
+            sym::KEY_Up | sym::KEY_KP_Up => Some(Key::Up),
+            sym::KEY_Down | sym::KEY_KP_Down => Some(Key::Down),
+            sym::KEY_Home | sym::KEY_KP_Home => Some(Key::Home),
+            sym::KEY_End | sym::KEY_KP_End => Some(Key::End),
+            sym::KEY_Prior | sym::KEY_KP_Prior => Some(Key::PageUp),
+            sym::KEY_Next | sym::KEY_KP_Next => Some(Key::PageDown),
+            _ if shortcut => self.letter(code),
+            _ => None,
+        };
+        if shortcut {
+            return Stroke { key, modifiers, text: String::new() };
+        }
+        let mut text = self.state.key_get_utf8(code);
+        if let Some(c) = &mut self.compose {
+            if c.feed(symbol) == compose::FeedResult::Accepted {
+                match c.status() {
+                    compose::Status::Composing => return Stroke { modifiers, ..Default::default() },
+                    compose::Status::Composed => {
+                        let text = c.utf8().unwrap_or_default();
+                        c.reset();
+                        return Stroke { key: None, modifiers, text };
+                    }
+                    compose::Status::Cancelled => {
+                        c.reset();
+                        return Stroke { modifiers, ..Default::default() };
+                    }
+                    compose::Status::Nothing => {}
+                }
+            }
+        }
+        text.retain(|c| !c.is_control());
+        Stroke { key, modifiers, text }
+    }
+
+    /// The Latin letter on a key, looking at other layouts if the current one
+    /// has none. Ctrl+C should work while typing Russian.
+    fn letter(&self, code: xkb::Keycode) -> Option<Key> {
+        let current = self.state.key_get_layout(code);
+        (std::iter::once(current).chain(0..self.keymap.num_layouts_for_key(code)))
+            .flat_map(|layout| self.keymap.key_get_syms_by_level(code, layout, 0).first().copied())
+            .filter_map(|s| char::from_u32(xkb::keysym_to_utf32(s)))
+            .find(char::is_ascii_lowercase)
+            .map(Key::Letter)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keyboard(layout: &str) -> Keyboard {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
+        let keymap = xkb::Keymap::new_from_names(&context, "", "", layout, "", None, flags).unwrap();
+        let rules = "<dead_acute> <e> : \"é\"\n";
+        let table = compose::Table::new_from_buffer(
+            &context,
+            rules,
+            "C.UTF-8",
+            compose::FORMAT_TEXT_V1,
+            compose::COMPILE_NO_FLAGS,
+        );
+        let compose = table.ok().map(|t| compose::State::new(&t, compose::STATE_NO_FLAGS));
+        Keyboard { state: xkb::State::new(&keymap), keymap, compose }
+    }
+
+    const CTRL: u32 = 29;
+    const SHIFT: u32 = 42;
+
+    #[test]
+    fn typing_and_shortcuts() {
+        let mut k = keyboard("ru,us");
+        assert_eq!(k.stroke(30).text, "ф");
+        k.update(SHIFT, true);
+        assert_eq!(k.stroke(30).text, "Ф");
+        k.update(SHIFT, false);
+        k.update(CTRL, true);
+        let copy = k.stroke(46);
+        assert_eq!((copy.key, copy.text.as_str()), (Some(Key::Letter('c')), ""));
+        k.reset();
+        assert_eq!(k.stroke(28), Stroke { key: Some(Key::Enter), ..Default::default() });
+        assert!(k.repeats(30) && !k.repeats(SHIFT));
+    }
+
+    #[test]
+    fn dead_keys() {
+        let mut k = keyboard("es");
+        assert_eq!(k.stroke(40).text, "");
+        assert_eq!(k.stroke(18).text, "é");
+        assert_eq!(k.stroke(18).text, "e");
+        // A combination that doesn't exist types nothing, like elsewhere.
+        assert_eq!((k.stroke(40).text, k.stroke(45).text, k.stroke(45).text), ("".into(), "".into(), "x".into()));
+    }
+}

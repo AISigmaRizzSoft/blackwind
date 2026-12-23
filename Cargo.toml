@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["libs/*", "systemb", "compositor", "layers/*", "testing"]
+members = ["libs/*", "systemb", "compositor", "layers/*", "shell/*", "testing"]
 exclude = ["experiments"]
 
 [workspace.package]
@@ -13,7 +13,11 @@ publish = false
 bwos = { path = "libs/bwos" }
 bwbus = { path = "libs/bwbus" }
 bwwm = { path = "libs/bwwm" }
+bw-app = { path = "libs/bw-app" }
 bw-native = { path = "layers/native" }
+knight = { path = "libs/knight" }
+accesskit = "0.25"
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 libc = "0.2"
 png = "0.18"
 wayland-client = "0.31"

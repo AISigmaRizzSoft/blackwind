@@ -7,9 +7,11 @@
 use bwbus::{map, Bus};
 use bwos::{wait, SharedMemory, Wait};
 pub use bwwm::Event;
+pub use bwwm::MAXIMIZED;
 use bwwm::{Client, Record, MAX_SIZE, MAX_WINDOWS};
 use std::collections::BTreeSet;
 use std::io::{Error, Result};
+use std::time::Duration;
 
 pub struct Display {
     client: Client,
@@ -25,6 +27,8 @@ struct Window {
     /// Which buffer the record shows.
     front: usize,
     presented: bool,
+    /// Buffers of the previous size, to give back after the next draw.
+    old: Vec<u32>,
 }
 
 impl Display {
@@ -33,15 +37,9 @@ impl Display {
         Ok(Display { client: Client::new(handles)?, windows: vec![], closing: BTreeSet::new(), next_buffer: 0 })
     }
 
-    /// Create a window. It appears after the first [`Display::draw`].
-    pub fn create(&mut self, title: &str, width: u32, height: u32) -> Result<u32> {
+    fn buffers(&mut self, width: u32, height: u32) -> Result<[(u32, SharedMemory); 2]> {
         if width == 0 || height == 0 || width > MAX_SIZE || height > MAX_SIZE {
             return Err(Error::other("window size out of range"));
-        }
-        let free = |(i, w): (usize, &Option<Window>)| w.is_none() && !self.closing.contains(&(i as u32));
-        let slot = self.windows.iter().enumerate().position(free).unwrap_or(self.windows.len());
-        if slot == MAX_WINDOWS {
-            return Err(Error::other("too many windows"));
         }
         let mut buffer = || {
             self.next_buffer += 1;
@@ -49,9 +47,19 @@ impl Display {
             self.client.attach(self.next_buffer, &memory)?;
             Ok::<_, Error>((self.next_buffer, memory))
         };
-        let buffers = [buffer()?, buffer()?];
+        Ok([buffer()?, buffer()?])
+    }
+
+    /// Create a window. It appears after the first [`Display::draw`].
+    pub fn create(&mut self, title: &str, width: u32, height: u32) -> Result<u32> {
+        let free = |(i, w): (usize, &Option<Window>)| w.is_none() && !self.closing.contains(&(i as u32));
+        let slot = self.windows.iter().enumerate().position(free).unwrap_or(self.windows.len());
+        if slot == MAX_WINDOWS {
+            return Err(Error::other("too many windows"));
+        }
+        let buffers = self.buffers(width, height)?;
         let record = Record { buffer: buffers[0].0, title: title.into(), ..Record::plain(width, height) };
-        let window = Some(Window { record, buffers, front: 0, presented: true });
+        let window = Some(Window { record, buffers, front: 0, presented: true, old: vec![] });
         if slot == self.windows.len() {
             self.windows.push(window);
         } else {
@@ -60,12 +68,43 @@ impl Display {
         Ok(slot as u32)
     }
 
+    /// Pixels have transparency from now on: 0xAARRGGBB, premultiplied.
+    pub fn set_transparent(&mut self, window: u32) -> Result<()> {
+        self.get(window)?.record.alpha = true;
+        Ok(())
+    }
+
+    fn get(&mut self, window: u32) -> Result<&mut Window> {
+        let w = self.windows.get_mut(window as usize).and_then(Option::as_mut);
+        w.ok_or_else(|| Error::other("no such window"))
+    }
+
+    /// Change the size. The next [`Display::draw`] must have the new one, and
+    /// until then the old content stays.
+    pub fn resize(&mut self, window: u32, width: u32, height: u32) -> Result<()> {
+        let r = &self.get(window)?.record;
+        if (r.width, r.height) == (width, height) {
+            return Ok(());
+        }
+        let buffers = self.buffers(width, height)?;
+        let w = self.get(window)?;
+        w.old.extend(w.buffers.iter().map(|b| b.0));
+        w.buffers = buffers;
+        w.record = Record { width, height, geometry: Record::plain(width, height).geometry, ..w.record.clone() };
+        w.record.input = w.record.geometry;
+        Ok(())
+    }
+
+    /// Let the user drag the window. Only works while a button is down on it.
+    pub fn start_move(&mut self, window: u32) -> Result<()> {
+        self.client.start_move(window as usize)
+    }
+
     /// Show new content: `width * height` pixels, 0xRRGGBB. Returns false and
     /// does nothing if the previous frame isn't on screen yet. Try again after
     /// [`Event::Presented`].
     pub fn draw(&mut self, window: u32, pixels: &[u32]) -> Result<bool> {
-        let missing = || Error::other("no such window");
-        let w = self.windows.get_mut(window as usize).and_then(Option::as_mut).ok_or_else(missing)?;
+        let w = self.get(window)?;
         if pixels.len() != (w.record.width * w.record.height) as usize {
             return Err(Error::other("wrong number of pixels"));
         }
@@ -78,8 +117,10 @@ impl Display {
         w.record.buffer = *id;
         w.record.serial = w.record.serial.wrapping_add(1);
         w.presented = false;
-        self.client.write(window as usize, &w.record);
+        let (record, old) = (w.record.clone(), std::mem::take(&mut w.old));
+        self.client.write(window as usize, &record);
         self.client.commit(window as usize)?;
+        old.into_iter().try_for_each(|b| self.client.detach(b))?;
         Ok(true)
     }
 
@@ -87,8 +128,8 @@ impl Display {
         if let Some(w) = self.windows.get_mut(window as usize).and_then(Option::take) {
             self.client.remove(window as usize)?;
             self.closing.insert(window);
-            for (id, _) in &w.buffers {
-                self.client.detach(*id)?;
+            for id in w.buffers.iter().map(|b| b.0).chain(w.old) {
+                self.client.detach(id)?;
             }
         }
         Ok(())
@@ -110,6 +151,11 @@ impl Display {
 
     /// Sleep until there may be events or bus calls.
     pub fn wait(&self, bus: &Bus) -> Result<()> {
-        wait(&[Wait::read(self.client.source()), Wait::read(bus.source())], None).map(|_| ())
+        self.wait_for(bus, None)
+    }
+
+    /// The same, but at most this long.
+    pub fn wait_for(&self, bus: &Bus, time: Option<Duration>) -> Result<()> {
+        wait(&[Wait::read(self.client.source()), Wait::read(bus.source())], time).map(|_| ())
     }
 }

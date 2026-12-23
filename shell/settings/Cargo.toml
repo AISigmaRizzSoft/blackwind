@@ -1,0 +1,10 @@
+[package]
+name = "bw-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bwbus.workspace = true
+bw-app.workspace = true

@@ -1,0 +1,790 @@
+// SPDX-License-Identifier: MIT
+//! What CSS declarations mean, and which ones win.
+use crate::css::{self, split, trim, Declaration, Element, Problem, Sheet, Token};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+/// Red, green, blue and alpha from 0 to 1. Not premultiplied.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Color(pub [f32; 4]);
+
+impl Color {
+    pub const TRANSPARENT: Color = Color([0.0; 4]);
+
+    pub fn rgb8(r: u8, g: u8, b: u8) -> Color {
+        Color([r, g, b, 255].map(|c| c as f32 / 255.0))
+    }
+
+    pub fn is_visible(self) -> bool {
+        self.0[3] > 0.0
+    }
+
+    pub fn fade(self, by: f32) -> Color {
+        let [r, g, b, a] = self.0;
+        Color([r, g, b, (a * by).clamp(0.0, 1.0)])
+    }
+
+    fn mix(self, other: Color, amount: f32) -> Color {
+        Color(std::array::from_fn(|i| (self.0[i] * (1.0 - amount) + other.0[i] * amount).clamp(0.0, 1.0)))
+    }
+
+    fn hex(s: &str) -> Option<Color> {
+        if !s.is_ascii() {
+            return None;
+        }
+        let one = |i: usize| u8::from_str_radix(&s[i..=i], 16).ok().map(|v| v * 17);
+        let two = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
+        let c = match s.len() {
+            3 => [one(0)?, one(1)?, one(2)?, 255],
+            4 => [one(0)?, one(1)?, one(2)?, one(3)?],
+            6 => [two(0)?, two(2)?, two(4)?, 255],
+            8 => [two(0)?, two(2)?, two(4)?, two(6)?],
+            _ => return None,
+        };
+        Some(Color(c.map(|c| c as f32 / 255.0)))
+    }
+
+    fn named(name: &str) -> Option<Color> {
+        Color::hex(match name {
+            "transparent" => "0000",
+            "black" => "000",
+            "white" => "fff",
+            "red" => "f00",
+            "green" => "008000",
+            "blue" => "00f",
+            "yellow" => "ff0",
+            "orange" => "ffa500",
+            "purple" => "800080",
+            "gray" | "grey" => "808080",
+            "silver" => "c0c0c0",
+            _ => return None,
+        })
+    }
+}
+
+/// Top, right, bottom and left.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Sides<T>(pub [T; 4]);
+
+impl Sides<f32> {
+    pub fn width(&self) -> f32 {
+        self.0[1] + self.0[3]
+    }
+    pub fn height(&self) -> f32 {
+        self.0[0] + self.0[2]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gradient {
+    /// In degrees. 0 goes up, 90 goes right.
+    pub angle: f32,
+    /// Positions from 0 to 1.
+    pub stops: Vec<(f32, Color)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    pub inset: bool,
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: Color,
+}
+
+/// Everything about how a node looks. Lengths are in pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Style {
+    // Inherited:
+    pub color: Color,
+    pub caret_color: Option<Color>,
+    pub font_family: Rc<Vec<String>>,
+    pub font_size: f32,
+    pub font_weight: u16,
+    pub italic: bool,
+    pub line_height: f32,
+    /// Custom properties, with nothing in them resolved yet.
+    pub(crate) variables: Rc<BTreeMap<String, Vec<Token>>>,
+
+    // Not inherited:
+    pub background: Color,
+    pub gradient: Option<Rc<Gradient>>,
+    pub margin: Sides<f32>,
+    pub padding: Sides<f32>,
+    pub border: Sides<f32>,
+    pub border_color: Sides<Option<Color>>,
+    pub radius: Sides<f32>,
+    pub min_width: f32,
+    pub min_height: f32,
+    pub shadows: Rc<Vec<Shadow>>,
+    pub outline: f32,
+    pub outline_offset: f32,
+    pub outline_color: Option<Color>,
+    pub opacity: f32,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Style {
+            color: Color::rgb8(0, 0, 0),
+            caret_color: None,
+            font_family: Rc::new(vec!["sans-serif".into()]),
+            font_size: 15.0,
+            font_weight: 400,
+            italic: false,
+            line_height: 1.3,
+            variables: Rc::default(),
+            background: Color::TRANSPARENT,
+            gradient: None,
+            margin: Sides::default(),
+            padding: Sides::default(),
+            border: Sides::default(),
+            border_color: Sides::default(),
+            radius: Sides::default(),
+            min_width: 0.0,
+            min_height: 0.0,
+            shadows: Rc::default(),
+            outline: 0.0,
+            outline_offset: 0.0,
+            outline_color: None,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl Style {
+    /// The style of a child nothing is said about.
+    fn inherit(&self) -> Style {
+        Style {
+            color: self.color,
+            caret_color: self.caret_color,
+            font_family: self.font_family.clone(),
+            font_size: self.font_size,
+            font_weight: self.font_weight,
+            italic: self.italic,
+            line_height: self.line_height,
+            variables: self.variables.clone(),
+            ..Style::default()
+        }
+    }
+
+    /// Space between the outer edge and the content.
+    pub fn inset(&self) -> Sides<f32> {
+        Sides(std::array::from_fn(|i| self.margin.0[i] + self.border.0[i] + self.padding.0[i]))
+    }
+}
+
+/// How far `var()` and `@name` may lead to each other, and how long a value may
+/// get. Stops loops and values that double at each step.
+const MAX_LOOKUPS: usize = 32;
+const MAX_TOKENS: usize = 4096;
+
+struct Values<'a> {
+    style: &'a Style,
+    parent: &'a Style,
+    colors: &'a HashMap<String, Vec<Token>>,
+    root_font: f32,
+}
+
+impl Values<'_> {
+    /// Replace `var(--x, fallback)`.
+    fn resolve(&self, tokens: &[Token], depth: usize, out: &mut Vec<Token>) -> Option<()> {
+        if depth > MAX_LOOKUPS {
+            return None;
+        }
+        for t in tokens {
+            match t {
+                Token::Function(name, arguments) if name == "var" => {
+                    let mut parts = arguments.splitn(2, |t| *t == Token::Char(','));
+                    let [Token::Ident(name)] = trim(parts.next()?) else { return None };
+                    let value = self.style.variables.get(name).map(|v| &v[..]).or(parts.next())?;
+                    self.resolve(trim(value), depth + 1, out)?;
+                }
+                Token::Function(name, arguments) => {
+                    let mut inner = vec![];
+                    self.resolve(arguments, depth + 1, &mut inner)?;
+                    out.push(Token::Function(name.clone(), inner));
+                }
+                t => out.push(t.clone()),
+            }
+            if out.len() > MAX_TOKENS {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    fn length(&self, t: &Token) -> Option<f32> {
+        let Token::Number(n, unit) = t else { return None };
+        Some(match unit.as_str() {
+            "px" => *n,
+            "" if *n == 0.0 => 0.0,
+            "pt" => n * 96.0 / 72.0,
+            "em" => n * self.style.font_size,
+            "rem" => n * self.root_font,
+            _ => return None,
+        })
+    }
+
+    fn positive(&self, t: &Token) -> Option<f32> {
+        self.length(t).filter(|l| *l >= 0.0)
+    }
+
+    fn color(&self, t: &[Token], depth: usize) -> Option<Color> {
+        if depth > MAX_LOOKUPS {
+            return None;
+        }
+        match t {
+            [Token::Hash(h)] => Color::hex(h),
+            [Token::Ident(n)] if n.eq_ignore_ascii_case("currentcolor") => Some(self.style.color),
+            [Token::Ident(n)] => Color::named(&n.to_ascii_lowercase()),
+            [Token::At(n)] => self.color(trim(self.colors.get(n)?), depth + 1),
+            [Token::Function(name, arguments)] => {
+                let color = |t| self.color(t, depth + 1);
+                let number = |t: &[Token]| match t {
+                    [Token::Number(n, u)] if u.is_empty() => Some(*n),
+                    [Token::Number(n, u)] if u == "%" => Some(n / 100.0),
+                    _ => None,
+                };
+                // Both rgb(1, 2, 3) and rgb(1 2 3 / 50%).
+                let mut parts: Vec<&[Token]> = split(arguments, ',').collect();
+                if parts.len() == 1 && name.starts_with("rgb") {
+                    let gap = |t: &Token| matches!(t, Token::Space | Token::Char('/'));
+                    parts = arguments.split(gap).filter(|p| !p.is_empty()).collect();
+                }
+                match (name.as_str(), &parts[..]) {
+                    ("rgb" | "rgba", [c, a]) => Some(color(c)?.fade(0.0).mix_alpha(number(a)?)),
+                    ("rgb" | "rgba", [r, g, b, a @ ..]) if a.len() < 2 => {
+                        let part = |t: &[Token]| match t {
+                            [Token::Number(n, u)] if u.is_empty() => Some((n / 255.0).clamp(0.0, 1.0)),
+                            _ => number(t).map(|n| n.clamp(0.0, 1.0)),
+                        };
+                        let a = a.first().map_or(Some(1.0), |a| number(a))?.clamp(0.0, 1.0);
+                        Some(Color([part(r)?, part(g)?, part(b)?, a]))
+                    }
+                    ("alpha", [c, a]) => Some(color(c)?.fade(number(a)?)),
+                    ("mix", [a, b, amount]) => Some(color(a)?.mix(color(b)?, number(amount)?.clamp(0.0, 1.0))),
+                    ("shade", [c, by]) => {
+                        let ([r, g, b, a], by) = (color(c)?.0, number(by)?);
+                        Some(Color([r * by, g * by, b * by, a].map(|c| c.clamp(0.0, 1.0))))
+                    }
+                    ("lighter", [c]) => Some(color(c)?.mix_rgb(1.0, 0.2)),
+                    ("darker", [c]) => Some(color(c)?.mix_rgb(0.0, 0.2)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// One to four values for the sides, or for the corners.
+    fn sides<T: Copy>(&self, words: &[&[Token]], read: impl Fn(&[Token]) -> Option<T>) -> Option<Sides<T>> {
+        let v: Vec<T> = words.iter().map(|w| read(w)).collect::<Option<_>>()?;
+        Some(Sides(match v[..] {
+            [a] => [a; 4],
+            [a, b] => [a, b, a, b],
+            [a, b, c] => [a, b, c, b],
+            [a, b, c, d] => [a, b, c, d],
+            _ => return None,
+        }))
+    }
+
+    fn gradient(&self, arguments: &[Token]) -> Option<Gradient> {
+        let mut parts: Vec<&[Token]> = split(arguments, ',').collect();
+        let angle = match parts.first()? {
+            [Token::Number(a, u)] if u == "deg" => Some(*a),
+            [Token::Ident(to), Token::Space, Token::Ident(side)] if to == "to" => Some(match side.as_str() {
+                "top" => 0.0,
+                "right" => 90.0,
+                "bottom" => 180.0,
+                "left" => 270.0,
+                _ => return None,
+            }),
+            _ => None,
+        };
+        if angle.is_some() {
+            parts.remove(0);
+        }
+        let last = parts.len().checked_sub(1).filter(|l| *l > 0)?;
+        let mut stops: Vec<(f32, Color)> = vec![];
+        for (i, p) in parts.iter().enumerate() {
+            let (color, at) = match p {
+                [color @ .., Token::Space, Token::Number(n, u)] if u == "%" => (color, n / 100.0),
+                _ => (*p, i as f32 / last as f32),
+            };
+            let at = at.clamp(stops.last().map_or(0.0, |s| s.0), 1.0);
+            stops.push((at, self.color(trim(color), 0)?));
+        }
+        Some(Gradient { angle: angle.unwrap_or(180.0), stops })
+    }
+
+    fn shadow(&self, tokens: &[Token]) -> Option<Shadow> {
+        let (mut lengths, mut color, mut inset) = (vec![], None, false);
+        for w in words(tokens) {
+            match w {
+                [Token::Ident(i)] if i == "inset" => inset = true,
+                [t] if self.length(t).is_some() => lengths.extend(self.length(t)),
+                _ if color.is_none() => color = Some(self.color(w, 0)?),
+                _ => return None,
+            }
+        }
+        let (x, y) = (*lengths.first()?, *lengths.get(1)?);
+        let blur = lengths.get(2).copied().unwrap_or(0.0).clamp(0.0, 200.0);
+        let spread = lengths.get(3).copied().unwrap_or(0.0);
+        (lengths.len() < 5).then(|| Shadow { inset, x, y, blur, spread, color: color.unwrap_or(self.style.color) })
+    }
+
+    /// Work out one declaration. None if it makes no sense.
+    fn apply(&self, name: &str, value: &[Token], s: &mut Style) -> Option<()> {
+        let words: Vec<&[Token]> = words(value).collect();
+        let one = || if let [t] = value { Some(t) } else { None };
+        if let [Token::Ident(word)] = value {
+            if matches!(word.as_str(), "inherit" | "initial" | "unset") {
+                let first = Style::default();
+                let inherited = self.parent.inherit();
+                let from = match word.as_str() {
+                    "inherit" => self.parent,
+                    "initial" => &first,
+                    _ => &inherited,
+                };
+                return copy(name, from, s);
+            }
+        }
+        let color = |t: &[Token]| self.color(t, 0);
+        let width = |t: &[Token]| match t {
+            [t] => self.positive(t),
+            _ => None,
+        };
+        let side = |prefix: &str, suffix: &str| {
+            let middle = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
+            ["top", "right", "bottom", "left"].iter().position(|s| *s == middle)
+        };
+        match name {
+            "color" => s.color = color(value)?,
+            "caret-color" => s.caret_color = Some(color(value)?),
+            "opacity" => match one()? {
+                Token::Number(n, u) if u.is_empty() => s.opacity = n.clamp(0.0, 1.0),
+                _ => return None,
+            },
+            "font-size" => {
+                s.font_size = match one()? {
+                    Token::Number(n, u) if u == "%" => self.parent.font_size * n / 100.0,
+                    Token::Number(n, u) if u == "em" => self.parent.font_size * n,
+                    t => self.length(t)?,
+                }
+                .clamp(1.0, 500.0);
+            }
+            "font-weight" => {
+                s.font_weight = match one()? {
+                    Token::Ident(w) if w == "normal" => 400,
+                    Token::Ident(w) if w == "bold" => 700,
+                    Token::Number(n, u) if u.is_empty() && (1.0..=1000.0).contains(n) => *n as u16,
+                    _ => return None,
+                }
+            }
+            "font-style" => {
+                s.italic = match one()? {
+                    Token::Ident(w) if w == "normal" => false,
+                    Token::Ident(w) if w == "italic" || w == "oblique" => true,
+                    _ => return None,
+                }
+            }
+            "font-family" => {
+                let family = |t: &[Token]| match t {
+                    [Token::Str(s)] => Some(s.clone()),
+                    // A name can be several words without quotes.
+                    _ => t
+                        .iter()
+                        .map(|t| match t {
+                            Token::Ident(i) => Some(i.as_str()),
+                            Token::Space => Some(" "),
+                            _ => None,
+                        })
+                        .collect(),
+                };
+                s.font_family = Rc::new(split(value, ',').map(family).collect::<Option<_>>()?);
+            }
+            "line-height" => {
+                s.line_height = match one()? {
+                    Token::Number(n, u) if u.is_empty() => *n,
+                    Token::Number(n, u) if u == "%" => n / 100.0,
+                    t => self.length(t)? / self.style.font_size,
+                }
+                .clamp(0.5, 10.0);
+            }
+            "background-color" => s.background = color(value)?,
+            "background-image" | "background" => {
+                let (mut gradient, mut plain) = (None, None);
+                match value {
+                    [Token::Ident(n)] if n == "none" => {}
+                    [Token::Function(f, a)] if f == "linear-gradient" => gradient = Some(Rc::new(self.gradient(a)?)),
+                    _ if name == "background" => plain = Some(color(value)?),
+                    _ => return None,
+                }
+                s.gradient = gradient;
+                if name == "background" {
+                    s.background = plain.unwrap_or(Color::TRANSPARENT);
+                }
+            }
+            "margin" => s.margin = self.sides(&words, |t| if let [t] = t { self.length(t) } else { None })?,
+            "padding" => s.padding = self.sides(&words, width)?,
+            "border-width" => s.border = self.sides(&words, width)?,
+            "border-color" => s.border_color = self.sides(&words, |t| color(t).map(Some))?,
+            "border-radius" => s.radius = self.sides(&words, width)?,
+            "border-top-left-radius" => s.radius.0[0] = width(value)?,
+            "border-top-right-radius" => s.radius.0[1] = width(value)?,
+            "border-bottom-right-radius" => s.radius.0[2] = width(value)?,
+            "border-bottom-left-radius" => s.radius.0[3] = width(value)?,
+            "min-width" => s.min_width = width(value)?,
+            "min-height" => s.min_height = width(value)?,
+            "border-style" | "outline-style" => {
+                // Only solid lines exist, so this just turns them off.
+                match one()? {
+                    Token::Ident(w) if w == "solid" => {}
+                    Token::Ident(w) if w == "none" && name == "border-style" => s.border = Sides::default(),
+                    Token::Ident(w) if w == "none" => s.outline = 0.0,
+                    _ => return None,
+                }
+            }
+            "outline-width" => s.outline = width(value)?,
+            "outline-offset" => s.outline_offset = self.length(one()?)?,
+            "outline-color" => s.outline_color = Some(color(value)?),
+            "border" | "outline" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+                let (mut wide, mut colored) = (None, None);
+                for w in &words {
+                    match w {
+                        [Token::Ident(n)] if n == "none" => wide = Some(0.0),
+                        [Token::Ident(n)] if n == "solid" => {}
+                        [t] if self.positive(t).is_some() => wide = self.positive(t),
+                        w => colored = Some(color(w)?),
+                    }
+                }
+                let wide = wide.unwrap_or(1.0);
+                match side("border-", "") {
+                    Some(i) => (s.border.0[i], s.border_color.0[i]) = (wide, colored),
+                    None if name == "border" => (s.border, s.border_color) = (Sides([wide; 4]), Sides([colored; 4])),
+                    None => (s.outline, s.outline_color) = (wide, colored),
+                }
+            }
+            "box-shadow" => {
+                s.shadows = match value {
+                    [Token::Ident(n)] if n == "none" => Rc::default(),
+                    _ => Rc::new(split(value, ',').map(|t| self.shadow(t)).collect::<Option<_>>()?),
+                }
+            }
+            _ => {
+                if let Some(i) = side("margin-", "") {
+                    s.margin.0[i] = self.length(one()?)?;
+                } else if let Some(i) = side("padding-", "") {
+                    s.padding.0[i] = width(value)?;
+                } else if let Some(i) = side("border-", "-width") {
+                    s.border.0[i] = width(value)?;
+                } else {
+                    let i = side("border-", "-color")?;
+                    s.border_color.0[i] = Some(color(value)?);
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+impl Color {
+    fn mix_alpha(self, a: f32) -> Color {
+        let [r, g, b, _] = self.0;
+        Color([r, g, b, a.clamp(0.0, 1.0)])
+    }
+
+    /// Move towards black (0) or white (1).
+    fn mix_rgb(self, to: f32, amount: f32) -> Color {
+        self.mix(Color([to, to, to, self.0[3]]), amount)
+    }
+}
+
+/// Values separated by spaces.
+fn words(t: &[Token]) -> impl Iterator<Item = &[Token]> {
+    t.split(|t| *t == Token::Space).filter(|w| !w.is_empty())
+}
+
+/// For `inherit`, `initial` and `unset`.
+fn copy(name: &str, from: &Style, to: &mut Style) -> Option<()> {
+    match name {
+        "color" => to.color = from.color,
+        "caret-color" => to.caret_color = from.caret_color,
+        "font-size" => to.font_size = from.font_size,
+        "font-weight" => to.font_weight = from.font_weight,
+        "font-style" => to.italic = from.italic,
+        "font-family" => to.font_family = from.font_family.clone(),
+        "line-height" => to.line_height = from.line_height,
+        "opacity" => to.opacity = from.opacity,
+        "background-color" => to.background = from.background,
+        "background-image" => to.gradient = from.gradient.clone(),
+        "background" => (to.background, to.gradient) = (from.background, from.gradient.clone()),
+        "margin" => to.margin = from.margin,
+        "padding" => to.padding = from.padding,
+        "border" => (to.border, to.border_color) = (from.border, from.border_color),
+        "border-width" => to.border = from.border,
+        "border-color" => to.border_color = from.border_color,
+        "border-radius" => to.radius = from.radius,
+        "min-width" => to.min_width = from.min_width,
+        "min-height" => to.min_height = from.min_height,
+        "box-shadow" => to.shadows = from.shadows.clone(),
+        "outline" => {
+            (to.outline, to.outline_color, to.outline_offset) = (from.outline, from.outline_color, from.outline_offset);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Who wrote a style sheet. Later ones win.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Origin {
+    /// The look that comes with the engine.
+    Base,
+    /// What an app wants.
+    App,
+    /// The user's theme, which has the last word.
+    Theme,
+}
+
+/// The styles of all nodes that have the same parent style and match the same
+/// rules are the same, so they are only worked out once.
+type CacheKey = (*const Style, Vec<u32>);
+
+#[derive(Default)]
+pub struct Styles {
+    sheets: Vec<(Origin, Sheet)>,
+    colors: HashMap<String, Vec<Token>>,
+    /// Keeps the parent alive too, so its address isn't reused.
+    cache: HashMap<CacheKey, (Rc<Style>, Rc<Style>)>,
+    /// Font size of the root, for `rem`.
+    root_font: f32,
+    pub problems: Vec<Problem>,
+}
+
+/// Forget old styles when there are this many.
+const MAX_CACHE: usize = 4096;
+
+impl Styles {
+    /// Replace all style sheets of one origin.
+    pub fn set(&mut self, origin: Origin, text: &str) -> Vec<Problem> {
+        let mut sheet = css::parse(text);
+        let problems = std::mem::take(&mut sheet.problems);
+        self.sheets.retain(|(o, _)| *o != origin);
+        self.sheets.push((origin, sheet));
+        self.sheets.sort_by_key(|(o, _)| *o);
+        self.colors.clear();
+        for (_, s) in &self.sheets {
+            self.colors.extend(s.colors.iter().cloned());
+        }
+        self.cache.clear();
+        problems
+    }
+
+    pub fn style(&mut self, path: &[Element], parent: &Rc<Style>) -> Rc<Style> {
+        // Rules in the order they apply: origin, then weight, then position.
+        let mut found: Vec<(Origin, u32, u32)> = vec![];
+        let mut n = 0;
+        for (origin, sheet) in &self.sheets {
+            for rule in &sheet.rules {
+                let weight = rule.selectors.iter().filter(|s| s.matches(path)).map(|s| s.weight).max();
+                found.extend(weight.map(|w| (*origin, w, n)));
+                n += 1;
+            }
+        }
+        found.sort();
+        let key: CacheKey = (Rc::as_ptr(parent), found.iter().map(|f| f.2).collect());
+        if let Some((_, style)) = self.cache.get(&key) {
+            return style.clone();
+        }
+        let rules: Vec<_> = self.sheets.iter().flat_map(|(_, s)| &s.rules).collect();
+        let matched: Vec<_> = found.iter().map(|f| rules[f.2 as usize].declarations.clone()).collect();
+        let all = || matched.iter().flat_map(|d| d.iter());
+        // Important ones come again at the end.
+        let ordered: Vec<&Declaration> = all().filter(|d| !d.important).chain(all().filter(|d| d.important)).collect();
+
+        let mut style = parent.inherit();
+        let is_root = path.len() == 1;
+        let custom = |d: &&&Declaration| d.name.starts_with("--");
+        if ordered.iter().any(|d| custom(&d)) {
+            let mut variables = (*style.variables).clone();
+            variables.extend(ordered.iter().filter(custom).map(|d| (d.name.clone(), d.value.clone())));
+            style.variables = Rc::new(variables);
+        }
+        // Others depend on the font size and color, so those go first.
+        let group = |d: &Declaration| match d.name.as_str() {
+            "font-size" => 0,
+            "color" => 1,
+            _ => 2,
+        };
+        for g in 0..3 {
+            for d in ordered.iter().filter(|d| !custom(d) && group(d) == g) {
+                let current = style.clone();
+                let root_font = if is_root { current.font_size } else { self.root_font };
+                let values = Values { style: &current, parent, colors: &self.colors, root_font };
+                let mut tokens = vec![];
+                let good = values
+                    .resolve(&d.value, 0, &mut tokens)
+                    .and_then(|()| values.apply(&d.name, trim(&tokens), &mut style));
+                let problem = Problem { line: d.line, text: format!("can't use this value for {}", d.name) };
+                if good.is_none() && !self.problems.contains(&problem) {
+                    self.problems.push(problem);
+                }
+            }
+            if g == 0 && is_root {
+                self.root_font = style.font_size;
+            }
+        }
+        if self.cache.len() > MAX_CACHE {
+            self.cache.clear();
+        }
+        let style = Rc::new(style);
+        self.cache.insert(key, (parent.clone(), style.clone()));
+        style
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::States;
+
+    fn element<'a>(name: &'a str, states: States) -> Element<'a> {
+        Element { name, id: "", classes: &[], states, index: 0, count: 1 }
+    }
+
+    /// Styles of a window and a button in it.
+    fn styles(css: &str) -> (Rc<Style>, Rc<Style>, Vec<Problem>) {
+        let mut s = Styles::default();
+        let mut problems = s.set(Origin::App, css);
+        let none = States::default();
+        let window = s.style(&[element("window", none)], &Rc::default());
+        let button = s.style(&[element("window", none), element("button", States::HOVER)], &window);
+        problems.append(&mut s.problems);
+        (window, button, problems)
+    }
+
+    #[test]
+    fn the_right_declaration_wins() {
+        let (_, b, p) = styles(
+            "button:hover { padding: 3px } button { padding: 1px 2px; margin: 9px !important; opacity: .5 }
+             * { margin: 1px; opacity: 1 } button { opacity: .7 }",
+        );
+        assert_eq!(p, []);
+        assert_eq!((b.padding, b.margin, b.opacity), (Sides([3.0; 4]), Sides([9.0; 4]), 0.7));
+    }
+
+    #[test]
+    fn origins() {
+        let mut s = Styles::default();
+        s.set(Origin::Theme, "a { opacity: .3 }");
+        s.set(Origin::App, "a:hover { opacity: .5; padding: 1px }");
+        s.set(Origin::Base, "a { opacity: .1; padding: 2px; margin: 4px }");
+        let a = s.style(&[element("a", States::HOVER)], &Rc::default());
+        assert_eq!((a.opacity, a.padding.0[0], a.margin.0[0]), (0.3, 1.0, 4.0));
+        s.set(Origin::Theme, "");
+        assert_eq!(s.style(&[element("a", States::HOVER)], &Rc::default()).opacity, 0.5);
+    }
+
+    #[test]
+    fn inheritance_units_and_variables() {
+        let (w, b, p) = styles(
+            "@define-color accent #336699; @define-color soft alpha(@accent, .5);
+             window { --gap: 4px; --text: var(--missing, red); font-size: 20px; padding: 1px; color: var(--text) }
+             button { font-size: 150%; padding: var(--gap) 1em 1rem; border: 2px solid @soft; background: @accent }",
+        );
+        assert_eq!(p, []);
+        assert_eq!((w.font_size, b.font_size), (20.0, 30.0));
+        assert_eq!(b.color, Color([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(b.padding, Sides([4.0, 30.0, 20.0, 30.0]));
+        assert_eq!(b.background, Color::rgb8(0x33, 0x66, 0x99));
+        assert_eq!(b.border_color.0[2], Some(Color::rgb8(0x33, 0x66, 0x99).fade(0.5)));
+    }
+
+    #[test]
+    fn values() {
+        let (_, b, p) = styles(
+            "button { background: linear-gradient(to right, red, #00f 40%, rgb(0 0 0 / 50%));
+             box-shadow: inset 0 1px 2px 3px rgba(0, 0, 0, 0.5), 1px 2px black; border-bottom: 3px solid;
+             font-family: Noto Sans, \"A, B\", sans-serif; margin: -3px 0; color: mix(black, white, .5) }",
+        );
+        assert_eq!(p, []);
+        let g = b.gradient.as_ref().unwrap();
+        assert_eq!((g.angle, g.stops.len(), g.stops[1].0), (90.0, 3, 0.4));
+        assert_eq!(b.shadows.len(), 2);
+        assert!(b.shadows[0].inset && b.shadows[0].spread == 3.0);
+        assert_eq!(b.border, Sides([0.0, 0.0, 3.0, 0.0]));
+        assert_eq!(*b.font_family, ["Noto Sans", "A, B", "sans-serif"]);
+        assert_eq!((b.margin.0[0], b.color.0[0]), (-3.0, 0.5));
+    }
+
+    #[test]
+    fn loops_and_nonsense() {
+        let (_, b, p) = styles(
+            "@define-color a @b; @define-color b @a; window { --x: var(--y); --y: var(--x) }
+             button { color: @a; padding: var(--x); margin: 3; border-radius: -1px; wobble: 1px; opacity: 0.4 }",
+        );
+        assert_eq!(p.len(), 5, "{p:?}");
+        assert_eq!((b.opacity, b.padding.0[0]), (0.4, 0.0));
+        // Each one doubles the last.
+        let mut css = String::from("window { --v0: 1px 1px;");
+        (1..60).for_each(|i| css += &format!("--v{i}: var(--v{0}) var(--v{0});", i - 1));
+        assert_eq!(styles(&format!("{css} margin: var(--v59) }}")).2.len(), 1);
+    }
+
+    #[test]
+    fn random_text_does_no_harm() {
+        let words = [
+            "button",
+            "window",
+            "{",
+            "}",
+            ":",
+            ";",
+            "(",
+            ")",
+            "rgb(",
+            "var(",
+            "--a",
+            "@a",
+            "@define-color",
+            " ",
+            "1px",
+            "-",
+            ".",
+            "#",
+            "#fff",
+            "color",
+            "margin",
+            "background",
+            "linear-gradient(",
+            ",",
+            "/*",
+            "*/",
+            "\"",
+            "\\",
+            "é",
+            "%",
+            "50%",
+            ":hover",
+            ":not(",
+            ">",
+            "!important",
+            "box-shadow",
+            "1e9",
+            "border",
+            "inherit",
+        ];
+        let mut r = 1u64;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..30 {
+                r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                text += words[(r >> 33) as usize % words.len()];
+            }
+            styles(&text);
+        }
+    }
+}
