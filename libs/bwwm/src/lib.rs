@@ -124,7 +124,7 @@ fn invalid(text: &str) -> Error {
 }
 
 fn words(bytes: &[u8]) -> Vec<u32> {
-    bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+    bytes.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
 }
 
 fn request_bytes(kind: u32, buffer: u32) -> Vec<u8> {

@@ -1,0 +1,5 @@
+# Pinned so that everyone gets the same compiler and lints.
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
