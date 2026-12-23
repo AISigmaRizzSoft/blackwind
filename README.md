@@ -9,4 +9,5 @@ The core will be Rust, with C++ for the Qt6 interface.
 - [Design thread](docs/design-thread-2026-12-15.pdf): the original design, unchanged
 - [Implementation plan](docs/implementation-plan.md): what has to be built, in what order, and what must be decided first
 - [Experiment 1](experiments/tasklet-roundtrip/README.md): a working tasklet, with measurements
+- [Experiment 2](experiments/button-impersonation/README.md): one GTK4 and one Qt6 app on a shared engine
 - [`tools/abi_census.py`](tools/abi_census.py): measures how much of GTK4, libadwaita and Qt6 real apps import

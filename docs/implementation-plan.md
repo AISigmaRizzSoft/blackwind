@@ -22,7 +22,7 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
 |---|---|---|---|
 | D1 | Implementation language | **Decided 2026-12-23:** Rust for the core, C++ for the Qt interface, C shims for GTK's variadic functions | Everything. Qt6 apps need the C++ ABI whatever the core uses. Check that the custom OS can host the chosen toolchain. |
 | D2 | Is NT a real target, or is the registry only an example? | Treat NT as out of scope until after the custom OS | On NT, the system's own window manager owns windows, so the compositor would need a different design. |
-| D3 | How far down does impersonation go? | Replace GTK4, libadwaita, QtGui and QtWidgets. Keep the real GLib/GObject/GIO and QtCore. | Those lower libraries are not UI. Reimplementing them adds a lot of work and no visible result. |
+| D3 | How far down does impersonation go? | Replace GTK4, libadwaita, QtGui and QtWidgets. Keep the real GLib/GObject/GIO and QtCore. Experiment 2 shows this split works. | Those lower libraries are not UI. Reimplementing them adds a lot of work and no visible result. |
 | D4 | How strict is "clean-room"? | Written spec from public headers, docs and observed app behaviour. Implementers have not read the toolkit source. | It decides who may write the code. AI models, including the one that drafted this plan, may have seen GTK and Qt source in training, so AI-written code may not meet a strict standard. Get legal advice if this matters. |
 | D5 | Custom OS: what does its kernel offer? | Fill in the OS abstraction checklist in 4.1 | It sets the lowest common denominator for shared memory, handle passing, executable mappings and GPU. |
 
@@ -197,10 +197,19 @@ What this says:
   GNOME Settings needs 646.
 - These are lower bounds. They miss interface XML, properties and signals, and everything below.
 
+[Experiment 2](../experiments/button-impersonation/README.md) ran a small GTK4 app and a small Qt6 app,
+unmodified, on one engine. It suggests this method: compile each interface against the stock public
+headers, generate a stub for every missing function so apps report what they need, and test every feature
+against the stock toolkit.
+
 Hard parts that symbol counts hide:
 
+- **Undocumented behaviour:** the biggest risk after experiment 2. Mistakes can be silent, such as a close
+  handler that never runs.
+
 - **Qt:** apps subclass its classes and compile its header code into themselves. Class sizes, virtual
-  function order and inline behaviour must match exactly.
+  function order and inline behaviour must match exactly. Building against the public headers handles
+  most of this, for one toolkit version at a time.
 - **QML:** many modern Qt apps, including much of KDE, use Qt Quick instead of widgets. That is a
   separate engine. *Proposal:* leave it out of the first version.
 - **Private Qt interfaces:** one of the four apps, qt6ct, imports 28 private QtGui symbols.
@@ -279,7 +288,7 @@ Each is throwaway code that answers one question.
    map it, call it. Compare with a plain message and with an ordinary shared memory ring.
    *If the ring is just as fast, tasklets are about format flexibility and flex, not speed. That is still
    a valid reason, but the design should say so.*
-2. **Smallest impersonation.** One button window in GTK4 and in Qt6, unmodified binaries, one shared
+2. **Smallest impersonation. Done: [both run on one engine, pixel-identical](../experiments/button-impersonation/README.md).** One button window in GTK4 and in Qt6, unmodified binaries, one shared
    layout engine. *This is the riskiest assumption in the project. If Qt's binary layout is too
    costly, find out here.*
 3. **Lazy window.** One process sends a layout tree, another draws it, with one buffer node inside.
