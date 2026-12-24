@@ -313,6 +313,30 @@ fn run() -> Res {
     answer.reply()?;
     check!(start.elapsed() < Duration::from_millis(500), "and for a signal");
 
+    // Far more than fits, sent by another connection that waits meanwhile.
+    let flood = std::thread::spawn(|| -> Result<(), String> {
+        let (c, _) = x11rb::connect(None).map_err(|e| e.to_string())?;
+        let run = || -> Res {
+            let (pixmap, gc) = (c.generate_id()?, c.generate_id()?);
+            let root = c.setup().roots[0].root;
+            c.create_pixmap(24, pixmap, root, 200, 200)?;
+            c.create_gc(gc, pixmap, &Default::default())?;
+            let time = sync::Trigger {
+                counter: 0x120,
+                wait_type: sync::VALUETYPE::RELATIVE,
+                wait_value: sync::Int64 { hi: 0, lo: 300 },
+                test_type: sync::TESTTYPE::POSITIVE_COMPARISON,
+            };
+            c.sync_await_(&[sync::Waitcondition { trigger: time, event_threshold: sync::Int64 { hi: 0, lo: 0 } }])?;
+            for _ in 0..200 {
+                c.put_image(ImageFormat::Z_PIXMAP, pixmap, gc, 200, 200, 0, 0, 0, 24, &[1; 160_000])?;
+            }
+            Ok(c.sync()?)
+        };
+        run().map_err(|e| e.to_string())
+    });
+    check!(flood.join().map_err(|_| "flood panicked")? == Ok(()), "goes on after a lot was sent while waiting");
+
     // What drivers watch the window for.
     c.configure_window(window, &ConfigureWindowAux::new().width(300))?.check()?;
     match a.next()? {

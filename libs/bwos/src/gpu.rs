@@ -459,6 +459,7 @@ fn sync(fd: RawFd, flags: u64) -> Result<()> {
 ///
 /// # Safety
 /// `from` must be valid for as many bytes as `to` has. It may change meanwhile.
+#[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
 unsafe fn copy_uncached(from: *const u8, to: &mut [u32]) {
     let (mut from, mut at, mut left) = (from, to.as_mut_ptr().cast::<u8>(), to.len() * 4);
     #[cfg(target_arch = "x86_64")]

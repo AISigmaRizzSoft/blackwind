@@ -112,7 +112,9 @@ impl Client {
     }
 
     pub fn listens(&self) -> bool {
-        self.output.len() < ENOUGH
+        // What it sends while it waits would only pile up here.
+        let room = self.waits_for.is_none() || self.input.len() < ENOUGH;
+        room && self.output.len() < ENOUGH
     }
 
     /// Whether there is a request that was read but not handled.
