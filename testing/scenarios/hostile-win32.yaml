@@ -1,0 +1,13 @@
+# Win32 programs that send nonsense, or try to reach another session's windows,
+# don't affect others.
+session: ../sessions/hostile-win32.yaml
+steps:
+  - wait-window: Hello
+  - key: 30
+  - wait-program: {name: spy, state: exited, code: 0}
+  - wait-program: {name: noise-1, state: exited, code: 0}
+  - wait-program: {name: noise-2, state: exited, code: 0}
+  - wait-program: {name: win32, state: ready, starts: 1}
+  - wait-focus: Hello
+  - close: Hello
+  - wait-program: {name: window, state: exited, code: 0}

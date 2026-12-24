@@ -225,7 +225,8 @@ impl Ui {
     }
 
     /// The control at a point, even if it is disabled.
-    fn control_at(&self, x: f32, y: f32) -> Option<Id> {
+    /// The button, entry or other thing to use at a point.
+    pub fn control_at(&self, x: f32, y: f32) -> Option<Id> {
         self.ancestors(self.find(x, y)?).into_iter().find(|id| self.is_control(*id))
     }
 

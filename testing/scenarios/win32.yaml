@@ -1,0 +1,81 @@
+# Win32 windows without Wine: the frame, a menu, a dialog, and a game that wants
+# a screen of 320 by 200.
+session: ../sessions/win32.yaml
+steps:
+  - wait-focus: Hello
+  - expect-screen: opened
+  - move: [200, 180]
+  - click: right
+  - expect-screen: menu
+  - move: [240, 260]
+  - click: left
+  - expect-screen: chosen
+  # Clicking elsewhere closes it.
+  - move: [200, 180]
+  - click: right
+  - expect-screen: menu-again
+  - move: [10, 10]
+  - click: left
+  - expect-screen: menu-closed
+  - key: 30
+  - key-down: 42
+  - key: 48
+  - key-up: 42
+  - scroll: [0, 120]
+  - expect-screen: typed
+  # A dialog keeps its owner from being used.
+  - key: 32
+  - wait-focus: Dialog
+  - expect-screen: dialog
+  - move: [140, 90]
+  - click: left
+  - wait-focus: Dialog
+  - expect-screen: dialog-stays
+  - key: 1
+  - wait-focus: Hello
+  - expect-screen: dialog-closed
+  # By its title bar, and by a corner just outside of it.
+  - move: [200, 90]
+  - press: left
+  - wait-drag: Hello
+  - move: [100, 40]
+  - release: left
+  - expect-screen: moved
+  - move: [299, 230]
+  - press: left
+  - wait-drag: Hello
+  - move: [360, 300]
+  - release: left
+  - expect-screen: resized
+  - press: left
+  - wait-drag: Hello
+  - move: [60, 60]
+  - release: left
+  - expect-screen: smallest
+  # The program moves it.
+  - key: 35
+  - expect-screen: moved-itself
+  # Super+M, and the program itself.
+  - key-down: 125
+  - key: 50
+  - expect-screen: maximized
+  - key: 50
+  - key-up: 125
+  - expect-screen: moved-itself
+  - key: 50
+  - expect-screen: maximized
+  - key: 50
+  - expect-screen: moved-itself
+  # The small screen is as large as fits, and what the pointer is on is right.
+  - key: 33
+  - wait-focus: Game
+  - move: [320, 200]
+  - expect-screen: game
+  - click: left
+  - expect-screen: game-clicked
+  - key: 1
+  - wait-focus: Hello
+  - expect-screen: moved-itself
+  - close: Hello
+  - wait-no-window: Hello
+  - wait-program: {name: window, state: exited, code: 0}

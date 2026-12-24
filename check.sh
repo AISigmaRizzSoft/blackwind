@@ -37,4 +37,11 @@ if command -v wine wl-paste >/dev/null && testing/apps/wine.sh --prepare >/dev/n
 else
     echo "skipped testing/apps/wine.yaml: needs a Wine that works, and wl-paste"
 fi
+if testing/apps/windows.sh --prepare; then
+    need windows
+    need windows-clipboard wl-copy
+    [ ! -f target/wine-driver/i386-unix/winebw.so ] || [ ! -f target/windows/windows-i686.exe ] || need windows-32bit
+else
+    echo "skipped testing/apps/windows*.yaml: compat/wine/README.md says what they need"
+fi
 [ -z "$apps" ] || target/debug/bwtest $apps

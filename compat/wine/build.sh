@@ -1,0 +1,43 @@
+#!/bin/sh
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Builds the driver for the Wine that is installed, into target/wine-driver: for
+# 64-bit programs, and for 32-bit ones if everything for those is there. See
+# README.md for what that is.
+set -e
+cd "$(dirname "$0")"
+root=$(cd ../.. && pwd)
+to=$root/target/wine-driver
+case $(wine --version 2>/dev/null) in
+wine-9.0*) ;;
+*) echo "This is for Wine 9.0, whose interface for drivers no other version has." >&2; exit 1 ;;
+esac
+
+# Wine's name for a processor, those of Debian, Rust and the compiler for
+# Windows, and options.
+build() {
+    arch=$1 wine=/usr/lib/$2/wine rust=$3 mingw=$4-w64-mingw32-gcc
+    shift 4
+    [ "$rust" = "$(rustc -vV | sed -n 's/^host: //p')" ] && target= dir=debug || target="--target $rust" dir=$rust/debug
+    (cd "$root" && cargo build -q --locked -p bw32 $target)
+    mkdir -p "$to/$arch-unix" "$to/$arch-windows"
+    flags="$* -std=gnu11 -O2 -g -Wall -Wno-unknown-pragmas -Werror -fshort-wchar -D_GNU_SOURCE -D__WINESRC__
+        -D_WIN32_WINNT=0x0a00 -Iinclude -I/usr/include/wine/wine/windows -I/usr/include/wine
+        -I$root/libs/bw32/include"
+    gcc $flags -DWINE_UNIX_LIB -fPIC -fvisibility=hidden -shared -Wl,-soname,winebw.so -Wl,-z,defs \
+        -Wl,--exclude-libs,ALL -Wl,--gc-sections -o "$to/$arch-unix/winebw.so" \
+        main.c window.c screen.c input.c clipboard.c "$root/target/$dir/libbw32.a" \
+        -L"$wine/$arch-unix" -l:win32u.so -l:ntdll.so -lpthread -lm -ldl
+    libs=$wine/$arch-windows
+    "$mingw" $flags -ffreestanding -shared -nostdlib -Wl,--entry,$entry -Wl,--kill-at \
+        -o "$to/$arch-windows/winebw.drv" dll.c winebw.def "$libs/libwinecrt0.a" "$libs/libkernel32.a" "$libs/libntdll.a"
+    winebuild --builtin "$to/$arch-windows/winebw.drv"
+}
+
+entry=DllMainCRTStartup
+build x86_64 x86_64-linux-gnu x86_64-unknown-linux-gnu x86_64 -m64
+if [ -f /usr/lib/i386-linux-gnu/wine/i386-windows/libntdll.a ] && command -v i686-w64-mingw32-gcc >/dev/null; then
+    entry=_DllMainCRTStartup@12
+    build i386 i386-linux-gnu i686-unknown-linux-gnu i686 -m32 -msse2 -mstackrealign
+else
+    echo "without the driver for 32-bit programs" >&2
+fi

@@ -6,87 +6,23 @@ use crate::region::Rect;
 use crate::server::*;
 use crate::surface::{copy, Mode, Shared, Surface};
 use crate::window::Window;
-use bw_app::settings::{self, Settings};
+pub use bw_app::titlebar::Look;
+use bw_app::titlebar::{Button, TitleBar, Used};
 use bw_native::{Popup, MAXIMIZED, MAX_SIZE};
 use bwwm::{Area, BOTTOM, FULLSCREEN, LEFT, MINIMIZED, RIGHT, TOP};
-use knight::{Action, Align, Event, Fonts, Id, Origin, Ui};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 use x11rb_protocol::protocol::xproto::*;
 
 /// Around windows with our title bar, for resizing with the pointer.
 const MARGIN: i32 = 6;
 /// How far from a corner it still resizes both ways.
 const CORNER: i32 = 18;
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Windows on screen for one app.
 const MAX_TOPS: usize = 100;
 /// Pixels in all windows together. The compositor has a limit for a layer, and
 /// each window has two buffers, and four for a moment while it is resized.
 const MAX_AREA: i64 = 120 << 20;
-
-/// How title bars look.
-pub struct Look {
-    fonts: Fonts,
-    css: String,
-    theme: String,
-}
-
-const CSS: &str = "
-window { background: transparent; border: none; padding: 0 }
-.headerbar { padding: 3px 5px 3px 14px; min-height: 28px; border-radius: 12px 12px 0 0 }
-window.maximized .headerbar { border-radius: 0 }
-.headerbar button { background: transparent; border-radius: 13px; padding: 0; min-width: 26px; min-height: 26px }
-.headerbar button:hover { background: @control }
-.headerbar button.close:hover { background: #d43c4a; color: white }
-";
-
-impl Look {
-    pub fn new(fonts: Fonts) -> Look {
-        Look { fonts, css: Settings::load().css() + CSS, theme: settings::theme() }
-    }
-}
-
-struct Frame {
-    ui: Ui,
-    title: Id,
-    buttons: [Id; 3],
-    height: i32,
-    /// The last press on the bar itself.
-    pressed: Option<Instant>,
-    /// Whether the button that is down went down here.
-    holds: bool,
-}
-
-impl Frame {
-    fn new(look: &Look, title: &str) -> Frame {
-        let mut ui = Ui::new(look.fonts.clone(), title);
-        for p in ui.set_css(Origin::App, &look.css).into_iter().chain(ui.set_css(Origin::Theme, &look.theme)) {
-            eprintln!("title bar: {p}");
-        }
-        let bar = ui.row(2.0);
-        ui.set_class(bar, "headerbar", true);
-        ui.set_expand(bar, true, false);
-        let label = ui.short_text(title);
-        ui.set_expand(label, true, false);
-        ui.set_align(label, Align::Start, Align::Center);
-        ui.add(bar, label);
-        let buttons = [("–", "Minimize", "minimize"), ("□", "Maximize", "maximize"), ("×", "Close", "close")];
-        let buttons = buttons.map(|(text, name, class)| {
-            let b = ui.button(text);
-            ui.set_label(b, name);
-            ui.set_class(b, class, true);
-            ui.set_align(b, Align::Center, Align::Center);
-            ui.add(bar, b);
-            b
-        });
-        let root = ui.root();
-        ui.add(root, bar);
-        let height = ui.height_for(400.0).ceil().clamp(1.0, 200.0) as i32;
-        Frame { ui, title: label, buttons, height, pressed: None, holds: false }
-    }
-}
 
 /// A window on the desktop.
 pub struct Top {
@@ -97,7 +33,7 @@ pub struct Top {
     parent: Option<u32>,
     /// For dialogs: the window they are about.
     owner: Option<u32>,
-    frame: Option<Frame>,
+    frame: Option<TitleBar>,
     /// How much of each side isn't part of what the user sees as the window:
     /// left, right, top, bottom.
     extents: [i32; 4],
@@ -228,7 +164,11 @@ impl Server {
     fn show_screen(&mut self) {
         let (w, h) = self.screen;
         self.set_numbers(ROOT, "_NET_DESKTOP_GEOMETRY", "CARDINAL", &[w, h]);
-        self.set_numbers(ROOT, "_NET_WORKAREA", "CARDINAL", &[0, 0, w, h]);
+    }
+
+    /// Where windows go when they are maximized.
+    pub fn show_workspace(&mut self, area: [u32; 4]) {
+        self.set_numbers(ROOT, "_NET_WORKAREA", "CARDINAL", &area);
     }
 
     pub fn resize_screen(&mut self, w: u32, h: u32) {
@@ -412,7 +352,7 @@ impl Server {
         let (size, border, depth) = ((w.w, w.h), 2 * w.border, w.depth);
         let (parent, owner) = (self.popup_parent(id), self.owner_top(id));
         let title = self.title(id);
-        let frame = self.wants_frame(id).then(|| Frame::new(&self.look, &title));
+        let frame = self.wants_frame(id).then(|| TitleBar::new(&self.look, &title, &Button::ALL, None));
         let mut state = 0;
         let asked = self.numbers(id, "_NET_WM_STATE").unwrap_or_default();
         let bits = [("_NET_WM_STATE_MAXIMIZED_VERT", MAXIMIZED), ("_NET_WM_STATE_FULLSCREEN", FULLSCREEN)];
@@ -596,8 +536,7 @@ impl Server {
         let Some(top) = &mut w.top else { return };
         top.state = state;
         if let Some(f) = &mut top.frame {
-            let root = f.ui.root();
-            f.ui.set_class(root, "maximized", state & MAXIMIZED != 0);
+            f.set_maximized(state & MAXIMIZED != 0);
         }
         let free = state & (MAXIMIZED | FULLSCREEN) == 0;
         let (_, _, more_w, more_h) = top.added();
@@ -632,6 +571,14 @@ impl Server {
         self.answer_configure(id);
     }
 
+    pub fn minimized_top(&mut self, id: u32, minimized: bool) {
+        if let Some(top) = self.windows.get_mut(&id).and_then(|w| w.top.as_mut()) {
+            top.state = top.state & !MINIMIZED | if minimized { MINIMIZED } else { 0 };
+            self.show_state(id);
+            self.set_numbers(id, "WM_STATE", "WM_STATE", &[if minimized { 3 } else { 1 }, 0]);
+        }
+    }
+
     /// Where the compositor has put a window.
     pub fn moved_top(&mut self, id: u32, x: i32, y: i32) {
         let w = self.windows.get_mut(&id).unwrap();
@@ -663,13 +610,13 @@ impl Server {
                 let title = self.title(id);
                 let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
                 if let Some(f) = &mut top.frame {
-                    f.ui.set_text(f.title, &title);
+                    f.set_title(&title);
                 }
             }
             b"_GTK_FRAME_EXTENTS" | b"_MOTIF_WM_HINTS" => {
                 let (wants, extents) = (self.wants_frame(id), self.read_extents(id));
                 let title = self.title(id);
-                let frame = wants.then(|| Frame::new(&self.look, &title));
+                let frame = wants.then(|| TitleBar::new(&self.look, &title, &Button::ALL, None));
                 let w = self.windows.get_mut(&id).unwrap();
                 let top = w.top.as_mut().unwrap();
                 if wants != top.frame.is_some() {
@@ -739,10 +686,7 @@ impl Server {
         let mut pixels = vec![0u32; width * height];
         if above > 0 {
             let f = top.frame.as_mut().unwrap();
-            f.ui.event(Event::WindowFocus(active));
-            f.ui.layout(w.w as f32, f.height as f32);
-            let mut bar = vec![0; (w.w * f.height) as usize];
-            f.ui.paint(&mut bar, w.w as usize, 1.0);
+            let bar = f.draw(w.w, active);
             for (y, row) in bar.chunks_exact(w.w as usize).enumerate() {
                 let start = (y + (above - f.height) as usize) * width + left as usize;
                 pixels[start..][..row.len()].copy_from_slice(row);
@@ -799,11 +743,7 @@ impl Server {
         let mut ours = above > 0 && !theirs && !busy;
         if let Some(f) = &mut top.frame {
             ours |= f.holds;
-            let e = match ours {
-                true => Event::PointerMove { x: px as f32, y: (y - above + f.height) as f32 },
-                false => Event::PointerLeave,
-            };
-            f.ui.event(e);
+            f.point(ours.then_some((x, y - above + f.height)));
             top.dirty |= f.ui.needs_paint();
         }
         let at = (w.x + px, w.y + py);
@@ -818,7 +758,7 @@ impl Server {
         self.pointer.frame = None;
         let top = self.windows.get_mut(&id).and_then(|w| w.top.as_mut());
         if let Some((f, dirty)) = top.and_then(|t| Some((t.frame.as_mut()?, &mut t.dirty))) {
-            f.ui.event(Event::PointerLeave);
+            f.point(None);
             f.holds = false;
             *dirty |= f.ui.needs_paint();
         }
@@ -840,25 +780,17 @@ impl Server {
             self.sent(r);
             return;
         }
-        let (x, y) = ((x - left) as f32 + 0.5, (y - above + f.height) as f32 + 0.5);
-        f.ui.event(Event::Button { button, pressed, x, y });
-        let mut actions = vec![];
-        for a in f.ui.take_actions() {
-            match a {
-                Action::Clicked(b) if b == f.buttons[0] => actions.push(Some(state | MINIMIZED)),
-                Action::Clicked(b) if b == f.buttons[1] => actions.push(Some(state ^ MAXIMIZED)),
-                Action::Clicked(_) => self.input.dismiss = true,
-                Action::MoveWindow => {
-                    f.holds = false;
-                    let twice = f.pressed.replace(Instant::now()).is_some_and(|p| p.elapsed() < DOUBLE_CLICK);
-                    actions.push(twice.then(|| {
-                        f.pressed = None;
-                        state ^ MAXIMIZED
-                    }));
+        let actions =
+            f.press(button, pressed, x - left, y - above + f.height).into_iter().filter_map(|used| match used {
+                Used::Button(Button::Minimize) => Some(Some(state | MINIMIZED)),
+                Used::Button(Button::Maximize) | Used::Twice => Some(Some(state ^ MAXIMIZED)),
+                Used::Button(Button::Close) => {
+                    self.input.dismiss = true;
+                    None
                 }
-                _ => {}
-            }
-        }
+                Used::Move => Some(None),
+            });
+        let actions: Vec<Option<u32>> = actions.collect();
         top.dirty = true;
         let close = std::mem::take(&mut self.input.dismiss);
         for a in actions {
@@ -948,7 +880,8 @@ impl Server {
 
     /// For apps that want to know before they show a window.
     fn guess_extents(&mut self, id: u32) {
-        let title = if self.wants_frame(id) { Frame::new(&self.look, "").height as u32 } else { 0 };
+        let title =
+            if self.wants_frame(id) { TitleBar::new(&self.look, "", &Button::ALL, None).height as u32 } else { 0 };
         self.set_numbers(id, "_NET_FRAME_EXTENTS", "CARDINAL", &[0, 0, title, 0]);
     }
 }

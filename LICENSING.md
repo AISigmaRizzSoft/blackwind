@@ -1,13 +1,14 @@
 # Licensing
 
-BlackWind is [MIT](LICENSE), except the libraries that replace GTK and Qt. Those may contain or derive
-from the originals, so they keep the originals' licences.
+BlackWind is [MIT](LICENSE), except the libraries that replace GTK and Qt, and the driver for Wine. Those may
+contain or derive from the originals, so they keep the originals' licences.
 
 | Part | Licence |
 |---|---|
 | Everything not listed below, including the libknight engine | MIT |
 | GTK4 and libadwaita replacements | LGPL-2.1-or-later |
 | Qt6 replacements (QtGui, QtWidgets) | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only |
+| Driver for Wine (`compat/wine`) | LGPL-2.1-or-later |
 
 Full texts are in [`LICENSES/`](LICENSES). Keep Qt's three-way choice: some apps are GPL-2.0-only, which
 is not compatible with LGPL-3.0-only alone.
@@ -16,14 +17,18 @@ The replacements are rewrites, not forks. Their authors may read and reuse the L
 **in those libraries**. Engine code must be designed on its own: if something was worked out from GTK or Qt
 source, it belongs in the replacement library.
 
+The same goes for Wine. Its driver uses Wine's internal headers, and three of them are copied into
+`compat/wine/include`, unchanged. The layer it talks to, `layers/win32`, and the protocol between them,
+`libs/bw32`, are MIT, use the terms of the win32 API, and contain nothing from Wine.
+
 ## Rules that keep the split intact
 
-1. **No GTK or Qt code in MIT parts.** That covers copied, translated or closely paraphrased code, and
+1. **No GTK, Qt or Wine code in MIT parts.** That covers copied, translated or closely paraphrased code, and
    GTK's own theme CSS. The engine matters most, because the compositor links it.
-2. **The replacements stay separate shared libraries.** They may link the MIT engine. MIT components
+2. **The replacements and the driver stay separate shared libraries.** They may link MIT parts. MIT components
    must not link them statically.
 3. **No Qt code in the GTK library,** and none the other way round. Their licences differ.
-4. **Keep upstream copyright notices** in any file taken from GTK or Qt, and note that it was changed.
+4. **Keep upstream copyright notices** in any file taken from GTK, Qt or Wine, and note that it was changed.
 5. **Ship the source** of the LGPL libraries with every binary release, with the licence texts.
 6. **Users must be able to swap in their own build** of those libraries. This matters for the custom OS:
    on consumer devices, LGPLv3 rules out locking the Qt library with signature checks unless users can

@@ -1,0 +1,25 @@
+screen 640 400
+menu
+chose 1
+menu
+chose 2
+char 100
+dialog said 6
+clicked
+char 115
+splash 1
+char 99
+custom drag
+custom dropped 40 45 240 195
+custom drag
+custom dropped 40 45 340 295
+custom closed itself
+char 103
+mode 0
+screen 320 240
+game active 1
+game clicked 160 120
+game active 0
+screen 640 400
+size 2
+end

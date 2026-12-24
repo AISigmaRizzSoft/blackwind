@@ -12,6 +12,7 @@
 mod kana;
 mod keyboard;
 pub mod settings;
+pub mod titlebar;
 
 use bw_native::{Display, Event as Input, Incoming, Kind, Outgoing, Shape, MAXIMIZED};
 pub use bw_native::{Event as SystemEvent, Level, Shell};

@@ -1,0 +1,13 @@
+[package]
+name = "bw32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# The second is for programs in C, such as the driver for Wine.
+crate-type = ["lib", "staticlib"]
+
+[dependencies]
+bwos.workspace = true

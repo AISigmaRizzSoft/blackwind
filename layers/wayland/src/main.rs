@@ -81,6 +81,7 @@ impl State {
         let slot = match event {
             Event::Screen { width, height } => return self.resize_screen(width, height),
             Event::WindowsChanged | Event::Switch { .. } | Event::Launcher | Event::Dragging { .. } => return,
+            Event::Minimized { .. } | Event::Settled { .. } | Event::Workspace { .. } => return,
             Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),
             Event::Cancelled { source, .. } => return self.offer_cancelled(source),
             Event::Accepted { source, action } => return self.drag_accepted(source, action),

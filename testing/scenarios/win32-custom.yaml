@@ -1,0 +1,26 @@
+# A win32 program that draws its own title bar, so that it gets no other.
+session: ../sessions/win32-custom.yaml
+steps:
+  - wait-focus: Hello
+  - expect-screen: opened
+  - move: [200, 90]
+  - press: left
+  - wait-drag: Hello
+  - move: [100, 40]
+  - release: left
+  # It has seen the button go down and up.
+  - expect-screen: moved
+  - move: [296, 226]
+  - press: left
+  - wait-drag: Hello
+  - move: [360, 300]
+  - release: left
+  - expect-screen: resized
+  - key: 50
+  - expect-screen: maximized
+  - key: 50
+  - expect-screen: resized
+  - move: [350, 40]
+  - click: left
+  - wait-no-window: Hello
+  - wait-program: {name: window, state: exited, code: 0}

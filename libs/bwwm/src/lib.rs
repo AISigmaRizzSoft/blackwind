@@ -23,7 +23,7 @@ use bwos::{Access, Channel, Handle, Received, SharedMemory, Source};
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result};
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 pub const MAX_WINDOWS: usize = 256;
 /// Most buffers a layer may have attached, and their total size.
 pub const MAX_BUFFERS: usize = 1024;
@@ -31,10 +31,11 @@ pub const MAX_BUFFER_WORDS: usize = 512 << 20; // 2 GiB
 pub const MAX_SIZE: u32 = 8192;
 const MAGIC: u32 = 0x4d57_5742;
 const HEADER: usize = 8;
-const RECORD: usize = 56;
+const RECORD: usize = 57;
 const TITLE_AT: usize = 18;
 const APP_AT: usize = TITLE_AT + TITLE_BYTES / 4;
-/// Length of the app name, then level and position of shell windows.
+/// Length of the app name, then level and position of shell windows, then where
+/// other windows want to be and how often they said so.
 const MORE_AT: usize = APP_AT + TITLE_BYTES / 4;
 const TITLE_BYTES: usize = 64;
 /// Room for everything a layer can cause by itself: a few events for each of
@@ -56,6 +57,9 @@ const POPUP: u32 = 4;
 const SHELL: u32 = 8;
 const KEYBOARD: u32 = 16;
 const OWNED: u32 = 32;
+const PASSIVE: u32 = 64;
+const ABOVE: u32 = 128;
+const PLACED: u32 = 256;
 
 /// Window states, combined with `|`.
 pub const MAXIMIZED: u32 = 1;
@@ -194,6 +198,18 @@ pub struct Shell {
     pub keyboard: bool,
 }
 
+/// Where an app puts one of its own windows. Most leave that to the compositor,
+/// but some kinds of apps are used to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// Position of its geometry on screen.
+    pub x: i32,
+    pub y: i32,
+    /// The window only goes there when this changes, so that the user can move
+    /// it afterwards.
+    pub count: u32,
+}
+
 /// State of one window, as its layer wants it.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Record {
@@ -214,6 +230,13 @@ pub struct Record {
     /// An ordinary window that this one stays in front of, as dialogs do.
     pub owner: Option<u32>,
     pub shell: Option<Shell>,
+    /// For an ordinary window. It takes effect together with a new size.
+    pub place: Option<Place>,
+    /// Never gets the keyboard, and doesn't count as a window that the user can
+    /// switch to. For things like a notice or a palette of tools.
+    pub passive: bool,
+    /// Stays in front of ordinary windows that don't have this.
+    pub above: bool,
     /// Which app it belongs to: the id the app goes by in the launcher.
     pub app: String,
     /// At most 64 bytes are kept.
@@ -363,6 +386,23 @@ pub enum Event {
         source: u32,
         action: u32,
     },
+    /// The window is hidden until the user wants it back, or was and isn't now.
+    Minimized {
+        window: u32,
+        minimized: bool,
+    },
+    /// The user has let go of the window after moving or resizing it.
+    Settled {
+        window: u32,
+    },
+    /// The part of the screen that isn't taken by panels. Sent after the size of
+    /// the screen, and when it changes.
+    Workspace {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
 }
 
 impl Event {
@@ -393,6 +433,9 @@ impl Event {
             Event::Dropped { source } => [23, 0, source, 0, 0, 0],
             Event::Finished { source, action } => [24, 0, source, action, 0, 0],
             Event::Dragging { source, x, y, own } => [25, source, x as u32, y as u32, own as u32, 0],
+            Event::Minimized { window, minimized } => [26, window, minimized as u32, 0, 0, 0],
+            Event::Settled { window } => [27, window, 0, 0, 0, 0],
+            Event::Workspace { x, y, width, height } => [28, 0, x as u32, y as u32, width, height],
         }
     }
 
@@ -423,8 +466,32 @@ impl Event {
             23 => Event::Dropped { source: a },
             24 => Event::Finished { source: a, action: b },
             25 => Event::Dragging { source: window, x: a as i32, y: b as i32, own: c != 0 },
+            26 => Event::Minimized { window, minimized: a != 0 },
+            27 => Event::Settled { window },
+            28 => Event::Workspace { x: a as i32, y: b as i32, width: c, height: d },
             _ => return None,
         })
+    }
+}
+
+/// Where to go among a layer's own windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    /// Behind all others.
+    Back,
+    /// In front, as far as that is up to the app.
+    Front,
+    /// Right behind this window.
+    Behind(u32),
+}
+
+impl Order {
+    fn pack(self) -> u32 {
+        match self {
+            Order::Back => u32::MAX,
+            Order::Front => u32::MAX - 1,
+            Order::Behind(w) => w,
+        }
     }
 }
 
@@ -491,6 +558,15 @@ pub enum Request {
         size: (u32, u32),
         hot: (u32, u32),
     },
+    /// Bring this window to the front and give it the keyboard. Only works while
+    /// another window of the layer has it, or nobody.
+    Activate {
+        window: u32,
+    },
+    Order {
+        window: u32,
+        order: Order,
+    },
 }
 
 /// Somebody wants what this layer has offered.
@@ -515,6 +591,8 @@ const ACCEPT: u32 = 10;
 const FINISH: u32 = 11;
 const POINTER: u32 = 12;
 const POINTER_IMAGE: u32 = 13;
+const ACTIVATE: u32 = 14;
+const ORDER: u32 = 15;
 
 fn invalid(text: &str) -> Error {
     Error::new(ErrorKind::InvalidData, text)
@@ -599,6 +677,11 @@ impl Server {
                 let [w, h, x, y] = arg.to_le_bytes().map(u32::from);
                 Request::PointerImage { buffer: id, size: (w, h), hot: (x, y) }
             }
+            (ACTIVATE, 0) => Request::Activate { window: id },
+            (ORDER, 0) => {
+                let order = [Order::Back, Order::Front].into_iter().find(|o| o.pack() == arg);
+                Request::Order { window: id, order: order.unwrap_or(Order::Behind(arg)) }
+            }
             _ => return Err(invalid("bad request")),
         }))
     }
@@ -621,7 +704,8 @@ impl Server {
                 let bytes: Vec<u8> = copy[at..][..TITLE_BYTES / 4].iter().flat_map(|w| w.to_le_bytes()).collect();
                 String::from_utf8_lossy(&bytes[..(length as usize).min(TITLE_BYTES)]).into_owned()
             };
-            let [length, level, x, y] = std::array::from_fn(|i| copy[MORE_AT + i]);
+            let [length, level, x, y, place_x, place_y, count] = std::array::from_fn(|i| copy[MORE_AT + i]);
+            let place = Place { x: place_x as i32, y: place_y as i32, count };
             let shell = Shell {
                 level: [Level::Desktop, Level::Panel, Level::Overlay][level.min(2) as usize],
                 x: x as i32,
@@ -642,6 +726,9 @@ impl Server {
                 popup,
                 owner: (popup.is_none() && copy[1] & OWNED != 0).then_some(copy[7]),
                 shell: (copy[1] & SHELL != 0).then_some(shell),
+                place: (copy[1] & PLACED != 0).then_some(place),
+                passive: copy[1] & PASSIVE != 0,
+                above: copy[1] & ABOVE != 0,
                 app: text(APP_AT, length),
                 title: text(TITLE_AT, copy[6]),
             });
@@ -755,6 +842,9 @@ impl Client {
             USED | (r.alpha as u32 * ALPHA)
                 | (r.popup.is_some() as u32 * POPUP)
                 | (r.owner.is_some() as u32 * OWNED)
+                | (r.place.is_some() as u32 * PLACED)
+                | (r.passive as u32 * PASSIVE)
+                | (r.above as u32 * ABOVE)
                 | shell
         });
         self.records.store(at + 1, flags);
@@ -778,7 +868,10 @@ impl Client {
                 self.records.store(at + 2 + i, w);
             }
             let s = r.shell.unwrap_or(Shell { level: Level::Desktop, x: 0, y: 0, keyboard: false });
-            for (i, w) in [app, s.level as u32, s.x as u32, s.y as u32].into_iter().enumerate() {
+            let at_place = r.place.unwrap_or(Place { x: 0, y: 0, count: 0 });
+            let shell = [app, s.level as u32, s.x as u32, s.y as u32];
+            let place = [at_place.x as u32, at_place.y as u32, at_place.count];
+            for (i, w) in shell.into_iter().chain(place).enumerate() {
                 self.records.store(at + MORE_AT + i, w);
             }
         }
@@ -811,6 +904,15 @@ impl Client {
 
     pub fn set_state(&self, window: usize, state: u32) -> Result<()> {
         self.channel.send(&request_bytes(SET_STATE, window as u32, state), &[])
+    }
+
+    /// See [`Request::Activate`].
+    pub fn activate(&self, window: usize) -> Result<()> {
+        self.channel.send(&request_bytes(ACTIVATE, window as u32, 0), &[])
+    }
+
+    pub fn order(&self, window: usize, order: Order) -> Result<()> {
+        self.channel.send(&request_bytes(ORDER, window as u32, order.pack()), &[])
     }
 
     /// Offer something in these formats, or stop if there are none. The source
@@ -936,6 +1038,9 @@ mod tests {
             popup,
             owner: None,
             shell: Some(Shell { level: Level::Overlay, x: -3, y: 4, keyboard: true }),
+            place: Some(Place { x: -5, y: 6, count: 7 }),
+            passive: true,
+            above: true,
             app: "a.b".into(),
             title,
         };

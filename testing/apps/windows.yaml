@@ -1,0 +1,92 @@
+# A real win32 program in Wine, in a session without X11 or Wayland: menus, a
+# dialog that belongs to its window, a title bar of its own, and a game that
+# switches the screen to 320 by 240. What it saw is compared with windows.txt.
+# Needs `testing/apps/windows.sh --prepare` first.
+session: ../sessions/windows.yaml
+steps:
+  - wait-focus: Windows program
+  - pause: 500
+  # Red from the menu bar.
+  - move: [175, 100]
+  - click: left
+  - wait-line: {file: target/windows/said, line: menu}
+  - pause: 300
+  - move: [190, 122]
+  - click: left
+  - wait-line: {file: target/windows/said, line: chose 1}
+  # Green from a menu at the pointer.
+  - move: [300, 200]
+  - click: right
+  - pause: 500
+  - move: [320, 230]
+  - click: left
+  - wait-line: {file: target/windows/said, line: chose 2}
+  # As long as the dialog is there, the window behind it can't be used.
+  - key: 32
+  - wait-focus: Question
+  - pause: 300
+  - move: [170, 250]
+  - click: left
+  - wait-focus: Question
+  - key: 28
+  - wait-line: {file: target/windows/said, line: dialog said 6}
+  - wait-focus: Windows program
+  - click: left
+  - wait-line: {file: target/windows/said, line: clicked}
+  # Pixels with alpha.
+  - key: 31
+  - wait-line: {file: target/windows/said, line: splash 1}
+  # Its own title bar, corner and button.
+  - key: 46
+  - wait-focus: Custom
+  - pause: 300
+  - move: [120, 115]
+  - press: left
+  - wait-drag: Custom
+  - move: [100, 60]
+  - release: left
+  - wait-line: {file: target/windows/said, line: custom dropped 40 45 240 195}
+  - move: [235, 190]
+  - press: left
+  - wait-drag: Custom
+  - move: [335, 290]
+  - release: left
+  - wait-line: {file: target/windows/said, line: custom dropped 40 45 340 295}
+  - pause: 300
+  - move: [325, 60]
+  - click: left
+  - wait-no-window: Custom
+  - wait-focus: Windows program
+  # The game.
+  - pause: 300
+  - key: 34
+  - wait-focus: Game
+  - move: [320, 200]
+  - expect-screen: game
+  - click: left
+  - wait-line: {file: target/windows/said, line: game clicked 160 120}
+  - key: 1
+  - wait-no-window: Game
+  - wait-focus: Windows program
+  # The frame of the desktop: move, resize, maximize, close.
+  - pause: 300
+  - move: [300, 75]
+  - press: left
+  - wait-drag: Windows program
+  - move: [250, 50]
+  - release: left
+  - pause: 300
+  - move: [397, 252]
+  - press: left
+  - wait-drag: Windows program
+  - move: [500, 330]
+  - release: left
+  - pause: 300
+  - key-down: 125
+  - key: 50
+  - key-up: 125
+  - wait-line: {file: target/windows/said, line: size 2}
+  - pause: 300
+  - move: [617, 15]
+  - click: left
+  - wait-program: {name: program, state: exited, code: 0}

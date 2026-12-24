@@ -105,6 +105,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bw-win32"
+version = "0.1.0"
+dependencies = [
+ "bw-app",
+ "bw-native",
+ "bw32",
+ "bwbus",
+ "bwos",
+ "bwwm",
+ "knight",
+ "png",
+ "xkbcommon",
+]
+
+[[package]]
 name = "bw-x11"
 version = "0.1.0"
 dependencies = [
@@ -116,6 +131,13 @@ dependencies = [
  "knight",
  "x11rb-protocol 0.14.0",
  "xkbcommon",
+]
+
+[[package]]
+name = "bw32"
+version = "0.1.0"
+dependencies = [
+ "bwos",
 ]
 
 [[package]]
@@ -137,6 +159,7 @@ name = "bwtest"
 version = "0.1.0"
 dependencies = [
  "bw-native",
+ "bw32",
  "bwbus",
  "bwos",
  "bwwm",

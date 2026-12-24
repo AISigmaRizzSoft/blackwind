@@ -191,6 +191,15 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
                 Ok((!good).then(|| format!("{program} is {p:?}")))
             })
         }
+        "wait-line" => {
+            // For programs that write down what they see, e.g. {file: target/said, line: hello}
+            let (file, line) = (text(arg, "file")?, text(arg, "line")?);
+            eventually(|| {
+                let all = std::fs::read(file).unwrap_or_default();
+                let found = String::from_utf8_lossy(&all).lines().any(|l| l == line);
+                Ok((!found).then(|| format!("{file} has no line {line:?}")))
+            })
+        }
         "move" => s.compositor("pointer", point(arg)?).map(drop),
         "press" | "release" | "click" => {
             let button = ["left", "middle", "right"].iter().position(|b| Some(*b) == arg.as_str());
@@ -258,19 +267,30 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
     }
 }
 
-fn scenario(path: &Path, log: File, update: bool) -> Res<usize> {
-    let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+fn load(path: &Path) -> Res<Yaml> {
+    let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let docs = YamlLoader::load_from_str(&source).map_err(|e| e.to_string())?;
-    let doc = docs.first().ok_or("empty file")?;
-    let dir = path.parent().unwrap_or(Path::new("."));
+    docs.into_iter().next().ok_or("empty file".into())
+}
+
+fn scenario(path: &Path, log: File, update: bool) -> Res<usize> {
+    let mut path = path.to_path_buf();
+    let mut doc = load(&path)?;
+    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let session = dir.join(text(&doc, "session")?);
+    // Or the name of another scenario, to do the same in another session.
+    if let Some(other) = doc["steps"].as_str() {
+        path = dir.join(other);
+        doc = load(&path)?;
+    }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let steps = doc["steps"].as_vec().ok_or("steps is missing")?;
-    let mut s = Session::start(&dir.join(text(doc, "session")?), log)?;
+    let mut s = Session::start(&session, log)?;
     for (i, y) in steps.iter().enumerate() {
         let entry = y.as_hash().filter(|h| h.len() == 1).and_then(|h| h.iter().next());
         let (name, arg) = entry.ok_or(format!("step {}: expected one action", i + 1))?;
         let name = name.as_str().unwrap_or_default();
-        step(&mut s, name, arg, dir, &stem, update).map_err(|e| format!("step {} ({name}): {e}", i + 1))?;
+        step(&mut s, name, arg, &dir, &stem, update).map_err(|e| format!("step {} ({name}): {e}", i + 1))?;
     }
     s.finish()?;
     Ok(steps.len())

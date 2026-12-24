@@ -16,7 +16,7 @@
 use crate::screen::{Picture, Rect, Screen};
 use bwos::{Handle, SharedMemory, Source};
 use bwwm::{Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_SIZE, MAX_WINDOWS};
-use bwwm::{Kind, Shape, MAX_CURSOR};
+use bwwm::{Kind, Order, Shape, MAX_CURSOR};
 use bwwm::{Level, BOTTOM, FULLSCREEN, LEFT, MAXIMIZED, MINIMIZED, RESIZING, RIGHT, TOP};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -77,8 +77,19 @@ pub struct Window {
 }
 
 enum Drag {
-    Move { window: Key, dx: i32, dy: i32 },
-    Resize { window: Key, edges: u32, from: (i32, i32), rect: Rect },
+    Move {
+        window: Key,
+        dx: i32,
+        dy: i32,
+    },
+    /// `size` is what was asked for last.
+    Resize {
+        window: Key,
+        edges: u32,
+        from: (i32, i32),
+        rect: Rect,
+        size: (i32, i32),
+    },
 }
 
 /// Something that an app has offered to others. See [`bwwm`].
@@ -156,6 +167,10 @@ pub struct Desktop {
     look: Look,
 }
 
+fn workspace(r: Rect) -> Event {
+    Event::Workspace { x: r.x, y: r.y, width: r.w as u32, height: r.h as u32 }
+}
+
 impl Window {
     fn is_popup(&self) -> bool {
         self.record.popup.is_some()
@@ -164,6 +179,11 @@ impl Window {
     /// Whether this is an app's own window, not a popup or part of the shell.
     pub fn is_ordinary(&self) -> bool {
         self.record.popup.is_none() && self.record.shell.is_none()
+    }
+
+    /// Whether the user can switch to it.
+    pub fn is_listed(&self) -> bool {
+        self.is_ordinary() && !self.record.passive
     }
 
     /// Where all its pixels go, shadows included.
@@ -183,9 +203,10 @@ impl Desktop {
         let (mut server, handles) = Server::new()?;
         // The ring is new, so there is room.
         let _ = server.push(Event::Screen { width: screen.w as u32, height: screen.h as u32 });
+        self.screen = (screen.w, screen.h);
+        let _ = server.push(workspace(self.work()));
         self.next_layer += 1;
         self.layers.insert(self.next_layer, Layer { name: name.into(), shell, server, buffers: BTreeMap::new() });
-        self.screen = (screen.w, screen.h);
         self.changed |= shell;
         self.told &= !shell;
         Ok(handles)
@@ -285,6 +306,13 @@ impl Desktop {
             }
             Request::SetState { window, state } if state & MINIMIZED != 0 => self.minimize((id, window)),
             Request::SetState { window, state } => self.set_state((id, window), state),
+            Request::Activate { window } => {
+                // Nobody takes the keyboard from another layer.
+                if self.focus.is_none_or(|f| f.0 == id) && self.find((id, window)).is_some_and(|w| w.is_listed()) {
+                    self.activate((id, window));
+                }
+            }
+            Request::Order { window, order } => self.order((id, window), order),
             Request::Offer { kind, source, formats } => self.offer(id, kind, source, formats),
             Request::Paste { offer, format, to } => {
                 let kind = Kind::ALL.into_iter().find(|k| self.sees(id, *k, offer));
@@ -509,7 +537,12 @@ impl Desktop {
         };
         let new = old.is_none();
         let owner = record.owner.and_then(|o| self.find((key.0, o))).filter(|w| w.is_ordinary()).map(|w| w.rect);
-        let joined = old.is_some_and(|w| w.record.owner != record.owner);
+        let joined = old.is_some_and(|w| w.record.owner != record.owner || w.record.above != record.above);
+        // Limited like the rest, so that sums stay harmless.
+        let limit = |v: i32| v.clamp(-4 * MAX_SIZE as i32, 4 * MAX_SIZE as i32);
+        let place = record.place.filter(|_| ordinary).map(|p| (limit(p.x), limit(p.y)));
+        let said = record.place.map(|p| p.count);
+        let place = place.filter(|_| old.is_none_or(|w| w.record.place.map(|p| p.count) != said));
         self.changed |= news;
         self.dirty = true;
         if new {
@@ -518,6 +551,9 @@ impl Desktop {
                     Some(_) => Rect { x: 0, y: 0, w: gw, h: gh },
                     None if shell.is_some() => Rect { x: 0, y: 0, w: gw, h: gh },
                     None => {
+                        if let Some((x, y)) = place {
+                            break 'place Rect { x, y, w: gw, h: gh };
+                        }
                         let work = self.work();
                         if let Some(o) = owner {
                             // In the middle of the one it belongs to.
@@ -551,17 +587,24 @@ impl Desktop {
                 told: None,
                 want: None,
             });
-            if parent.is_none() && shell.is_none_or(|s| s.keyboard) {
+            let passive = self.find(key).is_some_and(|w| w.record.passive);
+            if parent.is_none() && !passive && shell.is_none_or(|s| s.keyboard) {
                 self.set_focus(Some(key));
             }
             self.raise(self.root(key));
         } else {
+            let dragged = self.find(key).is_some_and(|w| self.is_dragged(w));
             let window = self.find_mut(key).unwrap();
             (window.rect.w, window.rect.h) = (gw, gh);
             window.record = record;
             window.buffer = buffer;
             window.asked = None;
             let mut to = window.place.take().unwrap_or((window.rect.x, window.rect.y));
+            match (place.filter(|_| !dragged), &mut window.restore) {
+                (Some(p), _) if window.state == 0 => (to, window.anchor) = (p, None),
+                (Some(p), Some(r)) => (r.x, r.y) = p,
+                _ => {}
+            }
             if let Some((edges, r)) = window.anchor {
                 if edges & LEFT != 0 {
                     to.0 = r.x + r.w - gw;
@@ -659,6 +702,9 @@ impl Desktop {
         if self.work.replace(work).is_none_or(|old| old == work) {
             return;
         }
+        for id in self.layers.keys().copied().collect::<Vec<_>>() {
+            self.send((id, 0), workspace(work));
+        }
         for i in 0..self.windows.len() {
             let w = &mut self.windows[i];
             if w.state == MAXIMIZED {
@@ -676,6 +722,7 @@ impl Desktop {
         w.minimized = true;
         self.changed = true;
         self.dirty = true;
+        self.send(key, Event::Minimized { window: key.1, minimized: true });
         // To the back, so that Alt+Tab offers it last.
         let mine = |d: &Desktop, w: &Window| d.leads(w.key).contains(&key);
         let flags: Vec<bool> = self.windows.iter().map(|w| mine(self, w)).collect();
@@ -702,8 +749,10 @@ impl Desktop {
             return;
         }
         for k in self.leads(key) {
-            let was = self.find_mut(k).is_some_and(|w| std::mem::take(&mut w.minimized));
-            self.changed |= was;
+            if self.find_mut(k).is_some_and(|w| std::mem::take(&mut w.minimized)) {
+                self.changed = true;
+                self.send(k, Event::Minimized { window: k.1, minimized: false });
+            }
         }
         self.raise(key);
         self.set_focus(Some(key));
@@ -711,7 +760,7 @@ impl Desktop {
 
     /// The ordinary window in front.
     fn top(&self) -> Option<Key> {
-        self.windows.iter().rfind(|w| w.is_ordinary() && !self.is_minimized(w)).map(|w| w.key)
+        self.windows.iter().rfind(|w| w.is_listed() && !self.is_minimized(w)).map(|w| w.key)
     }
 
     /// The app a window belongs to. For BlackWind's own programs, which are
@@ -810,16 +859,20 @@ impl Desktop {
         let Some(w) = self.find_mut(key).filter(|w| w.state == 0 && w.is_ordinary()) else { return };
         let rect = w.rect;
         w.anchor = Some((edges, rect));
-        self.drag = Some(Drag::Resize { window: key, edges, from, rect });
+        self.drag = Some(Drag::Resize { window: key, edges, from, rect, size: (rect.w, rect.h) });
         self.grab = None;
         self.continue_drag();
     }
 
     fn end_drag(&mut self) {
-        if let Some(Drag::Resize { window, .. }) = self.drag.take() {
+        let drag = self.drag.take();
+        if let Some(Drag::Move { window, .. } | Drag::Resize { window, .. }) = drag {
+            self.tell_places();
+            self.send(window, Event::Settled { window: window.1 });
+        }
+        if let Some(Drag::Resize { window, size, .. }) = drag {
             // Say once more, without the resizing state.
             if let Some(w) = self.find_mut(window) {
-                let size = w.want.or(w.asked.map(|(_, size)| size)).unwrap_or((w.rect.w, w.rect.h));
                 w.want = Some(size);
                 w.asked = None;
             }
@@ -917,6 +970,37 @@ impl Desktop {
         self.restack();
     }
 
+    /// Put a window somewhere else among those of its layer.
+    fn order(&mut self, key: Key, order: Order) {
+        if self.find(key).is_none_or(|w| !w.is_ordinary()) {
+            return;
+        }
+        let at = match order {
+            Order::Front if self.focus.is_none_or(|f| f.0 == key.0) => return self.raise(key),
+            // Not in front of what the user is doing.
+            Order::Front => return,
+            Order::Back => None,
+            Order::Behind(w) => {
+                let above = (key.0, w);
+                if above == key || self.find(above).is_none_or(|w| !w.is_ordinary()) || self.is_behind(key, above) {
+                    return;
+                }
+                Some(above)
+            }
+        };
+        let i = self.windows.iter().position(|w| w.key == key).unwrap();
+        let window = self.windows.remove(i);
+        let to = at.and_then(|k| self.windows.iter().position(|w| w.key == k)).unwrap_or(0);
+        self.windows.insert(to, window);
+        self.restack();
+    }
+
+    /// Whether only popups are between two windows.
+    fn is_behind(&self, back: Key, front: Key) -> bool {
+        let mut above = self.windows.iter().skip_while(|w| w.key != back).skip(1);
+        above.find(|w| w.is_ordinary()).is_some_and(|w| w.key == front)
+    }
+
     /// Keep the parts of the shell where they belong, and windows above the ones
     /// they belong to. Otherwise the order stays.
     fn restack(&mut self) {
@@ -927,14 +1011,17 @@ impl Desktop {
                 Some(Level::Desktop) => 0,
                 None => {
                     let full = |k: &Key| chosen.contains(k) && self.find(*k).is_some_and(|w| w.state & FULLSCREEN != 0);
+                    let above = |k: &Key| self.find(*k).is_some_and(|w| w.record.above);
                     if self.leads(key).iter().any(full) {
-                        3
+                        4
+                    } else if self.leads(key).iter().any(above) {
+                        2
                     } else {
                         1
                     }
                 }
-                Some(Level::Panel) => 2,
-                Some(Level::Overlay) => 4,
+                Some(Level::Panel) => 3,
+                Some(Level::Overlay) => 5,
             }
         };
         let heights: Vec<i32> = self.windows.iter().map(|w| height(self.root(w.key))).collect();
@@ -1002,12 +1089,15 @@ impl Desktop {
         let (x, y) = self.pointer;
         match self.drag {
             Some(Drag::Move { window, dx, dy }) => self.move_to(window, x - dx, y - dy),
-            Some(Drag::Resize { window, edges, from, rect }) => {
+            Some(Drag::Resize { window, edges, from, rect, .. }) => {
                 let size = |less: u32, more: u32, start: i32, by: i32| {
                     let change = if edges & more != 0 { by } else { 0 } - if edges & less != 0 { by } else { 0 };
                     (start + change).clamp(MIN_SIZE, MAX_SIZE as i32)
                 };
                 let want = (size(LEFT, RIGHT, rect.w, x - from.0), size(TOP, BOTTOM, rect.h, y - from.1));
+                if let Some(Drag::Resize { size, .. }) = &mut self.drag {
+                    *size = want;
+                }
                 if let Some(w) = self.find_mut(window) {
                     w.want = Some(want);
                 }
@@ -1070,7 +1160,8 @@ impl Desktop {
             self.pressed_at = self.pointer;
             // Using a panel doesn't take the keyboard away from the app.
             let shell = self.find(root).and_then(|w| w.record.shell);
-            if shell.is_none_or(|s| s.keyboard) {
+            let passive = self.find(root).is_some_and(|w| w.record.passive);
+            if !passive && shell.is_none_or(|s| s.keyboard) {
                 self.raise(root);
                 self.set_focus(Some(root));
             }
@@ -1155,7 +1246,7 @@ impl Desktop {
             key::TAB if alt => {
                 let back = key::SHIFT.iter().any(|k| self.keys.contains(k));
                 let (order, at) = self.cycle.get_or_insert_with(|| {
-                    (self.windows.iter().rev().filter(|w| w.is_ordinary()).map(|w| w.key).collect(), 0)
+                    (self.windows.iter().rev().filter(|w| w.is_listed()).map(|w| w.key).collect(), 0)
                 });
                 // Some may have closed since.
                 let exists = |k: &Key| self.windows.iter().any(|w| w.key == *k);

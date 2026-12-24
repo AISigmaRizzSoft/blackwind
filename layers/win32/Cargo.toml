@@ -1,0 +1,17 @@
+[package]
+name = "bw-win32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bw-app.workspace = true
+bw-native.workspace = true
+bw32.workspace = true
+bwbus.workspace = true
+bwos.workspace = true
+bwwm.workspace = true
+knight.workspace = true
+png.workspace = true
+xkbcommon.workspace = true

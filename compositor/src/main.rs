@@ -58,7 +58,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
                 map([
                     ("id", (w.id as i64).into()),
                     ("app", desktop.app(w).into()),
-                    ("ordinary", w.is_ordinary().into()),
+                    ("ordinary", w.is_listed().into()),
                     ("minimized", w.minimized.into()),
                     ("title", w.record.title.as_str().into()),
                     ("x", (w.rect.x as i64).into()),

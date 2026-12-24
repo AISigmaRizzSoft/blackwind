@@ -1,0 +1,3 @@
+# The same for a 32-bit program, as old ones and most games of RPG Maker are.
+session: ../sessions/windows-32bit.yaml
+steps: windows.yaml

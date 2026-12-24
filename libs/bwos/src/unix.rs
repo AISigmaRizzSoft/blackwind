@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! For interface layers whose protocol passes file descriptors around, such as
 //! Wayland and X11.
-use crate::{Handle, Source};
+use crate::{Channel, Handle, Source};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{DirBuilderExt, FileExt};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt};
 use std::path::{Path, PathBuf};
 
 impl From<OwnedFd> for Handle {
@@ -32,6 +32,101 @@ impl<T: AsFd> Source for Watch<T> {
 /// Create a folder that other users can't look into.
 pub fn private_dir(path: &Path) -> Result<()> {
     std::fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+/// For interfaces in C.
+pub fn into_fd(handle: Handle) -> RawFd {
+    handle.0.into_raw_fd()
+}
+
+/// To wait for it outside of [`crate::wait`].
+pub fn fd_of(source: &dyn crate::Source) -> RawFd {
+    source.raw()
+}
+
+/// # Safety
+/// It has to belong to the caller.
+pub unsafe fn from_fd(fd: RawFd) -> Option<Handle> {
+    (fd >= 0).then(|| Handle(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
+/// Where programs of the same user connect to get a [`Channel`].
+pub struct Listener(OwnedFd);
+
+impl Source for Listener {
+    fn raw(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+/// A socket for messages, and the address of one in the file system.
+fn message_socket(path: &Path) -> Result<(OwnedFd, libc::sockaddr_un)> {
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as _;
+    let bytes = path.as_os_str().as_encoded_bytes();
+    // One stays zero, for the end.
+    if bytes.len() >= address.sun_path.len() || bytes.contains(&0) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    address.sun_path.iter_mut().zip(bytes).for_each(|(a, b)| *a = *b as _);
+    let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    if fd < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok((unsafe { OwnedFd::from_raw_fd(fd) }, address))
+}
+
+const ADDRESS: libc::socklen_t = size_of::<libc::sockaddr_un>() as _;
+
+impl Listener {
+    /// Fails if somebody is listening there already.
+    pub fn bind(path: &Path) -> Result<Listener> {
+        if connect(path).is_ok() {
+            return Err(ErrorKind::AddrInUse.into());
+        }
+        // Left over from one that crashed.
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+            std::fs::remove_file(path)?;
+        }
+        let (fd, address) = message_socket(path)?;
+        let raw = fd.as_raw_fd();
+        if unsafe { libc::bind(raw, (&raw const address).cast(), ADDRESS) } < 0 || unsafe { libc::listen(raw, 64) } < 0
+        {
+            return Err(Error::last_os_error());
+        }
+        Ok(Listener(fd))
+    }
+
+    /// The next program that wants to connect, and its process number. Those of
+    /// other users are turned away. None if there is nobody.
+    pub fn accept(&self) -> Option<(Channel, u32)> {
+        loop {
+            let flags = libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+            let nobody = std::ptr::null_mut();
+            let fd = unsafe { libc::accept4(self.0.as_raw_fd(), nobody, std::ptr::null_mut(), flags) };
+            if fd < 0 {
+                match Error::last_os_error().kind() {
+                    ErrorKind::Interrupted | ErrorKind::ConnectionAborted => continue,
+                    _ => return None,
+                }
+            }
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            match peer(&fd) {
+                Ok((who, process)) if who == user() => return Some((Channel::from_handle(fd.into()), process)),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Connect to a [`Listener`].
+pub fn connect(path: &Path) -> Result<Channel> {
+    let (fd, address) = message_socket(path)?;
+    if unsafe { libc::connect(fd.as_raw_fd(), (&raw const address).cast(), ADDRESS) } < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(Channel::from_handle(fd.into()))
 }
 
 /// The user this program runs as.

@@ -1,0 +1,18 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  win32:
+    run: bw-win32
+    args: [windows-test]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  # There is neither X11 nor Wayland here.
+  program:
+    run: testing/apps/windows.sh
+    args: [windows-x86_64]
+    after: [win32]
+    env: {WIN32_DISPLAY: windows-test}

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["libs/*", "systemb", "compositor", "layers/*", "shell/*", "compat/*", "testing"]
-exclude = ["experiments"]
+exclude = ["experiments", "compat/wine"] # the driver is in C and has its own build.sh
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ publish = false
 bwos = { path = "libs/bwos" }
 bwbus = { path = "libs/bwbus" }
 bwwm = { path = "libs/bwwm" }
+bw32 = { path = "libs/bw32" }
 bw-app = { path = "libs/bw-app" }
 bw-native = { path = "layers/native" }
 knight = { path = "libs/knight" }

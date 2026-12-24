@@ -208,8 +208,23 @@ formats, DPI. Translating those to X11 or Wayland and back is where they get los
   Wine keeps doing everything else, such as loading programs, files, the registry and most of the API.
 - Wine's driver interface is internal and changes between releases, so the driver is built for one Wine version
   at a time. Keeping it thin is what makes that bearable.
-- The driver needs Wine's internal headers, so it would be LGPL-2.1-or-later like Wine, in a directory of its
-  own. The layer stays MIT. [LICENSING.md](../LICENSING.md) gets an entry when the first code lands.
+- The driver needs Wine's internal headers, so it is LGPL-2.1-or-later like Wine, in a directory of its
+  own. The layer stays MIT.
+
+*Done 2026-12-24:* windows, input and the clipboard, for 64-bit and 32-bit programs in Wine 9.0. Tested with a
+program written for this, Notepad, and [Visions & Voices](https://www.rpgmakerweb.com/downloads), a game made
+with RPG Maker VX, in sessions without X11 and Wayland.
+
+- A program sends a window's styles, owner, and window and client rectangles. The layer works out the rest: who
+  draws the title bar, what is a menu, which windows a dialog blocks, what can be resized. Programs with a title
+  bar of their own keep it, and are moved, resized and maximized by it.
+- Programs of one Wine prefix know of each other's windows. Others can't reach them or hear the user's input.
+  `bw-rogue-win32` tries that, and sends random and nearly right requests.
+- Old games ask for a small screen. They get one that is scaled up, and the real one doesn't change.
+- The clipboard is shared with the other layers for text, HTML and pictures. Data goes from program to program
+  only when pasted.
+- The driver is about 1600 lines of C. What it leaves out is in [its README](../compat/wine/README.md). OpenGL
+  is the most important: without it there is no Direct3D, and that RPG Maker game flickers in full screen.
 
 ### 4.5 libtasklet (L)
 
@@ -387,7 +402,7 @@ flowchart LR
 | **M5** | GTK4/libadwaita and Qt6 in parallel, growing the tested app list | First target: GNOME Console and qpwgraph run unmodified |
 | **M6** | Lazy drawing for libknight windows, tasklets for the busiest messages | Lazy drawing beats the ordinary path in a benchmark, a server can change its ring format without breaking a running app, and turning either off breaks nothing |
 | **M7** | Custom OS port | Changes stay inside `libbwos` |
-| **M8** | Native win32 layer and its Wine driver | A win32 program with owned dialogs, menus and a custom title bar behaves as on Windows, without an X11 or Wayland layer in the session |
+| **M8, done** | Native win32 layer and its Wine driver | A win32 program with owned dialogs, menus and a custom title bar behaves as on Windows, without an X11 or Wayland layer in the session |
 
 M5 is what makes BlackWind BlackWind. M4 is what makes it usable. Keeping them separate means a slow
 M5 never blocks having a working desktop. M8 depends only on M4, so it can come before M5 to M7.
@@ -462,13 +477,14 @@ Create each directory when its first code lands.
 libs/bwos        OS abstraction
 libs/bwbus       messages and client for the systemb bus
 libs/bwwm        shared memory protocol, used by layers and compositor
+libs/bw32        protocol between win32 programs and their layer
 libs/tasklet     tasklet runtime and build step
 libs/knight      engine, plus gtk4/, adwaita/ and qt6/ interfaces
 systemb/         session broker
 compositor/
 layers/          native (a library), wayland, x11, win32
 shell/           desktop, settings
-compat/          optional programs for Linux apps: dbus, linux-apps
+compat/          optional programs for other systems' apps: dbus, linux-apps, wine
 greeter/
 testing/         test framework and scenarios
 tools/           developer utilities

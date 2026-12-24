@@ -65,7 +65,10 @@ impl Server {
         let slot = match event {
             Event::Screen { width, height } => return self.resize_screen(width, height),
             Event::WindowsChanged | Event::Switch { .. } | Event::Launcher => return,
-            Event::Presented { .. } | Event::Removed { .. } => return,
+            Event::Presented { .. } | Event::Removed { .. } | Event::Settled { .. } => return,
+            Event::Workspace { x, y, width, height } => {
+                return self.show_workspace([x as u32, y as u32, width, height])
+            }
             Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),
             Event::Cancelled { kind, source } => return self.cancelled(kind, source),
             Event::Accepted { source, action } => return self.drag_accepted(source, action),
@@ -80,6 +83,7 @@ impl Server {
             | Event::Focus { window, .. }
             | Event::Held { window, .. }
             | Event::Close { window }
+            | Event::Minimized { window, .. }
             | Event::DragMove { window, .. }
             | Event::DragLeave { window }
             | Event::Drop { window }
@@ -127,6 +131,7 @@ impl Server {
             Event::Close { .. } => self.ask_to_close(id),
             Event::Configure { width, height, state, .. } => self.configure_top(id, width as i32, height as i32, state),
             Event::Moved { x, y, .. } => self.moved_top(id, x, y),
+            Event::Minimized { minimized, .. } => self.minimized_top(id, minimized),
             _ => {}
         }
     }

@@ -3,10 +3,11 @@
 A full-stack, system-portable desktop environment, built mainly to flex and troll,
 that a COSMIC user should still be able to daily drive.
 
-Status: **M4b, X11 apps**. There is a desktop with a panel, launcher, Alt+Tab and notifications, and a
-settings window, all on BlackWind's own UI engine. Terminals, GTK, Qt and Wine programs and Chromium run too,
-through Wayland or our own X server, and share the clipboard and drag and drop. All of it is still on a screen
-in memory, so there is nothing to log into yet.
+Status: **M8, Windows programs**. There is a desktop with a panel, launcher, Alt+Tab and notifications, and a
+settings window, all on BlackWind's own UI engine. Terminals, GTK and Qt programs and Chromium run too,
+through Wayland or our own X server, and share the clipboard and drag and drop. Windows programs run in Wine
+with a driver of our own, and need neither. All of it is still on a screen in memory, so there is nothing to
+log into yet.
 
 ![Switching windows with Alt+Tab](testing/scenarios/shell-switcher.png)
 
@@ -38,10 +39,12 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
                    bw-x11          an X server that is a layer, too
                    bw-dbus         D-Bus, turned into calls on systemb's bus
                    bw-linux-apps   puts them in the launcher
+
+  Windows programs -- bw-win32     a layer for their windows, through a driver for Wine
 ```
 
-BlackWind is a platform of its own. The four programs for Linux apps are optional: nothing else knows about
-Wayland, X11, D-Bus or `.desktop` files, and a session works without them.
+BlackWind is a platform of its own. The programs for Linux and Windows apps are optional: nothing else
+knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works without them.
 
 | Directory | What it is |
 |---|---|
@@ -55,10 +58,13 @@ Wayland, X11, D-Bus or `.desktop` files, and a session works without them.
 | `layers/native` | Library for BlackWind's own windows |
 | `layers/wayland` | `bw-wayland`, which Wayland apps connect to |
 | `layers/x11` | `bw-x11`, our own X server and window manager, which X11 apps connect to |
+| `layers/win32` | `bw-win32`, windows as win32 programs know them: owners, styles, frames of their own |
+| `libs/bw32` | How win32 programs talk to `bw-win32`, for Rust and C |
 | `shell/desktop` | `bw-shell`: background, icons, panel, launcher, menus, Alt+Tab, notifications |
 | `shell/settings` | The settings window |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps |
+| `compat/wine` | [The driver for Wine 9.0](compat/wine/README.md) |
 | `testing` | `bwtest`, its scenarios, and programs for it to run |
 
 | Shortcut | Action |
@@ -101,5 +107,5 @@ input method for Japanese kana, which is there to test input methods with. It ca
 - [Experiment 1](experiments/tasklet-roundtrip/README.md): a working tasklet, with measurements
 - [Experiment 2](experiments/button-impersonation/README.md): one GTK4 and one Qt6 app on a shared engine
 - [Experiment 3](experiments/lazy-window/README.md): a window the compositor draws from its layout
-- [Licensing](LICENSING.md): MIT, except the LGPL toolkit replacements
+- [Licensing](LICENSING.md): MIT, except the LGPL toolkit replacements and Wine driver
 - [`tools/abi_census.py`](tools/abi_census.py): measures how much of GTK4, libadwaita and Qt6 real apps import

@@ -1,0 +1,32 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  win32:
+    run: bw-win32
+    args: [win32-test]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  window:
+    run: bw-test-win32
+    args: [Hello]
+    after: [win32]
+    env: {WIN32_DISPLAY: win32-test}
+  noise-1:
+    run: bw-rogue-win32
+    args: [noise, "1", "2"]
+    after: [win32]
+    env: {WIN32_DISPLAY: win32-test}
+  noise-2:
+    run: bw-rogue-win32
+    args: [noise, "2", "2"]
+    after: [win32]
+    env: {WIN32_DISPLAY: win32-test}
+  spy:
+    run: bw-rogue-win32
+    args: [spy, "2"]
+    after: [win32]
+    env: {WIN32_DISPLAY: win32-test}

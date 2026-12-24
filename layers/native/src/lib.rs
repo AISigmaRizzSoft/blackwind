@@ -11,7 +11,7 @@ use bwos::{wait, Handle, SharedMemory, Wait};
 pub use bwwm::MAXIMIZED;
 pub use bwwm::MAX_SIZE;
 use bwwm::{Client, MAX_WINDOWS};
-pub use bwwm::{Event, Kind, Level, Paste, Popup, Record, Shape, Shell};
+pub use bwwm::{Event, Kind, Level, Order, Paste, Place, Popup, Record, Shape, Shell};
 use std::collections::BTreeSet;
 use std::io::{Error, Result};
 use std::time::Duration;
@@ -125,6 +125,15 @@ impl Display {
     /// Ask to be in these states. See [`bwwm::MAXIMIZED`] and the others.
     pub fn set_state(&mut self, window: u32, state: u32) -> Result<()> {
         self.client.set_state(window as usize, state)
+    }
+
+    /// Bring to the front with the keyboard, if this program has it already.
+    pub fn activate(&mut self, window: u32) -> Result<()> {
+        self.client.activate(window as usize)
+    }
+
+    pub fn order(&mut self, window: u32, order: Order) -> Result<()> {
+        self.client.order(window as usize, order)
     }
 
     /// Whether [`Display::draw`] would show something now.
