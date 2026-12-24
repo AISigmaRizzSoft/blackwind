@@ -8,6 +8,7 @@
 //! - [`Channel`]: a two-way connection that keeps message boundaries and
 //!   carries handles.
 //! - [`SharedMemory`]: memory two processes can map.
+//! - [`Pipe`]: a stream of bytes, whose ends can be sent as handles.
 //! - [`Process`]: a started program.
 //! - [`wait`]: sleep until any [`Source`] is ready.
 //!
@@ -63,6 +64,23 @@ impl<'a> Wait<'a> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn pipes_never_block() {
+        let (from, to) = pipe().unwrap();
+        let mut part = [0; 9];
+        assert_eq!(from.read(&mut part).unwrap(), None);
+        // An end that went through another process.
+        let to = Pipe::from_handle(to.into_handle()).unwrap();
+        assert_eq!(to.write(b"hey").unwrap(), Some(3));
+        assert_eq!(from.read(&mut part).unwrap(), Some(3));
+        while to.write(&[0; 4096]).unwrap().is_some() {}
+        drop(to);
+        while from.read(&mut part).unwrap().unwrap() > 0 {}
+        let (from, to) = pipe().unwrap();
+        drop(from);
+        assert!(to.write(b"hey").is_err());
+    }
 
     #[test]
     fn channel_carries_messages_and_handles() {

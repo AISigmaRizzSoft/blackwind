@@ -14,6 +14,8 @@
 //! else's window or type into it. See `Server::same_app`.
 mod client;
 mod color;
+mod cursor;
+mod drag;
 mod draw;
 mod ext;
 mod font;
@@ -22,9 +24,12 @@ mod keymap;
 mod manage;
 mod region;
 mod render;
+mod selection;
 mod server;
 mod surface;
 mod window;
+mod xinput;
+mod xkb;
 
 use bw_native::{Display, Event};
 use bwbus::{until_session_ends, Bus};
@@ -45,6 +50,15 @@ const MAX_CLIENTS: u32 = 255;
 /// Requests of one app before it is another's turn.
 const TURN: usize = 2000;
 
+/// More than three count from eight, after the wheel.
+fn button_number(button: u32) -> u8 {
+    if button > 3 {
+        button.min(100) as u8 + 4
+    } else {
+        button as u8
+    }
+}
+
 impl Server {
     /// Handle something from the compositor.
     fn happened(&mut self, event: Event) {
@@ -52,6 +66,12 @@ impl Server {
             Event::Screen { width, height } => return self.resize_screen(width, height),
             Event::WindowsChanged | Event::Switch { .. } | Event::Launcher => return,
             Event::Presented { .. } | Event::Removed { .. } => return,
+            Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),
+            Event::Cancelled { kind, source } => return self.cancelled(kind, source),
+            Event::Accepted { source, action } => return self.drag_accepted(source, action),
+            Event::Dropped { source } => return self.drag_dropped(source),
+            Event::Finished { source, action } => return self.drag_finished(source, action),
+            Event::Dragging { source, x, y, own } => return self.dragging(source, x, y, own),
             Event::PointerMove { window, .. }
             | Event::PointerLeave { window }
             | Event::Button { window, .. }
@@ -60,16 +80,30 @@ impl Server {
             | Event::Focus { window, .. }
             | Event::Held { window, .. }
             | Event::Close { window }
+            | Event::DragMove { window, .. }
+            | Event::DragLeave { window }
+            | Event::Drop { window }
             | Event::Configure { window, .. }
             | Event::Moved { window, .. } => window,
         };
         // Late news about a window that is gone.
-        let Some(id) = self.slots.get(&slot).copied() else { return };
+        let Some(id) = self.slots.get(&slot).copied() else {
+            if let Event::Button { button, pressed: false, .. } = event {
+                self.button(button_number(button), false);
+            }
+            return;
+        };
+        if matches!(event, Event::PointerMove { .. } | Event::Button { .. }) {
+            self.end_cancelled();
+        }
         match event {
             Event::PointerMove { x, y, .. } => drop(self.point_at(id, x, y)),
             Event::PointerLeave { .. } => {
                 self.leave_frame(id);
-                self.pointer_moved(None, 0, 0);
+                // During a drag that began here, the app still follows it.
+                if !self.is_dragging() {
+                    self.pointer_moved(None, 0, 0);
+                }
             }
             Event::Button { button, pressed, x, y, .. } => {
                 let ours = self.point_at(id, x, y);
@@ -79,10 +113,12 @@ impl Server {
                 } else {
                     // A click that gets to the app does the same.
                     self.input.dismiss = false;
-                    // More than three count from eight, after the wheel.
-                    self.button(if button > 3 { button.min(100) as u8 + 4 } else { button as u8 }, pressed);
+                    self.button(button_number(button), pressed);
                 }
             }
+            Event::DragMove { x, y, .. } => self.drag_over(id, x, y),
+            Event::DragLeave { .. } => self.drag_left(),
+            Event::Drop { .. } => self.dropped_here(),
             Event::Scroll { x, y, .. } => self.scroll(x, y),
             Event::Key { code, pressed, .. } => self.key(code, pressed),
             Event::Held { code, .. } => self.key_held(code),
@@ -187,12 +223,17 @@ fn run() -> Result<()> {
         while let Some(event) = server.display.next_event()? {
             server.happened(event);
         }
+        while let Some(p) = server.display.next_paste() {
+            server.paste(p);
+        }
+        server.move_data();
         server.dismiss_popups();
         server.repeat_key();
         for id in std::mem::take(&mut server.leaving) {
             server.end(id, None);
         }
         server.draw_tops();
+        server.show_pointer();
         if let Some(e) = server.lost.take() {
             return Err(e);
         }
@@ -211,6 +252,8 @@ fn run() -> Result<()> {
             readable: c.listens(),
             writable: !c.output.is_empty(),
         }));
+        let clients = 3..sources.len();
+        sources.extend(server.selections.waits());
         let now = Instant::now();
         let until = server.input.repeat_at().map(|at| at.saturating_duration_since(now));
         let until =
@@ -220,7 +263,7 @@ fn run() -> Result<()> {
         if ready[2] {
             server.accept(&listener.0);
         }
-        for ((id, busy), ready) in ids.into_iter().zip(&ready[3..]) {
+        for ((id, busy), ready) in ids.into_iter().zip(&ready[clients]) {
             if (*ready || busy) && server.clients.contains_key(&id) {
                 match server.serve(id, *ready) {
                     Ok(true) => {}

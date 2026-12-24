@@ -3,15 +3,18 @@
 session: ../sessions/x11-spy.yaml
 steps:
   - wait-focus: Hello
+  - wait-program: {name: spy, state: ready}
   - key: 30
   - move: [320, 210]
   - key: 48
   - move: [300, 140]
   - key: 48
+  - key-down: 42
   - press: left
   - wait-drag: Hello
   - move: [310, 150]
   - release: left
+  - key-up: 42
   - key: 30
   - move: [330, 210]
   - click: left

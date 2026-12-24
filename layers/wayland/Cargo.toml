@@ -9,6 +9,6 @@ publish.workspace = true
 bwos.workspace = true
 bwbus.workspace = true
 bwwm.workspace = true
-wayland-protocols = { workspace = true, features = ["server"] }
+wayland-protocols = { workspace = true, features = ["server", "staging", "unstable"] }
 wayland-server.workspace = true
 xkbcommon.workspace = true

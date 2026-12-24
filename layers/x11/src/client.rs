@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! The connection of one app: bytes in and out.
 use crate::server::*;
-use bwos::unix::{session_of, Watch};
+use crate::xkb::Reader;
+use bwos::unix::{program_of, session_of, starters_of, Watch};
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use x11rb_protocol::protocol::xproto::*;
 use x11rb_protocol::x11_utils::{RequestHeader, Serialize};
 
@@ -18,6 +20,7 @@ pub struct Client {
     open: bool,
     /// Requests may be longer than the first version allowed.
     pub long: bool,
+    pub keyboard: Reader,
     input: Vec<u8>,
     /// How much of the input was used already.
     used: usize,
@@ -25,29 +28,61 @@ pub struct Client {
     pub sequence: u32,
     pub process: u32,
     /// Never the same as another's if it is unknown.
-    pub session: u32,
+    session: u32,
+    /// Everything that BlackWind started without a session of its own shares
+    /// ours.
+    session_is_ours: bool,
+    /// For Windows programs, the folder of the Wine that runs them. On Windows
+    /// they all work together, and Wine relies on it: one of its processes keeps
+    /// the clipboard, for example.
+    wine: Option<PathBuf>,
+    /// The process that started it, the one before, and so on.
+    starters: Vec<u32>,
 }
 
 fn number(b: &[u8]) -> usize {
     u16::from_le_bytes([b[0], b[1]]) as usize
 }
 
+fn is_wine(program: &Path) -> bool {
+    program.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"wine"))
+}
+
 impl Client {
     pub fn new(stream: UnixStream, process: u32) -> Client {
         // Higher than any process number.
-        let session = session_of(process).unwrap_or(process | 1 << 31);
+        let (session, session_is_ours) = session_of(process).unwrap_or((process | 1 << 31, false));
         let (input, output) = (vec![], vec![]);
         Client {
             stream: Watch(stream),
             open: false,
             long: false,
+            keyboard: Reader::default(),
             input,
             used: 0,
             output,
             sequence: 0,
             process,
             session,
+            session_is_ours,
+            wine: program_of(process).filter(|p| is_wine(p)).and_then(|p| Some(p.parent()?.into())),
+            starters: starters_of(process),
         }
+    }
+
+    /// Whether this one was started by that one, maybe not directly.
+    pub fn is_from(&self, other: &Client) -> bool {
+        self.starters.contains(&other.process)
+    }
+
+    /// Whether both belong to the same app. Some have a process for drawing, for
+    /// example.
+    pub fn is_same_app(&self, other: &Client) -> bool {
+        let session = self.session == other.session;
+        let wine = self.wine.is_some() && self.wine == other.wine;
+        self.process == other.process
+            || wine
+            || session && (!self.session_is_ours || self.is_from(other) || other.is_from(self))
     }
 
     pub fn listens(&self) -> bool {

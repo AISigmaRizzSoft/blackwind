@@ -13,7 +13,7 @@ mod kana;
 mod keyboard;
 pub mod settings;
 
-use bw_native::{Display, Event as Input, MAXIMIZED};
+use bw_native::{Display, Event as Input, Incoming, Kind, Outgoing, Shape, MAXIMIZED};
 pub use bw_native::{Event as SystemEvent, Level, Shell};
 use bwbus::Bus;
 pub use bwbus::{map, Call, Value};
@@ -25,9 +25,15 @@ pub use settings::Settings;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, Result};
 use std::path::Path;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const REPEAT_DELAY: Duration = Duration::from_millis(500);
+/// What we copy, and what we can paste, best first.
+const TEXT: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
+/// Nobody wants more than this in a text field.
+const MAX_PASTE: usize = 1 << 20;
+const PASTE_TIME: Duration = Duration::from_secs(2);
 const REPEAT_EVERY: Duration = Duration::from_millis(33);
 /// How far one notch of the wheel goes, in pixels.
 const NOTCH: f32 = 48.0;
@@ -74,7 +80,17 @@ pub struct Session {
     keyboard: Keyboard,
     /// The input method, if it is on.
     kana: Option<Kana>,
-    clipboard: String,
+    /// What was copied here, and its number.
+    copied: (u32, Rc<Vec<u8>>),
+    outgoing: Outgoing,
+    /// What can be pasted: the offer and its format.
+    offered: Option<(u32, &'static str)>,
+    /// Text on its way to a window, and when to give up. What the user does
+    /// until then has to wait.
+    pasting: Option<(u32, Incoming, Instant)>,
+    waiting: VecDeque<Input>,
+    /// What the pointer was made to look like.
+    shape: Shape,
     /// The key being held, and when it repeats next.
     held: Option<(u32, Instant)>,
     news: VecDeque<News>,
@@ -100,7 +116,12 @@ impl Session {
             windows: BTreeMap::new(),
             focus: None,
             keyboard: Keyboard::new()?,
-            clipboard: String::new(),
+            copied: (0, Rc::default()),
+            outgoing: Outgoing::default(),
+            offered: None,
+            pasting: None,
+            waiting: VecDeque::new(),
+            shape: Shape::Arrow,
             held: None,
             news: VecDeque::new(),
         })
@@ -210,8 +231,32 @@ impl Session {
             if let Some(n) = self.news.pop_front() {
                 return Ok(n);
             }
-            if let Some(input) = self.display.next_event()? {
+            self.outgoing.go_on();
+            if let Some((window, text, until)) = &mut self.pasting {
+                if text.go_on() || *until <= Instant::now() {
+                    let (window, text) = (*window, String::from_utf8_lossy(&text.take()).into_owned());
+                    self.pasting = None;
+                    if self.windows.contains_key(&window) {
+                        self.send(window, Event::Text(text))?;
+                    }
+                    continue;
+                }
+            } else if let Some(input) = self.waiting.pop_front() {
                 self.input(input)?;
+                continue;
+            }
+            if let Some(input) = self.display.next_event()? {
+                if self.pasting.is_some() {
+                    self.waiting.push_back(input);
+                } else {
+                    self.input(input)?;
+                }
+                continue;
+            }
+            if let Some(p) = self.display.next_paste() {
+                if p.source == self.copied.0 {
+                    self.outgoing.send(p.to, self.copied.1.clone());
+                }
                 continue;
             }
             if let Some(call) = self.bus.next_call()? {
@@ -227,8 +272,10 @@ impl Session {
                 return Ok(News::Time);
             }
             self.draw()?;
-            let next = self.held.map(|(_, at)| at).into_iter().chain(until).min();
-            self.display.wait_for(&self.bus, next.map(|at| at.saturating_duration_since(now)))?;
+            let next = self.held.map(|(_, at)| at).into_iter().chain(until);
+            let next = next.chain(self.pasting.as_ref().map(|p| p.2)).min();
+            let more = self.outgoing.waits().chain(self.pasting.as_ref().map(|p| p.1.wait())).collect();
+            self.display.wait_with(&self.bus, more, next.map(|at| at.saturating_duration_since(now)))?;
         }
     }
 
@@ -262,6 +309,26 @@ impl Session {
             | Input::Focus { window, .. }
             | Input::Configure { window, .. }
             | Input::Close { window } => window,
+            Input::Offer { kind: Kind::Copied, offer, .. } => {
+                let formats = self.display.formats(Kind::Copied, offer).unwrap_or_default();
+                self.offered = TEXT.into_iter().find(|t| formats.iter().any(|f| f == t)).map(|t| (offer, t));
+                return Ok(());
+            }
+            Input::Cancelled { source, .. } => {
+                if source == self.copied.0 {
+                    self.copied.1 = Rc::default();
+                }
+                return Ok(());
+            }
+            // Nothing can be dropped here yet.
+            Input::Offer { .. }
+            | Input::DragMove { .. }
+            | Input::DragLeave { .. }
+            | Input::Drop { .. }
+            | Input::Accepted { .. }
+            | Input::Dropped { .. }
+            | Input::Dragging { .. }
+            | Input::Finished { .. } => return Ok(()),
             Input::Presented { .. } | Input::Moved { .. } | Input::Removed { .. } => return Ok(()),
             other => {
                 self.news.push_back(News::System(other));
@@ -275,8 +342,13 @@ impl Session {
         match input {
             Input::PointerMove { x, y, .. } => {
                 self.send(window, Event::PointerMove { x: x as f32, y: y as f32 })?;
+                let shape = if self.ui(window).points_at_text() { Shape::Text } else { Shape::Arrow };
+                if std::mem::replace(&mut self.shape, shape) != shape {
+                    self.display.pointer(shape)?;
+                }
             }
             Input::PointerLeave { .. } => {
+                self.shape = Shape::Arrow;
                 self.send(window, Event::PointerLeave)?;
             }
             Input::Button { button, pressed, x, y, .. } => {
@@ -336,10 +408,16 @@ impl Session {
         let used = ui.event(event);
         for a in ui.take_actions() {
             match a {
-                Action::Copy(text) => self.clipboard = text,
+                Action::Copy(text) => {
+                    self.copied = (self.copied.0.wrapping_add(1).max(1), Rc::new(text.into_bytes()));
+                    self.display.offer(Kind::Copied, self.copied.0, &TEXT.map(String::from))?;
+                }
                 Action::Paste => {
-                    let text = self.clipboard.clone();
-                    self.send(window, Event::Text(text))?;
+                    if let Some((offer, format)) = self.offered {
+                        let (text, to) = Incoming::new(MAX_PASTE)?;
+                        self.display.paste(offer, format, &to)?;
+                        self.pasting = Some((window, text, Instant::now() + PASTE_TIME));
+                    }
                 }
                 Action::MoveWindow => self.display.start_move(window)?,
                 a => self.news.push_back(News::Action(window, a)),

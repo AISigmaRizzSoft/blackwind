@@ -1,0 +1,22 @@
+# A Windows program: menus, a dialog that belongs to its window, and the
+# clipboard. Needs Wine, and `testing/apps/wine.sh --prepare` first.
+session: ../sessions/wine.yaml
+steps:
+  - wait-focus: Untitled - Notepad
+  - pause: 1000
+  # hi
+  - key: 35
+  - key: 23
+  # Everything, by keys, then copy.
+  - key-down: 29
+  - key: 30
+  - key: 46
+  - key-up: 29
+  # Close it: Alt+F4, and No to saving.
+  - key-down: 56
+  - key: 62
+  - key-up: 56
+  - wait-focus: Notepad
+  - pause: 300
+  - key: 49
+  - wait-program: {name: notepad, state: exited, code: 0}

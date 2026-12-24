@@ -1,0 +1,43 @@
+# Drag and drop between an X11 and a Wayland app. Needs Python with GTK 3.
+session: ../sessions/drag.yaml
+steps:
+  - wait-window: One
+  - wait-window: Two
+  - wait-focus: Two
+  # Move the first one up, by the title bar that it got from us.
+  - move: [270, 224]
+  - press: left
+  - wait-drag: One
+  - move: [270, 74]
+  - release: left
+  # From X11 to Wayland.
+  - move: [325, 180]
+  - press: left
+  - hover-until: {at: [340, 180], window: "One: dragging"}
+  - hover-until: {at: [507, 350], window: "Two: over"}
+  - release: left
+  - wait-window: "Two: grüße from One"
+  - wait-window: "One: done"
+  # And back.
+  - move: [357, 350]
+  - press: left
+  - hover-until: {at: [370, 350], window: "Two: dragging"}
+  - hover-until: {at: [475, 180], window: "One: over"}
+  - release: left
+  - wait-window: "One: grüße from Two"
+  - wait-window: "Two: done"
+  # Over nothing, and changed my mind.
+  - move: [325, 180]
+  - press: left
+  - hover-until: {at: [340, 180], window: "One: dragging"}
+  - hover-until: {at: [507, 350], window: "Two: over"}
+  - move: [700, 550]
+  - release: left
+  - wait-window: "One: failed"
+  - move: [325, 180]
+  - press: left
+  - hover-until: {at: [340, 180], window: "One: dragging"}
+  - hover-until: {at: [475, 180], window: "One: over"}
+  - key: 1
+  - wait-window: "One: failed"
+  - release: left

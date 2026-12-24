@@ -1,0 +1,10 @@
+# A GTK 4 dialog that takes text. Needs Zenity 4.
+session: ../sessions/gtk4-x11.yaml
+steps:
+  - wait-focus: Question
+  - pause: 300
+  # hi, Enter
+  - key: 35
+  - key: 23
+  - key: 28
+  - wait-program: {name: app, state: exited, code: 0}

@@ -22,7 +22,19 @@ need() {
 need foot foot wl-copy
 need linux-apps foot gdbus
 need xterm xterm xclip
+need clipboard xterm xclip wl-copy
 need x11-compare Xvfb
 need gtk3-x11 gtk3-widget-factory
 need qt6-x11 /usr/lib/x86_64-linux-gnu/qt6/examples/widgets/widgets/calculator/calculator
+need gtk4-x11 zenity
+if python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+    need drag python3
+else
+    echo "skipped testing/apps/drag.yaml: needs Python with GTK 3"
+fi
+if command -v wine wl-paste >/dev/null && testing/apps/wine.sh --prepare >/dev/null 2>&1; then
+    need wine wine
+else
+    echo "skipped testing/apps/wine.yaml: needs a Wine that works, and wl-paste"
+fi
 [ -z "$apps" ] || target/debug/bwtest $apps

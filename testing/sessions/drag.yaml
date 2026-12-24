@@ -1,0 +1,27 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  x11:
+    run: bw-x11
+    args: [":51"]
+    after: [compositor]
+    grants: [layer]
+  one:
+    run: python3
+    args: [testing/apps/drag.py, One]
+    after: [x11]
+    env: {GDK_BACKEND: x11, DISPLAY: ":51", LC_ALL: C.UTF-8, NO_AT_BRIDGE: "1", GSETTINGS_BACKEND: memory}
+  two:
+    run: sh
+    # In front of the other one.
+    args: [-c, "sleep 1; exec python3 testing/apps/drag.py Two"]
+    after: [wayland]
+    env: {GDK_BACKEND: wayland, WAYLAND_DISPLAY: blackwind-0, LC_ALL: C.UTF-8, NO_AT_BRIDGE: "1", GSETTINGS_BACKEND: memory}

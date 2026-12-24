@@ -79,9 +79,11 @@ impl Session {
         self.bus.call("compositor", member, body, &[]).map(|r| r.0).map_err(|e| format!("{member}: {e}"))
     }
 
-    fn screenshot(&mut self) -> Res<Image> {
-        let (size, mut handles) =
-            self.bus.call("compositor", "screenshot", map([]), &[]).map_err(|e| format!("screenshot: {e}"))?;
+    fn screenshot(&mut self, pointer: bool) -> Res<Image> {
+        let (size, mut handles) = self
+            .bus
+            .call("compositor", "screenshot", map([("pointer", pointer.into())]), &[])
+            .map_err(|e| format!("screenshot: {e}"))?;
         let side = |k| size.get(k).and_then(Value::int).ok_or("screenshot: no size");
         let (w, h) = (side("width")? as u32, side("height")? as u32);
         let memory = SharedMemory::open(handles.pop().ok_or("screenshot: no image")?, Access::ReadOnly)
@@ -143,6 +145,24 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
         "wait-window" => {
             let title = one()?;
             eventually(|| Ok(find(s, title)?.is_none().then(|| format!("no window titled {title}"))))
+        }
+        "pause" => {
+            // In ms, for real apps that don't show when they are ready.
+            let ms = arg.as_i64().and_then(|ms| ms.try_into().ok()).ok_or("pause needs a number")?;
+            std::thread::sleep(Duration::from_millis(ms));
+            Ok(())
+        }
+        "hover-until" => {
+            // e.g. {at: [100, 100], window: Dropped}. No hand holds a pointer
+            // quite still, and some apps rely on that.
+            let (title, at) = (text(arg, "window")?, &arg["at"]);
+            let mut step = 0;
+            eventually(|| {
+                step ^= 1;
+                let x = at[0].as_i64().map_or(Yaml::BadValue, |x| Yaml::Integer(x + step));
+                s.compositor("pointer", point(&Yaml::Array(vec![x, at[1].clone()]))?)?;
+                Ok(find(s, title)?.is_none().then(|| format!("no window titled {title}")))
+            })
         }
         "wait-no-window" => {
             let title = one()?;
@@ -210,18 +230,19 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
             s.bus.call(program, member, body, &[]).map(drop).map_err(|e| format!("{program}: {e}"))
         }
         "close" => s.compositor("close", map([("title", one()?.into())])).map(drop),
-        "expect-screen" => {
+        "expect-screen" | "expect-pointer" => {
+            let pointer = name == "expect-pointer";
             let file = format!("{stem}-{}.png", one()?);
             let path = dir.join(&file);
             if update {
                 // Nothing to compare with, so give the screen time to settle.
                 std::thread::sleep(Duration::from_millis(300));
-                return s.screenshot()?.write(&path);
+                return s.screenshot(pointer)?.write(&path);
             }
             let expected = Image::read(&path)?;
             let mut last = None;
             let r = eventually(|| {
-                let now = s.screenshot()?;
+                let now = s.screenshot(pointer)?;
                 let d = now.difference(&expected);
                 last = Some(now);
                 Ok(d)

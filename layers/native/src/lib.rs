@@ -4,15 +4,18 @@
 //! Each program using this is an interface layer of its own, with memory no
 //! other layer can touch. It needs the `layer` grant in the session file.
 //! Ordinary apps go through the Wayland, X11 and win32 layers instead.
+mod streams;
+
 use bwbus::{map, Bus};
-use bwos::{wait, SharedMemory, Wait};
+use bwos::{wait, Handle, SharedMemory, Wait};
 pub use bwwm::MAXIMIZED;
 pub use bwwm::MAX_SIZE;
 use bwwm::{Client, MAX_WINDOWS};
-pub use bwwm::{Event, Level, Popup, Record, Shell};
+pub use bwwm::{Event, Kind, Level, Paste, Popup, Record, Shape, Shell};
 use std::collections::BTreeSet;
 use std::io::{Error, Result};
 use std::time::Duration;
+pub use streams::{Incoming, Outgoing};
 
 pub struct Display {
     client: Client,
@@ -178,6 +181,47 @@ impl Display {
         Ok(event)
     }
 
+    // What can be copied, pasted and dragged. See [`Client`].
+
+    pub fn offer(&self, kind: Kind, source: u32, formats: &[String]) -> Result<()> {
+        self.client.offer(kind, source, formats)
+    }
+
+    pub fn formats(&self, kind: Kind, offer: u32) -> Option<Vec<String>> {
+        self.client.formats(kind, offer)
+    }
+
+    pub fn paste(&self, offer: u32, format: &str, to: &Handle) -> Result<()> {
+        self.client.paste(offer, format, to)
+    }
+
+    /// Look after [`Display::next_event`] has returned None.
+    pub fn next_paste(&mut self) -> Option<Paste> {
+        self.client.next_paste()
+    }
+
+    pub fn accept(&self, offer: u32, action: u32) -> Result<()> {
+        self.client.accept(offer, action)
+    }
+
+    pub fn finish(&self, offer: u32, action: u32) -> Result<()> {
+        self.client.finish(offer, action)
+    }
+
+    pub fn pointer(&self, shape: Shape) -> Result<()> {
+        self.client.pointer(shape)
+    }
+
+    /// A picture for the pointer, `size.0 * size.1` pixels.
+    pub fn pointer_image(&mut self, pixels: &[u32], size: (u32, u32), hot: (u32, u32)) -> Result<()> {
+        self.next_buffer += 1;
+        let memory = SharedMemory::create(pixels.len() * 4)?;
+        memory.copy_in(0, pixels);
+        self.client.attach(self.next_buffer, &memory)?;
+        self.client.pointer_image(self.next_buffer, size, hot)?;
+        self.client.detach(self.next_buffer)
+    }
+
     /// Wakes when there may be events.
     pub fn source(&self) -> &dyn bwos::Source {
         self.client.source()
@@ -190,6 +234,13 @@ impl Display {
 
     /// The same, but at most this long.
     pub fn wait_for(&self, bus: &Bus, time: Option<Duration>) -> Result<()> {
-        wait(&[Wait::read(self.client.source()), Wait::read(bus.source())], time).map(|_| ())
+        self.wait_with(bus, vec![], time)
+    }
+
+    /// The same, but for these things too.
+    pub fn wait_with(&self, bus: &Bus, more: Vec<Wait>, time: Option<Duration>) -> Result<()> {
+        let all: Vec<Wait> =
+            more.into_iter().chain([Wait::read(self.client.source()), Wait::read(bus.source())]).collect();
+        wait(&all, time).map(|_| ())
     }
 }

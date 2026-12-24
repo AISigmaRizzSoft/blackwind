@@ -129,9 +129,9 @@ impl Server {
                 self.window(r.window)?;
                 self.check_atom(r.selection)?;
                 let mask = u32::from(r.event_mask);
-                self.selection_watchers.retain(|w| (w.0, w.1, w.2) != (c, r.window, r.selection));
-                if mask != 0 && self.selection_watchers.iter().filter(|w| w.0 == c).count() < 1000 {
-                    self.selection_watchers.push((c, r.window, r.selection, mask));
+                self.selections.watchers.retain(|w| (w.0, w.1, w.2) != (c, r.window, r.selection));
+                if mask != 0 && self.selections.watchers.iter().filter(|w| w.0 == c).count() < 1000 {
+                    self.selections.watchers.push((c, r.window, r.selection, mask));
                 }
                 Ok(())
             }
@@ -211,29 +211,30 @@ impl Server {
                 Ok(())
             }
             R::XfixesGetCursorImage(_) => {
-                let r =
-                    xfixes::GetCursorImageReply { width: 1, height: 1, cursor_image: vec![0], ..Default::default() };
-                self.reply(c, r);
+                self.send_cursor(c, false);
                 Ok(())
             }
             R::XfixesGetCursorImageAndName(_) => {
-                let r = xfixes::GetCursorImageAndNameReply {
-                    width: 1,
-                    height: 1,
-                    cursor_image: vec![0],
-                    ..Default::default()
-                };
-                self.reply(c, r);
+                self.send_cursor(c, true);
                 Ok(())
             }
-            // Nothing that apps say about cursors matters yet.
+            R::XfixesSetCursorName(r) => self.name_cursor(r.cursor, &r.name),
+            R::XfixesChangeCursor(r) => self.change_cursor(r.source, r.destination),
+            R::XfixesHideCursor(r) => {
+                self.window(r.window)?;
+                self.hide_pointer(c, true);
+                Ok(())
+            }
+            R::XfixesShowCursor(r) => {
+                self.window(r.window)?;
+                self.hide_pointer(c, false);
+                Ok(())
+            }
+            // We change none by name, and nobody needs to know when the pointer
+            // looks different.
             R::XfixesChangeSaveSet(_)
             | R::XfixesSelectCursorInput(_)
-            | R::XfixesSetCursorName(_)
-            | R::XfixesChangeCursor(_)
             | R::XfixesChangeCursorByName(_)
-            | R::XfixesHideCursor(_)
-            | R::XfixesShowCursor(_)
             | R::XfixesCreatePointerBarrier(_)
             | R::XfixesDeletePointerBarrier(_) => Ok(()),
 

@@ -7,15 +7,23 @@
 //!   state the layer wants. The compositor only reads it.
 //! - **events**, written by the compositor and read-only for the layer: a ring
 //!   of input and notifications.
-//! - the **channel** wakes the other side, and carries pixel buffer handles.
+//! - the **channel** wakes the other side, and carries handles: of pixel
+//!   buffers, and of pipes for what is pasted.
+//!
+//! Copying, selecting and dragging are the same thing here: a layer *offers*
+//! something that it can give in certain formats, named by media types. Only the
+//! layer with the keyboard can offer or see something copied, and only the one
+//! under the pointer something dragged. The data goes straight from one layer
+//! to the other through a pipe, once it is wanted.
 //!
 //! A layer can't see or touch another layer's memory. The compositor treats
 //! everything a layer writes as hostile: it copies a record once, then checks
 //! the copy.
 use bwos::{Access, Channel, Handle, Received, SharedMemory, Source};
+use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const MAX_WINDOWS: usize = 256;
 /// Most buffers a layer may have attached, and their total size.
 pub const MAX_BUFFERS: usize = 1024;
@@ -35,12 +43,19 @@ const EVENTS: u32 = 4096;
 /// Pointer movement is dropped when this much is waiting.
 const EVENTS_BEHIND: u32 = 128;
 const EVENT: usize = 8;
+/// After the events: the formats of each kind of offer. First the number of the
+/// offer, or zero while it is being written, then the length.
+const OFFERS_AT: usize = HEADER + EVENTS as usize * EVENT;
+const OFFER: usize = 2 + OFFER_BYTES / 4;
+/// Room for the names of all formats of an offer. More are cut off.
+const OFFER_BYTES: usize = 8192;
 
 const USED: u32 = 1;
 const ALPHA: u32 = 2;
 const POPUP: u32 = 4;
 const SHELL: u32 = 8;
 const KEYBOARD: u32 = 16;
+const OWNED: u32 = 32;
 
 /// Window states, combined with `|`.
 pub const MAXIMIZED: u32 = 1;
@@ -74,6 +89,89 @@ pub struct Popup {
     pub x: i32,
     pub y: i32,
 }
+
+/// Something that can be offered to other apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// What the user copied.
+    Copied,
+    /// What the user selected last, for pasting with the middle button.
+    Selected,
+    /// What the user is dragging.
+    Dragged,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Copied, Kind::Selected, Kind::Dragged];
+
+    fn new(n: u32) -> Option<Kind> {
+        Kind::ALL.get(n as usize).copied()
+    }
+}
+
+/// What to do with something dragged. Zero is nothing.
+pub const COPY: u32 = 1;
+pub const MOVE_HERE: u32 = 2;
+pub const ASK: u32 = 4;
+
+/// What the pointer looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Shape {
+    #[default]
+    Arrow,
+    Nothing,
+    Text,
+    Hand,
+    Cross,
+    Move,
+    Wait,
+    /// Busy, but can be used.
+    Progress,
+    Forbidden,
+    Help,
+    /// Up and down.
+    ResizeY,
+    ResizeX,
+    /// From the top left to the bottom right.
+    ResizeDown,
+    /// From the bottom left to the top right.
+    ResizeUp,
+    Copy,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 15] = [
+        Shape::Arrow,
+        Shape::Nothing,
+        Shape::Text,
+        Shape::Hand,
+        Shape::Cross,
+        Shape::Move,
+        Shape::Wait,
+        Shape::Progress,
+        Shape::Forbidden,
+        Shape::Help,
+        Shape::ResizeY,
+        Shape::ResizeX,
+        Shape::ResizeDown,
+        Shape::ResizeUp,
+        Shape::Copy,
+    ];
+
+    /// For dragging these edges.
+    pub fn for_edges(edges: u32) -> Shape {
+        match (edges & (TOP | BOTTOM), edges & (LEFT | RIGHT)) {
+            (0, 0) => Shape::Arrow,
+            (0, _) => Shape::ResizeX,
+            (_, 0) => Shape::ResizeY,
+            (TOP, LEFT) | (BOTTOM, RIGHT) => Shape::ResizeDown,
+            _ => Shape::ResizeUp,
+        }
+    }
+}
+
+/// Largest side of a picture for the pointer.
+pub const MAX_CURSOR: u32 = 128;
 
 /// Where a part of the shell goes, from back to front. Ordinary windows are
 /// above the desktop, and full screen ones above panels.
@@ -113,6 +211,8 @@ pub struct Record {
     /// The part that takes the pointer.
     pub input: Area,
     pub popup: Option<Popup>,
+    /// An ordinary window that this one stays in front of, as dialogs do.
+    pub owner: Option<u32>,
     pub shell: Option<Shell>,
     /// Which app it belongs to: the id the app goes by in the launcher.
     pub app: String,
@@ -214,6 +314,55 @@ pub enum Event {
     },
     /// For the shell: the Super key was tapped.
     Launcher,
+    /// What can be pasted now, or is being dragged over a window. See
+    /// [`Client::formats`]. Zero for nothing. `source` is the layer's own number
+    /// for it if it comes from here, and zero otherwise.
+    Offer {
+        kind: Kind,
+        offer: u32,
+        source: u32,
+    },
+    /// Nobody will ask for this offer of the layer again.
+    Cancelled {
+        kind: Kind,
+        source: u32,
+    },
+    /// Something is dragged over a window. The first one after a leave also
+    /// means that it came in.
+    DragMove {
+        window: u32,
+        x: i32,
+        y: i32,
+    },
+    DragLeave {
+        window: u32,
+    },
+    /// The user let go. Take the data and call [`Client::finish`].
+    Drop {
+        window: u32,
+    },
+    /// What would happen if the user let go now. For the source of a drag.
+    Accepted {
+        source: u32,
+        action: u32,
+    },
+    /// Where the pointer is on screen while something of this layer is dragged,
+    /// and whether it is over one of the layer's own windows.
+    Dragging {
+        source: u32,
+        x: i32,
+        y: i32,
+        own: bool,
+    },
+    /// The user has let go, but it may still be read.
+    Dropped {
+        source: u32,
+    },
+    /// The drag is over, and this was done with it.
+    Finished {
+        source: u32,
+        action: u32,
+    },
 }
 
 impl Event {
@@ -235,6 +384,15 @@ impl Event {
             Event::WindowsChanged => [14, 0, 0, 0, 0, 0],
             Event::Switch { id, done } => [15, 0, id, done as u32, 0, 0],
             Event::Launcher => [16, 0, 0, 0, 0, 0],
+            Event::Offer { kind, offer, source } => [17, 0, kind as u32, offer, source, 0],
+            Event::Cancelled { kind, source } => [18, 0, kind as u32, source, 0, 0],
+            Event::DragMove { window, x, y } => [19, window, x as u32, y as u32, 0, 0],
+            Event::DragLeave { window } => [20, window, 0, 0, 0, 0],
+            Event::Drop { window } => [21, window, 0, 0, 0, 0],
+            Event::Accepted { source, action } => [22, 0, source, action, 0, 0],
+            Event::Dropped { source } => [23, 0, source, 0, 0, 0],
+            Event::Finished { source, action } => [24, 0, source, action, 0, 0],
+            Event::Dragging { source, x, y, own } => [25, source, x as u32, y as u32, own as u32, 0],
         }
     }
 
@@ -256,6 +414,15 @@ impl Event {
             14 => Event::WindowsChanged,
             15 => Event::Switch { id: a, done: b != 0 },
             16 => Event::Launcher,
+            17 => Event::Offer { kind: Kind::new(a)?, offer: b, source: c },
+            18 => Event::Cancelled { kind: Kind::new(a)?, source: b },
+            19 => Event::DragMove { window, x: a as i32, y: b as i32 },
+            20 => Event::DragLeave { window },
+            21 => Event::Drop { window },
+            22 => Event::Accepted { source: a, action: b },
+            23 => Event::Dropped { source: a },
+            24 => Event::Finished { source: a, action: b },
+            25 => Event::Dragging { source: window, x: a as i32, y: b as i32, own: c != 0 },
             _ => return None,
         })
     }
@@ -292,6 +459,47 @@ pub enum Request {
         window: u32,
         state: u32,
     },
+    /// Offer something in these formats, or stop offering if there are none.
+    /// Something dragged needs a button that is down on one of the layer's
+    /// windows. The source is never zero.
+    Offer {
+        kind: Kind,
+        source: u32,
+        formats: String,
+    },
+    /// Send what is offered to a pipe.
+    Paste {
+        offer: u32,
+        format: String,
+        to: Handle,
+    },
+    /// What the window under the pointer would do with the thing dragged.
+    Accept {
+        offer: u32,
+        action: u32,
+    },
+    /// The window has what was dropped, and did this with it.
+    Finish {
+        offer: u32,
+        action: u32,
+    },
+    /// What the pointer looks like, until it goes to another window.
+    Pointer(Shape),
+    /// The same with a picture, and which pixel of it does the pointing.
+    PointerImage {
+        buffer: u32,
+        size: (u32, u32),
+        hot: (u32, u32),
+    },
+}
+
+/// Somebody wants what this layer has offered.
+pub struct Paste {
+    pub kind: Kind,
+    pub source: u32,
+    pub format: String,
+    /// The end of a pipe to write to.
+    pub to: Handle,
 }
 
 const COMMIT: u32 = 1;
@@ -301,6 +509,12 @@ const MOVE: u32 = 4;
 const RESIZE: u32 = 5;
 const SET_STATE: u32 = 6;
 const REMOVE: u32 = 7;
+const OFFER_THIS: u32 = 8;
+const PASTE: u32 = 9;
+const ACCEPT: u32 = 10;
+const FINISH: u32 = 11;
+const POINTER: u32 = 12;
+const POINTER_IMAGE: u32 = 13;
 
 fn invalid(text: &str) -> Error {
     Error::new(ErrorKind::InvalidData, text)
@@ -336,7 +550,7 @@ impl Server {
     /// Create the memories, and the handles to give to the layer.
     pub fn new() -> Result<(Server, Vec<Handle>)> {
         let records = SharedMemory::create((HEADER + MAX_WINDOWS * RECORD) * 4)?;
-        let events = SharedMemory::create((HEADER + EVENTS as usize * EVENT) * 4)?;
+        let events = SharedMemory::create((OFFERS_AT + Kind::ALL.len() * OFFER) * 4)?;
         for m in [&records, &events] {
             m.store(0, MAGIC);
             m.store(1, VERSION);
@@ -359,7 +573,9 @@ impl Server {
             Received::Empty => return Ok(None),
             Received::Closed => return Err(Error::new(ErrorKind::BrokenPipe, "disconnected")),
         };
-        let [kind, id, arg] = words(&bytes)[..] else { return Err(invalid("bad request")) };
+        let (head, text) = bytes.split_at_checked(12).ok_or_else(|| invalid("bad request"))?;
+        let [kind, id, arg] = words(head)[..] else { return Err(invalid("bad request")) };
+        let text = || String::from_utf8(text.into()).map_err(|_| invalid("bad request"));
         Ok(Some(match (kind, handles.len()) {
             (COMMIT, 0) => Request::Commit { window: id },
             (REMOVE, 0) => Request::Remove { window: id },
@@ -370,6 +586,19 @@ impl Server {
             (MOVE, 0) => Request::Move { window: id },
             (RESIZE, 0) => Request::Resize { window: id, edges: arg },
             (SET_STATE, 0) => Request::SetState { window: id, state: arg },
+            (OFFER_THIS, 0) if arg != 0 => Request::Offer {
+                kind: Kind::new(id).ok_or_else(|| invalid("bad kind"))?,
+                source: arg,
+                formats: text()?,
+            },
+            (PASTE, 1) => Request::Paste { offer: id, format: text()?, to: handles.remove(0) },
+            (ACCEPT, 0) => Request::Accept { offer: id, action: arg },
+            (FINISH, 0) => Request::Finish { offer: id, action: arg },
+            (POINTER, 0) => Request::Pointer(*Shape::ALL.get(id as usize).ok_or_else(|| invalid("bad shape"))?),
+            (POINTER_IMAGE, 0) => {
+                let [w, h, x, y] = arg.to_le_bytes().map(u32::from);
+                Request::PointerImage { buffer: id, size: (w, h), hot: (x, y) }
+            }
             _ => return Err(invalid("bad request")),
         }))
     }
@@ -401,6 +630,7 @@ impl Server {
             };
             let area = |i: usize| Area { x: copy[i], y: copy[i + 1], w: copy[i + 2], h: copy[i + 3] };
             let popup = Popup { parent: copy[7], x: copy[8] as i32, y: copy[9] as i32 };
+            let popup = (copy[1] & POPUP != 0).then_some(popup);
             return Slot::Used(Record {
                 width: copy[2],
                 height: copy[3],
@@ -409,7 +639,8 @@ impl Server {
                 alpha: copy[1] & ALPHA != 0,
                 geometry: area(10),
                 input: area(14),
-                popup: (copy[1] & POPUP != 0).then_some(popup),
+                popup,
+                owner: (popup.is_none() && copy[1] & OWNED != 0).then_some(copy[7]),
                 shell: (copy[1] & SHELL != 0).then_some(shell),
                 app: text(APP_AT, length),
                 title: text(TITLE_AT, copy[6]),
@@ -429,7 +660,9 @@ impl Server {
         if waiting >= EVENTS {
             return false;
         }
-        if waiting >= EVENTS_BEHIND && matches!(event, Event::PointerMove { .. }) {
+        if waiting >= EVENTS_BEHIND
+            && matches!(event, Event::PointerMove { .. } | Event::DragMove { .. } | Event::Dragging { .. })
+        {
             return true;
         }
         let at = HEADER + (self.head % EVENTS) as usize * EVENT;
@@ -440,6 +673,32 @@ impl Server {
         self.events.store(2, self.head);
         self.unsent_wake = true;
         true
+    }
+
+    /// Say what is offered now. Returns the same as [`Server::push`].
+    #[must_use]
+    pub fn offer(&mut self, kind: Kind, offer: u32, source: u32, formats: &str) -> bool {
+        let mut length = formats.len().min(OFFER_BYTES);
+        if length < formats.len() {
+            // Only whole names.
+            length = formats.as_bytes()[..length].iter().rposition(|b| *b == b'\n').unwrap_or(0);
+        }
+        let mut bytes = formats.as_bytes()[..length].to_vec();
+        bytes.resize(length.next_multiple_of(4), 0);
+        let at = OFFERS_AT + kind as usize * OFFER;
+        self.events.store(at, 0);
+        self.events.store(at + 1, length as u32);
+        words(&bytes).into_iter().enumerate().for_each(|(i, w)| self.events.store(at + 2 + i, w));
+        self.events.store(at, offer);
+        self.push(Event::Offer { kind, offer, source })
+    }
+
+    /// Ask the layer for something it has offered. It gets nothing if it is too
+    /// busy, and whoever wants the data sees the pipe close.
+    pub fn paste(&self, kind: Kind, source: u32, format: &str, to: &Handle) {
+        let mut bytes = request_bytes(PASTE, kind as u32, source);
+        bytes.extend(format.as_bytes());
+        let _ = self.channel.try_send(&bytes, &[to]);
     }
 
     /// Wake the layer if events were queued since the last call.
@@ -458,6 +717,7 @@ pub struct Client {
     events: SharedMemory,
     channel: Channel,
     tail: u32,
+    pastes: VecDeque<Paste>,
 }
 
 impl Client {
@@ -471,7 +731,7 @@ impl Client {
                 return Err(invalid("compositor speaks a different protocol version"));
             }
         }
-        Ok(Client { records, events, channel: Channel::from_handle(channel), tail: 0 })
+        Ok(Client { records, events, channel: Channel::from_handle(channel), tail: 0, pastes: VecDeque::new() })
     }
 
     pub fn source(&self) -> &dyn Source {
@@ -492,7 +752,10 @@ impl Client {
         self.records.store(at, seq.wrapping_add(1) | 1);
         let flags = record.map_or(0, |r| {
             let shell = r.shell.map_or(0, |s| SHELL | (s.keyboard as u32 * KEYBOARD));
-            USED | (r.alpha as u32 * ALPHA) | (r.popup.is_some() as u32 * POPUP) | shell
+            USED | (r.alpha as u32 * ALPHA)
+                | (r.popup.is_some() as u32 * POPUP)
+                | (r.owner.is_some() as u32 * OWNED)
+                | shell
         });
         self.records.store(at + 1, flags);
         if let Some(r) = record {
@@ -508,7 +771,7 @@ impl Client {
                 n as u32
             };
             let (title, app) = (write_text(TITLE_AT, &r.title), write_text(APP_AT, &r.app));
-            let p = r.popup.unwrap_or(Popup { parent: 0, x: 0, y: 0 });
+            let p = r.popup.unwrap_or(Popup { parent: r.owner.unwrap_or(0), x: 0, y: 0 });
             let head = [r.width, r.height, r.buffer, r.serial, title, p.parent, p.x as u32, p.y as u32];
             let areas = [r.geometry, r.input].into_iter().flat_map(|a| [a.x, a.y, a.w, a.h]);
             for (i, w) in head.into_iter().chain(areas).enumerate() {
@@ -550,11 +813,84 @@ impl Client {
         self.channel.send(&request_bytes(SET_STATE, window as u32, state), &[])
     }
 
+    /// Offer something in these formats, or stop if there are none. The source
+    /// is any number but zero.
+    pub fn offer(&self, kind: Kind, source: u32, formats: &[String]) -> Result<()> {
+        let mut bytes = request_bytes(OFFER_THIS, kind as u32, source);
+        let mut text = String::new();
+        for f in formats.iter().filter(|f| !f.is_empty() && !f.contains('\n')) {
+            if text.len() + f.len() < OFFER_BYTES {
+                text += if text.is_empty() { "" } else { "\n" };
+                text += f;
+            }
+        }
+        bytes.extend(text.into_bytes());
+        self.channel.send(&bytes, &[])
+    }
+
+    /// The formats of an offer. None if there is a newer one, and another event
+    /// says so.
+    pub fn formats(&self, kind: Kind, offer: u32) -> Option<Vec<String>> {
+        let at = OFFERS_AT + kind as usize * OFFER;
+        if offer == 0 || self.events.load(at) != offer {
+            return None;
+        }
+        let length = (self.events.load(at + 1) as usize).min(OFFER_BYTES);
+        let mut bytes: Vec<u8> =
+            (0..length.div_ceil(4)).flat_map(|i| self.events.load(at + 2 + i).to_le_bytes()).collect();
+        bytes.truncate(length);
+        if self.events.load(at) != offer {
+            return None;
+        }
+        String::from_utf8(bytes).ok().map(|t| t.lines().map(Into::into).collect())
+    }
+
+    /// Have what is offered sent to a pipe. If that isn't possible, it closes.
+    pub fn paste(&self, offer: u32, format: &str, to: &Handle) -> Result<()> {
+        let mut bytes = request_bytes(PASTE, offer, 0);
+        bytes.extend(format.as_bytes().iter().take(OFFER_BYTES));
+        self.channel.send(&bytes, &[to])
+    }
+
+    pub fn accept(&self, offer: u32, action: u32) -> Result<()> {
+        self.channel.send(&request_bytes(ACCEPT, offer, action), &[])
+    }
+
+    pub fn finish(&self, offer: u32, action: u32) -> Result<()> {
+        self.channel.send(&request_bytes(FINISH, offer, action), &[])
+    }
+
+    /// Change what the pointer looks like while it is on this layer's windows.
+    /// It is an arrow again whenever it comes to another window.
+    pub fn pointer(&self, shape: Shape) -> Result<()> {
+        self.channel.send(&request_bytes(POINTER, shape as u32, 0), &[])
+    }
+
+    /// Use the first pixels of a buffer, with transparency. They are copied. No
+    /// side may be more than [`MAX_CURSOR`].
+    pub fn pointer_image(&self, buffer: u32, size: (u32, u32), hot: (u32, u32)) -> Result<()> {
+        let arg = u32::from_le_bytes([size.0, size.1, hot.0, hot.1].map(|v| v.min(MAX_CURSOR) as u8));
+        self.channel.send(&request_bytes(POINTER_IMAGE, buffer, arg), &[])
+    }
+
+    /// Somebody who wants what this layer has offered. Look after each round of
+    /// events.
+    pub fn next_paste(&mut self) -> Option<Paste> {
+        self.pastes.pop_front()
+    }
+
     /// The next event. Call until None before waiting on [`Client::source`].
     pub fn next_event(&mut self) -> Result<Option<Event>> {
         loop {
             match self.channel.recv()? {
-                Received::Message(..) => {}
+                Received::Message(bytes, mut handles) => {
+                    let head = bytes.split_at_checked(12).map(|(h, t)| (words(h), t));
+                    let Some((head, format)) = head.filter(|_| handles.len() == 1) else { continue };
+                    if let ([PASTE, kind, source], Ok(format)) = (&head[..], String::from_utf8(format.into())) {
+                        let Some(kind) = Kind::new(*kind) else { continue };
+                        self.pastes.push_back(Paste { kind, source: *source, format, to: handles.remove(0) });
+                    }
+                }
                 Received::Empty => break,
                 Received::Closed => return Err(Error::new(ErrorKind::BrokenPipe, "compositor closed the connection")),
             }
@@ -598,6 +934,7 @@ mod tests {
             geometry: area(10),
             input: area(20),
             popup,
+            owner: None,
             shell: Some(Shell { level: Level::Overlay, x: -3, y: 4, keyboard: true }),
             app: "a.b".into(),
             title,
@@ -609,6 +946,35 @@ mod tests {
         c.remove(5).unwrap();
         assert!(matches!(s.next_request().unwrap(), Some(Request::Remove { window: 5 })));
         assert_eq!(s.read(5), Slot::Unused);
+    }
+
+    #[test]
+    fn offers() {
+        let (mut s, mut c) = pair();
+        let names = ["text/plain", "a\nb", "", "x"].map(String::from);
+        c.offer(Kind::Selected, 7, &names).unwrap();
+        let Some(Request::Offer { kind: Kind::Selected, source: 7, formats }) = s.next_request().unwrap() else {
+            panic!()
+        };
+        assert!(s.offer(Kind::Selected, 9, 0, &formats));
+        assert_eq!(c.next_event().unwrap(), Some(Event::Offer { kind: Kind::Selected, offer: 9, source: 0 }));
+        assert_eq!(c.formats(Kind::Selected, 9).unwrap(), ["text/plain", "x"]);
+        assert!(c.formats(Kind::Selected, 8).is_none() && c.formats(Kind::Copied, 0).is_none());
+        // Too many are cut between two.
+        assert!(s.offer(Kind::Copied, 10, 0, &["12345"; 5000].join("\n")));
+        let some = c.formats(Kind::Copied, 10).unwrap();
+        assert!(some.len() > 1000 && some.iter().all(|f| f == "12345"));
+
+        let (_, to) = bwos::pipe().unwrap();
+        let to = to.into_handle();
+        c.paste(9, "x", &to).unwrap();
+        assert!(matches!(s.next_request().unwrap(), Some(Request::Paste { offer: 9, format, .. }) if format == "x"));
+        s.paste(Kind::Copied, 3, "y", &to);
+        assert_eq!(c.next_event().unwrap(), Some(Event::Offer { kind: Kind::Copied, offer: 10, source: 0 }));
+        assert!(matches!(c.next_paste(), Some(p) if (p.source, &p.format[..]) == (3, "y")));
+        c.pointer_image(5, (32, 128), (1, 2)).unwrap();
+        let r = s.next_request().unwrap();
+        assert!(matches!(r, Some(Request::PointerImage { buffer: 5, size: (32, 128), hot: (1, 2) })));
     }
 
     #[test]

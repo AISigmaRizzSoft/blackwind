@@ -194,6 +194,11 @@ impl Ui {
         above.last() == Some(&self.root()) && above.iter().all(|a| self.node(*a).visible && self.node(*a).enabled())
     }
 
+    /// Whether the pointer is on text that can be edited.
+    pub fn points_at_text(&self) -> bool {
+        self.hover.is_some_and(|h| self.ancestors(h).iter().any(|a| matches!(self.node(*a).kind, Kind::Entry(_))))
+    }
+
     fn is_control(&self, id: Id) -> bool {
         matches!(self.node(id).kind, Kind::Button { .. } | Kind::Switch { .. } | Kind::Slider { .. } | Kind::Entry(_))
     }

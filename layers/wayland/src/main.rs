@@ -11,6 +11,7 @@
 //! One process serves all Wayland apps, so nothing an app does may crash it or
 //! make the compositor drop it.
 mod clipboard;
+mod cursor;
 mod output;
 mod positioner;
 mod seat;
@@ -51,6 +52,8 @@ struct State {
     buffer_words: usize,
     seat: seat::Seat,
     clipboard: clipboard::Clipboard,
+    /// The surface that is the pointer now, and the pixel that points.
+    cursor: Option<(Id, (i32, i32))>,
     screen: (u32, u32),
     outputs: Vec<WlOutput>,
     /// Frame callbacks of things that aren't in a window, such as cursors.
@@ -77,7 +80,12 @@ impl State {
     fn event(&mut self, event: Event) {
         let slot = match event {
             Event::Screen { width, height } => return self.resize_screen(width, height),
-            Event::WindowsChanged | Event::Switch { .. } | Event::Launcher => return,
+            Event::WindowsChanged | Event::Switch { .. } | Event::Launcher | Event::Dragging { .. } => return,
+            Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),
+            Event::Cancelled { source, .. } => return self.offer_cancelled(source),
+            Event::Accepted { source, action } => return self.drag_accepted(source, action),
+            Event::Dropped { source } => return self.drag_dropped(source),
+            Event::Finished { source, action } => return self.drag_finished(source, action),
             Event::Removed { window } => {
                 self.slots.remove(&window);
                 return;
@@ -91,11 +99,19 @@ impl State {
             | Event::Focus { window, .. }
             | Event::Held { window, .. }
             | Event::Close { window }
+            | Event::DragMove { window, .. }
+            | Event::DragLeave { window }
+            | Event::Drop { window }
             | Event::Configure { window, .. }
             | Event::Moved { window, .. } => window,
         };
         // Late news about a window that is gone.
-        let Some(id) = self.window_at(slot) else { return };
+        let Some(id) = self.window_at(slot) else {
+            if let Event::Button { button, pressed: false, .. } = event {
+                self.button(button, false);
+            }
+            return;
+        };
         match event {
             Event::Presented { serial, .. } => self.presented(id, serial),
             Event::PointerMove { x, y, .. } => self.pointer_moved(id, x, y),
@@ -109,6 +125,9 @@ impl State {
             Event::Held { code, .. } => self.key_held(code),
             Event::Focus { focused, .. } => self.focus(id, focused),
             Event::Close { .. } => self.close(id),
+            Event::DragMove { x, y, .. } => self.drag_moved(id, x, y),
+            Event::DragLeave { .. } => self.drag_left(),
+            Event::Drop { .. } => self.dropped_here(),
             Event::Configure { width, height, state, .. } => self.configure(id, width, height, state),
             Event::Moved { x, y, .. } => {
                 if let Some(w) = self.windows.get_mut(&id) {
@@ -145,6 +164,7 @@ fn run(name: &str) -> Result<()> {
     shell::globals(&handle);
     seat::globals(&handle);
     clipboard::globals(&handle);
+    cursor::globals(&handle);
     output::globals(&handle);
     let socket = ListeningSocket::bind(name).map_err(|e| Error::other(format!("socket {name}: {e}")))?;
     let mut state = State {
@@ -159,6 +179,7 @@ fn run(name: &str) -> Result<()> {
         buffer_words: 0,
         seat: seat::Seat::new()?,
         clipboard: Default::default(),
+        cursor: None,
         screen,
         outputs: vec![],
         later: vec![],
@@ -169,6 +190,9 @@ fn run(name: &str) -> Result<()> {
     loop {
         while let Some(event) = state.compositor.next_event()? {
             state.event(event);
+        }
+        while let Some(p) = state.compositor.next_paste() {
+            state.paste(p);
         }
         while let Some(call) = bus.next_call()? {
             bus.reply(&call, Err("no methods here".into()))?;

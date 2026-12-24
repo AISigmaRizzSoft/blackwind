@@ -16,6 +16,7 @@
 use crate::screen::{Picture, Rect, Screen};
 use bwos::{Handle, SharedMemory, Source};
 use bwwm::{Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_SIZE, MAX_WINDOWS};
+use bwwm::{Kind, Shape, MAX_CURSOR};
 use bwwm::{Level, BOTTOM, FULLSCREEN, LEFT, MAXIMIZED, MINIMIZED, RESIZING, RIGHT, TOP};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -80,6 +81,38 @@ enum Drag {
     Resize { window: Key, edges: u32, from: (i32, i32), rect: Rect },
 }
 
+/// Something that an app has offered to others. See [`bwwm`].
+struct Offer {
+    layer: u32,
+    /// The layer's own number for it.
+    source: u32,
+    /// Ours, never used again.
+    id: u32,
+    formats: String,
+}
+
+/// The user is dragging what was offered as [`Kind::Dragged`].
+struct Carry {
+    /// The window it is over, or was dropped on.
+    over: Option<Key>,
+    /// What that window would do with it.
+    action: u32,
+    /// The user has let go, and the window hasn't said that it is done.
+    dropped: bool,
+}
+
+#[derive(Clone)]
+pub enum Look {
+    Shape(Shape),
+    Image { size: (u32, u32), hot: (u32, u32), pixels: Vec<u32> },
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look::Shape(Shape::Arrow)
+    }
+}
+
 #[derive(Default)]
 pub struct Desktop {
     layers: BTreeMap<u32, Layer>,
@@ -105,6 +138,8 @@ pub struct Desktop {
     /// The window a button was pressed on keeps the pointer until all buttons
     /// are released.
     grab: Option<Key>,
+    /// The same, even if that window is gone.
+    pressed_on: Option<Key>,
     drag: Option<Drag>,
     buttons: u32,
     keys: BTreeSet<u32>,
@@ -113,6 +148,12 @@ pub struct Desktop {
     /// While Alt+Tab is held: the order it started with, and how far along.
     cycle: Option<(Vec<Key>, usize)>,
     dirty: bool,
+    /// What can be pasted, by kind.
+    offers: [Option<Offer>; 3],
+    last_offer: u32,
+    carry: Option<Carry>,
+    /// What the pointer looks like on the window it is on.
+    look: Look,
 }
 
 impl Window {
@@ -181,6 +222,21 @@ impl Desktop {
         *self.ancestors(key).last().unwrap()
     }
 
+    /// The windows whose place a window follows: the one it is a popup of or
+    /// belongs to as a dialog, and so on. It comes first itself.
+    fn leads(&self, key: Key) -> Vec<Key> {
+        let mut all = self.ancestors(key);
+        while let Some(o) = self.find(all[all.len() - 1]).and_then(|w| w.record.owner) {
+            let next = (key.0, o);
+            // Layers can say anything, even that two windows own each other.
+            if all.contains(&next) || self.find(next).is_none_or(|w| !w.is_ordinary()) {
+                break;
+            }
+            all.push(next);
+        }
+        all
+    }
+
     /// Handle what a layer sent, dropping the layer if it breaks the rules.
     pub fn read_layer(&mut self, id: u32) {
         // A limited number, so a busy layer can't starve the others.
@@ -229,8 +285,177 @@ impl Desktop {
             }
             Request::SetState { window, state } if state & MINIMIZED != 0 => self.minimize((id, window)),
             Request::SetState { window, state } => self.set_state((id, window), state),
+            Request::Offer { kind, source, formats } => self.offer(id, kind, source, formats),
+            Request::Paste { offer, format, to } => {
+                let kind = Kind::ALL.into_iter().find(|k| self.sees(id, *k, offer));
+                let from = kind.and_then(|k| Some((k, self.offers[k as usize].as_ref()?)));
+                if let Some((kind, o)) = from.filter(|(_, o)| o.formats.lines().any(|f| f == format)) {
+                    if let Some(l) = self.layers.get(&o.layer) {
+                        l.server.paste(kind, o.source, &format, &to);
+                    }
+                }
+            }
+            Request::Accept { offer, action } => {
+                if self.sees(id, Kind::Dragged, offer) && self.carry.as_ref().is_some_and(|c| !c.dropped) {
+                    self.accept(action);
+                }
+            }
+            Request::Finish { offer, action } => {
+                if self.sees(id, Kind::Dragged, offer) && self.carry.as_ref().is_some_and(|c| c.dropped) {
+                    self.carry = None;
+                    let Some(o) = self.offers[Kind::Dragged as usize].take() else { return Ok(()) };
+                    self.send((o.layer, 0), Event::Finished { source: o.source, action });
+                }
+            }
+            Request::Pointer(shape) => {
+                if self.hover.is_some_and(|h| h.0 == id) {
+                    self.look = Look::Shape(shape);
+                }
+            }
+            Request::PointerImage { buffer, size: (w, h), hot } => {
+                let buffer = layer.buffers.get(&buffer).ok_or("pointer has an unknown buffer")?;
+                if w == 0 || h == 0 || w > MAX_CURSOR || h > MAX_CURSOR || (w * h) as usize > buffer.words() {
+                    return Err(format!("pointer size {w}x{h}"));
+                }
+                if self.hover.is_some_and(|h| h.0 == id) {
+                    let mut pixels = vec![0; (w * h) as usize];
+                    buffer.copy_out(0, &mut pixels);
+                    self.look = Look::Image { size: (w, h), hot, pixels };
+                }
+            }
         }
         Ok(())
+    }
+
+    // Copying and dragging.
+
+    /// Whether a layer may take this offer now.
+    fn sees(&self, layer: u32, kind: Kind, offer: u32) -> bool {
+        let by = match kind {
+            Kind::Dragged => self.carry.as_ref().and_then(|c| c.over),
+            _ => self.focus,
+        };
+        by.is_some_and(|k| k.0 == layer) && self.offers[kind as usize].as_ref().is_some_and(|o| o.id == offer)
+    }
+
+    fn offer(&mut self, layer: u32, kind: Kind, source: u32, formats: String) {
+        let old = self.offers[kind as usize].as_ref();
+        if formats.is_empty() {
+            if old.is_some_and(|o| (o.layer, o.source) == (layer, source)) {
+                self.withdraw(kind);
+            }
+            return;
+        }
+        // Only the app that the user is doing something with.
+        let by = if kind == Kind::Dragged { self.grab } else { self.focus };
+        if by.is_none_or(|k| k.0 != layer) {
+            return self.send((layer, 0), Event::Cancelled { kind, source });
+        }
+        if old.is_some_and(|o| (o.layer, o.source) != (layer, source)) {
+            self.withdraw(kind);
+        }
+        self.last_offer += 1;
+        self.offers[kind as usize] = Some(Offer { layer, source, id: self.last_offer, formats });
+        if kind == Kind::Dragged {
+            self.carry = Some(Carry { over: None, action: 0, dropped: false });
+            self.grab = None;
+            self.update_pointer(true);
+        } else {
+            self.tell_offer(kind, layer);
+        }
+    }
+
+    /// Forget an offer and tell the layers concerned.
+    fn withdraw(&mut self, kind: Kind) {
+        let Some(old) = self.offers[kind as usize].take() else { return };
+        if kind == Kind::Dragged {
+            if let Some(k) = self.carry.take().and_then(|c| c.over) {
+                self.send(k, Event::DragLeave { window: k.1 });
+            }
+        } else if let Some(k) = self.focus {
+            self.tell_offer(kind, k.0);
+        }
+        self.send((old.layer, 0), Event::Cancelled { kind, source: old.source });
+    }
+
+    fn tell_offer(&mut self, kind: Kind, layer: u32) {
+        let Some(l) = self.layers.get_mut(&layer) else { return };
+        let ok = match &self.offers[kind as usize] {
+            Some(o) => l.server.offer(kind, o.id, if o.layer == layer { o.source } else { 0 }, &o.formats),
+            None => l.server.offer(kind, 0, 0, ""),
+        };
+        if !ok {
+            self.drop_layer(layer, "stopped reading events");
+        }
+    }
+
+    fn accept(&mut self, action: u32) {
+        let (Some(c), Some(o)) = (&mut self.carry, &self.offers[Kind::Dragged as usize]) else { return };
+        if std::mem::replace(&mut c.action, action) != action {
+            let (to, source) = ((o.layer, 0), o.source);
+            self.send(to, Event::Accepted { source, action });
+        }
+    }
+
+    /// Tell windows about something dragged over them.
+    fn carry_on(&mut self, moved: bool) {
+        let (target, was) = (self.target(), self.carry.as_ref().and_then(|c| c.over));
+        if target != was {
+            if let Some(k) = was {
+                self.send(k, Event::DragLeave { window: k.1 });
+            }
+            self.accept(0);
+            if let Some(c) = &mut self.carry {
+                c.over = target;
+            }
+            if let Some(k) = target.filter(|k| was.is_none_or(|w| w.0 != k.0)) {
+                self.tell_offer(Kind::Dragged, k.0);
+            }
+        }
+        if !moved && target == was {
+            return;
+        }
+        if let Some(k) = target {
+            let (x, y) = self.inside(k);
+            self.send(k, Event::DragMove { window: k.1, x, y });
+        }
+        // Last, so that the source knows what the target was told.
+        if let Some((layer, source)) = self.offers[Kind::Dragged as usize].as_ref().map(|o| (o.layer, o.source)) {
+            let ((x, y), own) = (self.pointer, target.is_some_and(|k| k.0 == layer));
+            self.send((layer, 0), Event::Dragging { source, x, y, own });
+        }
+    }
+
+    /// The user let go of what they were dragging.
+    fn drop_here(&mut self) {
+        let Some(Carry { over: Some(k), action: 1.., dropped }) = &mut self.carry else {
+            return self.withdraw(Kind::Dragged);
+        };
+        *dropped = true;
+        let k = *k;
+        self.send(k, Event::Drop { window: k.1 });
+        if let Some((to, source)) = self.offers[Kind::Dragged as usize].as_ref().map(|o| (o.layer, o.source)) {
+            self.send((to, 0), Event::Dropped { source });
+        }
+    }
+
+    fn is_carrying(&self) -> bool {
+        self.carry.as_ref().is_some_and(|c| !c.dropped)
+    }
+
+    /// Where the pointer is and what it looks like.
+    pub fn pointer(&self) -> ((i32, i32), Look) {
+        let shape = match (&self.drag, &self.carry) {
+            (Some(Drag::Move { .. }), _) => Shape::Move,
+            (Some(Drag::Resize { edges, .. }), _) => Shape::for_edges(*edges),
+            (_, Some(c)) if !c.dropped => match c.action {
+                0 => Shape::Forbidden,
+                bwwm::MOVE_HERE => Shape::Move,
+                _ => Shape::Copy,
+            },
+            _ => return (self.pointer, self.look.clone()),
+        };
+        (self.pointer, Look::Shape(shape))
     }
 
     /// Whether the user is holding a button on this window.
@@ -283,18 +508,30 @@ impl Desktop {
             None => None,
         };
         let new = old.is_none();
+        let owner = record.owner.and_then(|o| self.find((key.0, o))).filter(|w| w.is_ordinary()).map(|w| w.rect);
+        let joined = old.is_some_and(|w| w.record.owner != record.owner);
         self.changed |= news;
         self.dirty = true;
         if new {
-            let rect = match parent {
-                Some(_) => Rect { x: 0, y: 0, w: gw, h: gh },
-                None if shell.is_some() => Rect { x: 0, y: 0, w: gw, h: gh },
-                None => {
-                    let work = self.work();
-                    let step = self.placed % 8 * CASCADE;
-                    self.placed += 1;
-                    let start = |room: i32, size: i32| ((room - size) / 2 + step).min(room - size).max(0);
-                    Rect { x: work.x + start(work.w, gw), y: work.y + start(work.h, gh), w: gw, h: gh }
+            let rect = 'place: {
+                match parent {
+                    Some(_) => Rect { x: 0, y: 0, w: gw, h: gh },
+                    None if shell.is_some() => Rect { x: 0, y: 0, w: gw, h: gh },
+                    None => {
+                        let work = self.work();
+                        if let Some(o) = owner {
+                            // In the middle of the one it belongs to.
+                            let at = |o: i32, size: i32, mine: i32, from: i32, room: i32| {
+                                (o + (size - mine) / 2).min(from + room - mine).max(from)
+                            };
+                            let (x, y) = (at(o.x, o.w, gw, work.x, work.w), at(o.y, o.h, gh, work.y, work.h));
+                            break 'place Rect { x, y, w: gw, h: gh };
+                        }
+                        let step = self.placed % 8 * CASCADE;
+                        self.placed += 1;
+                        let start = |room: i32, size: i32| ((room - size) / 2 + step).min(room - size).max(0);
+                        Rect { x: work.x + start(work.w, gw), y: work.y + start(work.h, gh), w: gw, h: gh }
+                    }
                 }
             };
             self.last_id += 1;
@@ -337,6 +574,9 @@ impl Desktop {
                 self.move_to(key, to.0, to.1);
             }
             self.ask(key);
+        }
+        if joined {
+            self.restack();
         }
         if let Some(s) = shell {
             // Saturating later sums would be a nuisance, so limit it here.
@@ -437,7 +677,7 @@ impl Desktop {
         self.changed = true;
         self.dirty = true;
         // To the back, so that Alt+Tab offers it last.
-        let mine = |d: &Desktop, w: &Window| d.root(w.key) == key;
+        let mine = |d: &Desktop, w: &Window| d.leads(w.key).contains(&key);
         let flags: Vec<bool> = self.windows.iter().map(|w| mine(self, w)).collect();
         let mut flags = flags.into_iter();
         let (mut list, rest): (Vec<_>, Vec<_>) =
@@ -445,29 +685,33 @@ impl Desktop {
         list.extend(rest);
         self.windows = list;
         self.restack();
-        if self.grab.is_some_and(|g| self.root(g) == key) {
+        if self.grab.is_some_and(|g| self.leads(g).contains(&key)) {
             self.grab = None;
         }
         if matches!(self.drag, Some(Drag::Move { window, .. } | Drag::Resize { window, .. }) if window == key) {
             self.end_drag();
         }
-        if self.focus == Some(key) {
+        if self.focus.is_some_and(|f| self.leads(f).contains(&key)) {
             self.set_focus(self.top());
         }
     }
 
     /// Show a window in front and give it the keyboard.
     fn activate(&mut self, key: Key) {
-        let Some(w) = self.find_mut(key).filter(|w| w.is_ordinary()) else { return };
-        let was = std::mem::take(&mut w.minimized);
-        self.changed |= was;
+        if self.find(key).is_none_or(|w| !w.is_ordinary()) {
+            return;
+        }
+        for k in self.leads(key) {
+            let was = self.find_mut(k).is_some_and(|w| std::mem::take(&mut w.minimized));
+            self.changed |= was;
+        }
         self.raise(key);
         self.set_focus(Some(key));
     }
 
     /// The ordinary window in front.
     fn top(&self) -> Option<Key> {
-        self.windows.iter().rfind(|w| w.is_ordinary() && !w.minimized).map(|w| w.key)
+        self.windows.iter().rfind(|w| w.is_ordinary() && !self.is_minimized(w)).map(|w| w.key)
     }
 
     /// The app a window belongs to. For BlackWind's own programs, which are
@@ -598,6 +842,9 @@ impl Desktop {
         let exists = |k: &Key| self.windows.iter().any(|w| w.key == *k);
         self.grab = self.grab.filter(exists);
         self.hover = self.hover.filter(exists);
+        if let Some(c) = &mut self.carry {
+            c.over = c.over.filter(exists);
+        }
         if let Some(Drag::Move { window, .. } | Drag::Resize { window, .. }) = &self.drag {
             if !exists(window) {
                 self.drag = None;
@@ -613,6 +860,11 @@ impl Desktop {
         let Some(layer) = self.layers.remove(&id) else { return };
         eprintln!("compositor: dropped layer {}: {why}", layer.name);
         self.remove(|w| w.key.0 == id);
+        for kind in Kind::ALL {
+            if self.offers[kind as usize].as_ref().is_some_and(|o| o.layer == id) {
+                self.withdraw(kind);
+            }
+        }
     }
 
     /// Queue an event for a window's layer, dropping the layer if it has
@@ -632,6 +884,11 @@ impl Desktop {
         let from = std::mem::replace(&mut self.focus, to);
         self.changed = true;
         self.restack();
+        if let Some(k) = to.filter(|k| from.is_none_or(|f| f.0 != k.0)) {
+            // First, so that the app can paste as soon as it has the keyboard.
+            self.tell_offer(Kind::Copied, k.0);
+            self.tell_offer(Kind::Selected, k.0);
+        }
         if let Some(k) = from {
             self.send(k, Event::Focus { window: k.1, focused: false });
         }
@@ -645,26 +902,37 @@ impl Desktop {
         }
     }
 
-    /// Bring a window and its popups to the front.
+    /// Bring a window and everything that belongs to it to the front, right above
+    /// the one it belongs to itself.
     fn raise(&mut self, root: Key) {
-        let above: Vec<bool> = self.windows.iter().map(|w| self.root(w.key) == root).collect();
-        let (mut front, mut back) = (vec![], vec![]);
-        for (w, up) in std::mem::take(&mut self.windows).into_iter().zip(above) {
-            if up { &mut front } else { &mut back }.push(w);
-        }
-        back.append(&mut front);
-        self.windows = back;
+        let first = *self.leads(root).last().unwrap();
+        let level = |w: &Window| {
+            let all = self.leads(w.key);
+            all.contains(&first) as u8 + all.contains(&root) as u8
+        };
+        let levels: Vec<u8> = self.windows.iter().map(level).collect();
+        let mut list: Vec<_> = levels.into_iter().zip(std::mem::take(&mut self.windows)).collect();
+        list.sort_by_key(|(l, _)| *l);
+        self.windows = list.into_iter().map(|(_, w)| w).collect();
         self.restack();
     }
 
-    /// Keep the parts of the shell where they belong. Otherwise the order stays.
+    /// Keep the parts of the shell where they belong, and windows above the ones
+    /// they belong to. Otherwise the order stays.
     fn restack(&mut self) {
+        let chosen = self.focus.map(|f| self.leads(f)).unwrap_or_default();
         let height = |key: Key| {
             let Some(w) = self.find(key) else { return 0 };
             match w.record.shell.map(|s| s.level) {
                 Some(Level::Desktop) => 0,
-                None if w.state & FULLSCREEN != 0 && self.focus == Some(key) => 3,
-                None => 1,
+                None => {
+                    let full = |k: &Key| chosen.contains(k) && self.find(*k).is_some_and(|w| w.state & FULLSCREEN != 0);
+                    if self.leads(key).iter().any(full) {
+                        3
+                    } else {
+                        1
+                    }
+                }
                 Some(Level::Panel) => 2,
                 Some(Level::Overlay) => 4,
             }
@@ -674,10 +942,22 @@ impl Desktop {
         list.sort_by_key(|(h, _)| *h);
         self.windows = list.into_iter().map(|(_, w)| w).collect();
         self.dirty = true;
+        if self.windows.iter().all(|w| w.record.owner.is_none()) {
+            return;
+        }
+        // Take the first one whose owner is already there, until none is left.
+        let mut follows: Vec<(Key, Option<Key>)> =
+            self.windows.iter().map(|w| (w.key, self.leads(w.key).get(1).copied())).collect();
+        let mut order = Vec::with_capacity(follows.len());
+        while !follows.is_empty() {
+            let i = follows.iter().position(|(_, on)| on.is_none_or(|on| order.contains(&on))).unwrap_or(0);
+            order.push(follows.remove(i).0);
+        }
+        self.windows.sort_by_key(|w| order.iter().position(|k| *k == w.key));
     }
 
     fn is_minimized(&self, w: &Window) -> bool {
-        self.find(self.root(w.key)).is_some_and(|w| w.minimized)
+        self.leads(w.key).into_iter().any(|k| self.find(k).is_some_and(|w| w.minimized))
     }
 
     /// The window under the pointer, or the one holding on to it.
@@ -694,8 +974,19 @@ impl Desktop {
 
     /// Tell windows about the pointer entering, leaving or moving.
     fn update_pointer(&mut self, moved: bool) {
-        let target = if self.drag.is_some() { None } else { self.target() };
+        if self.drag.is_none() {
+            // Some compare where the pointer is in different windows, so they
+            // have to know this first.
+            self.tell_places();
+        }
+        let target = if self.drag.is_some() || self.is_carrying() { None } else { self.target() };
+        if self.is_carrying() {
+            self.carry_on(moved);
+        }
         let entered = target != self.hover;
+        if entered {
+            self.look = Look::default();
+        }
         if let Some(k) = self.hover.filter(|_| entered) {
             self.send(k, Event::PointerLeave { window: k.1 });
         }
@@ -746,8 +1037,15 @@ impl Desktop {
             if self.buttons == 0 {
                 self.grab = None;
                 self.end_drag();
+                if self.is_carrying() {
+                    self.drop_here();
+                }
             }
-            if let Some(k) = target {
+            // An app may close its menu when the button goes down. It still has to
+            // know that the button is up again, and others don't.
+            let gone = self.pressed_on.filter(|p| self.find(*p).is_none());
+            let to = gone.filter(|p| target.is_none_or(|t| t.0 != p.0)).or(target);
+            if let Some(k) = to {
                 let (x, y) = self.inside(k);
                 self.send(k, Event::Button { window: k.1, button, pressed, x, y });
             }
@@ -755,7 +1053,7 @@ impl Desktop {
         }
         self.buttons |= bit;
         self.tapped = false;
-        if self.drag.is_some() {
+        if self.drag.is_some() || self.is_carrying() {
             return;
         }
         // Clicking anywhere else closes menus.
@@ -768,6 +1066,7 @@ impl Desktop {
         if self.grab.is_none() {
             let root = self.root(k);
             self.grab = Some(k);
+            self.pressed_on = self.grab;
             self.pressed_at = self.pointer;
             // Using a panel doesn't take the keyboard away from the app.
             let shell = self.find(root).and_then(|w| w.record.shell);
@@ -875,6 +1174,7 @@ impl Desktop {
                 }
             }
             key::ESCAPE if self.cycle.is_some() => self.end_cycle(false),
+            key::ESCAPE if self.is_carrying() => self.withdraw(Kind::Dragged),
             key::Q if sup => {
                 if let Some(k) = self.focus {
                     self.send(k, Event::Close { window: k.1 });
@@ -923,6 +1223,18 @@ impl Desktop {
             if w.presented.replace(w.record.serial) != Some(w.record.serial) {
                 news.push((w.key, Event::Presented { window: w.key.1, serial: w.record.serial }));
             }
+        }
+        for (k, event) in news {
+            self.send(k, event);
+        }
+        self.tell_places();
+    }
+
+    /// Tell layers where their windows are.
+    fn tell_places(&mut self) {
+        let mut news = Vec::new();
+        let shown: Vec<bool> = self.windows.iter().map(|w| !self.is_minimized(w)).collect();
+        for (w, _) in self.windows.iter_mut().zip(shown).filter(|(_, s)| *s) {
             let at = (w.rect.x, w.rect.y);
             if !w.is_popup() && w.told.replace(at) != Some(at) {
                 news.push((w.key, Event::Moved { window: w.key.1, x: at.0, y: at.1 }));

@@ -1,0 +1,20 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  x11:
+    run: bw-x11
+    args: [":53"]
+    after: [compositor]
+    grants: [layer]
+  notepad:
+    run: testing/apps/wine.sh
+    after: [x11, wayland]
+    env: {DISPLAY: ":53", WAYLAND_DISPLAY: blackwind-0}

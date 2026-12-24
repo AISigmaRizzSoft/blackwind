@@ -5,6 +5,7 @@
 //! Pixels are kept for windows right below the root, together with everything
 //! inside of them. A window further down draws into the same pixels, limited to
 //! what of it isn't covered.
+use crate::cursor::Cursor;
 use crate::manage::Top;
 use crate::region::{Rect, Region};
 use crate::server::*;
@@ -54,6 +55,10 @@ pub struct Window {
     pub win_gravity: u32,
     pub colormap: u32,
     pub masks: BTreeMap<u32, u32>,
+    /// The same for the input extension, for each app and device.
+    pub input_masks: BTreeMap<(u32, u16), u32>,
+    /// None is that of the parent.
+    pub cursor: Option<Cursor>,
     /// Input that isn't passed on to the parent.
     pub dont_propagate: u32,
     pub properties: BTreeMap<u32, Property>,
@@ -379,6 +384,11 @@ impl Server {
             (Some(p), _) => Some(self.pixmap(p)?.borrow().get(0, 0)),
             _ => None,
         };
+        let cursor = match a.cursor {
+            None => None,
+            Some(0) => Some(None),
+            Some(id) => Some(Some(self.cursor(id)?)),
+        };
         let mask = a.event_mask.map(u32::from);
         if let Some(m) = mask {
             let exclusive =
@@ -399,6 +409,9 @@ impl Server {
         // The look of the root is ours.
         if !owned {
             return Ok(());
+        }
+        if let Some(c) = cursor {
+            w.cursor = c;
         }
         if let Some(b) = background {
             w.background = b;
@@ -507,9 +520,8 @@ impl Server {
         }
         self.visible.borrow_mut().clear();
         self.window_gone(id);
-        let gone: Vec<u32> = self.selections.iter().filter(|(_, s)| s.window == id).map(|(a, _)| *a).collect();
-        gone.iter().for_each(|a| self.drop_selection(*a, 1));
-        self.selection_watchers.retain(|w| w.1 != id);
+        self.drop_selections(|s| s.window == id, 1);
+        self.selections.watchers.retain(|w| w.1 != id);
         self.screen_watchers.retain(|w| w.1 != id);
     }
 
@@ -699,7 +711,7 @@ impl Server {
         self.tell(window, EventMask::PROPERTY_CHANGE, e);
     }
 
-    pub fn change_property(&mut self, r: ChangePropertyRequest) -> Res {
+    pub fn change_property(&mut self, c: u32, r: ChangePropertyRequest) -> Res {
         self.window(r.window)?;
         self.check_atom(r.property)?;
         self.check_atom(r.type_)?;
@@ -709,6 +721,10 @@ impl Server {
         // What other programs read from the root is ours to say, except for the
         // user's preferences.
         if r.window == ROOT && self.atom_name(r.property).starts_with(b"_NET_") {
+            return Ok(());
+        }
+        if r.window == BRIDGE {
+            self.bridge_property(c, r);
             return Ok(());
         }
         let w = self.windows.get_mut(&r.window).unwrap();

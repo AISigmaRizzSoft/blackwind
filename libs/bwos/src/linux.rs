@@ -2,7 +2,7 @@
 //! Linux: Unix sockets, sealed memory files, pidfds and poll.
 use crate::{Access, Received, Wait, MAX_HANDLES, MAX_MESSAGE};
 use std::fs::File;
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -172,6 +172,57 @@ impl Channel {
     }
 }
 
+/// One end of a stream of bytes. Never blocks.
+pub struct Pipe(File);
+
+impl Source for Pipe {
+    fn raw(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+/// The end to read from, and the one to write to.
+pub fn pipe() -> Result<(Pipe, Pipe)> {
+    let mut fds = [0; 2];
+    check(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) })?;
+    let [from, to] = fds.map(|fd| Pipe(unsafe { File::from_raw_fd(fd) }));
+    Ok((from, to))
+}
+
+impl Pipe {
+    pub fn from_handle(h: Handle) -> Result<Pipe> {
+        let fd = h.0.as_raw_fd();
+        let flags = check(unsafe { libc::fcntl(fd, libc::F_GETFL) })?;
+        check(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
+        Ok(Pipe(h.0.into()))
+    }
+
+    pub fn into_handle(self) -> Handle {
+        Handle(self.0.into())
+    }
+
+    /// Read some bytes. None if there are none yet, and zero at the end.
+    pub fn read(&self, to: &mut [u8]) -> Result<Option<usize>> {
+        retry(|| (&self.0).read(to))
+    }
+
+    /// Write some of the bytes. None if there is no room now.
+    pub fn write(&self, from: &[u8]) -> Result<Option<usize>> {
+        retry(|| (&self.0).write(from))
+    }
+}
+
+fn retry(mut f: impl FnMut() -> Result<usize>) -> Result<Option<usize>> {
+    loop {
+        match f() {
+            Ok(n) => return Ok(Some(n)),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Memory shared between processes, accessed as 32-bit words.
 ///
 /// The other side may write at any time, so every access is atomic and bounds
@@ -305,13 +356,24 @@ impl Process {
         Process::start(command)
     }
 
-    /// Start an app that has nothing to do with us, in the user's home.
+    /// Start an app that has nothing to do with us, in the user's home. It is told
+    /// to end when we are gone.
+    ///
+    /// It gets a process session of its own, which programs that it starts share.
+    /// That is how a layer knows which connections belong to one app.
     pub fn spawn_app(program: &str, args: &[String], env: &[(&str, &str)]) -> Result<Process> {
         let mut command = Command::new(program);
         command.args(args).envs(env.iter().copied()).env_remove(CHANNEL_VAR).stdin(Stdio::null());
         if let Some(home) = std::env::var_os("HOME").filter(|h| Path::new(h).is_dir()) {
             command.current_dir(home);
         }
+        // Runs in the child only, and both are plain system calls.
+        unsafe {
+            command.pre_exec(|| {
+                check(libc::setsid())?;
+                check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM)).map(|_| ())
+            })
+        };
         Process::start(command)
     }
 

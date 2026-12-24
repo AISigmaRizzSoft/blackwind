@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libxkbcommon-dev foot wl-clipboard libglib2.0-bin fonts-dejavu-core xterm xclip xvfb gtk-3-examples qt6-base-examples
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libxkbcommon-dev foot wl-clipboard libglib2.0-bin fonts-dejavu-core xterm xclip xvfb gtk-3-examples qt6-base-examples python3-gi gir1.2-gtk-3.0 zenity wine
       - run: rustup toolchain install # the version in rust-toolchain.toml
       - run: ./check.sh
       - if: failure()

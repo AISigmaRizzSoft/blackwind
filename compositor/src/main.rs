@@ -11,10 +11,11 @@
 //! - `windows`, `thumbnail {id, width, height}`, `control {id, action}` (need
 //!   `shell` or `debug`): list windows from back to front, look at one, and
 //!   `activate`, `minimize`, `maximize` or `close` it.
-//! - `screenshot`, `pointer`, `button`, `scroll`, `key`, `close` (need
+//! - `screenshot {pointer}` (true to have the pointer in it), `pointer`, `button`, `scroll`, `key`, `close` (need
 //!   `debug`): inspect and drive the desktop. Input takes the same path that
 //!   real devices will.
 mod desktop;
+mod pointer;
 mod screen;
 
 use bwbus::{map, until_session_ends, Bus, Call, Value};
@@ -76,7 +77,9 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
             if desktop.needs_drawing() {
                 desktop.present(screen);
             }
-            let handle = screen.capture().and_then(|m| m.handle()).map_err(|e| e.to_string())?;
+            let pointer = call.body.get("pointer").and_then(Value::bool) == Some(true);
+            let pointer = pointer.then(|| desktop.pointer());
+            let handle = screen.capture(pointer).and_then(|m| m.handle()).map_err(|e| e.to_string())?;
             return Ok((
                 map([("width", (screen.w as i64).into()), ("height", (screen.h as i64).into())]),
                 vec![handle],

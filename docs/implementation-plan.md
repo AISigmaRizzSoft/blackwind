@@ -153,9 +153,8 @@ is not used, not even at first. X apps get a new server, written in Rust from th
   the server's side. That leaves the behavior to write, not the message formats.
 - No screen of its own: each top-level window becomes a BlackWind window. The layer is also the window
   manager that apps expect to find, so nothing else has to know the conventions for titles, icons and dialogs.
-- Only what current apps use: windows, properties, selections, basic drawing, and the extensions BIG-REQUESTS,
-  MIT-SHM, RENDER, XFIXES, SHAPE, SYNC, RANDR, XInput 2, XKB, COMPOSITE and DAMAGE. Present, DRI3 and GLX
-  follow once there are GPU buffers (M2b).
+- Only what current apps use: windows, properties, selections, basic drawing, and the extensions listed below.
+  Present, DRI3 and GLX follow once there are GPU buffers (M2b).
 - Dropped: server-side fonts beyond a built-in minimum, connections over the network, clients of the other
   byte order, drivers, other window managers and compositors.
 - *Proposal:* apps can't watch each other. In X any app can read every key and window. Here they see only
@@ -168,26 +167,34 @@ Steps, each with real apps as its test:
 3. Selections shared with Wayland apps, menus, dialogs, drag and drop: a browser and an editor
 4. Wine, as a large real-world test and until the win32 layer exists
 
-*Done 2026-12-24:* steps 1 and 2, and from step 3 menus and selections between X apps. xterm, GTK 3 and Qt 6
-run and take input.
+*Done 2026-12-24:* all four steps. xterm, GTK 3 (Thunar, Mousepad), GTK 4 (Zenity), Qt 6, Chromium and Wine's
+Notepad run and take input.
 
 - Drawing is compared with X.org's: `bw-compare-x11` sends the same requests to `bw-x11` and Xvfb. Of 23
   groups, 19 give the same pixels. Wide lines, dashes and arcs differ in a few pixels along their edges.
 - The proposal above is in place, and goes further: apps can't move, close, retitle or draw on each other's
-  windows either. An app is a process or everything started from one terminal, so tools such as `xclip` and
-  `xdotool` work within that. There are no exceptions to grant yet.
-- `bw-rogue-x11` sends random and nearly right requests. That found crashes and endless loops, all fixed.
-  One app can still slow down the others with requests that take long, as on any X server with one thread.
-- Extensions so far: BIG-REQUESTS, XC-MISC, MIT-SHM, RENDER, XFIXES, SHAPE and RANDR.
+  windows either, or see which keys and modifiers are held elsewhere. An app is a process or everything
+  started from one terminal, so tools such as `xclip` and `xdotool` work within that. All programs of one Wine
+  installation also count as one app, since they rely on each other. There are no exceptions to grant yet.
+- The clipboard, the selection for the middle button, and drag and drop work between X11 and Wayland apps, in
+  both directions. The compositor only knows offers, formats and pipes. Data goes straight from app to app
+  layer, and only to the app that the user pastes or drops into.
+- Dialogs open centered over their window and stay in front of it. Apps choose the pointer's shape or image.
+- Layouts reach apps through XKB, made from the same keymap that libxkbcommon loads. Apps can read it, not
+  change it. It isn't optional: a plain GTK 3 window crashes on the first key without it.
+- `bw-rogue-x11` sends random and nearly right requests, and `bw-rogue-x11 spy` tries to watch another app.
+  One app can still slow down the others with requests that take long, such as drawing in enormous windows,
+  as on any X server with one thread.
+- Extensions: BIG-REQUESTS, XC-MISC, MIT-SHM, RENDER, XFIXES, SHAPE, RANDR, XInput 2, XKB and Generic Event.
 
-Left for later steps:
+Left out, as none of the apps above need it:
 
-- The clipboard shared with Wayland apps, and drag and drop
-- Dialogs that stay above their window. The compositor has no notion of that yet.
-- SYNC, XInput 2, XKB, COMPOSITE and DAMAGE. Without XKB, layouts reach apps through the core keymap.
-- The app's own pointer shapes, which are accepted but not shown
+- SYNC, COMPOSITE, DAMAGE, XTEST and MIT-SCREEN-SAVER. Without SYNC, apps draw while they are resized instead
+  of taking turns with us. Without XTEST, `xdotool` can't type.
+- GLX, DRI3 and Present, until there are GPU buffers (M2b). Apps draw in software.
 - Windows of one app embedded in another's (XEMBED), as old tray icons and plugins do
-- Wine
+- Animated pointers stay at their first picture
+- Several keyboards or pointers, and touch
 
 The risk is the long tail: old apps rely on details that are written down nowhere. The answer is a list of
 tested apps that grows, as with the toolkits.
@@ -348,7 +355,7 @@ and the Linux convention on the other. A session without them works, and just ca
 | `bw-linux-apps`, done | `.desktop` files, icon themes | Offers apps to systemb |
 | `bw-dbus`, notifications done | D-Bus session bus | Calls on systemb's bus. It is the D-Bus daemon itself, so no other is needed. |
 | Later, on `bw-dbus` | Portals, tray icons, media keys, screen readers (AT-SPI), IBus and Fcitx | Shell, settings, libknight |
-| `bw-x11`, works for simple apps | X11, with our own server (4.4) | An interface layer |
+| `bw-x11`, done | X11, with our own server (4.4) | An interface layer |
 
 ## 5. Build order
 
@@ -374,7 +381,7 @@ flowchart LR
 | **M2b, needs a machine to test on** | Real displays and input, cursors, GPU buffers | A terminal and a browser are usable on real hardware |
 | **M3, done** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4a, done** | Shell: background, icons, panel, menus, launcher, Alt+Tab, notifications. Linux apps in the launcher, D-Bus emulation with notifications. Still on a screen in memory. | A Linux app is found in the launcher, started from it, shown on the panel, and notifies the user through D-Bus |
-| **M4b** | X11 layer with our own server | xterm, a GTK 3 app, a Qt app on its X11 backend and a Wine program run, take input, and share the clipboard with Wayland apps |
+| **M4b, done** | X11 layer with our own server | xterm, a GTK 3 app, a Qt app on its X11 backend and a Wine program run, take input, and share the clipboard with Wayland apps |
 | **M4c** | Customizable desktop | A user moves, adds and removes panels and their parts with the mouse, and hands the result to someone else as a theme |
 | **M4d** | Greeter/locker, portals, the rest of 4.10 and 4.11 | A COSMIC user works on it for a week without switching back |
 | **M5** | GTK4/libadwaita and Qt6 in parallel, growing the tested app list | First target: GNOME Console and qpwgraph run unmodified |
@@ -396,9 +403,8 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
   then apps draw in software, and the headless screen runs at a fixed 60 frames a second.
 - Damage tracking. Any change redraws the whole window and the whole screen, which is simple but slow at
   high resolutions.
-- Drag and drop, fractional scale, input methods, pasting by middle click, touch, and window decorations
-  for apps that don't draw their own
-- Dialogs staying on top of their parent, and tiling
+- Fractional scale, input methods, touch, and window decorations for apps that don't draw their own
+- Tiling
 
 **Left out of M3:**
 
@@ -409,8 +415,6 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
   requests, but nothing passes them to AT-SPI yet. That belongs on top of `bw-dbus`.
 - Real input methods. The engine supports unfinished text and says where the cursor is, but the only input
   method is a small built-in one for kana. IBus and Fcitx also belong on top of `bw-dbus`.
-- A clipboard shared between programs. Copying works inside a libknight window, and between Wayland apps,
-  but not from one to the other.
 - Mirroring the layout for right-to-left languages. The text itself is handled.
 - Fading a widget fades each part by itself, so overlapping parts show through. The CSS is a subset:
   no `calc()`, animations, `+` or `~`, attributes, or nested rules.

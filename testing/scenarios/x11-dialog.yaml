@@ -1,0 +1,30 @@
+# Dialogs, input through XInput 2, and what the pointer looks like.
+session: ../sessions/x11-dialog.yaml
+steps:
+  - wait-focus: Hello
+  - move: [260, 230]
+  - expect-pointer: text
+  # The edges that resize are ours.
+  - move: [441, 281]
+  - expect-pointer: corner
+  - move: [360, 230]
+  - click: right
+  - wait-focus: Dialog
+  - expect-screen: opened
+  - move: [320, 215]
+  - expect-pointer: drawn
+  - key: 30
+  - key: 48
+  # A notch, and part of one.
+  - scroll: [0, 120]
+  - scroll: [0, 15]
+  - expect-screen: counted
+  # It stays in front of its owner.
+  - move: [215, 270]
+  - click: right
+  - expect-screen: in-front
+  - close: Dialog
+  - wait-no-window: Dialog
+  - wait-focus: Hello
+  - close: Hello
+  - wait-program: {name: window, state: exited, code: 0}

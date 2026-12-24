@@ -29,6 +29,8 @@ enum Kind {
         resource: XdgToplevel,
         title: String,
         app: String,
+        /// The window that this is a dialog of.
+        parent: Option<Id>,
         /// Maximized and full screen, as the app was last told or has asked.
         state: u32,
         /// The state to ask the compositor for, and whether it still has to
@@ -379,7 +381,10 @@ impl State {
         record.input =
             self.input_bounds(&parts).and_then(|r| r.overlap(&area)).map_or(Area::default(), |r| within(r, area));
         match &w.kind {
-            Kind::Toplevel { title, app, .. } => (record.title, record.app) = (title.clone(), app.clone()),
+            Kind::Toplevel { title, app, parent, .. } => {
+                (record.title, record.app) = (title.clone(), app.clone());
+                record.owner = parent.and_then(|p| self.windows.get(&p)?.slot);
+            }
             Kind::Popup { parent, rect, .. } => {
                 // `hide` takes popups down before their parent.
                 let Some(parent) = self.windows.get(parent).and_then(|p| p.slot) else { return };
@@ -517,6 +522,7 @@ impl Dispatch<XdgSurface, Id> for State {
                     resource: toplevel,
                     title: String::new(),
                     app: String::new(),
+                    parent: None,
                     state: 0,
                     asked: false,
                     ask: false,
@@ -626,7 +632,13 @@ impl Dispatch<XdgToplevel, Id> for State {
                     state.sent(r);
                 }
             }
-            // Parents and size limits mean nothing here yet.
+            xdg_toplevel::Request::SetParent { parent: new } => {
+                if let Kind::Toplevel { parent, .. } = &mut w.kind {
+                    *parent = new.and_then(|p| p.data::<Id>().copied()).filter(|p| p != id);
+                    w.changed |= slot.is_some();
+                }
+            }
+            // Size limits mean nothing here yet.
             _ => {}
         }
     }

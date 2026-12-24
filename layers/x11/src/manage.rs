@@ -95,6 +95,8 @@ pub struct Top {
     slot: Option<u32>,
     /// For menus and the like: the top that it belongs to.
     parent: Option<u32>,
+    /// For dialogs: the window they are about.
+    owner: Option<u32>,
     frame: Option<Frame>,
     /// How much of each side isn't part of what the user sees as the window:
     /// left, right, top, bottom.
@@ -115,6 +117,12 @@ impl Top {
         let title = self.frame.as_ref().filter(|_| self.state & FULLSCREEN == 0).map_or(0, |f| f.height);
         let m = if title > 0 && self.state & MAXIMIZED == 0 { MARGIN } else { 0 };
         (m, m + title, 2 * m, 2 * m + title)
+    }
+
+    /// Where the app's part starts.
+    pub fn corner(&self) -> (i32, i32) {
+        let (left, top, ..) = self.added();
+        (left, top)
     }
 
     /// The part the user sees as the window, for this size of the app's part.
@@ -193,6 +201,10 @@ impl Server {
         // Never shown. Others look at it to see that somebody manages windows.
         let check = Window { parent: ROOT, w: 1, h: 1, depth: 24, visual: VISUAL, ..Default::default() };
         self.windows.insert(MANAGER, check);
+        let bridge = Window { parent: ROOT, w: 1, h: 1, visual: VISUAL, input_only: true, ..Default::default() };
+        self.windows.insert(BRIDGE, bridge);
+        self.windows.get_mut(&ROOT).unwrap().children.push(BRIDGE);
+        self.set_numbers(BRIDGE, "XdndAware", "ATOM", &[5]);
         for id in [ROOT, MANAGER] {
             self.set_numbers(id, "_NET_SUPPORTING_WM_CHECK", "WINDOW", &[MANAGER]);
         }
@@ -206,8 +218,7 @@ impl Server {
         // Being the owner of these says that windows are managed, and that they
         // can have transparent parts.
         for name in ["WM_S0", "_NET_WM_CM_S0"] {
-            let (selection, since) = (self.atom(name), self.time());
-            self.selections.insert(selection, Selection { client: 0, window: MANAGER, since });
+            self.keep_selection(name);
         }
         self.show_screen();
         self.show_active();
@@ -265,7 +276,7 @@ impl Server {
 
     // Reading what apps say about their windows.
 
-    fn numbers(&mut self, id: u32, name: &str) -> Option<Vec<u32>> {
+    pub fn numbers(&mut self, id: u32, name: &str) -> Option<Vec<u32>> {
         let atom = self.atom(name);
         let p = self.windows.get(&id)?.properties.get(&atom).filter(|p| p.format == 32)?;
         Some(p.data.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect())
@@ -372,6 +383,16 @@ impl Server {
         })
     }
 
+    /// The top that a dialog belongs to.
+    fn owner_top(&mut self, id: u32) -> Option<u32> {
+        if self.windows[&id].free {
+            return None;
+        }
+        let said = self.numbers(id, "WM_TRANSIENT_FOR").and_then(|p| p.first().copied())?;
+        let top = self.windows.contains_key(&said).then(|| self.top_of(said)).flatten()?;
+        (top != id && self.same_app(Self::owner(id), Self::owner(top))).then_some(top)
+    }
+
     /// A popup, what it belongs to, and so on.
     fn popup_line(&self, id: u32) -> Vec<u32> {
         let next = |t: &u32| self.windows.get(t)?.top.as_ref()?.parent;
@@ -389,7 +410,7 @@ impl Server {
         }
         (w.w, w.h) = (limit(w.w), limit(w.h));
         let (size, border, depth) = ((w.w, w.h), 2 * w.border, w.depth);
-        let parent = self.popup_parent(id);
+        let (parent, owner) = (self.popup_parent(id), self.owner_top(id));
         let title = self.title(id);
         let frame = self.wants_frame(id).then(|| Frame::new(&self.look, &title));
         let mut state = 0;
@@ -402,6 +423,7 @@ impl Server {
             canvas: Rc::new(RefCell::new(Surface::new(size.0 + border, size.1 + border, depth))),
             slot: None,
             parent,
+            owner,
             frame,
             extents: [0; 4],
             state: 0,
@@ -633,6 +655,10 @@ impl Server {
             return;
         }
         match self.atom_name(atom) {
+            b"WM_TRANSIENT_FOR" => {
+                let owner = self.owner_top(id);
+                self.windows.get_mut(&id).unwrap().top.as_mut().unwrap().owner = owner;
+            }
             b"_NET_WM_NAME" | b"WM_NAME" => {
                 let title = self.title(id);
                 let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
@@ -701,6 +727,8 @@ impl Server {
             let mine = top.geometry(w.outer().w(), w.outer().h());
             place = Some(Popup { parent: slot, x: w.x + mine.x0 - at.0, y: w.y + mine.y0 - at.1 });
         }
+        let owner = top.owner.and_then(|o| self.slot(o));
+        let carried = self.is_carried(id);
         let (title, app) = (self.title(id), self.app_name(id));
         let active = self.input.active == Some(id);
         let w = self.windows.get_mut(&id).unwrap();
@@ -733,6 +761,7 @@ impl Server {
         drop(canvas);
         let geometry = top.geometry(full.w(), full.h());
         let input = match &w.input_shape {
+            _ if carried => Rect::default(),
             Some(s) if top.frame.is_none() => s.bounds().moved(w.border, w.border).meet(&full),
             _ => Rect::new(0, 0, width as i32, height as i32),
         };
@@ -742,6 +771,7 @@ impl Server {
         let show = |display: &mut bw_native::Display| {
             display.resize(slot, width as u32, height as u32)?;
             let r = display.record(slot)?;
+            r.owner = owner;
             (r.geometry, r.input) = (area(geometry), area(input));
             (r.title, r.app, r.popup, r.alpha) = (title, app, place, alpha);
             display.draw(slot, &pixels)
@@ -758,13 +788,15 @@ impl Server {
     /// The pointer is at a point of one of our windows. Returns whether that is
     /// on a part that we added.
     pub fn point_at(&mut self, id: u32, x: i32, y: i32) -> bool {
+        // The app goes on with what it has begun, wherever that leads.
+        let busy = self.input.buttons & 0x1f00 != 0;
         let w = self.windows.get_mut(&id).unwrap();
         let outer = w.outer();
         let Some(top) = &mut w.top else { return false };
-        let (left, above, ..) = top.added();
+        let (left, above, more_w, more_h) = top.added();
         let (px, py) = (x - left, y - above);
         let theirs = px >= 0 && py >= 0 && px < outer.w() && py < outer.h();
-        let mut ours = above > 0 && !theirs;
+        let mut ours = above > 0 && !theirs && !busy;
         if let Some(f) = &mut top.frame {
             ours |= f.holds;
             let e = match ours {
@@ -775,11 +807,15 @@ impl Server {
             top.dirty |= f.ui.needs_paint();
         }
         let at = (w.x + px, w.y + py);
+        let bounds = (outer.w() + more_w, outer.h() + more_h);
+        let on = if ours && left > 0 { edges(x, y, bounds.0, bounds.1) } else { 0 };
+        self.pointer.frame = ours.then(|| (id, bwwm::Shape::for_edges(on)));
         self.pointer_moved((!ours).then_some(id), at.0, at.1);
         ours
     }
 
     pub fn leave_frame(&mut self, id: u32) {
+        self.pointer.frame = None;
         let top = self.windows.get_mut(&id).and_then(|w| w.top.as_mut());
         if let Some((f, dirty)) = top.and_then(|t| Some((t.frame.as_mut()?, &mut t.dirty))) {
             f.ui.event(Event::PointerLeave);

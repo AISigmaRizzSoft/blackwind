@@ -1,0 +1,21 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  x11:
+    run: bw-x11
+    args: [":50"]
+    after: [compositor]
+    grants: [layer]
+  app:
+    run: xterm
+    args: [-T, Terminal, -e, testing/apps/clipboard.sh]
+    after: [wayland, x11]
+    env: {DISPLAY: ":50", WAYLAND_DISPLAY: blackwind-0, LC_ALL: C.UTF-8}

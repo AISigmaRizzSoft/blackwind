@@ -3,14 +3,16 @@
 //!
 //! Unlike on other servers, an app only gets what is meant for its own
 //! windows. The compositor doesn't give us anything else in the first place.
-use crate::keymap::{Keymap, PER_KEY};
+use crate::cursor::Cursor;
+use crate::keymap::Keymap;
 use crate::server::*;
+use crate::xinput::Wheel;
 use std::io::Result;
 use std::time::{Duration, Instant};
 use x11rb_protocol::protocol::xproto::*;
 
-const REPEAT_DELAY: Duration = Duration::from_millis(500);
-const REPEAT_EVERY: Duration = Duration::from_millis(33);
+pub const REPEAT_DELAY: Duration = Duration::from_millis(500);
+pub const REPEAT_EVERY: Duration = Duration::from_millis(33);
 /// Grabs waiting for a key or button. One app doesn't need many.
 const MAX_GRABS: usize = 4096;
 /// Focus is wherever the pointer is, or nowhere.
@@ -23,15 +25,15 @@ pub struct Input {
     /// The top that the user chose.
     pub active: Option<u32>,
     /// On the screen.
-    pointer: (i32, i32),
+    pub pointer: (i32, i32),
     /// The top that the compositor says the pointer is on.
-    over: Option<u32>,
+    pub over: Option<u32>,
     /// The window the pointer is in. The root if it isn't in any of ours.
-    inside: u32,
+    pub inside: u32,
     /// As in events: the first button is 0x100.
-    buttons: u16,
+    pub buttons: u16,
     down: [u8; 32],
-    pointer_grab: Option<Grab>,
+    pub pointer_grab: Option<Grab>,
     keyboard_grab: Option<Grab>,
     button_grabs: Vec<Waiting>,
     key_grabs: Vec<Waiting>,
@@ -39,20 +41,32 @@ pub struct Input {
     held: Option<(u8, Instant)>,
     /// Parts of a notch of the wheel.
     wheel: (i32, i32),
+    pub grab_cursor: Option<Cursor>,
+    /// All of the scrolling so far, for apps that can do it smoothly.
+    pub scrolled: Wheel,
+    /// A button is only there because of the wheel.
+    pub emulated: bool,
+    /// A key is only there because it is being held.
+    pub repeating: bool,
     /// The compositor wants popups to go.
     pub dismiss: bool,
 }
 
 #[derive(Clone, Copy)]
-struct Grab {
-    client: u32,
-    window: u32,
-    owner_events: bool,
-    mask: u32,
+pub struct Grab {
+    pub client: u32,
+    pub window: u32,
+    pub owner_events: bool,
+    pub mask: u32,
     /// Ends when all buttons or this key are up.
-    until_up: Option<u8>,
+    pub until_up: Option<u8>,
     /// Started by itself, when a button went down.
-    implicit: bool,
+    pub implicit: bool,
+    /// Made with the input extension. The mask is of its kind, and so are the
+    /// events.
+    pub xi: bool,
+    /// What the pointer looks like meanwhile, if not zero.
+    pub cursor: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -80,6 +94,10 @@ impl Input {
             key_grabs: vec![],
             held: None,
             wheel: (0, 0),
+            grab_cursor: None,
+            scrolled: Wheel::default(),
+            emulated: false,
+            repeating: false,
             dismiss: false,
         })
     }
@@ -147,7 +165,7 @@ impl Server {
     }
 
     /// Fill in an event about the pointer or a key, as one window sees it.
-    fn input_event(&self, kind: u8, detail: u8, window: u32, source: u32, time: u32, state: u16) -> KeyPressEvent {
+    pub fn input_event(&self, kind: u8, detail: u8, window: u32, source: u32, time: u32, state: u16) -> KeyPressEvent {
         let (x, y) = self.input.pointer;
         let (left, top) = self.screen_origin(window);
         let up = self.up(source);
@@ -181,32 +199,36 @@ impl Server {
 
     /// Send an event the ordinary way: to the first window that somebody wants
     /// it on. Returns that window and who.
-    fn deliver(
-        &mut self,
-        e: KeyPressEvent,
-        mask: u32,
-        source: u32,
-        last: u32,
-        only: Option<u32>,
-    ) -> Option<(u32, u32)> {
+    fn deliver(&mut self, e: KeyPressEvent, mask: u32, source: u32, last: u32, only: Option<Grab>) -> Option<Grab> {
         // Around a window, such as on the title bar we gave it, is the root. That
         // belongs to all, but what the user does there is about the window.
         let keys = u32::from(EventMask::KEY_PRESS | EventMask::KEY_RELEASE);
         let about = match source {
             ROOT if mask & keys != 0 => self.input.active?,
             ROOT => self.input.over?,
+            BRIDGE => self.input.active?,
             _ => source,
         };
         for w in self.passes(source, last) {
+            if only.is_none_or(|o| o.xi) {
+                let mut to = self.listeners(w, e.response_type);
+                to.retain(|c| only.is_none_or(|o| o.client == *c) && self.may_watch(*c, about));
+                if let Some(first) = to.first().copied() {
+                    let e = self.input_event(e.response_type, e.detail, w, source, e.time, e.state.into());
+                    to.into_iter().for_each(|c| self.send_input(c, &e));
+                    return Some(self.implicit_grab(first, w, true));
+                }
+            }
             let window = &self.windows[&w];
-            let wants = |(c, m): (&u32, &u32)| (m & mask != 0 && only.is_none_or(|o| o == *c)).then_some(*c);
+            let wants =
+                |(c, m): (&u32, &u32)| (m & mask != 0 && only.is_none_or(|o| !o.xi && o.client == *c)).then_some(*c);
             let mut to: Vec<u32> = window.masks.iter().filter_map(wants).collect();
             let stop = window.dont_propagate & mask != 0;
             to.retain(|c| self.may_watch(*c, about));
             if let Some(first) = to.first().copied() {
                 let e = self.input_event(e.response_type, e.detail, w, source, e.time, e.state.into());
                 to.into_iter().for_each(|c| self.event(c, e));
-                return Some((w, first));
+                return Some(self.implicit_grab(first, w, false));
             }
             if stop {
                 break;
@@ -216,13 +238,29 @@ impl Server {
     }
 
     fn deliver_grabbed(&mut self, g: Grab, e: KeyPressEvent, mask: u32, source: u32, last: u32) {
-        if g.owner_events && self.deliver(e, mask, source, last, Some(g.client)).is_some() {
+        if g.owner_events && self.deliver(e, mask, source, last, Some(g)).is_some() {
             return;
         }
+        let mask = if g.xi { 1 << e.response_type } else { mask };
         if g.mask & mask != 0 && self.windows.contains_key(&g.window) {
             let e = self.input_event(e.response_type, e.detail, g.window, source, e.time, e.state.into());
-            self.event(g.client, e);
+            if g.xi {
+                self.send_input(g.client, &e);
+            } else {
+                self.event(g.client, e);
+            }
         }
+    }
+
+    /// The grab that a button starts if this app got the press.
+    fn implicit_grab(&self, client: u32, window: u32, xi: bool) -> Grab {
+        let w = &self.windows[&window];
+        let mask = match xi {
+            true => w.input_masks.iter().filter(|(k, _)| k.0 == client).fold(0, |a, (_, m)| a | m),
+            false => w.masks.get(&client).copied().unwrap_or(0),
+        };
+        let owner_events = !xi && mask & u32::from(EventMask::OWNER_GRAB_BUTTON) != 0;
+        Grab { client, window, owner_events, mask, until_up: Some(0), implicit: true, xi, cursor: 0 }
     }
 
     // The pointer.
@@ -235,8 +273,14 @@ impl Server {
                 Way::Enter => (ENTER_NOTIFY_EVENT, u32::from(EventMask::ENTER_WINDOW)),
                 Way::Leave => (LEAVE_NOTIFY_EVENT, u32::from(EventMask::LEAVE_WINDOW)),
             };
-            let e = self.input_event(kind, 0, w, w, time, self.input.state());
+            let mut e = self.input_event(kind, 0, w, w, time, self.input.state());
+            e.child = child;
             let focused = focus == POINTER_ROOT || self.up(w).contains(&focus);
+            for c in self.listeners(w, kind) {
+                if self.input.pointer_grab.is_none_or(|g| g.xi && g.client == c && (g.owner_events || g.window == w)) {
+                    self.send_crossing(c, &e, mode, detail, focused);
+                }
+            }
             let e = EnterNotifyEvent {
                 response_type: kind,
                 detail,
@@ -255,6 +299,7 @@ impl Server {
             };
             match self.input.pointer_grab {
                 None => self.tell(w, mask.into(), e),
+                Some(g) if g.xi => {}
                 Some(g) => {
                     let own = self.windows[&w].masks.get(&g.client).filter(|_| g.owner_events).copied().unwrap_or(0);
                     if (if w == g.window { g.mask } else { 0 } | own) & mask != 0 {
@@ -266,7 +311,7 @@ impl Server {
     }
 
     /// The deepest window at a point, if it is in this one.
-    fn hit_in(&self, id: u32, (x, y): (i32, i32)) -> Option<u32> {
+    pub fn hit_in(&self, id: u32, (x, y): (i32, i32)) -> Option<u32> {
         let w = &self.windows[&id];
         let inside = |s: &Option<crate::region::Region>| s.as_ref().is_none_or(|s| s.contains(x, y));
         let b = w.border;
@@ -309,14 +354,22 @@ impl Server {
 
     pub fn pointer_moved(&mut self, top: Option<u32>, x: i32, y: i32) {
         let same = self.input.pointer == (x, y) && self.input.over == top;
+        let moved = (x - self.input.pointer.0, y - self.input.pointer.1);
         self.input.over = top;
         if top.is_some() {
             self.input.pointer = (x, y);
         }
+        let before = self.input.inside;
         self.pointer_maybe_moved();
         if same || top.is_none() {
             return;
         }
+        if self.input.inside != before {
+            // Apps forget where the wheel was when the pointer comes back, and
+            // without this the first turn would do nothing.
+            self.tell_scrolled((true, true));
+        }
+        self.raw_input(MOTION_NOTIFY_EVENT, 0, moved);
         let (state, source) = (self.input.state(), self.input.inside);
         let buttons = (state & 0x1f00) as u32;
         let mask = u32::from(EventMask::POINTER_MOTION)
@@ -337,6 +390,7 @@ impl Server {
             self.input.buttons |= bit;
             let e = self.input_event(BUTTON_PRESS_EVENT, button, source, source, time, state);
             let mask = u32::from(EventMask::BUTTON_PRESS);
+            self.raw_input(BUTTON_PRESS_EVENT, button as u32, (0, 0));
             if self.input.pointer_grab.is_none() {
                 if let Some(g) = self.find_waiting(false, source, button, state) {
                     self.start_pointer_grab(Grab { until_up: Some(0), ..g });
@@ -344,14 +398,12 @@ impl Server {
             }
             if let Some(g) = self.input.pointer_grab {
                 self.deliver_grabbed(g, e, mask, source, ROOT);
-            } else if let Some((window, client)) = self.deliver(e, mask, source, ROOT, None) {
-                let mask = self.windows[&window].masks[&client];
-                let owner_events = mask & u32::from(EventMask::OWNER_GRAB_BUTTON) != 0;
-                let grab = Grab { client, window, owner_events, mask, until_up: Some(0), implicit: true };
+            } else if let Some(grab) = self.deliver(e, mask, source, ROOT, None) {
                 self.input.pointer_grab = Some(grab);
             }
         } else {
             self.input.buttons &= !bit;
+            self.raw_input(BUTTON_RELEASE_EVENT, button as u32, (0, 0));
             let e = self.input_event(BUTTON_RELEASE_EVENT, button, source, source, time, state);
             let mask = u32::from(EventMask::BUTTON_RELEASE);
             match self.input.pointer_grab {
@@ -362,7 +414,22 @@ impl Server {
                 self.end_pointer_grab();
             }
             self.pointer_maybe_moved();
+            self.drag_over_early();
         }
+    }
+
+    /// Say how far the wheel has come, to those who want to know.
+    fn tell_scrolled(&mut self, which: (bool, bool)) {
+        self.input.scrolled.moved = which;
+        let (state, source) = (self.input.state(), self.input.inside);
+        let e = self.input_event(MOTION_NOTIFY_EVENT, 0, source, source, self.time(), state);
+        // No core event has a use for it.
+        match self.input.pointer_grab {
+            Some(g) if g.xi => self.deliver_grabbed(g, e, 0, source, ROOT),
+            None => drop(self.deliver(e, 0, source, ROOT, None)),
+            _ => {}
+        }
+        self.input.scrolled.moved = (false, false);
     }
 
     /// 120 is one notch, which counts as a click of an extra button.
@@ -371,6 +438,11 @@ impl Server {
         *w = (w.0.saturating_add(x), w.1.saturating_add(y));
         let notches = (w.0 / 120, w.1 / 120);
         *w = (w.0 % 120, w.1 % 120);
+        // Some apps want every little bit of it, as movement of another axis.
+        let s = &mut self.input.scrolled;
+        s.total = (s.total.0.wrapping_add(x), s.total.1.wrapping_add(y));
+        self.tell_scrolled((x != 0, y != 0));
+        self.input.emulated = true;
         for (n, less, more) in [(notches.1, 4, 5), (notches.0, 6, 7)] {
             for _ in 0..n.unsigned_abs().min(50) {
                 let b = if n < 0 { less } else { more };
@@ -378,6 +450,7 @@ impl Server {
                 self.button(b, false);
             }
         }
+        self.input.emulated = false;
     }
 
     /// Popups should go. Apps do that when they see a click outside.
@@ -403,7 +476,7 @@ impl Server {
         *byte = *byte & !(1 << (code % 8)) | (down as u8) << (code % 8);
     }
 
-    fn deliver_key(&mut self, code: u8, pressed: bool) {
+    pub fn deliver_key(&mut self, code: u8, pressed: bool) {
         let time = self.time();
         let state = self.input.state();
         let (kind, mask) = match pressed {
@@ -447,8 +520,11 @@ impl Server {
                 first_keycode: 8,
                 count: 248,
             };
-            self.clients.keys().copied().collect::<Vec<_>>().into_iter().for_each(|c| self.event(c, e));
+            // Others see that the layout is another one.
+            let old = self.clients.iter().filter(|(_, c)| !c.keyboard.on);
+            old.map(|(c, _)| *c).collect::<Vec<_>>().into_iter().for_each(|c| self.event(c, e));
         }
+        self.tell_state();
     }
 
     /// A key by its code from the compositor.
@@ -459,6 +535,7 @@ impl Server {
         }
         self.set_down(code, pressed);
         // Events have the modifiers from before.
+        self.raw_input(if pressed { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT }, code as u32, (0, 0));
         self.deliver_key(code, pressed);
         self.update_keymap(code, pressed);
         if pressed {
@@ -479,8 +556,10 @@ impl Server {
         let now = Instant::now();
         if let Some((code, at)) = self.input.held.filter(|h| h.1 <= now) {
             self.input.held = Some((code, now.max(at) + REPEAT_EVERY));
+            self.input.repeating = true;
             self.deliver_key(code, false);
             self.deliver_key(code, true);
+            self.input.repeating = false;
         }
     }
 
@@ -489,6 +568,11 @@ impl Server {
     fn cross_focus(&mut self, from: u32, to: u32, mode: NotifyMode) {
         for (window, way, detail, _) in self.crossing(from, to) {
             let response_type = if way == Way::Enter { FOCUS_IN_EVENT } else { FOCUS_OUT_EVENT };
+            let mut e = self.input_event(response_type, 0, window, window, self.time(), 0);
+            e.child = 0;
+            for c in self.listeners(window, response_type) {
+                self.send_crossing(c, &e, mode, detail, true);
+            }
             let e = FocusInEvent { response_type, detail, sequence: 0, event: window, mode };
             self.tell(window, EventMask::FOCUS_CHANGE, e);
         }
@@ -504,6 +588,7 @@ impl Server {
     pub fn focus_top(&mut self, top: u32, focused: bool) {
         if focused {
             self.input.active = Some(top);
+            self.tell_state();
             self.raise(top);
             let (takes, asks) = self.focus_hints(top);
             if takes {
@@ -524,6 +609,7 @@ impl Server {
                 }
             }
             self.input.keymap.release();
+            self.tell_state();
             self.input.dismiss = true;
             self.set_focus(0, InputFocus::NONE);
         }
@@ -531,7 +617,7 @@ impl Server {
     }
 
     /// Whether an app's window has the keyboard now.
-    fn has_keyboard(&self, c: u32) -> bool {
+    pub fn has_keyboard(&self, c: u32) -> bool {
         self.input.active.is_some_and(|t| self.same_app(c, Self::owner(t)))
     }
 
@@ -588,9 +674,12 @@ impl Server {
         self.input.pointer_grab = None;
         self.cross_pointer(from, g.window, NotifyMode::GRAB);
         self.input.pointer_grab = Some(g);
+        // It may have been freed since.
+        self.input.grab_cursor = self.cursor(g.cursor).ok();
     }
 
     fn end_pointer_grab(&mut self) {
+        self.input.grab_cursor = None;
         if let Some(g) = self.input.pointer_grab.take().filter(|g| !g.implicit) {
             self.cross_pointer(g.window, self.input.inside, NotifyMode::UNGRAB);
         }
@@ -626,6 +715,30 @@ impl Server {
 
     /// Whether an app may take all input now. It has to be one the user is
     /// doing something with.
+    pub fn is_used(&self, c: u32) -> bool {
+        self.has_keyboard(c) || self.input.over.is_some_and(|t| self.same_app(c, Self::owner(t)))
+    }
+
+    /// Grab the keyboard or the pointer now.
+    pub fn start_grab(&mut self, keys: bool, grab: Grab) -> GrabStatus {
+        let status = self.may_grab(
+            grab.client,
+            grab.window,
+            if keys { self.input.keyboard_grab } else { self.input.pointer_grab },
+        );
+        match keys {
+            _ if status != GrabStatus::SUCCESS => {}
+            true => self.start_keyboard_grab(grab),
+            false => self.start_pointer_grab(grab),
+        }
+        status
+    }
+
+    /// Grab them once this key or button goes down.
+    pub fn wait_for_grab(&mut self, keys: bool, grab: Grab, detail: u8, modifiers: u16) -> Res {
+        self.add_waiting(keys, Waiting { grab, detail, modifiers })
+    }
+
     fn may_grab(&self, c: u32, window: u32, other: Option<Grab>) -> GrabStatus {
         let over = self.input.over.is_some_and(|t| self.same_app(c, Self::owner(t)));
         if other.is_some_and(|g| g.client != c) || !self.has_keyboard(c) && !over {
@@ -642,7 +755,16 @@ impl Server {
         let status = self.may_grab(c, r.grab_window, self.input.pointer_grab);
         if status == GrabStatus::SUCCESS {
             let (mask, owner_events) = (r.event_mask.into(), r.owner_events);
-            let grab = Grab { client: c, window: r.grab_window, owner_events, mask, until_up: None, implicit: false };
+            let grab = Grab {
+                client: c,
+                window: r.grab_window,
+                owner_events,
+                mask,
+                until_up: None,
+                implicit: false,
+                xi: false,
+                cursor: r.cursor,
+            };
             self.start_pointer_grab(grab);
         }
         self.reply(c, GrabPointerReply { status, sequence: 0, length: 0 });
@@ -652,13 +774,17 @@ impl Server {
     pub fn ungrab_pointer(&mut self, c: u32) {
         if self.input.pointer_grab.is_some_and(|g| g.client == c) {
             self.end_pointer_grab();
+            self.end_cancelled();
         }
     }
 
-    pub fn change_pointer_grab(&mut self, c: u32, mask: u32) {
-        if let Some(g) = self.input.pointer_grab.as_mut().filter(|g| g.client == c && !g.implicit) {
+    pub fn change_pointer_grab(&mut self, c: u32, mask: u32, cursor: u32) -> Res {
+        let cursor = if cursor == 0 { None } else { Some(self.cursor(cursor)?) };
+        if let Some(g) = self.input.pointer_grab.as_mut().filter(|g| g.client == c && !g.implicit && !g.xi) {
             g.mask = mask;
+            self.input.grab_cursor = cursor;
         }
+        Ok(())
     }
 
     pub fn grab_keyboard(&mut self, c: u32, r: GrabKeyboardRequest) -> Res {
@@ -672,6 +798,8 @@ impl Server {
                 mask: 3,
                 until_up: None,
                 implicit: false,
+                xi: false,
+                cursor: 0,
             };
             self.start_keyboard_grab(grab);
         }
@@ -714,18 +842,36 @@ impl Server {
     pub fn grab_button(&mut self, client: u32, r: GrabButtonRequest) -> Res {
         self.window(r.grab_window)?;
         let (mask, owner_events) = (r.event_mask.into(), r.owner_events);
-        let grab = Grab { client, window: r.grab_window, owner_events, mask, until_up: None, implicit: false };
+        let grab = Grab {
+            client,
+            window: r.grab_window,
+            owner_events,
+            mask,
+            until_up: None,
+            implicit: false,
+            xi: false,
+            cursor: r.cursor,
+        };
         self.add_waiting(false, Waiting { grab, detail: r.button.into(), modifiers: r.modifiers.into() })
     }
 
     pub fn grab_key(&mut self, client: u32, r: GrabKeyRequest) -> Res {
         self.window(r.grab_window)?;
         let owner_events = r.owner_events;
-        let grab = Grab { client, window: r.grab_window, owner_events, mask: 3, until_up: None, implicit: false };
+        let grab = Grab {
+            client,
+            window: r.grab_window,
+            owner_events,
+            mask: 3,
+            until_up: None,
+            implicit: false,
+            xi: false,
+            cursor: 0,
+        };
         self.add_waiting(true, Waiting { grab, detail: r.key, modifiers: r.modifiers.into() })
     }
 
-    fn remove_waiting(&mut self, keys: bool, c: u32, window: u32, detail: u8, modifiers: u16) -> Res {
+    pub fn remove_waiting(&mut self, keys: bool, c: u32, window: u32, detail: u8, modifiers: u16) -> Res {
         self.window(window)?;
         let all = if keys { &mut self.input.key_grabs } else { &mut self.input.button_grabs };
         all.retain(|w| {
@@ -748,7 +894,9 @@ impl Server {
 
     pub fn query_pointer(&mut self, c: u32, id: u32) -> Res {
         self.window(id)?;
-        let e = self.input_event(0, 0, id, self.input.inside, 0, self.input.state());
+        // What is held is only for the app that the user is using.
+        let state = if self.is_used(c) { self.input.state() | (self.group(c) as u16) << 13 } else { 0 };
+        let e = self.input_event(0, 0, id, self.input.inside, 0, state);
         let r = QueryPointerReply {
             same_screen: true,
             sequence: 0,
@@ -794,8 +942,12 @@ impl Server {
             return Err(Fail(BAD_VALUE, r.first_keycode as u32));
         }
         let codes = (0..r.count).map(|i| r.first_keycode + i);
-        let keysyms = codes.flat_map(|c| self.input.keymap.symbols(c)).collect();
-        self.reply(c, GetKeyboardMappingReply { keysyms_per_keycode: PER_KEY, sequence: 0, keysyms });
+        let keymap = &self.input.keymap;
+        let (keysyms_per_keycode, keysyms) = match self.clients[&c].keyboard.on {
+            true => (8, codes.flat_map(|c| keymap.both_layouts(c)).collect()),
+            false => (4, codes.flat_map(|c| keymap.symbols(c)).collect()),
+        };
+        self.reply(c, GetKeyboardMappingReply { keysyms_per_keycode, sequence: 0, keysyms });
         Ok(())
     }
 
@@ -811,6 +963,10 @@ impl Server {
         self.window(to)?;
         let mut event = *r.event;
         event[0] |= 0x80;
+        if to == BRIDGE {
+            self.bridge_event(c, &event);
+            return Ok(());
+        }
         let kind = event[0] & 0x7f;
         let mask = u32::from(r.event_mask);
         let redirect = u32::from(EventMask::SUBSTRUCTURE_REDIRECT);

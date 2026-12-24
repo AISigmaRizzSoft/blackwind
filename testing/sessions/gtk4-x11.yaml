@@ -1,0 +1,16 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":54"]
+    after: [compositor]
+    grants: [layer]
+  app:
+    run: sh
+    args: [-c, 'said=$(zenity --entry --title Question --text Hello); echo "it said: $said"; [ "$said" = hi ]']
+    after: [x11]
+    env: {GDK_BACKEND: x11, DISPLAY: ":54", LC_ALL: C.UTF-8, GSETTINGS_BACKEND: memory}

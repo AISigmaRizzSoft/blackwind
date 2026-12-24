@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, FileExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 impl From<OwnedFd> for Handle {
     fn from(fd: OwnedFd) -> Self {
@@ -53,11 +53,26 @@ pub fn peer(socket: &impl AsFd) -> Result<(u32, u32)> {
 
 /// Which login or terminal session a process belongs to. Programs that start
 /// others, such as a browser with its helpers, usually share it with them.
-/// None if it is ours, which says nothing.
-pub fn session_of(process: u32) -> Option<u32> {
+/// True if it is ours as well, which says little.
+pub fn session_of(process: u32) -> Option<(u32, bool)> {
     let get = |p: i32| unsafe { libc::getsid(p) };
     let id = get(i32::try_from(process).ok().filter(|p| *p > 0)?);
-    (id > 0 && id != get(0)).then_some(id as u32)
+    (id > 0).then(|| (id as u32, id == get(0)))
+}
+
+/// The process that started this one, and so on, without the first of all.
+pub fn starters_of(process: u32) -> Vec<u32> {
+    let parent = |p: &u32| {
+        let text = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?;
+        // The name before it may have anything in it.
+        text.rsplit_once(") ")?.1.split(' ').nth(1)?.parse().ok().filter(|p| *p > 1)
+    };
+    std::iter::successors(parent(&process), parent).take(64).collect()
+}
+
+/// The file that a process runs.
+pub fn program_of(process: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{process}/exe")).ok()
 }
 
 /// A read-only file that holds these bytes, to hand to apps.

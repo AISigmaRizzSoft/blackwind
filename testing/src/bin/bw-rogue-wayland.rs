@@ -12,12 +12,22 @@ use std::fs::File;
 use std::os::fd::AsFd;
 use wayland_client::protocol::{
     wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_data_device::WlDataDevice,
-    wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer, wl_data_source::WlDataSource,
-    wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer, wl_region::WlRegion, wl_registry,
-    wl_seat::WlSeat, wl_shm::Format, wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_subcompositor::WlSubcompositor,
-    wl_subsurface::WlSubsurface, wl_surface::WlSurface,
+    wl_data_device_manager::DndAction, wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer,
+    wl_data_source::WlDataSource, wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer,
+    wl_region::WlRegion, wl_registry, wl_seat::WlSeat, wl_shm::Format, wl_shm::WlShm, wl_shm_pool::WlShmPool,
+    wl_subcompositor::WlSubcompositor, wl_subsurface::WlSubsurface, wl_surface::WlSurface,
 };
 use wayland_client::{delegate_noop, event_created_child, globals::*, Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
+use wayland_protocols::wp::primary_selection::zv1::client::{
+    zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
+    zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
+    zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
+    zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+};
 use wayland_protocols::xdg::shell::client::{
     xdg_popup::XdgPopup, xdg_positioner::*, xdg_surface, xdg_surface::XdgSurface, xdg_toplevel::*,
     xdg_wm_base::XdgWmBase,
@@ -85,9 +95,24 @@ impl Dispatch<WlDataDevice, ()> for Quiet {
     event_created_child!(Quiet, WlDataDevice, [0 => (WlDataOffer, ())]);
 }
 
+impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for Quiet {
+    fn event(
+        _: &mut Self,
+        _: &ZwpPrimarySelectionDeviceV1,
+        _: <ZwpPrimarySelectionDeviceV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+    event_created_child!(Quiet, ZwpPrimarySelectionDeviceV1, [0 => (ZwpPrimarySelectionOfferV1, ())]);
+}
+
 macro_rules! ignore { ($($t:ty),*) => { $(delegate_noop!(Quiet: ignore $t);)* } }
 ignore!(WlBuffer, WlCallback, WlCompositor, WlDataDeviceManager, WlDataOffer, WlDataSource, WlKeyboard);
 ignore!(WlOutput, WlPointer, WlRegion, WlSeat, WlShm, WlShmPool, WlSubcompositor, WlSubsurface, WlSurface);
+ignore!(WpCursorShapeDeviceV1, WpCursorShapeManagerV1, ZwpPrimarySelectionDeviceManagerV1);
+ignore!(ZwpPrimarySelectionOfferV1, ZwpPrimarySelectionSourceV1);
 ignore!(XdgPopup, XdgPositioner, XdgToplevel, XdgWmBase);
 
 /// Returns how many requests it got through before it was thrown out.
@@ -102,9 +127,13 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let seat: WlSeat = globals.bind(&q, 1..=7, ())?;
     let clipboard: WlDataDeviceManager = globals.bind(&q, 1..=3, ())?;
     let _output: WlOutput = globals.bind(&q, 1..=4, ())?;
+    let primary: ZwpPrimarySelectionDeviceManagerV1 = globals.bind(&q, 1..=1, ())?;
+    let shapes: WpCursorShapeManagerV1 = globals.bind(&q, 1..=1, ())?;
     let pointer = seat.get_pointer(&q, ());
+    let shape = shapes.get_pointer(&pointer, &q, ());
     let _keyboard = seat.get_keyboard(&q, ());
     let device = clipboard.get_data_device(&seat, &q, ());
+    let middle = primary.get_device(&seat, &q, ());
 
     let (mut surfaces, mut xdgs, mut tops, mut popups) = (vec![], vec![], vec![], vec![]);
     let (mut children, mut buffers): (Vec<WlSubsurface>, Vec<WlBuffer>) = (vec![], vec![]);
@@ -118,7 +147,7 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let careless = [3, 40, 400, 4000][r.below(4)];
     for n in 0..3000 {
         let slip = r.below(careless) == 0;
-        match r.below(30) {
+        match r.below(34) {
             0 | 1 => surfaces.push(compositor.create_surface(&q, ())),
             2 | 3 => {
                 // The usual way to a window.
@@ -247,6 +276,38 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
             }
             24 if slip => drop(r.pick(&surfaces).map(|s| pointer.set_cursor(0, Some(&s), 0, 0))),
             25 if slip => drop(shm.create_pool(File::open("/dev/zero")?.as_fd(), r.number(), &q, ())),
+            28 => {
+                let source = clipboard.create_data_source(&q, ());
+                let mime = if slip { "x".repeat(r.below(4000)) } else { "text/plain".into() };
+                source.offer(mime);
+                source.set_actions(DndAction::from_bits_truncate(r.below(if slip { 200 } else { 8 }) as u32));
+                let icon = r.pick(&surfaces).filter(|_| slip);
+                let icon = icon.unwrap_or_else(|| compositor.create_surface(&q, ()));
+                if let Some(from) = r.pick(&surfaces) {
+                    device.start_drag((r.below(3) > 0).then_some(&source), &from, Some(&icon), 0);
+                }
+                if r.below(2) == 0 {
+                    source.destroy();
+                }
+            }
+            29 => {
+                let source = primary.create_source(&q, ());
+                (0..r.below(4)).for_each(|i| source.offer(format!("text/{i}")));
+                middle.set_selection((r.below(4) > 0).then_some(&source), 0);
+                if r.below(2) == 0 {
+                    source.destroy();
+                }
+            }
+            30 => shape
+                .set_shape(0, Shape::try_from(1 + r.below(if slip { 60 } else { 34 }) as u32).unwrap_or(Shape::Text)),
+            31 => {
+                let s = if slip { r.pick(&surfaces) } else { Some(compositor.create_surface(&q, ())) };
+                pointer.set_cursor(0, s.as_ref(), r.number(), r.number());
+                if let (Some(s), Some(b)) = (s, r.pick(&buffers)) {
+                    s.attach(Some(&b), r.number() * slip as i32, 0);
+                    s.commit();
+                }
+            }
             26 | 27 => drop(queue.roundtrip(&mut Quiet).map_err(|_| n)),
             _ => {}
         }

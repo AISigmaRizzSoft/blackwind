@@ -3,9 +3,10 @@
 A full-stack, system-portable desktop environment, built mainly to flex and troll,
 that a COSMIC user should still be able to daily drive.
 
-Status: **M4a, desktop shell**. There is a desktop with a panel, launcher, Alt+Tab and notifications, and a
-settings window, all on BlackWind's own UI engine. Terminals, GTK 4 and Qt 6 apps and Chromium run too. All
-of it is still on a screen in memory, so there is nothing to log into yet.
+Status: **M4b, X11 apps**. There is a desktop with a panel, launcher, Alt+Tab and notifications, and a
+settings window, all on BlackWind's own UI engine. Terminals, GTK, Qt and Wine programs and Chromium run too,
+through Wayland or our own X server, and share the clipboard and drag and drop. All of it is still on a screen
+in memory, so there is nothing to log into yet.
 
 ![Switching windows with Alt+Tab](testing/scenarios/shell-switcher.png)
 

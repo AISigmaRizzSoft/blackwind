@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The state of the server, and which code answers which request.
 use crate::client::Client;
+use crate::cursor::{Cursor, Pointer};
+use crate::drag::Drag;
 use crate::font::{self, Glyphs};
 use crate::input::Input;
 use crate::region::Region;
 use crate::render::{GlyphSet, Picture};
+use crate::selection::Selections;
 use crate::surface::{Shared, Surface};
 use crate::window::Window;
 use crate::{color, draw::Gc, manage::Look};
@@ -15,12 +18,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::rc::Rc;
 use std::time::Instant;
-use x11rb_protocol::protocol::{bigreq, xc_misc, xproto::*, Request};
+use x11rb_protocol::protocol::{bigreq, ge, xc_misc, xinput, xkb, xproto::*, Request};
 use x11rb_protocol::x11_utils::{ExtInfoProvider, ExtensionInformation, RequestHeader, Serialize};
 
 pub const ROOT: u32 = 0x100;
 /// Ours, for the things that window managers announce with a window.
 pub const MANAGER: u32 = 0x101;
+/// Ours too: it asks apps for what other layers want, and drags things of other
+/// layers.
+pub const BRIDGE: u32 = 0x102;
 pub const COLORMAP: u32 = 0x20;
 pub const VISUAL: u32 = 0x21;
 pub const VISUAL_ALPHA: u32 = 0x22;
@@ -41,6 +47,7 @@ pub const BAD_VALUE: u8 = 2;
 pub const BAD_WINDOW: u8 = 3;
 pub const BAD_PIXMAP: u8 = 4;
 pub const BAD_ATOM: u8 = 5;
+pub const BAD_CURSOR: u8 = 6;
 pub const BAD_FONT: u8 = 7;
 pub const BAD_MATCH: u8 = 8;
 pub const BAD_DRAWABLE: u8 = 9;
@@ -68,7 +75,10 @@ pub const RENDER: Extension = extension("RENDER", 131, 0, 129);
 pub const XFIXES: Extension = extension("XFIXES", 132, 66, 134);
 pub const SHAPE: Extension = extension("SHAPE", 133, 64, 0);
 pub const RANDR: Extension = extension("RANDR", 134, 68, 136);
-const EXTENSIONS: [Extension; 7] = [
+pub const XINPUT: Extension = extension(xinput::X11_EXTENSION_NAME, 135, 70, 140);
+pub const XKB: Extension = extension(xkb::X11_EXTENSION_NAME, 137, 90, 150);
+const GET_GEOMETRY: u8 = 19;
+const EXTENSIONS: [Extension; 10] = [
     extension(bigreq::X11_EXTENSION_NAME, 128, 0, 0),
     extension(xc_misc::X11_EXTENSION_NAME, 129, 0, 0),
     SHM,
@@ -76,6 +86,9 @@ const EXTENSIONS: [Extension; 7] = [
     XFIXES,
     SHAPE,
     RANDR,
+    extension(ge::X11_EXTENSION_NAME, 136, 0, 0),
+    XINPUT,
+    XKB,
 ];
 
 struct Extensions;
@@ -98,19 +111,13 @@ impl ExtInfoProvider for Extensions {
 pub enum Thing {
     Pixmap(Shared),
     Gc(Box<Gc>),
-    Font,
-    Cursor,
+    Font { cursors: bool },
+    Cursor(Cursor),
     Colormap,
     Picture(Box<Picture>),
     GlyphSet(Rc<RefCell<GlyphSet>>),
     Region(Region),
     Memory(Rc<SystemVMemory>),
-}
-
-pub struct Selection {
-    pub client: u32,
-    pub window: u32,
-    pub since: u32,
 }
 
 pub struct Server {
@@ -119,9 +126,9 @@ pub struct Server {
     pub windows: HashMap<u32, Window>,
     atoms: HashMap<Vec<u8>, u32>,
     atom_names: Vec<Vec<u8>>,
-    pub selections: HashMap<u32, Selection>,
-    /// Who wants to know about new owners: app, window, selection, which events.
-    pub selection_watchers: Vec<(u32, u32, u32, u32)>,
+    pub selections: Selections,
+    pub drag: Drag,
+    pub pointer: Pointer,
     /// Who wants to know when the screen changes.
     pub screen_watchers: Vec<(u32, u32)>,
     pub glyphs: Glyphs,
@@ -145,6 +152,15 @@ pub struct Server {
 /// looks whether they are there. Few requests can say more than 65535.
 fn honest(header: &RequestHeader, body: &[u8]) -> bool {
     let (at, size) = match (header.major_opcode, header.minor_opcode) {
+        // Nobody may do these anyway.
+        (major, minor) if major == XINPUT.major => {
+            return ![
+                xinput::CHANGE_DEVICE_PROPERTY_REQUEST,
+                xinput::XI_CHANGE_PROPERTY_REQUEST,
+                xinput::XI_BARRIER_RELEASE_POINTER_REQUEST,
+            ]
+            .contains(&minor);
+        }
         (major, _) if major != RENDER.major => return true,
         (_, x11rb_protocol::protocol::render::ADD_GLYPHS_REQUEST) => (4, 16),
         (_, x11rb_protocol::protocol::render::CREATE_LINEAR_GRADIENT_REQUEST) => (20, 12),
@@ -164,8 +180,9 @@ impl Server {
             windows: HashMap::new(),
             atoms: HashMap::new(),
             atom_names: vec![],
-            selections: HashMap::new(),
-            selection_watchers: vec![],
+            selections: Selections::default(),
+            drag: Drag::default(),
+            pointer: Pointer::default(),
             screen_watchers: vec![],
             glyphs: Glyphs::load(),
             display,
@@ -287,12 +304,14 @@ impl Server {
             return;
         }
         self.drop_grabs(c);
-        self.selection_watchers.retain(|w| w.0 != c);
+        self.forget_transfers(c);
+        self.forget_drag(c);
+        self.forget_pointer(c);
         self.screen_watchers.retain(|w| w.0 != c);
-        let gone: Vec<u32> = self.selections.iter().filter(|(_, s)| s.client == c).map(|(a, _)| *a).collect();
-        gone.iter().for_each(|a| self.drop_selection(*a, 2));
+        self.drop_selections(|s| s.client == c, 2);
         for w in self.windows.values_mut() {
             w.masks.remove(&c);
+            w.input_masks.retain(|k, _| k.0 != c);
             w.shape_watchers.retain(|x| *x != c);
         }
         // Parents take their children along, so look again each time.
@@ -324,11 +343,18 @@ impl Server {
     }
 
     pub fn event(&mut self, c: u32, event: impl Into<[u8; 32]>) {
+        let group = self.group(c);
         let Some(client) = self.clients.get_mut(&c) else { return };
         let mut bytes = event.into();
         // The one kind of event that has other things there.
         if bytes[0] & 0x7f != KEYMAP_NOTIFY_EVENT {
             bytes[2..4].copy_from_slice(&(client.sequence as u16).to_le_bytes());
+        }
+        match bytes[0] {
+            KEY_RELEASE_EVENT if self.input.repeating && client.keyboard.detectable => return,
+            // The layout is next to the modifiers.
+            KEY_PRESS_EVENT..=LEAVE_NOTIFY_EVENT => bytes[29] |= group << 5,
+            _ => {}
         }
         client.output.extend(bytes);
     }
@@ -344,8 +370,8 @@ impl Server {
     /// Whether two connections belong to the same app. Others can't read each
     /// other's input or pixels.
     pub fn same_app(&self, a: u32, b: u32) -> bool {
-        let id = |c| self.clients.get(&c).map(|c| (c.process, c.session));
-        a == b || matches!((id(a), id(b)), (Some(x), Some(y)) if x.0 == y.0 || x.1 == y.1)
+        let both = (self.clients.get(&a), self.clients.get(&b));
+        a == b || matches!(both, (Some(a), Some(b)) if a.is_same_app(b))
     }
 
     pub fn may_watch(&self, client: u32, window: u32) -> bool {
@@ -364,6 +390,7 @@ impl Server {
     fn touches(&self, request: &Request) -> Option<u32> {
         use Request as R;
         let id = match request {
+            R::XinputXIChangeCursor(r) => r.window,
             R::DestroyWindow(r) => r.window,
             R::DestroySubwindows(r) => r.window,
             R::ReparentWindow(r) => r.window,
@@ -428,6 +455,12 @@ impl Server {
         let parsed =
             if honest(&header, body) { Request::parse(header, body, &mut vec![], &Extensions).ok() } else { None };
         let result = match parsed {
+            // The parser doesn't know this one. We don't know what the keyboard
+            // looks like, which is an answer of zeros.
+            Some(Request::Unknown(..)) if (header.major_opcode, header.minor_opcode) == (XKB.major, GET_GEOMETRY) => {
+                self.reply_bytes(c, vec![1, crate::xinput::KEYBOARD as u8]);
+                Ok(())
+            }
             Some(Request::Unknown(..)) => Err(Fail(BAD_REQUEST, 0)),
             Some(r) => match self.touches(&r).filter(|w| !self.may_change(c, *w)) {
                 Some(w) => Err(Fail(BAD_ACCESS, w)),
@@ -510,7 +543,7 @@ impl Server {
                 self.reply(c, GetAtomNameReply { sequence: 0, length: 0, name });
                 Ok(())
             }
-            R::ChangeProperty(r) => self.change_property(r),
+            R::ChangeProperty(r) => self.change_property(c, r),
             R::DeleteProperty(r) => {
                 self.window(r.window)?;
                 self.check_atom(r.property)?;
@@ -527,7 +560,7 @@ impl Server {
             R::SetSelectionOwner(r) => self.set_selection(c, r),
             R::GetSelectionOwner(r) => {
                 self.check_atom(r.selection)?;
-                let owner = self.selections.get(&r.selection).map_or(0, |s| s.window);
+                let owner = self.selections.owner(r.selection);
                 self.reply(c, GetSelectionOwnerReply { sequence: 0, length: 0, owner });
                 Ok(())
             }
@@ -541,10 +574,7 @@ impl Server {
             }
             R::GrabButton(r) => self.grab_button(c, r),
             R::UngrabButton(r) => self.ungrab_button(c, r),
-            R::ChangeActivePointerGrab(r) => {
-                self.change_pointer_grab(c, r.event_mask.into());
-                Ok(())
-            }
+            R::ChangeActivePointerGrab(r) => self.change_pointer_grab(c, r.event_mask.into(), r.cursor),
             R::GrabKeyboard(r) => self.grab_keyboard(c, r),
             R::UngrabKeyboard(_) => {
                 self.ungrab_keyboard(c);
@@ -620,9 +650,9 @@ impl Server {
                 if !font::exists(&r.name) {
                     return Err(Fail(BAD_NAME, 0));
                 }
-                self.insert(c, r.fid, Thing::Font)
+                self.insert(c, r.fid, Thing::Font { cursors: r.name.eq_ignore_ascii_case(b"cursor") })
             }
-            R::CloseFont(r) => self.free(r.font, BAD_FONT, |t| matches!(t, Thing::Font)),
+            R::CloseFont(r) => self.free(r.font, BAD_FONT, |t| matches!(t, Thing::Font { .. })),
             R::QueryFont(r) => {
                 self.check_font(r.font)?;
                 self.reply(c, self.font_info());
@@ -787,15 +817,9 @@ impl Server {
             R::AllocColorCells(_) | R::AllocColorPlanes(_) => Err(Fail(BAD_ALLOC, 0)),
             R::StoreColors(_) | R::StoreNamedColor(_) => Err(Fail(BAD_ACCESS, 0)),
 
-            R::CreateCursor(r) => {
-                self.pixmap(r.source)?;
-                self.insert(c, r.cid, Thing::Cursor)
-            }
-            R::CreateGlyphCursor(r) => {
-                self.check_font(r.source_font)?;
-                self.insert(c, r.cid, Thing::Cursor)
-            }
-            R::FreeCursor(r) => self.free(r.cursor, 6, |t| matches!(t, Thing::Cursor)),
+            R::CreateCursor(r) => self.create_cursor(c, r),
+            R::CreateGlyphCursor(r) => self.create_glyph_cursor(c, r),
+            R::FreeCursor(r) => self.free(r.cursor, BAD_CURSOR, |t| matches!(t, Thing::Cursor(_))),
             R::QueryBestSize(r) => {
                 self.reply(c, QueryBestSizeReply { sequence: 0, length: 0, width: r.width, height: r.height });
                 Ok(())
@@ -855,9 +879,9 @@ impl Server {
         }
     }
 
-    fn check_font(&self, id: u32) -> Res {
+    pub fn check_font(&self, id: u32) -> Res {
         // A graphics context will do as well.
-        let good = matches!(self.things.get(&id), Some(Thing::Font | Thing::Gc(_)));
+        let good = matches!(self.things.get(&id), Some(Thing::Font { .. } | Thing::Gc(_)));
         if good {
             Ok(())
         } else {
@@ -901,95 +925,6 @@ impl Server {
             // None means that all are like the bounds.
             char_infos: vec![],
         }
-    }
-
-    // Selections, which is how copy and paste works.
-
-    /// `kind` is 0 for a new owner, 1 if the window is gone, 2 if the app is.
-    fn announce_selection(&mut self, selection: u32, kind: u8) {
-        let (owner, since) = self.selections.get(&selection).map_or((0, self.time()), |s| (s.window, s.since));
-        let time = self.time();
-        for (c, window, atom, mask) in self.selection_watchers.clone() {
-            if atom == selection && mask & 1 << kind != 0 {
-                let mut e = [0; 32];
-                (e[0], e[1]) = (XFIXES.event, kind);
-                for (i, v) in [window, owner, selection, time, since].into_iter().enumerate() {
-                    e[4 + 4 * i..8 + 4 * i].copy_from_slice(&v.to_le_bytes());
-                }
-                self.event(c, e);
-            }
-        }
-    }
-
-    pub fn drop_selection(&mut self, selection: u32, kind: u8) {
-        if self.selections.remove(&selection).is_some() {
-            self.announce_selection(selection, kind);
-        }
-    }
-
-    fn set_selection(&mut self, c: u32, r: SetSelectionOwnerRequest) -> Res {
-        self.check_atom(r.selection)?;
-        if r.owner != 0 {
-            self.window(r.owner)?;
-        }
-        let (now, old) = (self.time(), self.selections.get(&r.selection));
-        let since = if r.time == 0 { now } else { r.time };
-        // Too late, or from the future. Time wraps around.
-        let after = |a: u32, b: u32| a.wrapping_sub(b) as i32 > 0;
-        if after(since, now) || old.is_some_and(|o| after(o.since, since)) || old.is_some_and(|o| o.client == 0) {
-            return Ok(());
-        }
-        if let Some((client, owner)) = old.map(|o| (o.client, o.window)).filter(|o| o.0 != c || r.owner == 0) {
-            let e = SelectionClearEvent {
-                response_type: SELECTION_CLEAR_EVENT,
-                sequence: 0,
-                time: since,
-                owner,
-                selection: r.selection,
-            };
-            self.event(client, e);
-        }
-        if r.owner == 0 {
-            self.selections.remove(&r.selection);
-        } else {
-            self.selections.insert(r.selection, Selection { client: c, window: r.owner, since });
-        }
-        self.announce_selection(r.selection, 0);
-        Ok(())
-    }
-
-    fn convert_selection(&mut self, c: u32, r: ConvertSelectionRequest) -> Res {
-        self.window(r.requestor)?;
-        self.check_atom(r.selection)?;
-        self.check_atom(r.target)?;
-        match self.selections.get(&r.selection).filter(|s| s.client != 0) {
-            Some(s) => {
-                let e = SelectionRequestEvent {
-                    response_type: SELECTION_REQUEST_EVENT,
-                    sequence: 0,
-                    time: r.time,
-                    owner: s.window,
-                    requestor: r.requestor,
-                    selection: r.selection,
-                    target: r.target,
-                    property: r.property,
-                };
-                self.event(s.client, e);
-            }
-            None => {
-                let e = SelectionNotifyEvent {
-                    response_type: SELECTION_NOTIFY_EVENT,
-                    sequence: 0,
-                    time: r.time,
-                    requestor: r.requestor,
-                    selection: r.selection,
-                    target: r.target,
-                    property: 0,
-                };
-                self.event(c, e);
-            }
-        }
-        Ok(())
     }
 }
 

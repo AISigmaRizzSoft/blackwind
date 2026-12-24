@@ -1,0 +1,7 @@
+# Copy and paste between X11 and Wayland apps. Needs xterm, xclip and
+# wl-clipboard.
+session: ../sessions/clipboard.yaml
+steps:
+  - wait-window: all fine
+  - key: 28
+  - wait-program: {name: app, state: exited, code: 0}

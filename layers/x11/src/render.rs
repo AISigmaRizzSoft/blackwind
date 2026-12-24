@@ -1071,11 +1071,25 @@ impl Server {
             }
             R::RenderCompositeGlyphs32(r) => self.composite_glyphs(c, r, 4),
             R::RenderCreateCursor(r) => {
-                self.picture(r.source)?;
-                self.insert(c, r.cid, Thing::Cursor)
+                let p = self.picture(r.source)?;
+                let format = p.format;
+                let from = match &p.source {
+                    Source::Pixmap(s) => s.clone(),
+                    Source::Drawable(d) => self.pixmap(*d)?,
+                    _ => return Err(Fail(BAD_MATCH, r.source)),
+                };
+                let bounds = from.borrow().bounds();
+                let mut s = from.borrow().part(bounds);
+                s.pixels.iter_mut().for_each(|p| *p = load(*p, format));
+                self.insert_cursor(c, r.cid, crate::cursor::image(&s, (r.x as i32, r.y as i32)))
             }
-            R::RenderCreateAnimCursor(r) => self.insert(c, r.cid, Thing::Cursor),
-            _ => Err(Fail(BAD_REQUEST, 0)),
+            // It stays at the first picture.
+            R::RenderCreateAnimCursor(r) => {
+                let first = r.cursors.first().ok_or(Fail(BAD_VALUE, 0))?.cursor;
+                let look = self.cursor(first)?.borrow().clone();
+                self.insert_cursor(c, r.cid, look)
+            }
+            other => self.xinput(c, other),
         }
     }
 }

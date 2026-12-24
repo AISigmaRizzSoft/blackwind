@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! A small X11 app for tests: shows what was typed and chosen, and has a menu.
+//! The right button opens a dialog that takes its input through XInput 2.
 //!
 //!     bw-test-x11 TITLE
 use std::error::Error;
 use x11rb::connection::Connection;
 use x11rb::protocol::render::{self, ConnectionExt as _, PictOp, Pointfix};
+use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -13,12 +15,16 @@ use x11rb::wrapper::ConnectionExt as _;
 type Res<T = ()> = Result<T, Box<dyn Error>>;
 const ITEMS: [&str; 3] = ["First", "Second", "Third"];
 const ITEM: i16 = 20;
+const DIALOG: (u16, u16) = (150, 60);
 const MENU: (u16, u16) = (90, 3 * ITEM as u16);
 
 struct App {
     c: RustConnection,
     window: u32,
     menu: u32,
+    dialog: u32,
+    /// Keys typed into the dialog, and how far the wheel went there.
+    counts: (u32, i32),
     gc: u32,
     size: (u16, u16),
     typed: String,
@@ -66,6 +72,15 @@ impl App {
         Ok(())
     }
 
+    fn draw_dialog(&self) -> Res {
+        let (c, w) = (&self.c, self.dialog);
+        c.clear_area(false, w, 0, 0, 0, 0)?;
+        c.change_gc(self.gc, &ChangeGCAux::new().foreground(0).background(0xd8d8d8))?;
+        c.image_text8(w, self.gc, 12, 24, format!("Keys: {}", self.counts.0).as_bytes())?;
+        c.image_text8(w, self.gc, 12, 44, format!("Wheel: {}", self.counts.1).as_bytes())?;
+        Ok(())
+    }
+
     fn close_menu(&mut self) -> Res {
         self.open = false;
         self.c.ungrab_pointer(x11rb::CURRENT_TIME)?;
@@ -82,6 +97,7 @@ impl App {
     fn handle(&mut self, event: Event, delete: u32) -> Res<bool> {
         match event {
             Event::Expose(e) if e.count == 0 && e.window == self.window => self.draw()?,
+            Event::Expose(e) if e.count == 0 && e.window == self.dialog => self.draw_dialog()?,
             Event::Expose(e) if e.count == 0 => self.draw_menu()?,
             Event::ConfigureNotify(e) if e.window == self.window => {
                 if self.size != (e.width, e.height) {
@@ -117,6 +133,19 @@ impl App {
                     return Err("can't have the pointer for a menu".into());
                 }
             }
+            Event::ButtonPress(e) if e.detail == 3 => {
+                self.c.map_window(self.dialog)?;
+            }
+            Event::XinputKeyPress(_) => {
+                self.counts.0 += 1;
+                self.draw_dialog()?;
+            }
+            // The third axis is the wheel.
+            Event::XinputMotion(e) if e.valuator_mask[0] & 4 != 0 => {
+                let i = (e.valuator_mask[0] & 3).count_ones() as usize;
+                self.counts.1 = e.axisvalues[i].integral;
+                self.draw_dialog()?;
+            }
             Event::ButtonPress(e) if (4..=5).contains(&e.detail) => {
                 self.typed.push(if e.detail == 4 { '^' } else { 'v' });
                 self.draw()?;
@@ -133,6 +162,9 @@ impl App {
                     self.typed.push(c as char);
                     self.draw()?;
                 }
+            }
+            Event::ClientMessage(e) if e.window == self.dialog => {
+                self.c.unmap_window(self.dialog)?;
             }
             Event::ClientMessage(e) if e.data.as_data32()[0] == delete => return Ok(false),
             Event::Error(e) => return Err(format!("{e:?}").into()),
@@ -162,13 +194,38 @@ fn run() -> Res {
     c.change_property32(PropMode::REPLACE, window, AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS, &hints)?;
     let aux = CreateWindowAux::new().override_redirect(1).border_pixel(0).event_mask(EventMask::EXPOSURE);
     c.create_window(24, menu, screen.root, 0, 0, MENU.0, MENU.1, 1, class, screen.root_visual, &aux)?;
+    // Two ways to a pointer: from the font, and drawn.
+    let (font, text, drawn) = (c.generate_id()?, c.generate_id()?, c.generate_id()?);
+    c.open_font(font, b"cursor")?;
+    c.create_glyph_cursor(text, font, font, 152, 153, 0, 0, 0, !0, !0, !0)?;
+    c.change_window_attributes(window, &ChangeWindowAttributesAux::new().cursor(text))?;
+    let formats = c.render_query_pict_formats()?.reply()?.formats;
+    let clear = formats.iter().find(|f| f.depth == 32).ok_or("no format")?.id;
+    let (pixmap, picture) = (c.generate_id()?, c.generate_id()?);
+    c.create_pixmap(32, pixmap, screen.root, 20, 20)?;
+    c.render_create_picture(picture, pixmap, clear, &Default::default())?;
+    let color = |red, green, blue, alpha| render::Color { red, green, blue, alpha };
+    let all = Rectangle { x: 0, y: 0, width: 20, height: 20 };
+    let inner = Rectangle { x: 6, y: 6, width: 8, height: 8 };
+    c.render_fill_rectangles(PictOp::SRC, picture, color(0x8000, 0, 0, 0x8000), &[all])?;
+    c.render_fill_rectangles(PictOp::SRC, picture, color(0xffff, 0xffff, 0, 0xffff), &[inner])?;
+    c.render_create_cursor(drawn, picture, 10, 10)?;
+
+    let dialog = c.generate_id()?;
+    let aux = CreateWindowAux::new().background_pixel(0xd8d8d8).event_mask(EventMask::EXPOSURE).cursor(drawn);
+    c.create_window(24, dialog, screen.root, 0, 0, DIALOG.0, DIALOG.1, 0, class, screen.root_visual, &aux)?;
+    c.change_property8(PropMode::REPLACE, dialog, AtomEnum::WM_NAME, AtomEnum::STRING, b"Dialog")?;
+    c.change_property32(PropMode::REPLACE, dialog, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[window])?;
+    c.change_property32(PropMode::REPLACE, dialog, protocols, AtomEnum::ATOM, &[delete])?;
+    c.xinput_xi_query_version(2, 2)?.reply()?;
+    let mask = vec![XIEventMask::KEY_PRESS | XIEventMask::MOTION];
+    c.xinput_xi_select_events(dialog, &[xinput::EventMask { deviceid: 1, mask }])?;
     c.create_gc(gc, window, &CreateGCAux::new().graphics_exposures(0))?;
     c.map_window(window)?;
     let keys = c.get_keyboard_mapping(8, 248)?.reply()?;
-    let formats = c.render_query_pict_formats()?.reply()?.formats;
     let format = formats.iter().find(|f| f.depth == 24).ok_or("no format")?.id;
     let (typed, chosen, open, over) = (String::new(), 0, false, None);
-    let mut app = App { c, window, menu, gc, size, typed, chosen, open, over, keys, format };
+    let mut app = App { c, window, menu, dialog, counts: (0, 0), gc, size, typed, chosen, open, over, keys, format };
     loop {
         app.c.flush()?;
         let event = app.c.wait_for_event()?;

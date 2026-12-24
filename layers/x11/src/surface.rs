@@ -207,32 +207,28 @@ pub type Point = (f64, f64);
 
 /// The pixels whose centers are inside of a polygon.
 pub fn polygon(out: &mut Vec<Rect>, outlines: &[Vec<Point>], rule: FillRule, within: Rect) {
-    let points = || outlines.iter().flatten();
-    let top = points().fold(f64::MAX, |a, p| a.min(p.1)).max(within.y0 as f64);
-    let bottom = points().fold(f64::MIN, |a, p| a.max(p.1)).min(within.y1 as f64);
-    let mut crossings = vec![];
-    for y in top.floor() as i32..bottom.ceil() as i32 {
-        let middle = y as f64 + 0.5;
-        crossings.clear();
-        for line in outlines {
-            for (i, a) in line.iter().enumerate() {
-                let b = line[(i + 1) % line.len()];
-                if (a.1 <= middle) != (b.1 <= middle) {
-                    let x = a.0 + (middle - a.1) / (b.1 - a.1) * (b.0 - a.0);
-                    crossings.push((x, if b.1 > a.1 { 1 } else { -1 }));
-                }
+    // Where the edges cross the middle of rows, and which way they go.
+    let mut crossings: Vec<(i32, f64, i32)> = vec![];
+    for line in outlines {
+        for (i, a) in line.iter().enumerate() {
+            let b = line[(i + 1) % line.len()];
+            let row = |y: f64| (y - 0.5).ceil().clamp(within.y0 as f64, within.y1.max(within.y0) as f64) as i32;
+            for y in row(a.1.min(b.1))..row(a.1.max(b.1)) {
+                let x = a.0 + (y as f64 + 0.5 - a.1) / (b.1 - a.1) * (b.0 - a.0);
+                crossings.push((y, x, if b.1 > a.1 { 1 } else { -1 }));
             }
         }
-        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut winding = 0;
-        for pair in crossings.windows(2) {
-            winding += pair[0].1;
-            let inside = if rule == FillRule::WINDING { winding != 0 } else { winding % 2 != 0 };
-            let edge = |x: f64| (x - 0.5).ceil().clamp(within.x0 as f64, within.x1 as f64) as i32;
-            let r = Rect { x0: edge(pair[0].0), y0: y, x1: edge(pair[1].0), y1: y + 1 };
-            if inside && !r.is_empty() {
-                out.push(r);
-            }
+    }
+    crossings.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    // It is back at zero at the end of each row, as outlines are closed.
+    let mut winding = 0;
+    for pair in crossings.windows(2) {
+        winding += pair[0].2;
+        let inside = if rule == FillRule::WINDING { winding != 0 } else { winding % 2 != 0 };
+        let edge = |x: f64| (x - 0.5).ceil().clamp(within.x0 as f64, within.x1 as f64) as i32;
+        let r = Rect { x0: edge(pair[0].1), y0: pair[0].0, x1: edge(pair[1].1), y1: pair[0].0 + 1 };
+        if inside && !r.is_empty() {
+            out.push(r);
         }
     }
 }

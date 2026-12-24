@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 //! Pointer and keyboard.
-use crate::surface::Role;
 use crate::{keep_alive, Id, State};
 use bwos::unix::sealed_file;
 use std::collections::BTreeSet;
@@ -221,6 +220,7 @@ impl State {
 
     fn leave_pointer(&mut self) {
         let Some((id, ..)) = self.seat.pointer_on.take() else { return };
+        self.cursor = None;
         let serial = self.serial();
         if let (Some(s), pointers) = self.pointers_on(id) {
             for p in pointers {
@@ -270,6 +270,19 @@ impl State {
             }
             frame(p);
         }
+    }
+
+    /// Whether the pointer is on a surface of this app. Only that one may say
+    /// what it looks like.
+    pub fn pointer_belongs_to(&self, p: &WlPointer) -> bool {
+        self.seat.pointer_on.and_then(|on| self.surfaces.get(&on.0)).is_some_and(|s| same_client(p, &s.resource))
+    }
+
+    /// Whether the user is pressing a button on a surface of this app.
+    pub fn is_pressed_by(&self, id: Id, client: &Client) -> bool {
+        let theirs =
+            |id: Id| self.surfaces.get(&id).and_then(|s| s.resource.client()).is_some_and(|c| c.id() == client.id());
+        !self.seat.buttons.is_empty() && theirs(id) && self.seat.pointer_on.is_some_and(|on| theirs(on.0))
     }
 
     /// Forget a surface that no longer exists.
@@ -356,13 +369,8 @@ impl Dispatch<WlPointer, ()> for State {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
-        // Nothing draws a cursor yet, so only note what the surface is for.
-        if let wl_pointer::Request::SetCursor { surface: Some(surface), .. } = request {
-            let id = surface.data::<Id>().copied().unwrap_or(0);
-            match state.surfaces.get_mut(&id).map(|s| &mut s.role) {
-                Some(role @ (Role::None | Role::Cursor)) => *role = Role::Cursor,
-                _ => pointer.post_error(wl_pointer::Error::Role, "surface already has a role"),
-            }
+        if let wl_pointer::Request::SetCursor { surface, hotspot_x, hotspot_y, .. } = request {
+            state.set_cursor(pointer, surface, (hotspot_x, hotspot_y));
         }
     }
 }

@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::render::{self, ConnectionExt as _};
 use x11rb::protocol::xfixes::ConnectionExt as _;
+use x11rb::protocol::xinput::{self, ConnectionExt as _};
+use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::{ReplyError, RustConnection};
@@ -25,6 +27,7 @@ fn denied(result: Result<(), ReplyError>, what: &str) -> Res {
 
 /// Only finds out what a window manager needs to know, not what the user does.
 fn spy(seconds: u64) -> Res {
+    let mut bus = bwbus::Bus::connect()?;
     let (c, n): (RustConnection, _) = x11rb::connect(None)?;
     let root = c.setup().roots[n].root;
     let start = Instant::now();
@@ -79,6 +82,26 @@ fn spy(seconds: u64) -> Res {
     if grab.status == GrabStatus::SUCCESS {
         return Err("the keyboard can be taken".into());
     }
+    // The same with the extensions for input.
+    use xinput::XIEventMask as On;
+    let keys = On::KEY_PRESS | On::KEY_RELEASE | On::BUTTON_RELEASE | On::MOTION;
+    let raw = On::RAW_KEY_PRESS | On::RAW_KEY_RELEASE | On::RAW_BUTTON_PRESS | On::RAW_MOTION;
+    c.xinput_xi_query_version(2, 2)?.reply()?;
+    let all = |mask| [xinput::EventMask { deviceid: 1, mask: vec![mask] }];
+    denied(c.xinput_xi_select_events(other, &all(keys))?.check(), "listening with XInput")?;
+    c.xinput_xi_select_events(root, &all(keys | raw))?.check()?;
+    c.xkb_use_extension(1, 0)?.reply()?;
+    let (kind, none) = (xkb::EventType::STATE_NOTIFY, xkb::EventType::from(0u16));
+    let nothing = xkb::MapPart::from(0u16);
+    c.xkb_select_events(xkb::ID::USE_CORE_KBD.into(), none, kind, nothing, nothing, &Default::default())?.check()?;
+    // Nor can it put something on the clipboard.
+    let own = c.generate_id()?;
+    c.create_window(0, own, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &Default::default())?.check()?;
+    let clipboard = c.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
+    c.set_selection_owner(own, clipboard, 0u32)?.check()?;
+    if c.get_selection_owner(clipboard)?.reply()?.owner == own {
+        return Err("the clipboard can be taken".into());
+    }
     // Typing into the other window.
     let e = KeyPressEvent {
         response_type: KEY_PRESS_EVENT,
@@ -99,18 +122,25 @@ fn spy(seconds: u64) -> Res {
         c.send_event(true, other, mask, e)?.check()?;
     }
     c.set_input_focus(InputFocus::PARENT, other, 0u32)?;
-    println!("spying");
+    // Its watching starts now, and so does the test.
+    bus.ready()?;
+    let start = Instant::now();
     while start.elapsed() < Duration::from_secs(seconds) {
         if c.query_keymap()?.reply()?.keys.iter().any(|k| *k != 0) {
             return Err("sees which keys are down".into());
         }
+        let held = [u16::from(c.query_pointer(root)?.reply()?.mask)];
+        let state = c.xkb_get_state(xkb::ID::USE_CORE_KBD.into())?.reply()?;
+        if held != [0] || u16::from(state.mods) != 0 {
+            return Err("sees modifiers or buttons".into());
+        }
         while let Some(e) = c.poll_for_event()? {
-            if matches!(e, Event::KeyPress(_) | Event::KeyRelease(_) | Event::MotionNotify(_) | Event::ButtonRelease(_))
-            {
+            // Only this, about its own window.
+            if !matches!(e, Event::Error(_) | Event::MappingNotify(_) | Event::CreateNotify(_)) {
                 return Err(format!("got {e:?}").into());
             }
         }
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(Duration::from_micros(200));
     }
     Ok(())
 }
@@ -166,7 +196,16 @@ fn prepare(c: &RustConnection) -> Res<u32> {
     c.xfixes_query_version(5, 0)?.reply()?;
     let r = Rectangle { x: 5, y: 5, width: 50, height: 20 };
     c.xfixes_create_region(new()?, &[r])?.check()?;
+    let font = new()?;
+    c.open_font(font, b"cursor")?;
+    c.create_glyph_cursor(new()?, font, font, 60, 61, 0, 0, 0, !0, !0, !0)?;
+    c.render_create_cursor(new()?, base_picture(first), 3, 3)?.check()?;
     Ok(first)
+}
+
+/// The second picture, which has alpha.
+fn base_picture(first: u32) -> u32 {
+    first + 13
 }
 
 fn nonsense(r: &mut Random, base: u32) -> Vec<u8> {
@@ -174,7 +213,7 @@ fn nonsense(r: &mut Random, base: u32) -> Vec<u8> {
     let (major, minor) = match r.below(10) {
         0..5 => (1 + r.below(119) as u8, r.next() as u8),
         5 => ([1, 8, 12, 53, 55, 56][r.below(6) as usize], r.next() as u8),
-        6 => (128 + r.below(7) as u8, r.below(40) as u8),
+        6 => (128 + r.below(10) as u8, r.below(62) as u8),
         _ => (131, r.below(37) as u8),
     };
     let words = match r.below(20) {
@@ -237,7 +276,11 @@ fn nearly(r: &mut Random, base: u32) -> Vec<u8> {
         let at = (0..n).map(|i| i * 65536 / n);
         [vec![n], at.collect(), (0..n * 2).map(|_| r.next()).collect()].concat()
     };
-    let (major, minor, body) = match r.below(36) {
+    // A device, or all of them, or none that there is.
+    let device = |r: &mut Random| [0, 1, 2, 3, 4, 5, 6, 0x100][r.below(8) as usize];
+    let cursor = |r: &mut Random| [0, base + 22, base + 23][r.below(3) as usize];
+    let (root, atom) = (0x100, 1 + r.below(200));
+    let (major, minor, body) = match r.below(44) {
         0 => (2, 0, vec![window, 1 << 1, r.next() & 0xffffff]),
         1 => (12, 0, vec![window, 1 << r.below(5), odd(r)]),
         2 => (12, 0, vec![window, 1 << 6, r.below(5)]),
@@ -287,12 +330,44 @@ fn nearly(r: &mut Random, base: u32) -> Vec<u8> {
         32 => (131, 5, vec![source, 1, r.below(4)]),
         33 => (131, 23, vec![op, source, target, 0, glyphs, pair(r), 3, pair(r), 0x030201]),
         34 => {
-            let new = base + 21 + r.below(8);
+            let new = base + 24 + r.below(8);
             match r.below(3) {
                 0 => (131, 34, [vec![new], all(r, 4), stops(r, 1 + n)].concat()),
                 1 => (131, 35, [vec![new], all(r, 6), stops(r, 1 + n)].concat()),
                 _ => (131, 7, vec![new]),
             }
+        }
+        35 => (2, 0, vec![window, 1 << 14, cursor(r)]),
+        // Listening, grabbing and asking with XInput.
+        36 | 37 => (135, 46, vec![window, 1, device(r) | 1 << 16, r.next()]),
+        38 => match r.below(6) {
+            0 => (135, 51, vec![window, 0, cursor(r), device(r) | 1 << 16, r.below(2) << 16, r.next()]),
+            1 => (135, 52, vec![0, device(r)]),
+            2 => (135, 40, vec![window, device(r)]),
+            3 => (135, 48, vec![device(r)]),
+            4 => (135, 54, vec![0, window, cursor(r), r.below(3), 1 << 16 | 1, r.below(3) << 8, r.next(), odd(r)]),
+            _ => (135, 59, vec![device(r), atom, 0, r.next(), r.next()]),
+        },
+        39 | 40 => match r.below(8) {
+            0 => (137, 0, vec![1]),
+            1 => (137, 1, vec![device(r) | 4 << 16, 0, 0, r.next()]),
+            2 => (137, 8, vec![device(r) | r.next() << 16, r.next(), r.next(), r.next(), r.next(), r.next()]),
+            3 => (137, 17, vec![device(r), r.next()]),
+            4 => (137, 21, vec![device(r), 1, r.next(), 0, 0, 0]),
+            5 => (137, [4, 6, 10, 12, 19][r.below(5) as usize], vec![device(r)]),
+            6 => (137, 13, vec![device(r), r.next()]),
+            _ => (137, 24, vec![device(r), r.next(), 0]),
+        },
+        // Selections, and dragging, with itself and with others.
+        41 => (22, 0, vec![window, atom, 0]),
+        42 => (24, 0, vec![window, atom, 1 + r.below(200), 1 + r.below(200), 0]),
+        43 => {
+            // Messages, mostly to the window that stands for apps that don't use
+            // X11. All tests have made the atoms for dragging by now.
+            let to = [root + 2, window, root][r.below(3) as usize];
+            let kind = 69 + r.below(130);
+            let data = [window, r.next(), pair(r), r.next(), atom];
+            (25, 0, [vec![to, 0, 33 | 32 << 8, to, kind], data.to_vec()].concat())
         }
         _ => match r.below(5) {
             0 => (132, 11, [vec![region], pairs(r, n * 2)].concat()),

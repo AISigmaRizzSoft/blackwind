@@ -34,6 +34,7 @@ steps:
   - click: left
   - expect-screen: menu-moved
   - click: left
+  - expect-screen: chosen-again
   # By its corner, just outside of it.
   - move: [542, 198]
   - press: left

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Software drawing onto a screen that exists only in memory.
+use crate::desktop::Look;
+use crate::pointer;
 use bwos::SharedMemory;
 
 pub const BACKGROUND: u32 = 0x1b1828;
@@ -86,9 +88,22 @@ impl Screen {
         }
     }
 
-    pub fn capture(&self) -> std::io::Result<SharedMemory> {
+    /// A copy, with the pointer on top if there should be one.
+    pub fn capture(&self, pointer: Option<((i32, i32), Look)>) -> std::io::Result<SharedMemory> {
         let m = SharedMemory::create(self.pixels.len() * 4)?;
         m.copy_in(0, &self.pixels);
+        let Some(((x, y), look)) = pointer else { return Ok(m) };
+        let (size, hot, pixels) = match look {
+            Look::Image { size, hot, pixels } => (size, hot, pixels),
+            Look::Shape(s) => pointer::picture(s),
+        };
+        for (i, p) in pixels.into_iter().enumerate() {
+            let (dx, dy) = ((i as u32 % size.0) as i32 - hot.0 as i32, (i as u32 / size.0) as i32 - hot.1 as i32);
+            if (0..self.w).contains(&(x + dx)) && (0..self.h).contains(&(y + dy)) {
+                let at = ((y + dy) * self.w + x + dx) as usize;
+                m.store(at, over(p, self.pixels[at]));
+            }
+        }
         Ok(m)
     }
 }

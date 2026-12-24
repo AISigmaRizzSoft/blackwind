@@ -75,6 +75,14 @@ pub struct Content {
     pixels: Rc<Vec<u32>>,
 }
 
+impl Content {
+    /// One line of pixels, with their transparency.
+    pub fn row(&self, y: i32) -> Vec<u32> {
+        let row = &self.pixels[(y * self.w) as usize..][..self.w as usize];
+        row.iter().map(|p| if self.opaque { p | 0xff000000 } else { *p }).collect()
+    }
+}
+
 /// Changes that take effect together.
 #[derive(Default)]
 struct Changes {
@@ -366,6 +374,9 @@ impl State {
             self.window_changed(root, redraw);
         } else if let Some(s) = self.surfaces.get_mut(&id) {
             self.later.append(&mut s.frames);
+            if redraw && self.cursor.is_some_and(|c| c.0 == id) {
+                self.draw_cursor();
+            }
         }
     }
 
@@ -396,6 +407,7 @@ impl State {
 
     fn remove_surface(&mut self, id: Id) {
         self.remove_window(id);
+        self.cursor.take_if(|c| c.0 == id);
         self.detach(id);
         if let Some(s) = self.surfaces.remove(&id) {
             // Its subsurfaces are on their own now, and invisible.
