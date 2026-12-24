@@ -177,3 +177,15 @@ typedef struct {
 #define GTK_SHORTCUTS_SECTION_FIELDS GtkWidget *flow;
 #define GTK_SHORTCUTS_SHORTCUT_FIELDS GtkWidget *keys, *text, *more;
 #define GTK_SHORTCUTS_GROUP_FIELDS GtkWidget *label;
+#define GTK_TEXT_BUFFER_FIELDS \
+    GPtrArray *lines; int good, stamp; GHashTable *marks; GtkTextMark *insert, *bound; gboolean modified; int user, irreversible; \
+    GPtrArray *undo; int undone, saved, busy; gboolean grouped; guint levels, idle; GSList *clipboards; gulong ids[2];
+#define GTK_TEXT_TAG_TABLE_FIELDS GPtrArray *tags; GHashTable *names;
+#define GTK_TEXT_TAG_FIELDS GtkTextTagTable *table; int priority; gboolean inside;
+#define GTK_TEXT_MARK_FIELDS GtkTextBuffer *buffer; struct KgLine *line; int at; gboolean visible, deleted;
+#define GTK_TEXT_CHILD_ANCHOR_FIELDS GtkTextBuffer *buffer; struct KgLine *line; gboolean deleted; GList *widgets; char *instead;
+#define GTK_TEXT_VIEW_FIELDS \
+    int *tops; int tops_room, tops_stamp, tops_lines; gboolean dirty, quiet, dragging, focused, blink_on; int grain; \
+    GtkTextMark *scroll_to; double scroll_margin, scroll_x, scroll_y; gboolean scroll_align; \
+    gulong ids[2], from_buffer[8]; guint blink, validate; int column, x_offset, y_offset, page_w, page_h, wide; \
+    GtkWidget *menu; GtkIMContext *im; GtkWidget *gutters[4]; GList *overlays; GtkTextMark *anchor, *drag_from; gint64 typed;

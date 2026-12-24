@@ -324,6 +324,9 @@ class Writer:
                          ("no-hooks", "NO_HOOKS")):
                 flags += [f"G_SIGNAL_{f}"] if s.get(a) == "1" else []
             types = [self.gtype(p) for p in params(s)]
+            # Handlers change these for the ones after them.
+            types = [t + " | G_SIGNAL_TYPE_STATIC_SCOPE" if t in ("gtk_text_iter_get_type()", "gtk_tree_iter_get_type()") else t
+                     for t in types]
             result = self.gtype(s.find(CORE + "return-value"))
             offset = f"G_STRUCT_OFFSET({struct}, {field})" if field in fields else "0"
             stop = "gtk_true_handled" if result == "G_TYPE_BOOLEAN" else "NULL"
