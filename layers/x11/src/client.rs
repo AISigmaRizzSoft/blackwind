@@ -36,6 +36,8 @@ pub struct Client {
     /// they all work together, and Wine relies on it: one of its processes keeps
     /// the clipboard, for example.
     wine: Option<PathBuf>,
+    /// What its program is called, for the log.
+    pub name: String,
     /// Where its program is, if that is a folder of its own and not one for all
     /// kinds of programs.
     folder: Option<PathBuf>,
@@ -72,6 +74,7 @@ impl Client {
             process,
             session,
             session_is_ours,
+            name: program.as_deref().and_then(Path::file_name).map_or("?".into(), |n| n.to_string_lossy().into()),
             folder,
             wine: program.filter(|p| is_wine(p)).and_then(|p| Some(p.parent()?.into())),
             starters: starters_of(process),

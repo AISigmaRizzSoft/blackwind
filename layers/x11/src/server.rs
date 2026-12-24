@@ -15,7 +15,7 @@ use crate::{color, draw::Gc, manage::Look};
 use bw_native::Display;
 use bwos::unix::SystemVMemory;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::rc::Rc;
 use std::time::Instant;
@@ -142,6 +142,8 @@ pub struct Server {
     pub screen_watchers: Vec<(u32, u32)>,
     pub glyphs: Glyphs,
     pub display: Display,
+    /// What the log says about apps. Once is enough.
+    said: BTreeSet<String>,
     pub input: Input,
     pub look: Look,
     pub screen: (u32, u32),
@@ -195,6 +197,7 @@ impl Server {
             screen_watchers: vec![],
             glyphs: Glyphs::load(),
             display,
+            said: BTreeSet::new(),
             input,
             look,
             screen,
@@ -488,11 +491,22 @@ impl Server {
         self.finish(c, &header, result);
     }
 
+    /// Note something that may be why an app doesn't work.
+    fn say(&mut self, c: u32, what: String) {
+        let Some(client) = self.clients.get(&c) else { return };
+        let line = format!("{:?} {what}", client.name);
+        // Some apps never stop making the same mistake, or new ones.
+        if self.said.len() < 500 && self.said.insert(line.clone()) {
+            eprintln!("x11: {line}");
+        }
+    }
+
     /// Tell an app what was wrong with a request.
     fn finish(&mut self, c: u32, header: &RequestHeader, result: Res) {
         if let Err(Fail(code, value)) = result {
             // Core requests have other things where the minor number would be.
             let minor = if header.major_opcode >= 128 { header.minor_opcode as u16 } else { 0 };
+            self.say(c, format!("was refused {}.{minor} with error {code}", header.major_opcode));
             let mut e = [0; 32];
             e[1] = code;
             e[4..8].copy_from_slice(&value.to_le_bytes());
@@ -849,6 +863,10 @@ impl Server {
 
             R::QueryExtension(r) => {
                 let found = EXTENSIONS.iter().find(|e| e.name.as_bytes() == &*r.name);
+                if found.is_none() {
+                    let name = String::from_utf8_lossy(&r.name[..r.name.len().min(40)]).into_owned();
+                    self.say(c, format!("looked for {name:?}, which we don't have"));
+                }
                 let reply = found.map_or(Default::default(), |e| QueryExtensionReply {
                     present: true,
                     major_opcode: e.major,
