@@ -128,8 +128,10 @@ impl Session {
         })
     }
 
-    /// Tell systemb that this program is up.
+    /// Show the windows, and tell systemb that this program is up. Others that
+    /// start after it can then rely on them, such as on where a panel is.
     pub fn ready(&mut self) -> Result<()> {
+        self.draw()?;
         self.bus.ready()
     }
 

@@ -1,0 +1,17 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: ["blackwind-0"]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  inner:
+    run: systemb
+    args: [testing/sessions/inner.yaml]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}

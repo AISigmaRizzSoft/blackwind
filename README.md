@@ -6,19 +6,40 @@ that a COSMIC user should still be able to daily drive.
 Status: **M8, Windows programs**. There is a desktop with a panel, launcher, Alt+Tab and notifications, and a
 settings window, all on BlackWind's own UI engine. Terminals, GTK and Qt programs and Chromium run too,
 through Wayland or our own X server, and share the clipboard and drag and drop. Windows programs run in Wine
-with a driver of our own, and need neither. All of it is still on a screen in memory, so there is nothing to
-log into yet.
+with a driver of our own, and need neither. It runs in a window on the desktop you
+have. There is nothing to log into yet.
 
 ![Switching windows with Alt+Tab](testing/scenarios/shell-switcher.png)
 
 ## Try it
 
-Needs Rust on Linux 5.4 or later, and libxkbcommon (`libxkbcommon-dev` on Debian and Ubuntu). It also tests
-with real Linux apps, as far as they are installed, and says which ones it misses.
+Needs Rust on Linux 5.4 or later, and libxkbcommon (`libxkbcommon-dev` on Debian and Ubuntu). This opens
+BlackWind in a window on the X11 or Wayland desktop you are using:
+
+```bash
+./run.sh
+```
+
+Close the window to end it. Nothing is installed. The apps in its launcher are your real ones, with your real
+files. What runs is in [`sessions/nested.yaml`](sessions/nested.yaml).
+
+- Your desktop keeps its own shortcuts, such as Super and Alt+Tab. Tap Ctrl+Shift to send those to BlackWind,
+  and again to stop. The window's title says so when the desktop allows it.
+- The keyboard layout is the system's, from `localectl`. Set `XKB_DEFAULT_LAYOUT` for another, such as
+  `XKB_DEFAULT_LAYOUT=de ./run.sh`.
+- The clipboard isn't shared with your desktop.
+- A program that only runs once, such as Firefox, may open its window on your desktop, or complain, if it is
+  open there already.
+- On Wayland, a desktop that doesn't draw title bars for others, such as GNOME, shows the window without one.
+  With a scaled screen the picture is enlarged, so it is blurry.
+
+## Test it
 
 ```bash
 ./check.sh
 ```
+
+It also tests with real Linux apps, as far as they are installed, and says which ones it misses.
 
 This runs everything CI does, ending with scripted sessions such as
 [`click.yaml`](testing/scenarios/click.yaml): start a session, open a window, click it, compare the screen.
@@ -41,9 +62,11 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
                    bw-linux-apps   puts them in the launcher
 
   Windows programs -- bw-win32     a layer for their windows, through a driver for Wine
+
+     Your desktop -- bw-nested     shows the compositor's screen in a window there
 ```
 
-BlackWind is a platform of its own. The programs for Linux and Windows apps are optional: nothing else
+BlackWind is a platform of its own. The programs for Linux and Windows apps, and for running in a window, are optional: nothing else
 knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works without them.
 
 | Directory | What it is |
@@ -64,6 +87,8 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/settings` | The settings window |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps |
+| `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
+| `sessions` | Sessions to use |
 | `compat/wine` | [The driver for Wine 9.0](compat/wine/README.md) |
 | `testing` | `bwtest`, its scenarios, and programs for it to run |
 
@@ -77,8 +102,8 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | Super+left drag, Super+right drag | Move, resize |
 
 A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop,
-`apps` to offer apps for the launcher, `debug` to watch and control the session. A program with a `launcher`
-name isn't started with the session but from the launcher. [`linux-apps.yaml`](testing/sessions/linux-apps.yaml)
+`apps` to offer apps for the launcher, `screen` to show the screen and send input, `debug` to watch and control the session. A program with a `launcher`
+name isn't started with the session but from the launcher. [`nested.yaml`](sessions/nested.yaml)
 is a complete session. systemb stamps every call with its sender and grants, so programs can't claim others.
 
 ## Settings

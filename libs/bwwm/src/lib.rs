@@ -19,6 +19,8 @@
 //! A layer can't see or touch another layer's memory. The compositor treats
 //! everything a layer writes as hostile: it copies a record once, then checks
 //! the copy.
+pub mod output;
+
 use bwos::{Access, Channel, Handle, Received, SharedMemory, Source};
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result};

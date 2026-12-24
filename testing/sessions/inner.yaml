@@ -1,0 +1,23 @@
+# A session in a window of another one, for nested-wayland.yaml and nested-x11.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["400x260"]
+    essential: true
+  nested:
+    run: bw-nested
+    after: [compositor]
+    grants: [screen]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  window:
+    run: bw-test-window
+    args: [Inside]
+    after: [shell]
+    grants: [layer]

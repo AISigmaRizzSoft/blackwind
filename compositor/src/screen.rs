@@ -3,6 +3,7 @@
 use crate::desktop::Look;
 use crate::pointer;
 use bwos::SharedMemory;
+use bwwm::Shape;
 
 pub const BACKGROUND: u32 = 0x1b1828;
 
@@ -34,7 +35,12 @@ pub struct Screen {
     pub w: i32,
     pub h: i32,
     pixels: Vec<u32>,
+    /// The last shape of the pointer, since drawing one takes a while.
+    shape: Option<(Shape, Image)>,
 }
+
+/// Size, pointing pixel, and pixels.
+type Image = ((u32, u32), (u32, u32), Vec<u32>);
 
 /// Put a premultiplied color over an opaque one.
 fn over(top: u32, under: u32) -> u32 {
@@ -48,7 +54,7 @@ fn over(top: u32, under: u32) -> u32 {
 
 impl Screen {
     pub fn new(w: i32, h: i32) -> Self {
-        Screen { w, h, pixels: vec![BACKGROUND; (w * h) as usize] }
+        Screen { w, h, pixels: vec![BACKGROUND; (w * h) as usize], shape: None }
     }
 
     /// Draw windows, given from back to front.
@@ -89,22 +95,33 @@ impl Screen {
     }
 
     /// A copy, with the pointer on top if there should be one.
-    pub fn capture(&self, pointer: Option<((i32, i32), Look)>) -> std::io::Result<SharedMemory> {
+    pub fn capture(&mut self, pointer: Option<((i32, i32), Look)>) -> std::io::Result<SharedMemory> {
         let m = SharedMemory::create(self.pixels.len() * 4)?;
-        m.copy_in(0, &self.pixels);
-        let Some(((x, y), look)) = pointer else { return Ok(m) };
+        self.copy(&m, 0, pointer.as_ref());
+        Ok(m)
+    }
+
+    /// The same, into memory from this word on.
+    pub fn copy(&mut self, to: &SharedMemory, start: usize, pointer: Option<&((i32, i32), Look)>) {
+        to.copy_in(start, &self.pixels);
+        let Some(((x, y), look)) = pointer else { return };
         let (size, hot, pixels) = match look {
             Look::Image { size, hot, pixels } => (size, hot, pixels),
-            Look::Shape(s) => pointer::picture(s),
+            Look::Shape(s) => {
+                if self.shape.as_ref().is_none_or(|(old, _)| old != s) {
+                    self.shape = Some((*s, pointer::picture(*s)));
+                }
+                let (size, hot, pixels) = &self.shape.as_ref().unwrap().1;
+                (size, hot, pixels)
+            }
         };
-        for (i, p) in pixels.into_iter().enumerate() {
+        for (i, p) in pixels.iter().enumerate() {
             let (dx, dy) = ((i as u32 % size.0) as i32 - hot.0 as i32, (i as u32 / size.0) as i32 - hot.1 as i32);
             if (0..self.w).contains(&(x + dx)) && (0..self.h).contains(&(y + dy)) {
                 let at = ((y + dy) * self.w + x + dx) as usize;
-                m.store(at, over(p, self.pixels[at]));
+                to.store(start + at, over(*p, self.pixels[at]));
             }
         }
-        Ok(m)
     }
 }
 

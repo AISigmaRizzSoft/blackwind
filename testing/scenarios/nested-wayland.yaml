@@ -1,0 +1,27 @@
+# BlackWind in a window on another desktop, which is BlackWind too. Over Wayland.
+session: ../sessions/nested-wayland.yaml
+steps:
+  - wait-focus: BlackWind
+  - expect-screen: opened
+  # The pointer is drawn by the inner session, and the outer one hides its own.
+  - move: [320, 210]
+  - expect-pointer: pointer
+  - click: left
+  - expect-screen: clicked
+  # The launcher in there. Escape reaches it.
+  - move: [155, 310]
+  - click: left
+  - expect-screen: launcher
+  - key: 1
+  # Resize the window, and the screen in it follows.
+  - move: [420, 130]
+  - key-down: 125
+  - press: right
+  - wait-drag: BlackWind
+  - move: [500, 90]
+  - release: right
+  - key-up: 125
+  - move: [5, 5]
+  - expect-screen: resized
+  - close: BlackWind
+  - wait-program: {name: inner, state: exited, code: 0}

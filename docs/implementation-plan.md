@@ -393,6 +393,7 @@ flowchart LR
 | **M0** | Decisions D1–D6 and the three experiments below | Each experiment has a written yes or no |
 | **M1, done** | `libbwos` for Linux, systemb, shared memory protocol, headless compositor, test framework | A script starts a session, opens a native window, clicks it and checks a screenshot, in CI |
 | **M2a, done** | Wayland layer, basic window management, still on a screen in memory | A terminal, GTK 4 and Qt 6 apps and a browser run, take input and open menus |
+| **Nested, done** | BlackWind in a window on an X11 or Wayland desktop, by an optional program. The compositor only knows a screen in shared memory | `./run.sh` on a real machine |
 | **M2b, needs a machine to test on** | Real displays and input, cursors, GPU buffers | A terminal and a browser are usable on real hardware |
 | **M3, done** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4a, done** | Shell: background, icons, panel, menus, launcher, Alt+Tab, notifications. Linux apps in the launcher, D-Bus emulation with notifications. Still on a screen in memory. | A Linux app is found in the launcher, started from it, shown on the panel, and notifies the user through D-Bus |
@@ -484,7 +485,7 @@ systemb/         session broker
 compositor/
 layers/          native (a library), wayland, x11, win32
 shell/           desktop, settings
-compat/          optional programs for other systems' apps: dbus, linux-apps, wine
+compat/          optional programs for other systems' apps: dbus, linux-apps, wine, and nested
 greeter/
 testing/         test framework and scenarios
 tools/           developer utilities

@@ -8,7 +8,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// Name used by the tool holding the debug channel.
 pub const DEBUGGER: &str = "debugger";
-const GRANTS: [&str; 4] = ["layer", "shell", "apps", "debug"];
+const GRANTS: [&str; 5] = ["layer", "screen", "shell", "apps", "debug"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The compositor. Headless for now: the screen is a block of memory, and
-//! input comes from the debug interface.
+//! The compositor. Its screen is a block of memory. A program can show that
+//! somewhere and send input, and the debug interface can do the same.
 //!
 //!     bw-compositor [WIDTHxHEIGHT]
 //!
@@ -8,6 +8,8 @@
 //!
 //! - `connect-layer` (needs `layer`): returns the handles for `bwwm::Client`. With
 //!   the `shell` grant too, the layer may place panels and hears about windows.
+//! - `connect-screen` (needs `screen`): returns a channel as in [`bwwm::output`].
+//!   One program at a time can have it.
 //! - `windows`, `thumbnail {id, width, height}`, `control {id, action}` (need
 //!   `shell` or `debug`): list windows from back to front, look at one, and
 //!   `activate`, `minimize`, `maximize` or `close` it.
@@ -15,12 +17,14 @@
 //!   `debug`): inspect and drive the desktop. Input takes the same path that
 //!   real devices will.
 mod desktop;
+mod output;
 mod pointer;
 mod screen;
 
 use bwbus::{map, until_session_ends, Bus, Call, Value};
 use bwos::{wait, Handle, SharedMemory, Wait};
 use desktop::Desktop;
+use output::Output;
 use screen::Screen;
 use std::time::{Duration, Instant};
 
@@ -28,7 +32,7 @@ const FRAME: Duration = Duration::from_micros(16_667);
 
 type Answer = Result<(Value, Vec<Handle>), String>;
 
-fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
+fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut Option<Output>) -> Answer {
     let need = |grant: &str| {
         if call.granted(grant) {
             Ok(())
@@ -39,6 +43,15 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
     if call.member == "connect-layer" {
         need("layer")?;
         return Ok((map([]), desktop.add_layer(&call.from, call.granted("shell"), screen).map_err(|e| e.to_string())?));
+    }
+    if call.member == "connect-screen" {
+        need("screen")?;
+        if output.is_some() {
+            return Err("another program shows the screen".into());
+        }
+        let (new, handle) = Output::new(screen).map_err(|e| e.to_string())?;
+        *output = Some(new);
+        return Ok((map([]), vec![handle]));
     }
     if !matches!(call.member.as_str(), "windows" | "thumbnail" | "control") || !call.granted("shell") {
         need("debug")?;
@@ -76,6 +89,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
         "screenshot" => {
             if desktop.needs_drawing() {
                 desktop.present(screen);
+                output.iter_mut().for_each(|o| o.old = true);
             }
             let pointer = call.body.get("pointer").and_then(Value::bool) == Some(true);
             let pointer = pointer.then(|| desktop.pointer());
@@ -121,30 +135,54 @@ fn size(arg: Option<String>) -> Result<(i32, i32), String> {
     text.split_once('x').and_then(|(w, h)| Some((parse(w)?, parse(h)?))).ok_or(format!("bad screen size {text}"))
 }
 
+/// The screen is only in memory again.
+fn lose(output: &mut Option<Output>, desktop: &mut Desktop, why: std::io::Error) {
+    if why.kind() != std::io::ErrorKind::BrokenPipe {
+        eprintln!("compositor: dropped the program that shows the screen: {why}");
+    }
+    *output = None;
+    desktop.release_all();
+}
+
 fn run(w: i32, h: i32) -> std::io::Result<()> {
     let mut screen = Screen::new(w, h);
     let mut desktop = Desktop::default();
+    let mut output: Option<Output> = None;
     let mut bus = Bus::connect()?;
     bus.ready()?;
     let mut shown = Instant::now() - FRAME;
     loop {
         while let Some(call) = bus.next_call()? {
-            let answer = serve(&call, &mut desktop, &mut screen);
+            let answer = serve(&call, &mut desktop, &mut screen, &mut output);
             bus.reply(&call, answer)?;
         }
         // Pace drawing like a real display would.
         let due = shown + FRAME;
-        if desktop.needs_drawing() && Instant::now() >= due {
-            desktop.present(&mut screen);
+        let is_due = |d: &Desktop, o: &Option<Output>| d.needs_drawing() || o.as_ref().is_some_and(|o| o.is_due(d));
+        if is_due(&desktop, &output) && Instant::now() >= due {
+            if desktop.needs_drawing() {
+                desktop.present(&mut screen);
+                output.iter_mut().for_each(|o| o.old = true);
+            }
+            let shows = output.as_mut().filter(|o| o.is_due(&desktop)).map(|o| o.show(&desktop, &mut screen));
+            if let Some(Err(e)) = shows {
+                lose(&mut output, &mut desktop, e);
+            }
             shown = Instant::now();
         }
         desktop.flush();
-        let timeout = desktop.needs_drawing().then(|| due.max(shown + FRAME).saturating_duration_since(Instant::now()));
+        let timeout =
+            is_due(&desktop, &output).then(|| due.max(shown + FRAME).saturating_duration_since(Instant::now()));
         let (ids, mut waits): (Vec<u32>, Vec<Wait>) = desktop.sources().map(|(id, s)| (id, Wait::read(s))).unzip();
         waits.push(Wait::read(bus.source()));
+        waits.extend(output.as_ref().map(|o| Wait::read(&o.channel)));
         let ready = wait(&waits, timeout)?;
+        let input = output.is_some() && ready[ready.len() - 1];
         for (id, _) in ids.into_iter().zip(ready).filter(|(_, r)| *r) {
             desktop.read_layer(id);
+        }
+        if let Some(Err(e)) = output.as_mut().filter(|_| input).map(|o| o.read(&mut desktop, &mut screen)) {
+            lose(&mut output, &mut desktop, e);
         }
     }
 }

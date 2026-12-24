@@ -75,6 +75,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bw-nested"
+version = "0.1.0"
+dependencies = [
+ "bwbus",
+ "bwos",
+ "bwwm",
+ "wayland-client",
+ "wayland-protocols",
+ "x11rb",
+]
+
+[[package]]
 name = "bw-settings"
 version = "0.1.0"
 dependencies = [

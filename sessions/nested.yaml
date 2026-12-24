@@ -1,0 +1,55 @@
+# BlackWind in a window on another desktop. Start it with ./run.sh.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    # To begin with. It follows the window.
+    args: ["1280x720"]
+    essential: true
+  # The window. Closing it ends the session.
+  nested:
+    run: bw-nested
+    after: [compositor]
+    grants: [screen]
+    essential: true
+  shell:
+    run: bw-shell
+    after: [compositor]
+    grants: [layer, shell]
+    restart: true
+  settings:
+    run: bw-settings
+    launcher: Settings
+    after: [compositor]
+    grants: [layer]
+  # The rest is for apps that aren't made for BlackWind, and optional.
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  x11:
+    run: bw-x11
+    args: [":58"]
+    after: [compositor]
+    grants: [layer]
+  win32:
+    run: bw-win32
+    args: [win32-0]
+    after: [compositor]
+    grants: [layer]
+  dbus:
+    run: bw-dbus
+    args: [bus]
+    restart: true
+  linux-apps:
+    run: bw-linux-apps
+    after: [wayland, x11, dbus, shell]
+    grants: [apps]
+    # For the apps it offers.
+    env:
+      WAYLAND_DISPLAY: blackwind-0
+      DISPLAY: ":58"
+      WIN32_DISPLAY: win32-0
+      XDG_SESSION_TYPE: wayland
+      XDG_CURRENT_DESKTOP: BlackWind

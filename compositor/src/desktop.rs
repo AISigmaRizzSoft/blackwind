@@ -112,7 +112,7 @@ struct Carry {
     dropped: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Look {
     Shape(Shape),
     Image { size: (u32, u32), hot: (u32, u32), pixels: Vec<u32> },
@@ -1213,6 +1213,55 @@ impl Desktop {
         if let Some(k) = self.focus {
             self.send(k, Event::Key { window: k.1, code, pressed });
         }
+    }
+
+    /// If Super is held, it was for something else than the launcher. A desktop
+    /// around this one may have used it to move or resize our window.
+    pub fn cancel_tap(&mut self) {
+        self.tapped = false;
+    }
+
+    /// The keyboard is used elsewhere now, which isn't the same as letting go: no
+    /// launcher opens and no window is chosen.
+    pub fn release_keys(&mut self) {
+        self.cancel_tap();
+        self.end_cycle(false);
+        for code in self.keys.clone() {
+            self.press_key(code, false);
+        }
+    }
+
+    /// The same for buttons too.
+    pub fn release_all(&mut self) {
+        self.release_keys();
+        for button in (1..32).filter(|b| self.buttons & 1 << b != 0).collect::<Vec<_>>() {
+            self.press_button(button, false);
+        }
+    }
+
+    /// The screen has another size.
+    pub fn resize(&mut self, w: i32, h: i32) {
+        self.screen = (w, h);
+        self.dirty = true;
+        self.cancel_tap();
+        self.pointer = (self.pointer.0.min(w - 1), self.pointer.1.min(h - 1));
+        for id in self.layers.keys().copied().collect::<Vec<_>>() {
+            self.send((id, 0), Event::Screen { width: w as u32, height: h as u32 });
+        }
+        for key in self.windows.iter().filter(|w| w.is_ordinary()).map(|w| w.key).collect::<Vec<_>>() {
+            let Some(o) = self.find_mut(key) else { continue };
+            if o.state & FULLSCREEN != 0 {
+                (o.want, o.place, o.asked) = (Some((w, h)), Some((0, 0)), None);
+                self.ask(key);
+            } else if o.state == 0 {
+                // Keep a part in reach.
+                let (x, y) = (o.rect.x.min(w - MIN_SIZE), o.rect.y.min(h - MIN_SIZE));
+                if (x, y) != (o.rect.x, o.rect.y) {
+                    self.move_to(key, x, y);
+                }
+            }
+        }
+        // Maximized ones follow when the free part is known.
     }
 
     /// Alt was let go, or Escape pressed.

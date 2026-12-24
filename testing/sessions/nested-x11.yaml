@@ -1,0 +1,17 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":44"]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  inner:
+    run: systemb
+    args: [testing/sessions/inner.yaml]
+    after: [x11]
+    env: {DISPLAY: ":44", WAYLAND_DISPLAY: ""}
