@@ -76,6 +76,14 @@ impl Window {
         Rect::new(self.x, self.y, self.w + 2 * self.border, self.h + 2 * self.border)
     }
 
+    /// Wine gives windows without a size an empty shape, and version 9 doesn't
+    /// always take it back when they get one.
+    fn outgrow_shape(&mut self) {
+        if (self.w, self.h) == (1, 1) && self.shape.as_ref().is_some_and(|s| s.rects().is_empty()) {
+            self.shape = None;
+        }
+    }
+
     pub fn everyone(&self) -> u32 {
         self.masks.values().fold(0, |a, m| a | m)
     }
@@ -620,13 +628,17 @@ impl Server {
         }
         let free = w.free;
         if parent == ROOT && w.mapped {
-            // Ordinary windows are where the user and the compositor put them.
             if free {
                 self.move_free_top(id, x, y);
+            } else if (x, y) != (self.windows[&id].x, self.windows[&id].y) {
+                self.place_top(id, x, y);
             }
             self.resize_top(id, width, height);
             if let Some(mode) = a.stack_mode {
                 self.restack(id, a.sibling, mode);
+                if !free && a.sibling.is_none() {
+                    self.order_top(id, mode);
+                }
             }
             return Ok(());
         }
@@ -645,6 +657,7 @@ impl Server {
 
     /// Change the size, moving children the way they want to.
     pub fn resize_inside(&mut self, id: u32, width: i32, height: i32) {
+        self.windows.get_mut(&id).unwrap().outgrow_shape();
         let w = self.windows.get_mut(&id).unwrap();
         let (dx, dy) = (width - w.w, height - w.h);
         (w.w, w.h) = (width, height);

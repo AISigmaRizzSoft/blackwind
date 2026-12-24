@@ -1,0 +1,38 @@
+# A game goes to full screen and back the way RPG Maker ones do, by the win32 layer.
+# It has a black window behind it, which isn't one that the user can switch to.
+session: ../sessions/fullscreen-win32.yaml
+steps:
+  - wait-focus: Adventure
+  - expect-screen: window
+  - key: 63
+  - expect-screen: full
+  - key: 63
+  - expect-screen: window
+  - key: 63
+  - expect-screen: full
+  - key: 63
+  - expect-screen: window
+  # Now the window itself covers the screen, from a place partly outside.
+  - move: [350, 192]
+  - press: left
+  - wait-drag: Adventure
+  - move: [500, 300]
+  - move: [640, 420]
+  - release: left
+  # The program has to notice.
+  - pause: 300
+  - expect-screen: moved
+  - key: 64
+  - expect-screen: covers
+  - key: 64
+  - expect-screen: moved
+  - key: 65
+  - expect-screen: covers
+  - key: 65
+  - expect-screen: moved
+  - key: 66
+  - expect-screen: covers
+  - key: 66
+  - expect-screen: moved
+  - key: 1
+  - wait-program: {name: game, state: exited, code: 0}

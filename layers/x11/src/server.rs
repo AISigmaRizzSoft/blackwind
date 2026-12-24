@@ -58,6 +58,7 @@ pub const BAD_GC: u8 = 13;
 pub const BAD_ID: u8 = 14;
 pub const BAD_NAME: u8 = 15;
 pub const BAD_LENGTH: u8 = 16;
+pub const BAD_IMPLEMENTATION: u8 = 17;
 
 pub struct Extension {
     pub name: &'static str,

@@ -13,6 +13,8 @@ if [ "$1" = --prepare ]; then
         command -v $kind-w64-mingw32-gcc >/dev/null || continue
         $kind-w64-mingw32-gcc -O2 -Wall -Werror -mwindows -o target/windows/windows-$kind.exe testing/apps/windows.c -lgdi32
     done
+    ! command -v x86_64-w64-mingw32-gcc >/dev/null || x86_64-w64-mingw32-gcc -O2 -Wall -Werror -mwindows \
+        -o target/windows/fullscreen.exe testing/apps/fullscreen.c -lgdi32
     unset WIN32_DISPLAY
     $wine cmd /c exit
     wineserver --kill

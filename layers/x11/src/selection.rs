@@ -21,6 +21,9 @@ const MAX_DATA: usize = 256 << 20;
 /// Things being asked for at the same time.
 const MAX_TRANSFERS: usize = 64;
 const PATIENCE: Duration = Duration::from_secs(30);
+/// When to ask again what is on offer, which takes twice as long each time.
+const AGAIN: Duration = Duration::from_millis(50);
+const MAX_TRIES: u32 = 4;
 
 pub struct Selection {
     /// Zero if it is ours.
@@ -61,6 +64,14 @@ struct Request {
     /// It comes in parts.
     parts: bool,
     since: Instant,
+    tries: u32,
+}
+
+impl Request {
+    fn again_at(&self) -> Option<Instant> {
+        let waits = matches!(self.purpose, Purpose::Offer(_)) && !self.parts && self.tries < MAX_TRIES;
+        waits.then(|| self.since + AGAIN * ((1 << self.tries) - 1))
+    }
 }
 
 /// Something that an app has asked for, on its way from another layer.
@@ -406,7 +417,12 @@ impl Server {
             data,
             parts: false,
             since,
+            tries: 1,
         });
+        self.question(client, owner, time, (selection, target, property));
+    }
+
+    fn question(&mut self, client: u32, owner: u32, time: u32, (selection, target, property): (u32, u32, u32)) {
         let e = SelectionRequestEvent {
             response_type: SELECTION_REQUEST_EVENT,
             sequence: 0,
@@ -418,6 +434,28 @@ impl Server {
             property,
         };
         self.event(client, e);
+    }
+
+    /// When to ask again.
+    pub fn ask_again_at(&self) -> Option<Instant> {
+        self.selections.requests.iter().filter_map(Request::again_at).min()
+    }
+
+    /// We ask at once after an app has said that it copied something. Wine can
+    /// read that together with an answer that it was waiting for, and then doesn't
+    /// look at it until something else comes.
+    pub fn ask_again(&mut self) {
+        let now = Instant::now();
+        let mut due = vec![];
+        for q in self.selections.requests.iter_mut().filter(|q| q.again_at().is_some_and(|at| at <= now)) {
+            q.tries += 1;
+            due.push((q.client, (q.selection, q.target, q.property)));
+        }
+        for (client, what) in due {
+            if let Some(o) = self.selections.owners.get(&what.0).filter(|o| o.client == client) {
+                self.question(client, o.window, o.since, what);
+            }
+        }
     }
 
     /// An app writes a property of our window: what we have asked for.

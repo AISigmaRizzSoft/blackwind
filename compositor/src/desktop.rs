@@ -1015,12 +1015,24 @@ impl Desktop {
     /// they belong to. Otherwise the order stays.
     fn restack(&mut self) {
         let chosen = self.focus.map(|f| self.leads(f)).unwrap_or_default();
+        let busy = self.focus.and_then(|f| self.find(f)).filter(|w| w.is_ordinary());
+        let same_app =
+            |a: &Window, b: &Window| a.key.0 == b.key.0 && a.record.app == b.record.app && !a.record.app.is_empty();
+        let covers = |w: &&Window| w.state & FULLSCREEN != 0 && !self.is_minimized(w);
+        let full_screens: Vec<&Window> = self.windows.iter().filter(covers).collect();
         let height = |key: Key| {
             let Some(w) = self.find(key) else { return 0 };
             match w.record.shell.map(|s| s.level) {
                 Some(Level::Desktop) => 0,
                 None => {
-                    let full = |k: &Key| chosen.contains(k) && self.find(*k).is_some_and(|w| w.state & FULLSCREEN != 0);
+                    // A window of an app that also covers the screen is part of that.
+                    let full = |k: &Key| match self.find(*k) {
+                        Some(w) if w.state & FULLSCREEN != 0 => {
+                            chosen.contains(k) || busy.is_some_and(|b| same_app(b, w))
+                        }
+                        Some(w) => chosen.contains(k) && full_screens.iter().any(|f| same_app(w, f)),
+                        None => false,
+                    };
                     let above = |k: &Key| self.find(*k).is_some_and(|w| w.record.above);
                     if self.leads(key).iter().any(full) {
                         4

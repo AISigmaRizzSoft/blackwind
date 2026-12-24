@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Draws the same things on two X servers and compares the pixels.
+//! Draws the same things on two X servers and compares the pixels. Also asks both
+//! the same things that apps seldom ask, and compares which ones they refuse.
 //!
 //!     bw-compare-x11 :1 :2
 //!
@@ -8,7 +9,10 @@ use std::error::Error;
 use std::thread::sleep;
 use std::time::Duration;
 use x11rb::connection::Connection;
+use x11rb::errors::ReplyError;
+use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::render::{self, ConnectionExt as _, PictOp, Pictformat, Pointfix, Repeat};
+use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -558,11 +562,78 @@ const TESTS: &[(u8, usize, Test)] = &[
     ),
 ];
 
+/// What a server says to a request: nothing, or the kind of error.
+fn answer<T>(result: Result<T, ReplyError>) -> Res<String> {
+    match result {
+        Ok(_) => Ok("fine".into()),
+        Err(ReplyError::X11Error(e)) => Ok(format!("{:?}", e.error_kind)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Most apps end at the first request that is refused, so we may refuse none
+/// that others don't.
+fn answers(s: &Screen) -> Res<Vec<(String, String)>> {
+    let (c, w, none) = (&s.c, s.window, 0x1234);
+    let mut all = vec![];
+    macro_rules! ask {
+        ($name:expr, $request:expr, $wait:ident) => {
+            all.push(($name.to_string(), answer($request?.$wait())?))
+        };
+    }
+    c.randr_query_version(1, 5)?.reply()?;
+    let resources = c.randr_get_screen_resources(w)?.reply()?;
+    let (output, mode) = (resources.outputs[0], resources.modes[0].id);
+    for (n, crtc) in [("", resources.crtcs[0]), (" of none", none)] {
+        ask!(format!("transform{n}"), c.randr_get_crtc_transform(crtc), reply);
+        ask!(format!("gamma{n}"), c.randr_get_crtc_gamma(crtc), reply);
+        ask!(format!("panning{n}"), c.randr_get_panning(crtc), reply);
+        let config = c.randr_set_crtc_config(crtc, 0u32, 0u32, 0, 0, mode, randr::Rotation::ROTATE0, &[output]);
+        ask!(format!("set mode{n}"), config, reply);
+    }
+    ask!("primary", c.randr_set_output_primary(w, output), check);
+    ask!("unknown property", c.randr_query_output_property(output, AtomEnum::CURSOR.into()), reply);
+    ask!("destroy unknown mode", c.randr_destroy_mode(none), check);
+    ask!("unknown provider", c.randr_get_provider_info(none, 0u32), reply);
+    ask!("properties of unknown provider", c.randr_list_provider_properties(none), reply);
+    ask!("size", c.randr_set_screen_config(w, 0u32, 0u32, 0, randr::Rotation::ROTATE0, 0), reply);
+
+    ask!("select nothing", c.xinput_select_extension_event(w, &[]), check);
+    ask!("selected", c.xinput_get_selected_extension_events(w), reply);
+    ask!("don't propagate", c.xinput_get_device_dont_propagate_list(w), reply);
+    // The masters, a mouse, a keyboard, and nothing.
+    for d in [2, 3, 4, 5, 99] {
+        let press = (d as u32) << 8 | 69;
+        ask!(format!("open {d}"), c.xinput_open_device(d), reply);
+        ask!(format!("select of {d}"), c.xinput_select_extension_event(w, &[press]), check);
+        ask!(format!("keys of {d}"), c.xinput_get_device_key_mapping(d, 8, 4), reply);
+        ask!(format!("modifiers of {d}"), c.xinput_get_device_modifier_mapping(d), reply);
+        ask!(format!("buttons of {d}"), c.xinput_get_device_button_mapping(d), reply);
+        ask!(format!("state of {d}"), c.xinput_query_device_state(d), reply);
+        ask!(format!("focus of {d}"), c.xinput_get_device_focus(d), reply);
+        ask!(format!("properties of {d}"), c.xinput_list_device_properties(d), reply);
+        let property = c.xinput_get_device_property(AtomEnum::CURSOR.into(), 0, 0, 1, d, false);
+        ask!(format!("a property of {d}"), property, reply);
+        ask!(format!("make {d} the keyboard"), c.xinput_change_keyboard_device(d), reply);
+        ask!(format!("ungrab {d}"), c.xinput_ungrab_device(0u32, d), check);
+        let events = c.xinput_allow_device_events(0u32, xinput::DeviceInputMode::ASYNC_ALL, d);
+        ask!(format!("allow events of {d}"), events, check);
+        ask!(format!("close {d}"), c.xinput_close_device(d), check);
+    }
+    Ok(all)
+}
+
 fn run() -> Res<bool> {
     let names: Vec<String> = std::env::args().skip(1).collect();
     let [a, b] = &names[..] else { return Err("usage: bw-compare-x11 :1 :2".into()) };
     let screens = [Screen::open(a)?, Screen::open(b)?];
     let mut good = true;
+    for ((name, ours), (_, theirs)) in answers(&screens[0])?.into_iter().zip(answers(&screens[1])?) {
+        let ok = ours == theirs;
+        good &= ok;
+        let more = if ok { String::new() } else { format!(", not {theirs}") };
+        println!("{}  {name}: {ours}{more}", if ok { "ok   " } else { "FAIL " });
+    }
     for (tolerance, allowed, (name, draw)) in TESTS {
         let mut images = vec![];
         for s in &screens {

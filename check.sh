@@ -11,6 +11,7 @@ target/debug/bwtest testing/scenarios/*.yaml
 
 # Real apps, as far as they are installed.
 apps=
+wine=
 need() {
     scenario=$1
     shift
@@ -34,14 +35,19 @@ else
 fi
 if command -v wine wl-paste >/dev/null && testing/apps/wine.sh --prepare >/dev/null 2>&1; then
     need wine wine
+    wine=yes
 else
     echo "skipped testing/apps/wine.yaml: needs a Wine that works, and wl-paste"
 fi
 if testing/apps/windows.sh --prepare; then
     need windows
     need windows-clipboard wl-copy
+    if [ -f target/windows/fullscreen.exe ]; then
+        need fullscreen-win32
+        [ -z "$wine" ] || need fullscreen-x11
+    fi
     [ ! -f target/wine-driver/i386-unix/winebw.so ] || [ ! -f target/windows/windows-i686.exe ] || need windows-32bit
 else
-    echo "skipped testing/apps/windows*.yaml: compat/wine/README.md says what they need"
+    echo "skipped testing/apps/windows*.yaml and fullscreen*.yaml: compat/wine/README.md says what they need"
 fi
 [ -z "$apps" ] || target/debug/bwtest $apps

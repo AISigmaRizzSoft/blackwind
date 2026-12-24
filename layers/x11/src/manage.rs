@@ -8,7 +8,7 @@ use crate::surface::{copy, Mode, Shared, Surface};
 use crate::window::Window;
 pub use bw_app::titlebar::Look;
 use bw_app::titlebar::{Button, TitleBar, Used};
-use bw_native::{Popup, MAXIMIZED, MAX_SIZE};
+use bw_native::{Order, Place, Popup, MAXIMIZED, MAX_SIZE};
 use bwwm::{Area, BOTTOM, FULLSCREEN, LEFT, MINIMIZED, RIGHT, TOP};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -38,10 +38,14 @@ pub struct Top {
     /// left, right, top, bottom.
     extents: [i32; 4],
     state: u32,
+    /// The state we asked the compositor for, until it has answered.
+    asked: Option<u32>,
     /// The size to go back to from being maximized.
     first: (i32, i32),
     /// What the compositor asked for.
     wanted: Option<(i32, i32)>,
+    /// Where the app put it, if it did.
+    place: Option<Place>,
     dirty: bool,
     /// Whether it was ever shown.
     shown: bool,
@@ -100,7 +104,7 @@ fn edges(x: i32, y: i32, w: i32, h: i32) -> u32 {
     }
 }
 
-const SUPPORTED: [&str; 26] = [
+const SUPPORTED: [&str; 28] = [
     "_NET_SUPPORTED",
     "_NET_SUPPORTING_WM_CHECK",
     "_NET_WM_NAME",
@@ -122,6 +126,8 @@ const SUPPORTED: [&str; 26] = [
     "_NET_WM_STATE_MAXIMIZED_HORZ",
     "_NET_WM_STATE_FOCUSED",
     "_NET_WM_STATE_HIDDEN",
+    "_NET_WM_STATE_ABOVE",
+    "_NET_WM_STATE_SKIP_TASKBAR",
     "_NET_WM_WINDOW_TYPE",
     "_NET_WM_WINDOW_TYPE_NORMAL",
     "_NET_WM_WINDOW_TYPE_DIALOG",
@@ -367,13 +373,20 @@ impl Server {
             frame,
             extents: [0; 4],
             state: 0,
+            asked: None,
             first: size,
             wanted: None,
+            place: None,
             dirty: true,
             shown: false,
         };
         top.extents = self.read_extents(id);
         self.windows.get_mut(&id).unwrap().top = Some(top);
+        if self.has_own_place(id) {
+            let w = &self.windows[&id];
+            let (x, y) = (w.x, w.y);
+            self.place_top(id, x, y);
+        }
         self.open_slot(id);
         let w = &self.windows[&id];
         if !w.free {
@@ -529,12 +542,70 @@ impl Server {
         }
     }
 
+    /// Whether a new window says where it wants to be, in a way that isn't just
+    /// what a toolkit always says.
+    fn has_own_place(&mut self, id: u32) -> bool {
+        const BY_USER: u32 = 1;
+        const BY_PROGRAM: u32 = 4;
+        let w = &self.windows[&id];
+        if w.free {
+            return false;
+        }
+        let framed = w.top.as_ref().is_some_and(|t| t.frame.is_some());
+        let said = self.numbers(id, "WM_NORMAL_HINTS").and_then(|h| h.first().copied()).unwrap_or(0);
+        said & BY_USER != 0 || said & BY_PROGRAM != 0 && !framed
+    }
+
+    /// An app puts one of its windows somewhere, counted as in X11.
+    pub fn place_top(&mut self, id: u32, x: i32, y: i32) {
+        const HAS_GRAVITY: u32 = 512;
+        const STATIC: u32 = 10;
+        let hints = self.numbers(id, "WM_NORMAL_HINTS").unwrap_or_default();
+        let gravity = hints.get(17).filter(|_| hints[0] & HAS_GRAVITY != 0);
+        let w = self.windows.get_mut(&id).unwrap();
+        let Some(top) = &mut w.top else { return };
+        // The title bar may be coming back at this moment.
+        let state = top.state;
+        top.state = top.asked.unwrap_or(state);
+        let (g, (left, above, ..)) = (top.geometry(w.w, w.h), top.added());
+        top.state = state;
+        // This is about the app's part, or about all with our title bar.
+        let corner = match gravity == Some(&STATIC) || top.frame.is_none() {
+            true => (x + g.x0 - left, y + g.y0 - above),
+            false => (x, y),
+        };
+        let count = top.place.map_or(1, |p| p.count.wrapping_add(1));
+        top.place = Some(Place { x: corner.0, y: corner.1, count });
+        top.dirty = true;
+        if top.state & (MAXIMIZED | FULLSCREEN) == 0 {
+            (w.x, w.y) = (corner.0 - g.x0 + left, corner.1 - g.y0 + above);
+            self.pointer_maybe_moved();
+        }
+    }
+
+    /// An app puts one of its windows in front of the others or behind them.
+    pub fn order_top(&mut self, id: u32, mode: StackMode) {
+        let Some(slot) = self.slot(id) else { return };
+        let r = match mode {
+            // Not in front of what the user is doing in another app.
+            StackMode::ABOVE | StackMode::TOP_IF if self.has_keyboard(Self::owner(id)) => {
+                self.display.order(slot, Order::Front)
+            }
+            StackMode::BELOW | StackMode::BOTTOM_IF => self.display.order(slot, Order::Back),
+            _ => Ok(()),
+        };
+        self.sent(r);
+    }
+
     /// The compositor wants a size or state. Zero is up to us.
     pub fn configure_top(&mut self, id: u32, width: i32, height: i32, state: u32) {
         let [min, max, step, base] = self.limits(id);
         let Some(w) = self.windows.get_mut(&id) else { return };
         let Some(top) = &mut w.top else { return };
         top.state = state;
+        if top.asked == Some(state & (MAXIMIZED | FULLSCREEN)) {
+            top.asked = None;
+        }
         if let Some(f) = &mut top.frame {
             f.set_maximized(state & MAXIMIZED != 0);
         }
@@ -677,6 +748,12 @@ impl Server {
         let owner = top.owner.and_then(|o| self.slot(o));
         let carried = self.is_carried(id);
         let (title, app) = (self.title(id), self.app_name(id));
+        let states = self.numbers(id, "_NET_WM_STATE").unwrap_or_default();
+        let stays_above = states.contains(&self.atom("_NET_WM_STATE_ABOVE"));
+        // The backdrop of a game. Dialogs may say the same, but belong to something.
+        let passive = states.contains(&self.atom("_NET_WM_STATE_SKIP_TASKBAR"))
+            && self.numbers(id, "WM_TRANSIENT_FOR").is_none()
+            && !self.focus_hints(id).0;
         let active = self.input.active == Some(id);
         let w = self.windows.get_mut(&id).unwrap();
         let top = w.top.as_mut().unwrap();
@@ -712,10 +789,11 @@ impl Server {
         // Nowhere is also a place for the compositor.
         let input = if input.is_empty() { Rect::default() } else { input };
         let alpha = w.depth == 32 || above > 0 || w.shape.is_some();
+        let wish = top.place;
         let show = |display: &mut bw_native::Display| {
             display.resize(slot, width as u32, height as u32)?;
             let r = display.record(slot)?;
-            r.owner = owner;
+            (r.owner, r.above, r.passive, r.place) = (owner, stays_above, passive, wish);
             (r.geometry, r.input) = (area(geometry), area(input));
             (r.title, r.app, r.popup, r.alpha) = (title, app, place, alpha);
             display.draw(slot, &pixels)
@@ -826,7 +904,9 @@ impl Server {
             }
             return;
         };
-        let (Some(slot), old) = (top.slot, top.state) else { return };
+        let Some(slot) = top.slot else { return };
+        // Apps ask for several things in a row, before the first is answered.
+        let old = top.asked.map_or(top.state, |a| a | top.state & MINIMIZED);
         let r = match self.atom_name(m.type_) {
             b"_NET_WM_STATE" => {
                 let mut bits = 0;
@@ -843,10 +923,14 @@ impl Server {
                     1 => old | bits,
                     _ => old ^ bits,
                 };
-                // Others are just remembered.
-                if bits == 0 {
+                self.remember_state(id, d[0], [d[1], d[2]]);
+                if new == old {
                     Ok(())
                 } else {
+                    if new & MINIMIZED == 0 {
+                        let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
+                        top.asked = Some(new & (MAXIMIZED | FULLSCREEN));
+                    }
                     self.display.set_state(slot, new)
                 }
             }
@@ -872,10 +956,32 @@ impl Server {
                 self.show_extents(id);
                 Ok(())
             }
+            // From one window to another of the same app.
+            b"_NET_ACTIVE_WINDOW" if self.has_keyboard(c) => self.display.activate(slot),
             // Raising is up to the user.
             _ => Ok(()),
         };
         self.sent(r);
+    }
+
+    /// Add states that aren't the compositor's to a window's property, or take
+    /// them off.
+    fn remember_state(&mut self, id: u32, how: u32, atoms: [u32; 2]) {
+        const OURS: [&str; 3] = ["_NET_WM_STATE_ABOVE", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER"];
+        let known = OURS.map(|n| self.atom(n));
+        let old = self.numbers(id, "_NET_WM_STATE").unwrap_or_default();
+        let mut new = old.clone();
+        for a in atoms.into_iter().filter(|a| known.contains(a)) {
+            let there = new.contains(&a);
+            new.retain(|n| *n != a);
+            if how == 1 || how == 2 && !there {
+                new.push(a);
+            }
+        }
+        if new != old {
+            self.set_numbers(id, "_NET_WM_STATE", "ATOM", &new);
+            self.mark(id);
+        }
     }
 
     /// For apps that want to know before they show a window.

@@ -937,16 +937,21 @@ impl Server {
         }
     }
 
-    pub fn keyboard_mapping(&mut self, c: u32, r: GetKeyboardMappingRequest) -> Res {
-        if r.first_keycode < 8 || r.first_keycode as u32 + r.count as u32 > 256 {
-            return Err(Fail(BAD_VALUE, r.first_keycode as u32));
+    /// What is on these keys: how many symbols for each, and all of them.
+    pub fn symbols(&self, c: u32, first: u8, count: u8) -> Res<(u8, Vec<u32>)> {
+        if first < 8 || first as u32 + count as u32 > 256 {
+            return Err(Fail(BAD_VALUE, first as u32));
         }
-        let codes = (0..r.count).map(|i| r.first_keycode + i);
+        let codes = (0..count).map(|i| first + i);
         let keymap = &self.input.keymap;
-        let (keysyms_per_keycode, keysyms) = match self.clients[&c].keyboard.on {
+        Ok(match self.clients[&c].keyboard.on {
             true => (8, codes.flat_map(|c| keymap.both_layouts(c)).collect()),
             false => (4, codes.flat_map(|c| keymap.symbols(c)).collect()),
-        };
+        })
+    }
+
+    pub fn keyboard_mapping(&mut self, c: u32, r: GetKeyboardMappingRequest) -> Res {
+        let (keysyms_per_keycode, keysyms) = self.symbols(c, r.first_keycode, r.count)?;
         self.reply(c, GetKeyboardMappingReply { keysyms_per_keycode, sequence: 0, keysyms });
         Ok(())
     }

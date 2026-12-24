@@ -16,6 +16,8 @@ const BAD_SEGMENT: u8 = SHM.error;
 const BAD_REGION: u8 = XFIXES.error;
 const BAD_OUTPUT: u8 = RANDR.error;
 const BAD_CRTC: u8 = RANDR.error + 1;
+const BAD_MODE: u8 = RANDR.error + 2;
+const BAD_PROVIDER: u8 = RANDR.error + 3;
 /// There is one screen, whose parts have these numbers.
 const OUTPUT: u32 = 0x40;
 const CRTC: u32 = 0x41;
@@ -26,6 +28,14 @@ const MAX_PARTS: usize = 20_000;
 
 fn rect(r: &Rectangle) -> Rect {
     Rect::new(r.x as i32, r.y as i32, r.width as i32, r.height as i32)
+}
+
+fn check_crtc(id: u32) -> Res {
+    if id == CRTC {
+        Ok(())
+    } else {
+        Err(Fail(BAD_CRTC, id))
+    }
 }
 
 fn rectangle(r: &Rect) -> Rectangle {
@@ -120,6 +130,8 @@ impl Server {
             R::ShmDetach(r) => self.free(r.shmseg, BAD_SEGMENT, |t| matches!(t, Thing::Memory(_))),
             R::ShmPutImage(r) => self.put_shared_image(c, r),
             R::ShmGetImage(r) => self.get_shared_image(c, r),
+            // As we say above. This is what X.org answers then.
+            R::ShmCreatePixmap(r) => Err(Fail(BAD_IMPLEMENTATION, r.shmseg)),
 
             R::XfixesQueryVersion(_) => {
                 self.reply(c, xfixes::QueryVersionReply { sequence: 0, length: 0, major_version: 5, minor_version: 0 });
@@ -601,10 +613,81 @@ impl Server {
                 let (n_outputs, monitors) = (1, vec![monitor]);
                 self.reply(c, randr::GetMonitorsReply { sequence: 0, length: 0, timestamp: time, n_outputs, monitors });
             }
-            // The screen isn't theirs to change.
-            R::RandrSetScreenConfig(_) | R::RandrSetCrtcConfig(_) | R::RandrSetScreenSize(_) => {
-                return Err(Fail(BAD_ACCESS, 0));
+            // The screen isn't theirs to change. Many apps don't expect errors, so
+            // they get a proper no, and a yes for what is so already.
+            R::RandrSetScreenConfig(r) => {
+                let same = r.size_id == 0 && u16::from(r.rotation) == 1 && matches!(r.rate, 0 | 60);
+                let r = randr::SetScreenConfigReply {
+                    status: if same { randr::SetConfig::SUCCESS } else { randr::SetConfig::FAILED },
+                    sequence: 0,
+                    length: 0,
+                    new_timestamp: time,
+                    config_timestamp: time,
+                    root: ROOT,
+                    subpixel_order: render::SubPixel::UNKNOWN,
+                };
+                self.reply(c, r);
             }
+            R::RandrSetCrtcConfig(r) => {
+                check_crtc(r.crtc)?;
+                let same = (r.mode, r.x, r.y, u16::from(r.rotation)) == (MODE, 0, 0, 1) && r.outputs[..] == [OUTPUT];
+                let status = if same { randr::SetConfig::SUCCESS } else { randr::SetConfig::FAILED };
+                self.reply(c, randr::SetCrtcConfigReply { status, sequence: 0, length: 0, timestamp: time });
+            }
+            R::RandrSetPanning(r) => {
+                check_crtc(r.crtc)?;
+                let status = randr::SetConfig::FAILED;
+                self.reply(c, randr::SetPanningReply { status, sequence: 0, length: 0, timestamp: time });
+            }
+            R::RandrSetScreenSize(_) | R::RandrSetOutputPrimary(_) => {}
+            R::RandrSetCrtcTransform(r) => check_crtc(r.crtc)?,
+            R::RandrSetCrtcGamma(r) => check_crtc(r.crtc)?,
+            R::RandrCreateMode(_)
+            | R::RandrConfigureOutputProperty(_)
+            | R::RandrChangeOutputProperty(_)
+            | R::RandrDeleteOutputProperty(_)
+            | R::RandrSetMonitor(_)
+            | R::RandrDeleteMonitor(_) => return Err(Fail(BAD_ACCESS, 0)),
+            R::RandrDestroyMode(randr::DestroyModeRequest { mode })
+            | R::RandrAddOutputMode(randr::AddOutputModeRequest { mode, .. })
+            | R::RandrDeleteOutputMode(randr::DeleteOutputModeRequest { mode, .. }) => {
+                return Err(if mode == MODE { Fail(BAD_ACCESS, mode) } else { Fail(BAD_MODE, mode) });
+            }
+
+            // Pixels go to the screen as they are.
+            R::RandrGetCrtcTransform(r) => {
+                check_crtc(r.crtc)?;
+                let one = 1 << 16;
+                let same = render::Transform { matrix11: one, matrix22: one, matrix33: one, ..Default::default() };
+                let r = randr::GetCrtcTransformReply {
+                    pending_transform: same,
+                    current_transform: same,
+                    ..Default::default()
+                };
+                self.reply(c, r);
+            }
+            R::RandrGetCrtcGamma(r) => {
+                check_crtc(r.crtc)?;
+                self.reply(c, randr::GetCrtcGammaReply::default());
+            }
+            R::RandrGetPanning(r) => {
+                check_crtc(r.crtc)?;
+                self.reply(c, randr::GetPanningReply { timestamp: time, ..Default::default() });
+            }
+            R::RandrQueryOutputProperty(r) => return Err(Fail(BAD_NAME, r.property)),
+
+            // There are no providers.
+            R::RandrGetProviderInfo(randr::GetProviderInfoRequest { provider, .. })
+            | R::RandrSetProviderOffloadSink(randr::SetProviderOffloadSinkRequest { provider, .. })
+            | R::RandrSetProviderOutputSource(randr::SetProviderOutputSourceRequest { provider, .. })
+            | R::RandrListProviderProperties(randr::ListProviderPropertiesRequest { provider })
+            | R::RandrQueryProviderProperty(randr::QueryProviderPropertyRequest { provider, .. })
+            | R::RandrDeleteProviderProperty(randr::DeleteProviderPropertyRequest { provider, .. })
+            | R::RandrGetProviderProperty(randr::GetProviderPropertyRequest { provider, .. }) => {
+                return Err(Fail(BAD_PROVIDER, provider));
+            }
+            R::RandrConfigureProviderProperty(r) => return Err(Fail(BAD_PROVIDER, r.provider)),
+            R::RandrChangeProviderProperty(r) => return Err(Fail(BAD_PROVIDER, r.provider)),
             r => return self.render(c, r),
         }
         Ok(())

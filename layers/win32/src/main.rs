@@ -68,6 +68,8 @@ struct Layer {
     sessions: BTreeMap<Id, Session>,
     last_id: Id,
     windows: BTreeMap<Key, Window>,
+    /// The order that programs want them in, front first.
+    stacked: Vec<Key>,
     /// Which window has a slot at the compositor.
     slots: BTreeMap<u32, Key>,
     input: input::Input,
@@ -397,6 +399,7 @@ fn run() -> Result<()> {
         sessions: BTreeMap::new(),
         last_id: 0,
         windows: BTreeMap::new(),
+        stacked: Vec::new(),
         slots: BTreeMap::new(),
         input: input::Input::new()?,
         transfers: Default::default(),

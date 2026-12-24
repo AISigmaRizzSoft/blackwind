@@ -29,6 +29,7 @@ mod server;
 mod surface;
 mod window;
 mod xinput;
+mod xinput1;
 mod xkb;
 
 use bw_native::{Display, Event};
@@ -232,6 +233,7 @@ fn run() -> Result<()> {
             server.paste(p);
         }
         server.move_data();
+        server.ask_again();
         server.dismiss_popups();
         server.repeat_key();
         for id in std::mem::take(&mut server.leaving) {
@@ -260,7 +262,8 @@ fn run() -> Result<()> {
         let clients = 3..sources.len();
         sources.extend(server.selections.waits());
         let now = Instant::now();
-        let until = server.input.repeat_at().map(|at| at.saturating_duration_since(now));
+        let next = server.input.repeat_at().into_iter().chain(server.ask_again_at()).min();
+        let until = next.map(|at| at.saturating_duration_since(now));
         let until =
             if ids.iter().any(|i| i.1) || !server.leaving.is_empty() { Some(Default::default()) } else { until };
         let ready = wait(&sources, until)?;

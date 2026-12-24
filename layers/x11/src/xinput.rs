@@ -15,8 +15,8 @@ use x11rb_protocol::x11_utils::Serialize;
 
 pub const POINTER: u16 = 2;
 pub const KEYBOARD: u16 = 3;
-const POINTER_SOURCE: u16 = 4;
-const KEYBOARD_SOURCE: u16 = 5;
+pub const POINTER_SOURCE: u16 = 4;
+pub const KEYBOARD_SOURCE: u16 = 5;
 const DEVICES: std::ops::RangeInclusive<u16> = POINTER..=KEYBOARD_SOURCE;
 /// Standing for more than one device: all, and all masters.
 const ALL: u16 = 0;
@@ -325,7 +325,6 @@ impl Server {
                 };
                 self.reply(c, r);
             }
-            // Version 1 is only there to say that there is version 2.
             R::XinputGetExtensionVersion(_) => {
                 let r = GetExtensionVersionReply {
                     xi_reply_type: 1,
@@ -500,7 +499,7 @@ impl Server {
             R::XinputXIChangeHierarchy(_) | R::XinputXIChangeProperty(_) | R::XinputXIDeleteProperty(_) => {
                 return Err(Fail(BAD_ACCESS, 0));
             }
-            other => return self.keyboard(c, other),
+            other => return self.xinput1(c, other),
         }
         Ok(())
     }

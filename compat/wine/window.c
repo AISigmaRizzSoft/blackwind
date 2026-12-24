@@ -398,7 +398,8 @@ void BW_WindowPosChanged( HWND hwnd, HWND after, UINT flags, const RECT *window_
     tell( hwnd );
     if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_VISIBLE)
     {
-        if (!(flags & SWP_NOZORDER) && !quiet)
+        /* One that appears without being activated says nothing about its place. */
+        if ((!(flags & SWP_NOZORDER) || flags & SWP_SHOWWINDOW) && !quiet)
             bw32_stack( layer, number( hwnd ), after == HWND_BOTTOM ? 1 : place_of( hwnd ));
         if (s)
         {

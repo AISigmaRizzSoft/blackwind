@@ -365,6 +365,7 @@ impl Layer {
     pub fn destroy(&mut self, key: Key) {
         let _ = self.close_slot(key);
         self.windows.remove(&key);
+        self.stacked.retain(|k| *k != key);
     }
 
     /// Take a window off the desktop. Its popups have to belong to something
@@ -420,6 +421,13 @@ impl Layer {
     }
 
     pub fn stack(&mut self, key: Key, after: u32) {
+        self.stacked.retain(|k| *k != key);
+        let at = match after {
+            STACK_FRONT => 0,
+            STACK_BACK => self.stacked.len(),
+            other => self.stacked.iter().position(|k| *k == (key.0, other)).map_or(0, |i| i + 1),
+        };
+        self.stacked.insert(at, key);
         let slot = |l: &Layer, k: Key| l.windows.get(&k).filter(|w| w.committed && w.parent.is_none())?.slot;
         let Some(mine) = slot(self, key) else { return };
         let order = match after {
@@ -432,6 +440,16 @@ impl Layer {
         };
         let r = self.display.order(mine, order);
         self.sent(r);
+    }
+
+    /// A window is on the desktop now. Others may have gone in front of it since
+    /// the program first showed it.
+    fn catch_up(&mut self, key: Key) {
+        let Some(at) = self.stacked.iter().position(|k| *k == key) else { return };
+        let there = |k: &&Key| k.0 == key.0 && self.windows[*k].committed && self.windows[*k].parent.is_none();
+        if let Some(front) = self.stacked[..at].iter().rev().find(there) {
+            self.stack(key, front.1);
+        }
     }
 
     /// A program wants a window to have the keyboard.
@@ -567,7 +585,8 @@ impl Layer {
     /// The window that this one can be a popup of.
     fn popup_parent(&self, key: Key) -> Option<Key> {
         let w = &self.windows[&key];
-        if !w.is_plain() || w.wants_focus {
+        // Nor is it a menu if it covers everything.
+        if !w.is_plain() || w.wants_focus || w.has(style::MAXIMIZE) || w.is_full(&self.sessions[&key.0].view) {
             return None;
         }
         let shown = |k: &Key| *k != key && self.windows.get(k).is_some_and(|p| p.slot.is_some() && !p.minimized);
@@ -687,11 +706,15 @@ impl Layer {
         }
         if std::mem::take(&mut w.placing) {
             w.place = Place { x: left, y: top, count: w.place.count.wrapping_add(1) };
+            // Those are placed relative to it.
+            self.windows.values_mut().filter(|p| p.parent == Some(key)).for_each(|p| p.dirty = true);
         }
+        let w = self.windows.get_mut(&key).unwrap();
         let (width, height, grip) = (picture.width as u32, picture.height as u32, grip as u32);
         let everything = Area { x: 0, y: 0, w: width, h: height };
         let ghost = w.has_ex(ex_style::LAYERED | ex_style::TRANSPARENT);
-        let passive = popup.is_none() && !full && (w.has_ex(ex_style::NOACTIVATE) || w.is_plain()) && !w.wants_focus;
+        let shy = w.has_ex(ex_style::NOACTIVATE) || w.is_plain() && !full;
+        let passive = popup.is_none() && shy && !w.wants_focus;
         let alpha = !fit.bar.is_empty() || w.shape.is_some() || w.has_ex(ex_style::LAYERED);
         let (place, title, above) = (w.place, w.title.clone(), w.has_ex(ex_style::TOPMOST));
         let show = |display: &mut bw_native::Display| {
@@ -708,7 +731,8 @@ impl Layer {
             return None;
         }
         let w = self.windows.get_mut(&key).unwrap();
-        (w.dirty, w.committed, w.passive) = (false, true, passive);
+        let new = !std::mem::replace(&mut w.committed, true);
+        (w.dirty, w.passive) = (false, passive);
         let level = match (full, w.has(style::MAXIMIZE)) {
             _ if popup.is_some() => 0,
             (true, _) => FULLSCREEN,
@@ -725,6 +749,9 @@ impl Layer {
         }
         for r in wishes {
             self.sent(r);
+        }
+        if new && passive {
+            self.catch_up(key);
         }
         None
     }
