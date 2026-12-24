@@ -33,7 +33,9 @@ fn run() -> std::io::Result<()> {
     let mut bus = Bus::connect()?;
     let mut display = Display::open(&mut bus)?;
     let window = display.create(&title, W, H)?;
-    let (mut clicks, mut pressed, mut changed) = (0, false, true);
+    let (mut clicks, mut pressed) = (0, false);
+    // First, so that windows of programs that wait for this one come later.
+    let mut changed = !display.draw(window, &picture(color, clicks, pressed))?;
     bus.ready()?;
     loop {
         while let Some(e) = display.next_event()? {
