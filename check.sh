@@ -26,10 +26,12 @@ need xterm xterm xclip
 need clipboard xterm xclip wl-copy
 need x11-compare Xvfb
 mkdir -p target/apps
-if cc -O2 -Wall -Werror -o target/apps/opengl testing/apps/opengl.c -lGL -lX11 2>/dev/null; then
+if cc -O2 -Wall -Werror -o target/apps/opengl testing/apps/opengl.c -lGL -lX11 2>/dev/null &&
+    cc -O2 -Wall -Werror -o target/apps/places testing/apps/places.c -lX11 2>/dev/null; then
     need opengl
+    need places
 else
-    echo "skipped testing/apps/opengl.yaml: needs the headers of OpenGL and X11"
+    echo "skipped testing/apps/opengl.yaml and places.yaml: need the headers of OpenGL and X11"
 fi
 need gtk3-x11 gtk3-widget-factory
 need qt6-x11 /usr/lib/x86_64-linux-gnu/qt6/examples/widgets/widgets/calculator/calculator

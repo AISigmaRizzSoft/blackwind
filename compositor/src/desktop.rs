@@ -543,6 +543,9 @@ impl Desktop {
         let place = record.place.filter(|_| ordinary).map(|p| (limit(p.x), limit(p.y)));
         let said = record.place.map(|p| p.count);
         let place = place.filter(|_| old.is_none_or(|w| w.record.place.map(|p| p.count) != said));
+        // Those that can't be used may hide.
+        let passive = record.passive;
+        let place = place.map(|(x, y)| if passive { (x, y) } else { self.reachable(Rect { x, y, w: gw, h: gh }) });
         self.changed |= news;
         self.dirty = true;
         if new {
@@ -704,6 +707,20 @@ impl Desktop {
         }
         // Panels at both ends could leave nothing.
         Rect { x: left, y: top, w: (right - left).max(MIN_SIZE), h: (bottom - top).max(MIN_SIZE) }
+    }
+
+    /// Where to put a window so that the user can get at it. Apps remember places,
+    /// maybe from a larger screen.
+    fn reachable(&self, r: Rect) -> (i32, i32) {
+        let work = self.work();
+        let seen = |at: i32, size: i32, from: i32, room: i32| {
+            (at + size).min(from + room) - at.max(from) >= size.min(room).min(MIN_SIZE)
+        };
+        if seen(r.x, r.w, work.x, work.w) && seen(r.y, r.h, work.y, work.h) {
+            return (r.x, r.y);
+        }
+        let fit = |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
+        (fit(r.x, r.w, work.x, work.w), fit(r.y, r.h, work.y, work.h))
     }
 
     /// Fit maximized windows again after a panel came, went or changed.

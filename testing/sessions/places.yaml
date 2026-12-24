@@ -1,0 +1,16 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":54"]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  places:
+    run: target/apps/places
+    after: [x11]
+    env: {DISPLAY: ":54"}

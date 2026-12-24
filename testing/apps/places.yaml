@@ -1,0 +1,10 @@
+# Windows that ask for a place outside of the screen are still in reach.
+session: ../sessions/places.yaml
+steps:
+  - wait-window: Beyond
+  - wait-window: Before
+  - wait-focus: Edge
+  - pause: 200
+  - expect-screen: opened
+  - key: 1
+  - wait-program: {name: places, state: exited, code: 0}
