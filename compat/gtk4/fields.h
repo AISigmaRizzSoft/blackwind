@@ -119,3 +119,33 @@ typedef struct {
 #define GTK_DIALOG_FIELDS GtkWidget *box, *area, *actions, *action_box, *bar; GtkEventController *keys; gboolean built;
 #define GTK_MESSAGE_DIALOG_FIELDS GtkWidget *box, *title, *more;
 #define GTK_INFO_BAR_FIELDS GtkWidget *revealer, *box, *content, *actions, *close; int first;
+#define GTK_SINGLE_SELECTION_FIELDS GListModel *watched; gboolean quiet;
+#define GTK_MULTI_SELECTION_FIELDS GListModel *watched; GtkBitset *chosen;
+#define GTK_NO_SELECTION_FIELDS GListModel *watched;
+#define GTK_FILTER_LIST_MODEL_FIELDS GListModel *watched; GtkFilter *with; GPtrArray *items; GArray *from;
+#define GTK_SORT_LIST_MODEL_FIELDS GListModel *watched; GtkSorter *with, *with_section; GPtrArray *items;
+#define GTK_MAP_LIST_MODEL_FIELDS \
+    GListModel *watched; GPtrArray *items; GtkMapListModelMapFunc map; gpointer data; GDestroyNotify free;
+#define GTK_SLICE_LIST_MODEL_FIELDS GListModel *watched; GPtrArray *items;
+#define GTK_FLATTEN_LIST_MODEL_FIELDS GListModel *watched; GPtrArray *items, *parts;
+#define GTK_SELECTION_FILTER_MODEL_FIELDS GListModel *watched; GPtrArray *items;
+#define GTK_TREE_LIST_MODEL_FIELDS \
+    GPtrArray *items, *rows; GListModel *watched; GtkTreeListModelCreateModelFunc make; gpointer data; GDestroyNotify free;
+#define GTK_TREE_LIST_ROW_FIELDS GtkTreeListModel *tree; GtkTreeListRow *up; GPtrArray *rows; GListModel *kids; gboolean asked;
+#define GTK_CUSTOM_FILTER_FIELDS GtkCustomFilterFunc func; gpointer data; GDestroyNotify free;
+#define GTK_STRING_FILTER_FIELDS char *ready;
+#define GTK_MULTI_FILTER_FIELDS GPtrArray *items;
+#define GTK_MULTI_SORTER_FIELDS GPtrArray *items;
+#define GTK_CUSTOM_SORTER_FIELDS GCompareDataFunc func; gpointer data; GDestroyNotify free;
+#define GTK_FILE_FILTER_FIELDS GPtrArray *rules;
+#define GTK_STRING_LIST_FIELDS GPtrArray *items;
+#define GTK_DIRECTORY_LIST_FIELDS GPtrArray *items; GCancellable *stop; GFileMonitor *monitor;
+#define GTK_BOOKMARK_LIST_FIELDS GPtrArray *items;
+#define KG_ROWS_FIELDS \
+    GtkWidget *cursor, *anchor, *pressed; GListModel *watched; gpointer make, make_data; GDestroyNotify make_free; \
+    gpointer filter, filter_data; GDestroyNotify filter_free; gpointer sort, sort_data; GDestroyNotify sort_free;
+#define GTK_LIST_BOX_FIELDS \
+    KG_ROWS_FIELDS GtkWidget *placeholder, *drop; GtkAdjustment *adjustment; \
+    GtkListBoxUpdateHeaderFunc head; gpointer head_data; GDestroyNotify head_free; gboolean heading;
+#define GTK_FLOW_BOX_FIELDS KG_ROWS_FIELDS
+#define GTK_LIST_BOX_ROW_FIELDS GtkWidget *header;

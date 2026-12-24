@@ -91,6 +91,8 @@ gboolean kg_window_blocked(KgWindow *); /* there is a dialog in front of it */
 gboolean kg_run_wider_shortcuts(GtkWidget *root, GdkEvent *);
 void kg_window_controls(GtkWindow *); /* what they show may be something else */
 GtkWidget *kg_plain(const char *css_name); /* a widget that holds others in a layout */
+void kg_tree(GtkWidget *w);
+GtkLayoutManager *kg_layout_manager(GtkWidget *w);
 
 void kg_class_if(GtkWidget *, const char *name, gboolean on);
 
@@ -110,6 +112,7 @@ gboolean kg_controller_handle(GtkEventController *, GdkEvent *, double x, double
 void kg_controller_set_widget(GtkEventController *, GtkWidget *);
 void kg_forget(GtkWidget *); /* it isn't shown any more */
 void kg_focus_moved(GtkWidget *old, GtkWidget *now);
+void kg_scroll_to_focus(GtkWidget *);
 void kg_window_keys(KgWindow *, gboolean here);
 void kg_pointer_check(void); /* what is under it may be something else now */
 KgWindow *kg_pointer_window(double *x, double *y);

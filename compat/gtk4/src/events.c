@@ -894,6 +894,8 @@ void kg_focus_moved(GtkWidget *old, GtkWidget *now) {
     }
     g_ptr_array_unref(from);
     g_ptr_array_unref(to);
+    if (now && W(now)->mapped)
+        kg_scroll_to_focus(now);
 }
 
 void kg_window_keys(KgWindow *w, gboolean here) {

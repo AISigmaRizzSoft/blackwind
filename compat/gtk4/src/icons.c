@@ -303,6 +303,11 @@ GtkIconPaintable *gtk_icon_theme_lookup_icon(GtkIconTheme *t, const char *name, 
         f = find(t, name, size);
     for (; !f && fallbacks && *fallbacks; fallbacks++)
         f = find(t, *fallbacks, size);
+    if (!f && name && !g_str_has_suffix(name, "-symbolic")) {
+        char *s = g_strconcat(name, "-symbolic", NULL);
+        f = find(t, s, size);
+        g_free(s);
+    }
     /* Others leave parts off from the end: network-wired-secure is a network-wired. */
     if (!f && name) {
         gboolean symbolic = g_str_has_suffix(name, "-symbolic");

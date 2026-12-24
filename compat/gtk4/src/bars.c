@@ -721,7 +721,7 @@ static void lay_out(GtkProgressBar *p) {
     gboolean x = across(p);
     kg_orientation_class(GTK_WIDGET(p));
     /* The text is above the bar, or beside one that stands. */
-    gtk_orientable_set_orientation(GTK_ORIENTABLE(gtk_widget_get_layout_manager(GTK_WIDGET(p))), x ? DOWN : ACROSS);
+    gtk_orientable_set_orientation(GTK_ORIENTABLE(kg_layout_manager(GTK_WIDGET(p))), x ? DOWN : ACROSS);
     gtk_widget_set_hexpand(G(p)->trough, x);
     gtk_widget_set_vexpand(G(p)->trough, !x);
     kg_class_if(G(p)->trough, "empty", G(p)->fraction <= 0);

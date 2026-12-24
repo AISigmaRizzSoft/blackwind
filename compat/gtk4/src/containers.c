@@ -715,6 +715,13 @@ void kg_scroll_property(GtkWidget *w, GtkAdjustment *a, gulong *id, GCallback f)
         *id = g_signal_connect_object(a, "value-changed", f, w, 0);
     gtk_widget_queue_allocate(w);
 }
+/* There is always one. */
+void gtk_viewport_set_hadjustment(GtkViewport *w, GtkAdjustment *a) {
+    gtk_viewport__put_hadjustment(w, a ? a : gtk_adjustment_new(0, 0, 0, 0, 0, 0));
+}
+void gtk_viewport_set_vadjustment(GtkViewport *w, GtkAdjustment *a) {
+    gtk_viewport__put_vadjustment(w, a ? a : gtk_adjustment_new(0, 0, 0, 0, 0, 0));
+}
 void gtk_viewport__changed(GtkViewport *v, int prop) {
     if (prop == P_GTK_VIEWPORT_HADJUSTMENT || prop == P_GTK_VIEWPORT_VADJUSTMENT) {
         GtkAdjustment *a = prop == P_GTK_VIEWPORT_HADJUSTMENT ? V(v)->hadjustment : V(v)->vadjustment;
@@ -724,6 +731,7 @@ void gtk_viewport__changed(GtkViewport *v, int prop) {
     }
 }
 void gtk_viewport__init(GtkViewport *v) {
+    V(v)->scroll_to_focus = TRUE;
     gtk_widget_set_overflow(GTK_WIDGET(v), GTK_OVERFLOW_HIDDEN);
 }
 void gtk_viewport__class_init(GtkWidgetClass *c) {
@@ -933,6 +941,13 @@ void gtk_scrolled_window_set_child(GtkScrolledWindow *s, GtkWidget *child) {
         child = v;
     }
     gtk_scrolled_window__put_child(s, child);
+}
+/* There is always one. */
+void gtk_scrolled_window_set_hadjustment(GtkScrolledWindow *w, GtkAdjustment *a) {
+    gtk_scrolled_window__put_hadjustment(w, a ? a : gtk_adjustment_new(0, 0, 0, 0, 0, 0));
+}
+void gtk_scrolled_window_set_vadjustment(GtkScrolledWindow *w, GtkAdjustment *a) {
+    gtk_scrolled_window__put_vadjustment(w, a ? a : gtk_adjustment_new(0, 0, 0, 0, 0, 0));
 }
 void gtk_scrolled_window__changed(GtkScrolledWindow *s, int prop) {
     GtkWidget *me = GTK_WIDGET(s), *c = X(s)->child;

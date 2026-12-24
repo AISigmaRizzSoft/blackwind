@@ -336,7 +336,7 @@ class Writer:
             return "G_TYPE_NONE"
         k = Kind(p, self.space)
         c = type_of(p) or ""
-        if k.number and c.endswith("*"):
+        if k.number and c.endswith("*") or p.get("direction", "in") != "in":
             return "G_TYPE_POINTER"
         simple = {"string": "G_TYPE_STRING", "gtype": "G_TYPE_GTYPE", "variant": "G_TYPE_VARIANT",
                   "pointer": "G_TYPE_POINTER", "expression": "GTK_TYPE_EXPRESSION"}

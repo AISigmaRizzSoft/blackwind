@@ -358,6 +358,7 @@ box.message-area { padding: 6px 24px 12px }
 
 window.messagedialog, dialog.alert > floating-sheet > sheet { background: @window_bg; border-radius: 14px }
 window.messagedialog .message-area, .alert .message-area { padding: 32px 24px 24px; border-spacing: 10px }
+window.messagedialog separator, .alert separator { min-width: 0; min-height: 0; background: transparent }
 window.messagedialog .response-area, .alert .response-area { padding: 0 24px 24px; border-spacing: 10px }
 window.messagedialog .response-area > button, .alert .response-area > button { padding: 10px 14px }
 floating-sheet > dimming, bottom-sheet > dimming { background: rgba(0, 0, 0, 0.5) }

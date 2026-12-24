@@ -495,6 +495,7 @@ static void button_look(GtkMenuButton *b) {
             gtk_box_append(GTK_BOX(box), a);
         }
     }
+    gtk_widget_set_halign(box, plain || B(b)->icon_name ? GTK_ALIGN_CENTER : GTK_ALIGN_FILL);
     kg_class_if(B(b)->button, "image-button", B(b)->icon_name != NULL || plain);
     kg_class_if(B(b)->button, "text-button", B(b)->label != NULL);
     kg_class_if(B(b)->button, "arrow-button", B(b)->label || B(b)->always_show_arrow);

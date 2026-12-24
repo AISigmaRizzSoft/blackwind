@@ -1659,11 +1659,20 @@ void gtk_widget__finalize(GtkWidget *w) {
     g_free(f->id);
 }
 
-static void constructed(GObject *o) {
-    GtkWidget *w = (GtkWidget *) o;
+/* While a widget is being made, its class isn't known until the last init. */
+GtkLayoutManager *kg_layout_manager(GtkWidget *w) {
     GType layout = KG_CLASS_OF(w)->layout;
     if (layout && !W(w)->layout_manager)
         gtk_widget_set_layout_manager(w, g_object_new(layout, NULL));
+    return W(w)->layout_manager;
+}
+static void constructed(GObject *o) {
+    GtkWidget *w = (GtkWidget *) o;
+    kg_layout_manager(w);
+    if (W(w)->node) { /* made by the init of a parent class, with its name */
+        kn_set_name(W(w)->node, gtk_widget_get_css_name(w));
+        look_changed(w);
+    }
     void kg_layout_ready(GtkWidget *);
     kg_layout_ready(w);
     G_OBJECT_CLASS(g_type_class_peek_static(G_TYPE_INITIALLY_UNOWNED))->constructed(o);
@@ -1759,4 +1768,31 @@ void gtk_widget_class_set_accessible_role(GtkWidgetClass *c, GtkAccessibleRole r
 }
 GtkAccessibleRole gtk_widget_class_get_accessible_role(GtkWidgetClass *c) {
     return kg_class(c)->role;
+}
+
+/* ---- For looking into apps: GTK_KNIGHT_TREE=1 prints what is in each window ---- */
+
+static void print_tree(GtkWidget *w, int deep) {
+    char **classes = gtk_widget_get_css_classes(w), *all = g_strjoinv(".", classes);
+    graphene_rect_t r = {{0}};
+    if (W(w)->parent && !gtk_widget_compute_bounds(w, W(w)->parent, &r)) {}
+    const KnStyle *css = kg_css(w);
+    g_printerr("%*s%s %s%s%s %g,%g %gx%g given %dx%d least %gx%g%s%s\n", deep * 2, "", G_OBJECT_TYPE_NAME(w), gtk_widget_get_css_name(w),
+               *all ? "." : "", all, r.origin.x, r.origin.y, r.size.width, r.size.height, W(w)->given_w, W(w)->given_h,
+               css->min_width, css->min_height, W(w)->visible ? "" : " hidden", W(w)->mapped ? "" : " unmapped");
+    g_free(all);
+    g_strfreev(classes);
+    for (GtkWidget *c = W(w)->first; c; c = W(c)->next)
+        print_tree(c, deep + 1);
+}
+static gboolean print_later(gpointer w) {
+    print_tree(w, 0);
+    return G_SOURCE_REMOVE;
+}
+void kg_tree(GtkWidget *w) {
+    static int wanted = -1;
+    if (wanted < 0)
+        wanted = g_getenv("GTK_KNIGHT_TREE") != NULL;
+    if (wanted)
+        g_timeout_add_full(G_PRIORITY_DEFAULT, 300, print_later, g_object_ref(w), g_object_unref);
 }

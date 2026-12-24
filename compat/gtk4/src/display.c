@@ -539,6 +539,7 @@ void kg_window_shown(KgWindow *w, int number) {
     w->configured = FALSE;
     w->waiting = FALSE;
     w->restyle = TRUE;
+    kg_tree(w->widget);
     gdk_surface__put_mapped(surface_of(w), TRUE);
 }
 
