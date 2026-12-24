@@ -619,7 +619,14 @@ GskRenderNode *gsk_text_node_new(PangoFont *f, PangoGlyphString *g, const GdkRGB
     pango_extents_to_pixels(&ink, NULL);
     GskRenderNode *n = NEW(text, TEXT, &GRAPHENE_RECT_INIT(at->x + ink.x - 1, at->y + ink.y - 1, ink.width + 2, ink.height + 2));
     n->font = g_object_ref(f);
-    n->glyphs = pango_glyph_string_copy(g);
+    /* Not pango_glyph_string_copy: VTE makes these by hand, with no room noted, and Pango copies nothing then. */
+    n->glyphs = pango_glyph_string_new();
+    pango_glyph_string_set_size(n->glyphs, g->num_glyphs);
+    memcpy(n->glyphs->glyphs, g->glyphs, g->num_glyphs * sizeof *g->glyphs);
+    if (g->log_clusters)
+        memcpy(n->glyphs->log_clusters, g->log_clusters, g->num_glyphs * sizeof *g->log_clusters);
+    else
+        memset(n->glyphs->log_clusters, 0, g->num_glyphs * sizeof *n->glyphs->log_clusters);
     n->colors[0] = *c;
     n->from = *at;
     return n;
