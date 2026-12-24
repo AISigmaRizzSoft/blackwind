@@ -218,6 +218,7 @@ impl Server {
         // that: apps look who the owner is afterwards.
         let gives_up = r.owner == 0 && old.is_some_and(|o| o.client == c);
         if shared.is_some() && !gives_up && !self.may_paste(c) {
+            self.say(c, "copied something while another app was in use, which doesn't count".into());
             return Ok(());
         }
         if old.is_some_and(|o| o.client != c || r.owner == 0) {
