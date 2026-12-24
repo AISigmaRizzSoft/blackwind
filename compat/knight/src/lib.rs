@@ -14,7 +14,7 @@ use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::os::fd::IntoRawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use window::{Event, Place, Windows};
+use window::{Dragged, Event, Place, Windows};
 
 const VERSION: c_int = 1;
 
@@ -766,12 +766,26 @@ unsafe extern "C" fn kn_next(to: *mut CEvent) -> c_int {
             Event::Closed { window } => (to.kind, to.window) = (9, window),
             Event::Frame { window } => (to.kind, to.window) = (10, window),
             Event::Clipboard => to.kind = 11,
-            Event::Send { format, to: fd } => {
-                (to.kind, to.fd) = (12, fd.into_raw_fd());
+            Event::Send { format, to: fd, dragged } => {
+                (to.kind, to.fd, to.down) = (12, fd.into_raw_fd(), dragged as c_int);
                 copy_text(&mut to.text, &format);
             }
             Event::Lost => to.kind = 13,
             Event::Gone => to.kind = 14,
+            Event::Over { window, at, time, new } => {
+                (to.kind, to.window, (to.x, to.y), to.time) = (15, window, at, time);
+                to.down = new as c_int;
+            }
+            Event::OverLeft { window } => (to.kind, to.window) = (16, window),
+            Event::Dropped { window } => (to.kind, to.window) = (17, window),
+            Event::Dragged(how) => {
+                (to.kind, to.state) = match how {
+                    Dragged::Over(action) => (18, action as c_int),
+                    Dragged::Dropped => (19, 0),
+                    Dragged::Done => (20, 1),
+                    Dragged::Cancelled => (20, 0),
+                }
+            }
         }
         Some(1)
     })
@@ -803,4 +817,54 @@ unsafe extern "C" fn kn_formats(buffer: *mut c_char, size: c_int) -> c_int {
 unsafe extern "C" fn kn_paste(format: *const c_char) -> c_int {
     let format = unsafe { text(format) };
     with(-1, |l| l.windows.paste(&format).map(into_fd))
+}
+
+// Dragging.
+
+#[no_mangle]
+extern "C" fn kn_drag_icon(x: c_int, y: c_int) -> c_int {
+    with(0, |l| Some(l.windows.icon((x, y))))
+}
+
+#[no_mangle]
+unsafe extern "C" fn kn_drag(
+    from: c_int,
+    icon: c_int,
+    formats: *const *const c_char,
+    count: c_int,
+    actions: c_int,
+) -> c_int {
+    let formats: Vec<String> = unsafe { list(formats, count) }.iter().map(|f| unsafe { text(*f) }).collect();
+    with(0, |l| Some(l.windows.drag(from, icon, &formats, actions as u32) as c_int))
+}
+
+#[no_mangle]
+unsafe extern "C" fn kn_drag_formats(buffer: *mut c_char, size: c_int) -> c_int {
+    let all = with(String::new(), |l| Some(l.windows.drag_formats().join("\n")));
+    if !buffer.is_null() && size > 0 {
+        copy_text(unsafe { std::slice::from_raw_parts_mut(buffer, size as usize) }, &all);
+    }
+    all.len() as c_int
+}
+
+#[no_mangle]
+unsafe extern "C" fn kn_drag_answer(format: *const c_char, actions: c_int, best: c_int) {
+    let format = (!format.is_null()).then(|| unsafe { text(format) });
+    windows(|w| w.drag_answer(format.as_deref(), actions as u32, best as u32))
+}
+
+#[no_mangle]
+unsafe extern "C" fn kn_drag_read(format: *const c_char) -> c_int {
+    let format = unsafe { text(format) };
+    with(-1, |l| l.windows.drag_read(&format).map(into_fd))
+}
+
+#[no_mangle]
+extern "C" fn kn_drag_finish(taken: c_int) {
+    windows(|w| w.drag_finish(taken != 0))
+}
+
+#[no_mangle]
+extern "C" fn kn_set_hotspot(icon: c_int, x: c_int, y: c_int) {
+    windows(|w| w.set_hotspot(icon, (x, y)))
 }

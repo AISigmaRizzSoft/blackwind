@@ -196,6 +196,9 @@ static void update(GtkGesture *g, GdkEvent *e, double x, double y) {
                                        : (dy < 0 ? GTK_PAN_DIRECTION_UP : GTK_PAN_DIRECTION_DOWN);
             g_signal_emit_by_name(g, "pan", d, fabs(across ? dx : dy));
         }
+    } else if (GTK_IS_DRAG_SOURCE(g)) {
+        if (hypot(dx, dy) >= DRAG_THRESHOLD)
+            kg_drag_from(GTK_DRAG_SOURCE(g), f->start_x, f->start_y);
     } else if (GTK_IS_GESTURE_LONG_PRESS(g)) {
         if (hypot(dx, dy) >= DRAG_THRESHOLD)
             stop_timer(g);
@@ -799,6 +802,15 @@ static void route_pointer(KgWindow *w, const KnEvent *e) {
     gdk_event_unref(event);
 }
 
+void kg_let_go(void) {
+    held = 0;
+    grab = NULL;
+    while (active)
+        end(active->data, TRUE);
+    hover(NULL);
+    over = NULL;
+}
+
 static void route_key(KgWindow *w, const KnEvent *e) {
     GtkWidget *target = w->widget;
     GtkRoot *root = W(target)->root ? W(target)->root : (GtkRoot *) target;
@@ -858,7 +870,7 @@ static void focus_controllers(GtkWidget *w, gboolean contains, gboolean is) {
     }
 }
 
-static GPtrArray *way_up(GtkWidget *w) {
+GPtrArray *kg_way_up(GtkWidget *w) {
     GPtrArray *a = g_ptr_array_new_with_free_func(g_object_unref);
     for (; w; w = W(w)->parent)
         g_ptr_array_add(a, g_object_ref(w));
@@ -867,7 +879,7 @@ static GPtrArray *way_up(GtkWidget *w) {
 
 /* The widget with the keyboard is another one now. Either may be missing. */
 void kg_focus_moved(GtkWidget *old, GtkWidget *now) {
-    GPtrArray *from = way_up(old), *to = way_up(now);
+    GPtrArray *from = kg_way_up(old), *to = kg_way_up(now);
     for (guint i = 0; i < from->len; i++) {
         GtkWidget *w = from->pdata[i];
         gboolean stays = g_ptr_array_find(to, w, NULL);
@@ -922,6 +934,7 @@ void kg_forget(GtkWidget *w) {
             }
             break;
         }
+    kg_drag_forget(w);
     GPtrArray *a = W(w)->controllers;
     for (guint i = 0; a && i < a->len; i++)
         if (GTK_IS_GESTURE(a->pdata[i]))

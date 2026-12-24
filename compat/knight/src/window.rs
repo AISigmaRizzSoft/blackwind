@@ -20,7 +20,7 @@ use wayland_client::protocol::{
     wl_callback::{self, WlCallback},
     wl_compositor::WlCompositor,
     wl_data_device::{self, WlDataDevice},
-    wl_data_device_manager::WlDataDeviceManager,
+    wl_data_device_manager::{DndAction, WlDataDeviceManager},
     wl_data_offer::{self, WlDataOffer},
     wl_data_source::{self, WlDataSource},
     wl_keyboard::{self, WlKeyboard},
@@ -111,9 +111,34 @@ pub enum Event {
     Send {
         format: String,
         to: OwnedFd,
+        /// Because of a drag instead of the clipboard.
+        dragged: bool,
     },
     Lost,
+    /// Something is dragged over a window.
+    Over {
+        window: i32,
+        at: (f64, f64),
+        time: u32,
+        new: bool,
+    },
+    OverLeft {
+        window: i32,
+    },
+    Dropped {
+        window: i32,
+    },
+    Dragged(Dragged),
     Gone,
+}
+
+/// How it goes with what we drag.
+pub enum Dragged {
+    /// It would be this action if it were dropped here, or 0.
+    Over(u32),
+    Dropped,
+    Done,
+    Cancelled,
 }
 
 pub struct Place {
@@ -129,6 +154,8 @@ pub struct Place {
 enum Role {
     Window(XdgToplevel),
     Popup(XdgPopup),
+    /// What is next to the pointer while something is dragged.
+    Icon,
 }
 
 struct Buffer {
@@ -141,7 +168,7 @@ struct Buffer {
 
 struct Window {
     surface: WlSurface,
-    shell: XdgSurface,
+    shell: Option<XdgSurface>,
     role: Role,
     buffers: Vec<Buffer>,
     /// The one on screen.
@@ -154,6 +181,9 @@ struct Window {
     configured: bool,
     /// Whether it is too early for another picture.
     waiting: bool,
+    /// Where the pointer is in an icon, and how much of that the next picture has to say.
+    hot: (i32, i32),
+    moved: (i32, i32),
 }
 
 struct State {
@@ -185,6 +215,11 @@ struct State {
     /// What can be pasted, and what may be soon, with their formats.
     offer: Option<WlDataOffer>,
     offers: Vec<(WlDataOffer, Vec<String>)>,
+    /// What is dragged over one of our windows, and the number of that visit.
+    over_us: Option<(i32, WlDataOffer, u32)>,
+    dropped: Option<WlDataOffer>,
+    /// What we drag.
+    drag: Option<WlDataSource>,
 }
 
 pub struct Windows {
@@ -211,6 +246,11 @@ impl State {
         let modifiers = k.mask();
         let stroke = if down { k.stroke(code) } else { k.plain(code) };
         self.events.push_back(Event::Key { window, time, code, down, modifiers, stroke });
+    }
+
+    fn forget(&mut self, offer: &WlDataOffer) {
+        self.offers.retain(|(o, _)| o != offer);
+        offer.destroy();
     }
 
     fn show_cursor(&self) {
@@ -255,6 +295,9 @@ impl Windows {
             source: None,
             offer: None,
             offers: vec![],
+            over_us: None,
+            dropped: None,
+            drag: None,
         };
         let compositor = globals.bind(&qh, 1..=5, ()).map_err(failed)?;
         // For the pointer, the keyboard and what can be pasted.
@@ -263,7 +306,7 @@ impl Windows {
         Ok(Windows { connection, queue, compositor, state, last: 0, app: app.into(), gone: false })
     }
 
-    fn add(&mut self, surface: WlSurface, shell: XdgSurface, role: Role, size: (i32, i32)) -> i32 {
+    fn add(&mut self, surface: WlSurface, shell: Option<XdgSurface>, role: Role, size: (i32, i32)) -> i32 {
         self.last += 1;
         surface.commit();
         let w = Window {
@@ -277,6 +320,8 @@ impl Windows {
             serial: None,
             configured: false,
             waiting: false,
+            hot: (0, 0),
+            moved: (0, 0),
         };
         self.state.windows.insert(self.last, w);
         self.last
@@ -289,12 +334,12 @@ impl Windows {
         let top = shell.get_toplevel(&qh, ());
         top.set_title(title.into());
         top.set_app_id(self.app.clone());
-        self.add(surface, shell, Role::Window(top), (0, 0))
+        self.add(surface, Some(shell), Role::Window(top), (0, 0))
     }
 
     pub fn popup(&mut self, parent: i32, p: &Place, size: (i32, i32)) -> Option<i32> {
         let qh = self.queue.handle();
-        let parent = self.state.windows.get(&parent)?.shell.clone();
+        let parent = self.state.windows.get(&parent)?.shell.clone()?;
         let how = self.positioner(p, size);
         let surface = self.compositor.create_surface(&qh, ());
         let shell = self.state.base.get_xdg_surface(&surface, &qh, ());
@@ -303,7 +348,7 @@ impl Windows {
         if p.grab {
             popup.grab(&self.state.seat, self.state.serial);
         }
-        Some(self.add(surface, shell, Role::Popup(popup), size))
+        Some(self.add(surface, Some(shell), Role::Popup(popup), size))
     }
 
     /// Gives an open popup another place and size, unless it has to be opened again for that.
@@ -359,8 +404,9 @@ impl Windows {
         match w.role {
             Role::Window(t) => t.destroy(),
             Role::Popup(p) => p.destroy(),
+            Role::Icon => {}
         }
-        w.shell.destroy();
+        w.shell.iter().for_each(XdgSurface::destroy);
         w.surface.destroy();
         w.buffers.into_iter().for_each(|b| b.buffer.destroy());
         self.state.over.take_if(|o| o.0 == window);
@@ -372,7 +418,7 @@ impl Windows {
     fn top(&self, window: i32) -> Option<&XdgToplevel> {
         match &self.state.windows.get(&window)?.role {
             Role::Window(t) => Some(t),
-            Role::Popup(_) => None,
+            _ => None,
         }
     }
 
@@ -497,7 +543,15 @@ impl Windows {
             let b = &mut w.buffers[i];
             b.memory.copy_in(0, pixels);
             b.busy = true;
-            w.surface.attach(Some(&b.buffer), 0, 0);
+            let hot = std::mem::take(&mut w.moved);
+            if w.surface.version() >= 5 {
+                w.surface.attach(Some(&b.buffer), 0, 0);
+                if hot != (0, 0) {
+                    w.surface.offset(-hot.0, -hot.1);
+                }
+            } else {
+                w.surface.attach(Some(&b.buffer), -hot.0, -hot.1);
+            }
             if w.surface.version() >= 4 {
                 w.surface.damage_buffer(c.x as i32, c.y as i32, c.w as i32, c.h as i32);
             } else {
@@ -505,9 +559,9 @@ impl Windows {
             }
             w.front = Some(i);
         }
-        if let Some(serial) = w.serial.take() {
-            w.shell.ack_configure(serial);
-            w.shell.set_window_geometry(0, 0, size.0 as i32, size.1 as i32);
+        if let Some((serial, shell)) = w.serial.take().zip(w.shell.as_ref()) {
+            shell.ack_configure(serial);
+            shell.set_window_geometry(0, 0, size.0 as i32, size.1 as i32);
         }
         if changed.is_some() {
             w.surface.frame(&qh, window);
@@ -620,6 +674,77 @@ impl Windows {
         self.flush();
         Some(from.into_handle())
     }
+
+    // Dragging.
+
+    /// Something to draw what is dragged in.
+    pub fn icon(&mut self, hot: (i32, i32)) -> i32 {
+        let surface = self.compositor.create_surface(&self.queue.handle(), ());
+        let n = self.add(surface, None, Role::Icon, (0, 0));
+        let w = self.state.windows.get_mut(&n).unwrap();
+        (w.configured, w.hot, w.moved) = (true, hot, hot);
+        n
+    }
+
+    pub fn set_hotspot(&mut self, icon: i32, hot: (i32, i32)) {
+        if let Some(w) = self.state.windows.get_mut(&icon) {
+            (w.moved, w.hot) = ((w.moved.0 + hot.0 - w.hot.0, w.moved.1 + hot.1 - w.hot.1), hot);
+        }
+    }
+
+    /// Only while a button is down, and the pointer isn't ours until it is dropped.
+    pub fn drag(&mut self, from: i32, icon: i32, formats: &[String], actions: u32) -> bool {
+        let qh = self.queue.handle();
+        let s = &mut self.state;
+        let Some(((manager, device), window)) = s.clipboard.as_ref().zip(s.windows.get(&from)) else { return false };
+        let source = manager.create_data_source(&qh, ());
+        formats.iter().for_each(|f| source.offer(f.clone()));
+        if source.version() >= 3 {
+            source.set_actions(DndAction::from_bits_truncate(actions));
+        }
+        let icon = s.windows.get(&icon).map(|w| &w.surface);
+        device.start_drag(Some(&source), &window.surface, icon, s.serial);
+        if let Some(old) = s.drag.replace(source) {
+            old.destroy();
+        }
+        true
+    }
+
+    fn visitor(&self) -> Option<&WlDataOffer> {
+        self.state.dropped.as_ref().or(self.state.over_us.as_ref().map(|o| &o.1))
+    }
+
+    pub fn drag_formats(&self) -> &[String] {
+        let offer = self.state.offers.iter().find(|(o, _)| Some(o) == self.visitor());
+        offer.map_or(&[], |(_, f)| f)
+    }
+
+    /// Whether what is over a window could be dropped there, and what for.
+    pub fn drag_answer(&self, format: Option<&str>, actions: u32, best: u32) {
+        let Some((_, offer, serial)) = &self.state.over_us else { return };
+        offer.accept(*serial, format.map(Into::into));
+        if offer.version() >= 3 {
+            offer.set_actions(DndAction::from_bits_truncate(actions), DndAction::from_bits_truncate(best));
+        }
+    }
+
+    pub fn drag_read(&mut self, format: &str) -> Option<Handle> {
+        let offer = self.visitor()?.clone();
+        let (from, to): (Pipe, Pipe) = bwos::pipe().ok()?;
+        let to: OwnedFd = to.into_handle().into();
+        offer.receive(format.into(), to.as_fd());
+        self.flush();
+        Some(from.into_handle())
+    }
+
+    /// Everything that was dropped has been read, or it isn't wanted.
+    pub fn drag_finish(&mut self, taken: bool) {
+        let Some(offer) = self.state.dropped.take() else { return };
+        if taken && offer.version() >= 3 {
+            offer.finish();
+        }
+        self.state.forget(&offer);
+    }
 }
 
 type Q = QueueHandle<State>;
@@ -627,7 +752,7 @@ type Q = QueueHandle<State>;
 impl Dispatch<XdgSurface, ()> for State {
     fn event(s: &mut Self, x: &XdgSurface, e: xdg_surface::Event, _: &(), _: &Connection, _: &Q) {
         let xdg_surface::Event::Configure { serial } = e else { return };
-        let Some((n, w)) = s.windows.iter_mut().find(|(_, w)| w.shell == *x) else { return };
+        let Some((n, w)) = s.windows.iter_mut().find(|(_, w)| w.shell.as_ref() == Some(x)) else { return };
         (w.serial, w.configured) = (Some(serial), true);
         if let Role::Window(_) = w.role {
             s.events.push_back(Event::Configure { window: *n, size: w.size, state: w.state });
@@ -821,14 +946,36 @@ impl Dispatch<WlDataDevice, ()> for State {
             wl_data_device::Event::Selection { id } => {
                 s.offer = id;
                 // Older ones can't be used any more.
-                let now = s.offer.clone();
+                let used = [s.offer.clone(), s.over_us.as_ref().map(|o| o.1.clone()), s.dropped.clone()];
                 s.offers.retain(|(o, _)| {
-                    if Some(o) != now.as_ref() {
+                    let keep = used.iter().flatten().any(|u| u == o);
+                    if !keep {
                         o.destroy();
                     }
-                    Some(o) == now.as_ref()
+                    keep
                 });
                 s.events.push_back(Event::Clipboard);
+            }
+            wl_data_device::Event::Enter { serial, surface, x, y, id } => {
+                let (Some(window), Some(offer)) = (s.window_of(&surface), id) else { return };
+                s.over_us = Some((window, offer, serial));
+                s.events.push_back(Event::Over { window, at: (x, y), time: s.now(), new: true });
+            }
+            wl_data_device::Event::Motion { time, x, y } => {
+                let Some((window, ..)) = s.over_us else { return };
+                s.events.push_back(Event::Over { window, at: (x, y), time, new: false });
+            }
+            wl_data_device::Event::Leave => {
+                let Some((window, offer, _)) = s.over_us.take() else { return };
+                s.forget(&offer);
+                s.events.push_back(Event::OverLeft { window });
+            }
+            wl_data_device::Event::Drop => {
+                let Some((window, offer, _)) = s.over_us.take() else { return };
+                if let Some(old) = s.dropped.replace(offer) {
+                    s.forget(&old);
+                }
+                s.events.push_back(Event::Dropped { window });
             }
             _ => {}
         }
@@ -846,14 +993,31 @@ impl Dispatch<WlDataOffer, ()> for State {
 
 impl Dispatch<WlDataSource, ()> for State {
     fn event(s: &mut Self, x: &WlDataSource, e: wl_data_source::Event, _: &(), _: &Connection, _: &Q) {
+        let dragged = s.drag.as_ref() == Some(x);
         match e {
             wl_data_source::Event::Send { mime_type, fd } => {
-                s.events.push_back(Event::Send { format: mime_type, to: fd });
+                s.events.push_back(Event::Send { format: mime_type, to: fd, dragged });
             }
             wl_data_source::Event::Cancelled if s.source.as_ref() == Some(x) => {
                 x.destroy();
                 s.source = None;
                 s.events.push_back(Event::Lost);
+            }
+            _ if !dragged => {}
+            // Older desktops have no actions.
+            wl_data_source::Event::Target { mime_type } if x.version() < 3 => {
+                s.events.push_back(Event::Dragged(Dragged::Over(mime_type.is_some() as u32)));
+            }
+            wl_data_source::Event::Action { dnd_action } => {
+                let action = dnd_action.into_result().map_or(0, |a| a.bits());
+                s.events.push_back(Event::Dragged(Dragged::Over(action)));
+            }
+            wl_data_source::Event::DndDropPerformed => s.events.push_back(Event::Dragged(Dragged::Dropped)),
+            wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled => {
+                x.destroy();
+                s.drag = None;
+                let done = matches!(e, wl_data_source::Event::DndFinished);
+                s.events.push_back(Event::Dragged(if done { Dragged::Done } else { Dragged::Cancelled }));
             }
             _ => {}
         }

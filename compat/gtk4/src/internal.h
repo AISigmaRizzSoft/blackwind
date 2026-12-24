@@ -157,3 +157,16 @@ void kg_draw_paintable(GtkWidget *, GdkPaintable *, GtkSnapshot *, double x, dou
 /* A type of our own, without properties. */
 GType kg_subtype(GType parent, const char *name, GClassInitFunc);
 #define KG_CONST(s) ((char *) (s))
+/* clipboard.c and drag.c */
+typedef GInputStream *(*KgOpen)(gpointer, const char *format);
+void kg_read(GTask *, GdkContentFormats *, const char **names, KgOpen);
+void kg_read_value(GTask *, GdkContentFormats *, GdkContentProvider *own, GType, int priority, KgOpen);
+void kg_send(GdkContentProvider *, const char *format, int fd);
+GInputStream *kg_pipe(GdkContentProvider *, const char *format);
+GdkContentFormats *kg_formats(int (*get)(char *, int));
+void kg_clipboard_event(const KnEvent *);
+void kg_drag_event(KgWindow *, const KnEvent *);
+void kg_drag_forget(GtkWidget *);
+void kg_drag_from(GtkDragSource *, double x, double y);
+void kg_let_go(void); /* the pointer is somebody else's until the buttons are up */
+GPtrArray *kg_way_up(GtkWidget *);

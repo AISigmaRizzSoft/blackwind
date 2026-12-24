@@ -162,3 +162,9 @@ typedef struct {
     GtkWidget *button, *shown, *popup, *list, *search, *arrow, *empty, *stack; GtkListItem *item; GtkListItemFactory *own, *own_list; \
     GtkSingleSelection *chosen, *offered; GtkFilterListModel *filtered; gboolean busy;
 #define GTK_TREE_EXPANDER_FIELDS GtkWidget *arrow; gulong id;
+#define GDK_DRAG_FIELDS int hot_x, hot_y; GtkWidget *icon; gboolean over;
+#define GDK_DROP_FIELDS GHashTable *asked; GtkEventController *at; GtkWidget *widget; double x, y; gboolean dropped, done;
+#define GTK_DRAG_SOURCE_FIELDS GdkPaintable *icon; int hot_x, hot_y; GdkDrag *drag; double x, y;
+#define GTK_DROP_TARGET_FIELDS GCancellable *stop; gboolean dropped;
+#define GTK_DROP_TARGET_ASYNC_FIELDS gboolean rejected;
+#define GTK_DRAG_ICON_FIELDS GtkWidget *focus;

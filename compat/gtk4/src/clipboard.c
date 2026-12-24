@@ -595,9 +595,9 @@ static void set_formats(GdkClipboard *c, GdkContentFormats *take) {
     gdk_content_formats_unref(take);
     g_signal_emit_by_name(c, "changed");
 }
-static GdkContentFormats *of_others(void) {
+GdkContentFormats *kg_formats(int (*get)(char *, int)) {
     char *list = g_malloc0(16384);
-    kn_formats(list, 16384);
+    get(list, 16384);
     char **names = g_strsplit(list, "\n", -1);
     GdkContentFormatsBuilder *b = gdk_content_formats_builder_new();
     for (char **n = names; *n; n++)
@@ -675,56 +675,54 @@ void gdk_clipboard_set_texture(GdkClipboard *c, GdkTexture *t) {
     gdk_clipboard_set(c, GDK_TYPE_TEXTURE, t);
 }
 
-static void sent(GObject *o, GAsyncResult *r, gpointer stream) {
-    gdk_content_provider_write_mime_type_finish(GDK_CONTENT_PROVIDER(o), r, NULL);
-    g_output_stream_close(stream, NULL, NULL);
-    g_object_unref(stream);
-}
-void kg_clipboard_event(const KnEvent *e) {
-    GdkClipboard *c = shared();
-    if (e->kind == KN_SEND) {
-        GOutputStream *o = g_unix_output_stream_new(e->fd, TRUE);
-        g_unix_set_fd_nonblocking(e->fd, FALSE, NULL);
-        if (C(c)->content)
-            gdk_content_provider_write_mime_type_async(C(c)->content, e->text, o, G_PRIORITY_DEFAULT, NULL, sent, o);
-        else
-            g_object_unref(o);
-    } else if (e->kind == KN_LOST) {
-        let_go(c);
-        g_object_notify(G_OBJECT(c), "local");
-        g_object_notify(G_OBJECT(c), "content");
-    } else if (!C(c)->content) {
-        set_formats(c, of_others());
-    }
-}
-
-/* ---- Reading it ---- */
-
 static void read_done(GObject *o, GAsyncResult *r, gpointer out) {
     gdk_content_provider_write_mime_type_finish(GDK_CONTENT_PROVIDER(o), r, NULL);
     g_output_stream_close(out, NULL, NULL);
     g_object_unref(out);
 }
+void kg_send(GdkContentProvider *p, const char *format, int fd) {
+    GOutputStream *o = g_unix_output_stream_new(fd, TRUE);
+    if (p)
+        gdk_content_provider_write_mime_type_async(p, format, o, G_PRIORITY_DEFAULT, NULL, read_done, o);
+    else
+        g_object_unref(o);
+}
 /* Bytes of one format, from ourselves through a pipe. */
-static GInputStream *open_format(GdkClipboard *c, const char *name) {
-    if (C(c)->content) {
-        int fds[2];
-        if (!g_unix_open_pipe(fds, FD_CLOEXEC, NULL))
-            return NULL;
-        g_unix_set_fd_nonblocking(fds[0], TRUE, NULL);
-        GOutputStream *o = g_unix_output_stream_new(fds[1], TRUE);
-        gdk_content_provider_write_mime_type_async(C(c)->content, name, o, G_PRIORITY_DEFAULT, NULL, read_done, o);
-        return g_unix_input_stream_new(fds[0], TRUE);
+GInputStream *kg_pipe(GdkContentProvider *p, const char *format) {
+    int fds[2];
+    if (!g_unix_open_pipe(fds, FD_CLOEXEC, NULL))
+        return NULL;
+    g_unix_set_fd_nonblocking(fds[0], TRUE, NULL);
+    kg_send(p, format, fds[1]);
+    return g_unix_input_stream_new(fds[0], TRUE);
+}
+void kg_clipboard_event(const KnEvent *e) {
+    GdkClipboard *c = shared();
+    if (e->kind == KN_SEND) {
+        g_unix_set_fd_nonblocking(e->fd, FALSE, NULL);
+        kg_send(C(c)->content, e->text, e->fd);
+    } else if (e->kind == KN_LOST) {
+        let_go(c);
+        g_object_notify(G_OBJECT(c), "local");
+        g_object_notify(G_OBJECT(c), "content");
+    } else if (!C(c)->content) {
+        set_formats(c, kg_formats(kn_formats));
     }
+}
+
+/* ---- Reading it ---- */
+
+static GInputStream *open_format(GdkClipboard *c, const char *name) {
+    if (C(c)->content)
+        return kg_pipe(C(c)->content, name);
     int fd = c == shared() ? kn_paste(name) : -1;
     return fd >= 0 ? g_unix_input_stream_new(fd, TRUE) : NULL;
 }
-void gdk_clipboard_read_async(GdkClipboard *c, const char **names, int priority, GCancellable *cancel,
-                              GAsyncReadyCallback f, gpointer data) {
-    GTask *task = g_task_new(c, cancel, f, data);
+/* Also for what is dropped */
+void kg_read(GTask *task, GdkContentFormats *formats, const char **names, KgOpen open) {
     for (; names && *names; names++)
-        if (gdk_content_formats_contain_mime_type(C(c)->formats, *names)) {
-            GInputStream *in = open_format(c, *names);
+        if (gdk_content_formats_contain_mime_type(formats, *names)) {
+            GInputStream *in = open(g_task_get_source_object(task), *names);
             if (!in)
                 break;
             g_task_set_task_data(task, (gpointer) gdk_intern_mime_type(*names), NULL);
@@ -732,8 +730,12 @@ void gdk_clipboard_read_async(GdkClipboard *c, const char **names, int priority,
             g_object_unref(task);
             return;
         }
-    g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "There is nothing like that on the clipboard");
+    g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "There is nothing like that");
     g_object_unref(task);
+}
+void gdk_clipboard_read_async(GdkClipboard *c, const char **names, int priority, GCancellable *cancel,
+                              GAsyncReadyCallback f, gpointer data) {
+    kg_read(g_task_new(c, cancel, f, data), C(c)->formats, names, (KgOpen) open_format);
 }
 GInputStream *gdk_clipboard_read_finish(GdkClipboard *c, GAsyncResult *r, const char **name, GError **error) {
     if (name)
@@ -753,32 +755,34 @@ static void value_read(GObject *o, GAsyncResult *r, gpointer task) {
         g_task_return_error(task, error);
     g_object_unref(task);
 }
-void gdk_clipboard_read_value_async(GdkClipboard *c, GType type, int priority, GCancellable *cancel, GAsyncReadyCallback f,
-                                    gpointer data) {
-    GTask *task = g_task_new(c, cancel, f, data);
+void kg_read_value(GTask *task, GdkContentFormats *formats, GdkContentProvider *own, GType type, int priority, KgOpen open) {
     GValue *v = g_new0(GValue, 1);
+    GCancellable *cancel = g_task_get_cancellable(task);
     prepare();
     g_value_init(v, type);
     g_task_set_task_data(task, v, free_value);
-    if (C(c)->content && gdk_content_provider_get_value(C(c)->content, v, NULL)) {
+    if (own && gdk_content_provider_get_value(own, v, NULL)) {
         g_task_return_boolean(task, TRUE);
         g_object_unref(task);
         return;
     }
     for (guint i = from_bytes->len; i-- > 0;) {
         Turner *t = &g_array_index(from_bytes, Turner, i);
-        if (!g_type_is_a(type, t->type) || !gdk_content_formats_contain_mime_type(C(c)->formats, t->name))
+        if (!g_type_is_a(type, t->type) || !gdk_content_formats_contain_mime_type(formats, t->name))
             continue;
-        GInputStream *in = open_format(c, t->name);
+        GInputStream *in = open(g_task_get_source_object(task), t->name);
         if (!in)
             continue;
         gdk_content_deserialize_async(in, t->name, type, priority, cancel, value_read, task);
         g_object_unref(in);
         return;
     }
-    g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "There is no %s on the clipboard",
-                            g_type_name(type));
+    g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "There is no %s", g_type_name(type));
     g_object_unref(task);
+}
+void gdk_clipboard_read_value_async(GdkClipboard *c, GType type, int priority, GCancellable *cancel, GAsyncReadyCallback f,
+                                    gpointer data) {
+    kg_read_value(g_task_new(c, cancel, f, data), C(c)->formats, C(c)->content, type, priority, (KgOpen) open_format);
 }
 const GValue *gdk_clipboard_read_value_finish(GdkClipboard *c, GAsyncResult *r, GError **error) {
     return g_task_propagate_boolean(G_TASK(r), error) ? g_task_get_task_data(G_TASK(r)) : NULL;

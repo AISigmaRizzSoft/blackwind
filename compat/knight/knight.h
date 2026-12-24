@@ -162,9 +162,15 @@ enum {
     KN_CLOSED,      /* the user wants it closed, or a popup should go away */
     KN_FRAME,
     KN_CLIPBOARD,   /* there is something else to paste */
-    KN_SEND,        /* write what was copied to fd, in the format in text, and close it */
+    KN_SEND,        /* write what was copied to fd, in the format in text, and close it; or what is dragged, if down */
     KN_LOST,        /* someone else copied something */
     KN_GONE,        /* the desktop is gone */
+    KN_OVER,        /* something is dragged over the window, to x and y; it just came in if down */
+    KN_OVER_LEFT,
+    KN_DROPPED,     /* it was let go there */
+    KN_DRAGGED,     /* what we drag would do this where it is now: state has an action or 0 */
+    KN_DRAG_DROPPED,/* and there it was let go */
+    KN_DRAG_DONE,   /* somebody took it if state isn't 0 */
 };
 typedef struct {
     int kind, window;
@@ -190,6 +196,23 @@ void kn_flush(void);
 void kn_copy(const char *const *formats, int count); /* none to clear it */
 int kn_formats(char *buffer, int size); /* a line for each, with what others have copied; returns the length */
 int kn_paste(const char *format); /* a file descriptor to read from without waiting, or -1 */
+
+/* ---- Dragging ---- */
+
+enum { KN_DRAG_COPY = 1, KN_DRAG_MOVE = 2, KN_DRAG_ASK = 4 };
+/* A window for a picture that moves with the pointer, which is at x and y in it.
+ * kn_draw into it at any time after kn_drag, and kn_close it. */
+int kn_drag_icon(int x, int y);
+void kn_set_hotspot(int icon, int x, int y);
+/* While a button is down in this window. After this only KN_DRAG... come until it was let go. */
+int kn_drag(int window, int icon, const char *const *formats, int count, int actions);
+/* What is dragged over one of our windows, or was dropped there: like kn_formats and kn_paste */
+int kn_drag_formats(char *buffer, int size);
+int kn_drag_read(const char *format);
+/* Answer each KN_OVER: a format that is wanted, or NULL, and what could be done */
+void kn_drag_answer(const char *format, int actions, int best);
+/* After KN_DROPPED, once everything has been read */
+void kn_drag_finish(int taken);
 
 #ifdef __cplusplus
 }

@@ -56,7 +56,6 @@ static KgWindow *by_number(int number) {
 }
 
 static gboolean dispatch(GSource *s, GSourceFunc f, gpointer data) {
-    void kg_clipboard_event(const KnEvent *);
     gboolean kg_tip_event(const KnEvent *);
     KnEvent e;
     while (kn_next(&e)) {
@@ -67,8 +66,21 @@ static gboolean dispatch(GSource *s, GSourceFunc f, gpointer data) {
         case KN_GONE:
             g_message("Lost connection to the desktop");
             _exit(1);
-        case KN_CLIPBOARD:
+        case KN_OVER:
+        case KN_OVER_LEFT:
+        case KN_DROPPED:
+        case KN_DRAGGED:
+        case KN_DRAG_DROPPED:
+        case KN_DRAG_DONE:
+            kg_drag_event(w, &e);
+            break;
         case KN_SEND:
+            if (e.down) {
+                kg_drag_event(w, &e);
+                break;
+            }
+            /* fall through */
+        case KN_CLIPBOARD:
         case KN_LOST:
             kg_clipboard_event(&e);
             break;
