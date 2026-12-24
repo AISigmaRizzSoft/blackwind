@@ -56,6 +56,7 @@ void kn_style(KnNode, KnStyle *);
 /* Style sheets of the toolkit and app, on top of the usual look. The theme comes
  * after it. For each problem, say is called with the line and what it is. */
 void kn_set_css(const char *css, void (*say)(int line, const char *problem, void *), void *data);
+int kn_color(const char *name, uint32_t *color); /* from @define-color; 0 if there is none */
 int kn_is_dark(void);
 
 /* ---- Pictures ---- */

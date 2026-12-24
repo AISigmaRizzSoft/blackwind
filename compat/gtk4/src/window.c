@@ -98,7 +98,7 @@ static void window_layout(GtkWidget *me) {
         kg_sync(me);
 }
 
-static void class_if(GtkWidget *w, const char *name, gboolean on) {
+void kg_class_if(GtkWidget *w, const char *name, gboolean on) {
     if (on)
         gtk_widget_add_css_class(w, name);
     else
@@ -119,8 +119,8 @@ static void window_event(GtkWidget *me, const KnEvent *e) {
     k->state = e->state;
     gtk_window__put_maximized(w, (e->state & KN_MAXIMIZED) != 0);
     gtk_window__put_fullscreened(w, (e->state & KN_FULLSCREEN) != 0);
-    class_if(me, "maximized", F(w)->maximized);
-    class_if(me, "fullscreen", F(w)->fullscreened);
+    kg_class_if(me, "maximized", F(w)->maximized);
+    kg_class_if(me, "fullscreen", F(w)->fullscreened);
     if (e->width > 0 && e->height > 0) {
         k->width = e->width;
         k->height = e->height;
@@ -651,6 +651,7 @@ int kg_window_edge(KgWindow *k, double x, double y) {
 }
 
 void gtk_window__init(GtkWindow *w) {
+    W(w)->visible = FALSE;
     GtkWidget *me = GTK_WIDGET(w);
     KgWindow *k = KW(w) = kg_window_new(me, FALSE);
     k->layout = window_layout;
@@ -975,6 +976,7 @@ static gboolean popover_focus(GtkWidget *w, GtkDirectionType d) {
 }
 
 void gtk_popover__init(GtkPopover *p) {
+    W(p)->visible = FALSE;
     KgWindow *k = KW(p) = kg_window_new(GTK_WIDGET(p), TRUE);
     k->layout = popover_layout;
     k->event = popover_event;

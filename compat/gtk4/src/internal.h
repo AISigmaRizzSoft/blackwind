@@ -70,6 +70,7 @@ void kg_orientation_class(GtkWidget *);
 /* display.c */
 gboolean kg_open(void);
 gboolean kg_started(void);
+gboolean kg_is_open(void);
 GdkDisplay *kg_display(void);
 GdkSeat *kg_seat(void);
 GdkDevice *kg_pointer(void);
@@ -90,6 +91,15 @@ gboolean kg_window_blocked(KgWindow *); /* there is a dialog in front of it */
 gboolean kg_run_wider_shortcuts(GtkWidget *root, GdkEvent *);
 void kg_window_controls(GtkWindow *); /* what they show may be something else */
 GtkWidget *kg_plain(const char *css_name); /* a widget that holds others in a layout */
+
+void kg_class_if(GtkWidget *, const char *name, gboolean on);
+
+/* bars.c */
+/* Something that others are placed in by hand. */
+typedef void (*KgPlace)(GtkWidget *, int width, int height, int baseline);
+typedef void (*KgMeasure)(GtkWidget *, GtkOrientation, int for_size, int *min, int *nat, int *min_base, int *nat_base);
+GtkWidget *kg_place(const char *css_name, KgMeasure, KgPlace, gpointer data);
+gpointer kg_place_data(GtkWidget *);
 
 /* events.c */
 GdkEvent *kg_event_new(GdkEventType, KgWindow *, const KnEvent *);
@@ -135,6 +145,7 @@ void kg_template_init(GtkWidget *, GType);
 /* icons.c */
 GdkPaintable *kg_icon(GtkWidget *, const char *name, int size);
 GdkPaintable *kg_gicon(GtkWidget *, GIcon *, int size);
+void kg_draw_paintable(GtkWidget *, GdkPaintable *, GtkSnapshot *, double x, double y, double width, double height);
 
 /* A type of our own, without properties. */
 GType kg_subtype(GType parent, const char *name, GClassInitFunc);

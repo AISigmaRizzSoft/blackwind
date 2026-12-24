@@ -610,6 +610,13 @@ impl Styles {
         problems
     }
 
+    /// What a name from `@define-color` stands for.
+    pub fn named_color(&self, name: &str) -> Option<Color> {
+        let style = Style::default();
+        let values = Values { style: &style, parent: &style, colors: &self.colors, root_font: style.font_size };
+        values.color(&[Token::At(name.into())], 0)
+    }
+
     pub fn style(&mut self, path: &[Element], parent: &Rc<Style>) -> Rc<Style> {
         // Rules in the order they apply: origin, then weight, then position.
         let mut found: Vec<(Origin, u32, u32)> = vec![];

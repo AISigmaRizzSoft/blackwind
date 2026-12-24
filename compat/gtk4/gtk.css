@@ -1,0 +1,407 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later
+ * What the parts of GTK and libadwaita widgets need on top of the look that comes
+ * with libknight: mostly sizes. Colors come from there and from the theme. */
+
+/* Names that apps know. */
+@define-color accent_color lighter(@accent);
+@define-color accent_bg_color @accent;
+@define-color accent_fg_color @accent_fg;
+@define-color destructive_color #ff7b72;
+@define-color destructive_bg_color #c93a4b;
+@define-color destructive_fg_color white;
+@define-color success_color #7ed69a;
+@define-color success_bg_color #2f8f55;
+@define-color success_fg_color white;
+@define-color warning_color #f2c55c;
+@define-color warning_bg_color #c98a12;
+@define-color warning_fg_color white;
+@define-color error_color #ff7b72;
+@define-color error_bg_color #c93a4b;
+@define-color error_fg_color white;
+@define-color window_bg_color @window_bg;
+@define-color window_fg_color @window_fg;
+@define-color view_bg_color @view_bg;
+@define-color view_fg_color @window_fg;
+@define-color headerbar_bg_color @headerbar_bg;
+@define-color headerbar_fg_color @window_fg;
+@define-color headerbar_border_color @line;
+@define-color headerbar_backdrop_color @headerbar_bg;
+@define-color headerbar_shade_color @line;
+@define-color sidebar_bg_color @headerbar_bg;
+@define-color sidebar_fg_color @window_fg;
+@define-color card_bg_color @view_bg;
+@define-color card_fg_color @window_fg;
+@define-color card_shade_color @line;
+@define-color dialog_bg_color @window_bg;
+@define-color dialog_fg_color @window_fg;
+@define-color popover_bg_color @view_bg;
+@define-color popover_fg_color @window_fg;
+@define-color shade_color rgba(0, 0, 0, 0.25);
+@define-color theme_fg_color @window_fg;
+@define-color theme_text_color @window_fg;
+@define-color theme_bg_color @window_bg;
+@define-color theme_base_color @view_bg;
+@define-color theme_selected_bg_color @accent;
+@define-color theme_selected_fg_color @accent_fg;
+@define-color insensitive_fg_color alpha(@window_fg, 0.5);
+@define-color insensitive_bg_color @window_bg;
+@define-color insensitive_base_color @view_bg;
+@define-color theme_unfocused_fg_color @window_fg;
+@define-color theme_unfocused_text_color @window_fg;
+@define-color theme_unfocused_bg_color @window_bg;
+@define-color theme_unfocused_base_color @view_bg;
+@define-color theme_unfocused_selected_bg_color @accent;
+@define-color theme_unfocused_selected_fg_color @accent_fg;
+@define-color borders @line;
+@define-color unfocused_borders @line;
+
+/* All that is in a disabled widget is disabled too, but only one of them is dimmed. */
+*:disabled { opacity: 1 }
+label:disabled, image:disabled, button:disabled, entry:disabled, switch:disabled, scale:disabled, check:disabled,
+radio:disabled, spinbutton:disabled, progressbar:disabled, dropdown:disabled, levelbar:disabled { opacity: 0.45 }
+button:disabled *, entry:disabled *, switch:disabled *, scale:disabled *, spinbutton:disabled *, progressbar:disabled *,
+dropdown:disabled *, levelbar:disabled * { opacity: 1 }
+
+/* ---- Windows ---- */
+
+window.fullscreen { border: none; border-radius: 0 }
+window.maximized headerbar, window.fullscreen headerbar { border-radius: 0 }
+window:not(.csd):not(.background) { background: transparent; border: none }
+window.popup { background: transparent; border: none; border-radius: 0 }
+
+headerbar {
+    background: @headerbar_bg;
+    border-bottom: 1px solid @line;
+    border-radius: 11px 11px 0 0;
+    min-height: 46px;
+}
+headerbar.flat { background: transparent; border-bottom-width: 0 }
+headerbar > windowhandle > box { padding: 6px 7px; border-spacing: 6px }
+headerbar box.start, headerbar box.end { border-spacing: 6px }
+headerbar .title, .title:not(label) { font-size: 100%; font-weight: bold; padding: 0 12px }
+headerbar .subtitle { font-size: 83%; opacity: 0.6; padding: 0 12px }
+window:backdrop headerbar .title { opacity: 0.6 }
+.titlebar { min-height: 34px }
+headerbar button { background: transparent; min-height: 22px }
+headerbar button:hover { background: @control }
+headerbar button:active, headerbar button:checked { background: alpha(@window_fg, 0.2) }
+headerbar button.raised { background: @control }
+headerbar button.raised:hover { background: alpha(@window_fg, 0.15) }
+headerbar .linked > button { background: @control }
+headerbar .linked > button:checked { background: alpha(@window_fg, 0.24) }
+
+windowcontrols { border-spacing: 3px }
+windowcontrols > button, headerbar windowcontrols > button {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    margin: 0 2px;
+    border-radius: 12px;
+    background: @control;
+}
+windowcontrols > button:hover { background: alpha(@window_fg, 0.2) }
+windowcontrols > .icon { margin: 0 6px }
+
+/* ---- Text ---- */
+
+.heading { font-weight: bold }
+.body { font-weight: 400 }
+.caption { font-size: 82% }
+.caption-heading { font-size: 82%; font-weight: bold }
+.title-1 { font-size: 181%; font-weight: 800 }
+.title-2 { font-size: 136%; font-weight: 800 }
+.title-3 { font-size: 136%; font-weight: bold }
+.title-4 { font-size: 118%; font-weight: bold }
+.large-title { font-size: 24pt; font-weight: 300 }
+.dim-label, .dimmed { opacity: 0.6 }
+.monospace { font-family: monospace }
+.numeric { font-weight: 400 }
+label.error, .error { color: @error_color }
+label.warning, .warning { color: @warning_color }
+label.success, .success { color: @success_color }
+label.accent, .accent { color: @accent_color }
+label > selection, selection { background: alpha(@accent, 0.5) }
+label link, link, button.link, label.link { color: @accent_color }
+
+.normal-icons { icon-size: 16px }
+.large-icons { icon-size: 32px }
+
+/* ---- Buttons ---- */
+
+button { min-width: 16px; min-height: 22px; border-spacing: 6px }
+button > box { border-spacing: 6px }
+button > label { font-weight: bold }
+button.image-button { padding: 6px; min-width: 22px }
+button.text-button { padding: 6px 16px }
+button.image-text-button { padding: 6px 12px }
+button.circular, button.pill { border-radius: 100px }
+button.circular { padding: 6px; min-width: 22px }
+button.pill { padding: 10px 32px }
+button.flat { padding: 6px 12px }
+button.flat.image-button, button.flat.circular { padding: 6px }
+button.flat:active, button.flat:checked { background: alpha(@window_fg, 0.2) }
+button.suggested-action, button.default { background: @accent; color: @accent_fg }
+button.suggested-action:hover { background: lighter(@accent) }
+button.suggested-action:active { background: darker(@accent) }
+button.destructive-action { background: @destructive_bg_color; color: @destructive_fg_color }
+button.destructive-action:hover { background: lighter(@destructive_bg_color) }
+button.opaque { background: mix(@window_bg, @window_fg, 0.15) }
+button.osd, .osd { background: rgba(0, 0, 0, 0.7); color: white }
+button.link { background: transparent; padding: 6px 4px }
+button.link:hover { color: lighter(@accent_color) }
+.linked > button, .linked > menubutton > button, .linked > entry { border-radius: 0 }
+.linked > button:first-child, .linked > entry:first-child { border-radius: 7px 0 0 7px }
+.linked > button:last-child, .linked > entry:last-child { border-radius: 0 7px 7px 0 }
+.linked.vertical > button:first-child, .linked.vertical > entry:first-child { border-radius: 7px 7px 0 0 }
+.linked.vertical > button:last-child, .linked.vertical > entry:last-child { border-radius: 0 0 7px 7px }
+.toolbar { padding: 6px; border-spacing: 6px }
+menubutton > button > box { border-spacing: 6px }
+arrow { icon-size: 16px; min-width: 16px; min-height: 16px }
+
+checkbutton { border-spacing: 8px; padding: 3px; border-radius: 7px }
+checkbutton.text-button { padding: 4px }
+check, radio {
+    min-width: 16px;
+    min-height: 16px;
+    padding: 1px;
+    border: 1px solid alpha(@window_fg, 0.35);
+    background: @control;
+    color: @accent_fg;
+    icon-size: 14px;
+}
+check { border-radius: 5px }
+radio { border-radius: 100px }
+check:checked, radio:checked, check:indeterminate, radio:indeterminate { background: @accent; border-color: @accent }
+checkbutton:focus-visible { outline: 2px solid @accent }
+
+switch { min-width: 46px; min-height: 26px }
+switch > image { min-width: 0; min-height: 0; opacity: 0 }
+
+/* ---- Ranges ---- */
+
+scale { min-width: 10px; min-height: 10px; padding: 12px }
+scale.horizontal > trough { min-height: 6px }
+scale.vertical > trough { min-width: 6px }
+scale > trough > slider { margin: -7px }
+scale > trough > fill { background: alpha(@window_fg, 0.2); border-radius: 3px }
+scale > trough > highlight { min-width: 6px; min-height: 6px }
+scale > value { opacity: 0.6; font-size: 90% }
+scale marks { opacity: 0.6; font-size: 90% }
+scale indicator { background: alpha(@window_fg, 0.4); min-width: 1px; min-height: 6px }
+
+progressbar > trough { background: alpha(@window_fg, 0.15); border-radius: 4px; min-width: 60px; min-height: 8px }
+progressbar.vertical > trough { min-width: 8px; min-height: 60px }
+progressbar > trough > progress { background: @accent; border-radius: 4px; min-width: 8px; min-height: 8px }
+progressbar > text { font-size: 85%; opacity: 0.6; margin-bottom: 4px }
+progressbar.osd > trough { background: transparent }
+
+levelbar > trough { min-height: 8px }
+levelbar > trough > block { background: alpha(@window_fg, 0.15); border-radius: 4px; min-width: 32px; min-height: 8px }
+levelbar > trough > block.filled { background: @accent }
+levelbar > trough > block.low { background: @warning_bg_color }
+levelbar > trough > block.empty { background: alpha(@window_fg, 0.15) }
+
+scrollbar { min-width: 8px; min-height: 8px }
+scrollbar > range > trough { background: transparent }
+scrollbar > range > trough > slider {
+    background: alpha(@window_fg, 0.3);
+    border-radius: 100px;
+    min-width: 6px;
+    min-height: 6px;
+    margin: 3px;
+}
+scrollbar.horizontal > range > trough > slider { min-width: 40px }
+scrollbar.vertical > range > trough > slider { min-height: 40px }
+scrollbar > range > trough > slider:hover { background: alpha(@window_fg, 0.5) }
+scrollbar.overlay-indicator:not(.hovering) > range > trough > slider { min-width: 3px }
+scrolledwindow.frame, frame { border: 1px solid @line; border-radius: 10px }
+scrolledwindow > undershoot, scrolledwindow > overshoot { background: transparent }
+frame > label { margin: 4px }
+
+/* ---- Entries ---- */
+
+entry, spinbutton { min-height: 24px; border-spacing: 6px }
+entry > text, spinbutton > text { min-width: 20px }
+entry > image { opacity: 0.7 }
+entry.flat { background: transparent; border: none }
+entry:focus-within, spinbutton:focus-within { border-color: @accent; box-shadow: 0 0 0 1px @accent }
+entry.error, spinbutton.error { border-color: @error_color; color: @window_fg }
+entry.success { border-color: @success_color; color: @window_fg }
+entry.warning { border-color: @warning_color; color: @window_fg }
+entry > progress > trough > progress { border-bottom: 2px solid @accent }
+text placeholder, placeholder { opacity: 0.5 }
+spinbutton { background: @control; border: 1px solid @line; border-radius: 7px }
+spinbutton > text { padding: 5px 9px }
+spinbutton > button { background: transparent; border-radius: 0; padding: 5px 9px; border-left: 1px solid @line }
+spinbutton > button:hover { background: @control }
+spinbutton > button:last-child { border-radius: 0 6px 6px 0 }
+editablelabel > stack > text { background: @control; border-radius: 5px }
+textview { background: @view_bg }
+textview > text { background: transparent }
+textview > border { background: @headerbar_bg }
+
+/* ---- Menus and what floats ---- */
+
+popover { padding: 4px }
+popover > contents {
+    background: mix(@view_bg, @window_fg, 0.05);
+    border: 1px solid @line;
+    border-radius: 12px;
+    padding: 8px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+popover > arrow { min-width: 0; min-height: 0; background: transparent }
+popover.menu > contents { padding: 5px }
+popover modelbutton, .menu modelbutton, modelbutton {
+    min-height: 24px;
+    min-width: 40px;
+    padding: 3px 10px;
+    border-radius: 7px;
+    border-spacing: 10px;
+}
+modelbutton:hover, modelbutton:focus-visible, modelbutton:selected { background: alpha(@window_fg, 0.12) }
+modelbutton:active { background: alpha(@window_fg, 0.2) }
+modelbutton > accelerator { opacity: 0.6; margin-left: 18px }
+modelbutton check, modelbutton radio { min-width: 12px; min-height: 12px; icon-size: 12px }
+popover.menu separator { margin: 5px 0 }
+popover.menu label.title { opacity: 0.6; padding: 6px 10px }
+menubar { background: @headerbar_bg }
+menubar > item { padding: 5px 10px; border-radius: 7px }
+menubar > item:hover, menubar > item:selected { background: @control }
+tooltip {
+    background: mix(@view_bg, @window_fg, 0.08);
+    color: @window_fg;
+    border: 1px solid @line;
+    border-radius: 9px;
+    padding: 6px 10px;
+}
+tooltip > box { border-spacing: 6px }
+separator { background: @line; min-width: 1px; min-height: 1px }
+separator.spacer { background: transparent }
+paned > separator { min-width: 1px; min-height: 1px }
+paned > separator.wide { min-width: 5px; min-height: 5px }
+
+/* ---- Lists ---- */
+
+.view, listview, gridview, columnview, treeview, iconview, list, textview, calendar { background: @view_bg }
+row, listview > row, list > row { padding: 2px; border-radius: 0 }
+listview > row, columnview > listview > row { padding: 8px 6px }
+row.activatable:hover { background: alpha(@window_fg, 0.06) }
+row.activatable:active { background: alpha(@window_fg, 0.12) }
+row:selected, gridview > child:selected, flowboxchild:selected, iconview:selected { background: alpha(@accent, 0.35) }
+row:focus-visible, gridview > child:focus-visible, flowboxchild:focus-visible { outline: 2px solid @accent }
+gridview > child { padding: 3px }
+flowboxchild { padding: 3px; border-radius: 6px }
+list.separators > row, .separators > row, list.boxed-list > row { border-bottom: 1px solid @line }
+list.boxed-list > row:last-child, .separators > row:last-child { border-bottom: none }
+list.boxed-list, .card { background: @view_bg; border: 1px solid @line; border-radius: 12px }
+.card { padding: 0 }
+list.boxed-list > row:first-child { border-radius: 11px 11px 0 0 }
+list.boxed-list > row:last-child { border-radius: 0 0 11px 11px }
+list.navigation-sidebar, .navigation-sidebar { background: transparent; padding: 6px 0 }
+.navigation-sidebar > row { min-height: 36px; padding: 0 8px; border-radius: 6px; margin: 0 6px 2px }
+.navigation-sidebar > separator { margin: 6px }
+.navigation-sidebar > row:selected { background: alpha(@window_fg, 0.12) }
+listview.view.separators > row { border-bottom: 1px solid @line }
+columnview > header > button { background: transparent; border-radius: 0; padding: 4px 8px }
+columnview > header > button label { opacity: 0.6 }
+columnview > listview > row { padding: 0 }
+columnview > listview > row > cell { padding: 8px 6px }
+treeexpander { border-spacing: 4px }
+treeexpander > indent { min-width: 16px }
+expander { min-width: 16px; min-height: 16px; icon-size: 16px }
+expander-widget > box { border-spacing: 6px }
+expander-widget > box > title { border-spacing: 6px }
+treeview header button, treeview.view header button { padding: 4px 6px; border-radius: 0; background: transparent }
+calendar { padding: 4px; border: 1px solid @line; border-radius: 9px }
+calendar > header { border-bottom: 1px solid @line }
+calendar > grid > label { border-radius: 100px; min-width: 26px; min-height: 26px }
+calendar > grid > label.today { box-shadow: 0 0 0 1px @accent }
+calendar > grid > label:selected { background: @accent; color: @accent_fg }
+calendar > grid > label.other-month { opacity: 0.35 }
+
+/* ---- What holds others ---- */
+
+notebook > header { background: @headerbar_bg; border-bottom: 1px solid @line; padding: 4px 4px 0 }
+notebook > header.bottom { border-bottom: none; border-top: 1px solid @line }
+notebook > header > tabs > tab { padding: 5px 12px; border-radius: 7px 7px 0 0; border-spacing: 6px; min-height: 24px }
+notebook > header > tabs > tab:hover { background: @control }
+notebook > header > tabs > tab:checked { background: alpha(@window_fg, 0.13); box-shadow: 0 -2px 0 @accent }
+stackswitcher > button { padding: 5px 14px }
+stacksidebar row { padding: 10px 6px }
+searchbar > revealer > box, actionbar > revealer > box {
+    background: @headerbar_bg;
+    padding: 6px;
+    border-spacing: 6px;
+}
+searchbar > revealer > box { border-bottom: 1px solid @line }
+actionbar > revealer > box { border-top: 1px solid @line }
+infobar > revealer > box { padding: 6px; border-spacing: 6px; background: alpha(@accent, 0.25) }
+infobar.warning > revealer > box { background: alpha(@warning_bg_color, 0.35); color: @window_fg }
+infobar.error > revealer > box { background: alpha(@error_bg_color, 0.35); color: @window_fg }
+statusbar { padding: 6px 10px }
+.dialog-action-area { margin: 6px; border-spacing: 6px }
+.dialog-action-box > .dialog-action-area { padding: 6px }
+.app-notification, .osd { border-radius: 9px; padding: 8px }
+spinner { min-width: 16px; min-height: 16px }
+colorswatch { border-radius: 6px; min-width: 32px; min-height: 26px }
+drawing area { background: transparent }
+shortcut > .keycap { background: @control; border: 1px solid @line; border-radius: 6px; padding: 2px 6px }
+
+window.dialog.message .titlebar { min-height: 20px; background: transparent; border: none }
+window.message headerbar { background: transparent; border-bottom-width: 0 }
+window.message .dialog-action-area { margin: 0; padding: 12px; border-spacing: 10px }
+window.message .dialog-action-area > button { padding: 9px 16px }
+box.message-area { padding: 6px 24px 12px }
+
+/* ---- libadwaita ---- */
+
+window.messagedialog, dialog.alert > floating-sheet > sheet { background: @window_bg; border-radius: 14px }
+window.messagedialog .message-area, .alert .message-area { padding: 32px 24px 24px; border-spacing: 10px }
+window.messagedialog .response-area, .alert .response-area { padding: 0 24px 24px; border-spacing: 10px }
+window.messagedialog .response-area > button, .alert .response-area > button { padding: 10px 14px }
+floating-sheet > dimming, bottom-sheet > dimming { background: rgba(0, 0, 0, 0.5) }
+floating-sheet > sheet { background: @window_bg; border: 1px solid @line; border-radius: 14px }
+bottom-sheet > sheet { background: @window_bg; border-radius: 14px 14px 0 0 }
+preferencespage > scrolledwindow > viewport > clamp > box { margin: 24px 12px; border-spacing: 24px }
+preferencesgroup > box { border-spacing: 6px }
+preferencesgroup > box > box.header:not(.single-line) { margin-bottom: 6px }
+row box.header { border-spacing: 12px; min-height: 50px; padding: 0 12px }
+row box.header > .icon:disabled { opacity: 0.45 }
+row box.header > box.title { padding: 6px 0; border-spacing: 3px }
+row box.header > box.title > .title, row > .title { font-size: 100%; font-weight: 400; padding: 0 }
+row > box > box > .title { font-size: 100%; font-weight: 400; padding: 0 }
+row .subtitle { font-size: 82%; opacity: 0.6; padding: 0 }
+row > box.header > .prefixes, row > box.header > .suffixes { border-spacing: 6px }
+row.entry .title { font-size: 82%; opacity: 0.6 }
+row.expander list { background: alpha(@window_fg, 0.03) }
+row.button { padding: 0 }
+statuspage > scrolledwindow > viewport > box { margin: 36px 12px; border-spacing: 36px }
+statuspage > scrolledwindow > viewport > box > clamp > box { border-spacing: 12px }
+statuspage .icon { min-width: 128px; min-height: 128px; opacity: 0.6; icon-size: 128px }
+toast {
+    margin: 12px;
+    margin-bottom: 24px;
+    border-radius: 150px;
+    border-spacing: 6px;
+    padding: 6px;
+    background: mix(@view_bg, @window_fg, 0.12);
+}
+toast > widget { margin: 0 6px }
+viewswitcher > button { padding: 0; border-radius: 7px }
+viewswitcher button.toggle > stack > box.wide { padding: 2px 12px; border-spacing: 6px }
+viewswitcher button.toggle > stack > box.narrow { padding: 5px 12px; font-size: 75%; border-spacing: 4px }
+viewswitcherbar actionbar > revealer > box { padding: 0 }
+viewswitchertitle { margin: 0 6px }
+tabbar > revealer > box { background: @headerbar_bg; border-bottom: 1px solid @line; min-height: 38px; padding: 1px }
+tabbar tab { padding: 3px 6px; border-radius: 7px; min-height: 26px }
+tabbar tab:selected { background: @control }
+tabbar tabbox { padding: 6px 5px; border-spacing: 5px }
+banner > revealer > widget { background: alpha(@accent, 0.25); padding: 6px }
+splitbutton { border-radius: 7px }
+toolbarview > .top-bar, toolbarview > .bottom-bar { background: @headerbar_bg }
+toolbarview > .top-bar.flat { background: transparent }
+avatar { border-radius: 100px; background: @accent; color: @accent_fg; font-weight: bold }
+windowtitle > box > .title { padding: 0 }
+.sidebar-pane { background: @headerbar_bg }
+spinner, image.spinner { color: @window_fg }

@@ -99,6 +99,10 @@ static gboolean dispatch(GSource *s, GSourceFunc f, gpointer data) {
 
 static GSourceFuncs functions = {prepare, check, dispatch, NULL};
 
+gboolean kg_is_open(void) {
+    return display != NULL;
+}
+
 gboolean kg_started(void) {
     return started;
 }
@@ -674,4 +678,8 @@ void gdk_toplevel_begin_resize(GdkToplevel *t, GdkSurfaceEdge e, GdkDevice *d, i
 }
 gboolean gdk_toplevel_titlebar_gesture(GdkToplevel *t, GdkTitlebarGesture g) {
     return FALSE;
+}
+
+GList *kg_windows(void) {
+    return windows;
 }

@@ -258,10 +258,6 @@ unsafe extern "C" fn kn_style(node: u64, to: *mut CStyle) {
     let Some(to) = (unsafe { to.as_mut() }) else { return };
     // All zeros is fine for it.
     *to = unsafe { std::mem::zeroed() };
-    let color = |c: engine::style::Color| {
-        let [r, g, b, a] = c.0.map(|v| (v * 255.0).round() as u32);
-        a << 24 | r << 16 | g << 8 | b
-    };
     on(node, (), |l, id| {
         let s = l.ui.style(id);
         (to.margin, to.border, to.padding) = (s.margin.0, s.border.0, s.padding.0);
@@ -272,6 +268,11 @@ unsafe extern "C" fn kn_style(node: u64, to: *mut CStyle) {
         (to.weight, to.italic) = (s.font_weight as c_int, s.italic as c_int);
         copy_text(&mut to.font, s.font_family.first().map_or("", |f| f));
     })
+}
+
+fn color(c: engine::style::Color) -> u32 {
+    let [r, g, b, a] = c.0.map(|v| (v * 255.0).round() as u32);
+    a << 24 | r << 16 | g << 8 | b
 }
 
 type Say = unsafe extern "C" fn(c_int, *const c_char, *mut c_void);
@@ -288,6 +289,14 @@ unsafe extern "C" fn kn_set_css(css: *const c_char, say: Option<Say>, data: *mut
         let text = c_text(&p.text);
         say.inspect(|say| unsafe { say(p.line as c_int - before, text.as_ptr(), data) });
     }
+}
+
+#[no_mangle]
+unsafe extern "C" fn kn_color(name: *const c_char, to: *mut u32) -> c_int {
+    let name = unsafe { text(name) };
+    let Some(found) = with(None, |l| Some(l.ui.named_color(&name))) else { return 0 };
+    unsafe { *to = color(found) };
+    1
 }
 
 #[no_mangle]

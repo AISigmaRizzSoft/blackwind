@@ -376,11 +376,11 @@ class Writer:
         self.out.append(f"    if ({low}__default_init) {low}__default_init(c);\n}}\n")
         needs = [find(p.get("name"), self.space)[0] for p in e.findall(CORE + "prerequisite")]
         needs = [n.get(GLIB + "get-type") for n in needs if n is not None and n.get(GLIB + "get-type")]
-        needs = ["G_TYPE_OBJECT" if n in ("intern", "g_object_get_type") else n + "()" for n in needs]
+        needs = ["G_TYPE_OBJECT" if n in ("intern", "g_object_get_type") else n + "()" for n in needs] or ["G_TYPE_OBJECT"]
         self.out.append(f"GType {low}_get_type(void) {{\n    static GType type;\n    if (g_once_init_enter(&type)) {{\n"
                         f'        GType t = g_type_register_static_simple(G_TYPE_INTERFACE, "{name}", sizeof({struct}),\n'
                         f"            (GClassInitFunc) {low}__describe, 0, NULL, 0);\n" +
-                        "".join(f"        g_type_interface_add_prerequisite(t, {n});\n" for n in needs) +
+                        "".join(f"        if (!g_type_is_a(t, {n})) g_type_interface_add_prerequisite(t, {n});\n" for n in needs) +
                         "        g_once_init_leave(&type, t);\n    }\n    return type;\n}\n")
         if complete:
             self.calls(e, record, f"{low.upper()}_VTABLE")

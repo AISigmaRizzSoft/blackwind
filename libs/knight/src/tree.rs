@@ -626,6 +626,11 @@ impl Ui {
         self.styles.set(origin, css)
     }
 
+    /// What a name from `@define-color` stands for.
+    pub fn named_color(&self, name: &str) -> Option<crate::style::Color> {
+        self.styles.named_color(name)
+    }
+
     /// Values that made no sense, found while styling.
     pub fn take_css_problems(&mut self) -> Vec<Problem> {
         std::mem::take(&mut self.styles.problems)

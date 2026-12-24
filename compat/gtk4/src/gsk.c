@@ -13,7 +13,6 @@ struct _GskTransform {
     GskTransformCategory category;
     graphene_matrix_t m;
 };
-G_DEFINE_BOXED_TYPE(GskTransform, gsk_transform, gsk_transform_ref, gsk_transform_unref)
 
 GskTransform *gsk_transform_new(void) {
     return NULL;

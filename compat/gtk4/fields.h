@@ -58,8 +58,6 @@ typedef struct {
 #define GTK_TEXT_FIELDS gboolean inserting; double grab_x; gboolean width_known; char *shown_text; int sel_a, sel_b; gboolean dragging;
 #define GTK_ENTRY_FIELDS GtkWidget *inner; GtkWidget *icons[2]; gboolean activatable[2]; guint pulse;
 #define GTK_ENTRY_BUFFER_FIELDS GString *string;
-#define GTK_CSS_PROVIDER_FIELDS char *css; gboolean loaded;
-#define GTK_STYLE_CONTEXT_FIELDS GtkWidget *widget; GtkStateFlags states; GSList *saved;
 #define GTK_BUILDER_FIELDS \
     GHashTable *objects; GSList *order; char *domain; GObject *template_object; GType template_type; void *later;
 #define GTK_BUILDER_C_SCOPE_FIELDS GHashTable *symbols;
@@ -80,3 +78,26 @@ typedef struct {
 #define GTK_ICON_PAINTABLE_FIELDS char *resource; int size; cairo_surface_t *surface; gboolean tried;
 #define GTK_PICTURE_FIELDS gulong ids[2];
 #define GTK_IMAGE_FIELDS GdkPaintable *shown; gulong ids[2];
+#define GTK_CSS_PROVIDER_FIELDS char *text;
+#define GTK_STYLE_CONTEXT_FIELDS GtkWidget *widget;
+#define GTK_BUTTON_FIELDS GtkGesture *click; gboolean own_child;
+#define GTK_TOGGLE_BUTTON_FIELDS GtkToggleButton *before, *after;
+#define GTK_CHECK_BUTTON_FIELDS GtkCheckButton *before, *after; GtkWidget *mark, *text;
+#define GTK_SWITCH_FIELDS GtkWidget *slider; double at;
+#define GTK_SPINNER_FIELDS guint tick; double at;
+#define GTK_RANGE_FIELDS \
+    GtkWidget *trough, *slider, *fill, *highlight; gboolean flippable, fixed_size, scale, dragging; \
+    double grab; gulong ids[2]; double scroll;
+#define GTK_SCALE_FIELDS \
+    GtkWidget *value; GtkScaleFormatValueFunc format; gpointer data; GDestroyNotify free; GPtrArray *marks;
+#define GTK_SCROLLBAR_FIELDS GtkWidget *range;
+#define GTK_PROGRESS_BAR_FIELDS GtkWidget *trough, *bar, *shown; gboolean pulsing; double at; int way;
+#define GTK_LEVEL_BAR_FIELDS GtkWidget *trough; GPtrArray *blocks; GHashTable *offsets;
+#define GDK_CONTENT_PROVIDER_FIELDS GValue value; GBytes *bytes; char *type; GPtrArray *all;
+#define GDK_CLIPBOARD_FIELDS gulong watch;
+#define GDK_CONTENT_SERIALIZER_FIELDS \
+    const char *type; GType gtype; GValue value; GOutputStream *stream; int priority; GCancellable *cancel; \
+    gpointer data, task_data; GDestroyNotify free; GTask *task;
+#define GDK_CONTENT_DESERIALIZER_FIELDS \
+    const char *type; GType gtype; GValue value; GInputStream *stream; int priority; GCancellable *cancel; \
+    gpointer data, task_data; GDestroyNotify free; GTask *task;
