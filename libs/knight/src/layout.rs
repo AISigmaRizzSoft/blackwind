@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Sizes and positions. Widths are settled first, then the height each widget
 //! needs at its width, since text gets taller as it gets narrower.
+use crate::driven::Cut;
 use crate::text;
 use crate::tree::{Align, Id, Kind, Rect, Ui};
 
@@ -74,14 +75,14 @@ impl Ui {
         let largest = |f: fn(&Want) -> f32| wants.iter().map(f).fold(0.0, f32::max);
         let n = self.node(id);
         let inner = match &n.kind {
-            Kind::Label { text, wrap, cut } => {
+            Kind::Label { text, wrap, cut, .. } => {
                 let shrinks = *wrap || *cut;
                 let cut = *cut;
                 let (min, natural) = match n.widths {
                     Some(w) => w,
                     None => {
                         let (text, style) = (text.clone(), n.style.clone());
-                        self.fonts.get().widths(&text, &style)
+                        self.fonts.get().widths(&text, &[], &style)
                     }
                 };
                 self.node_mut(id).widths = Some((min, natural));
@@ -170,7 +171,7 @@ impl Ui {
     /// Lay out a label's text if that wasn't done for this width yet.
     fn lay_out_text(&mut self, id: Id, width: f32) {
         let n = self.node(id);
-        let Kind::Label { text, wrap, cut } = &n.kind else { return };
+        let Kind::Label { text, wrap, cut, .. } = &n.kind else { return };
         let cut = cut.then_some(width);
         // Rounding must not break a line that just fits.
         let width = (*wrap || cut.is_some()).then_some(width.ceil());
@@ -180,8 +181,21 @@ impl Ui {
         let (text, style) = (text.clone(), n.style.clone());
         let lines = match cut {
             Some(w) => self.fonts.get().layout_cut(&text, &style, w),
-            None => self.fonts.get().layout(&text, &style, width),
+            None => self.fonts.get().layout(&text, &[], &style, width),
         };
+        self.node_mut(id).lines = Some((width, lines));
+    }
+
+    /// The same for a toolkit's own label.
+    pub(crate) fn lay_out_lines(&mut self, id: Id, width: Option<f32>) {
+        let n = self.node(id);
+        let Kind::Label { text, spans, lines: Some(how), .. } = &n.kind else { return };
+        let width = width.filter(|_| how.wrap || how.cut != Cut::Nothing).map(f32::ceil);
+        if n.lines.as_ref().is_some_and(|(w, _)| *w == width) {
+            return;
+        }
+        let (text, spans, how, style) = (text.clone(), spans.clone(), *how, n.style.clone());
+        let lines = self.fonts.get().layout_lines(&text, &spans, &style, width, &how);
         self.node_mut(id).lines = Some((width, lines));
     }
 

@@ -1,0 +1,20 @@
+[package]
+name = "knight-c"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "knight"
+crate-type = ["cdylib"]
+doc = false
+doctest = false
+
+[dependencies]
+engine = { package = "knight", path = "../../libs/knight" }
+bw-app.workspace = true
+bwos.workspace = true
+bwwm.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client", "staging", "unstable"] }

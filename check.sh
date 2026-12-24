@@ -10,6 +10,7 @@ cargo build --workspace --locked
 target/debug/bwtest testing/scenarios/*.yaml
 
 # Real apps, as far as they are installed.
+mkdir -p target/apps
 apps=
 wine=
 need() {
@@ -20,12 +21,15 @@ need() {
     done
     apps="$apps testing/apps/$scenario.yaml"
 }
+if cc -O2 -Wall -Werror -o target/apps/knight testing/apps/knight.c -Ltarget/debug -lknight \
+    -Wl,-rpath,'$ORIGIN/../debug'; then
+    need knight
+fi
 need foot foot wl-copy
 need linux-apps foot gdbus
 need xterm xterm xclip
 need clipboard xterm xclip wl-copy
 need x11-compare Xvfb
-mkdir -p target/apps
 if cc -O2 -Wall -Werror -o target/apps/opengl testing/apps/opengl.c -lGL -lX11 2>/dev/null &&
     cc -O2 -Wall -Werror -o target/apps/places testing/apps/places.c -lX11 2>/dev/null; then
     need opengl

@@ -125,6 +125,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/settings` | The settings window |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps |
+| `compat/knight` | `libknight.so` for C and C++, with windows on Wayland, which toolkits that stand in for others link |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
 | `sessions` | The session to use, and the script that starts it |
 | `install` | What `install.sh` needs |

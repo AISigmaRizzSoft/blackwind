@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The widget tree and the interface for building it.
 use crate::css::{Element, Problem, States};
+use crate::driven::{Drawing, Lines, Span};
 use crate::input::Action;
 use crate::style::{Origin, Style, Styles};
 use crate::text::Fonts;
@@ -40,6 +41,17 @@ impl Rect {
     }
 }
 
+impl Id {
+    /// For other languages. Never 0.
+    pub fn number(self) -> u64 {
+        (self.age as u64) << 32 | (self.index as u64 + 1)
+    }
+
+    pub fn from_number(n: u64) -> Option<Id> {
+        Some(Id { index: (n as u32).checked_sub(1)?, age: (n >> 32) as u32 })
+    }
+}
+
 /// What to do with space a widget doesn't need.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Align {
@@ -72,6 +84,8 @@ pub(crate) struct Field {
     pub preedit: (String, usize),
     /// How far the text is moved left to keep the cursor in view.
     pub scroll: f32,
+    /// What to show for each character of a password.
+    pub hidden: Option<char>,
 }
 
 /// Pixels from the top left, 0xAARRGGBB with colors premultiplied. Copies share
@@ -114,6 +128,9 @@ pub(crate) enum Kind {
         text: String,
         wrap: bool,
         cut: bool,
+        /// For toolkits, which say more. See [`crate::driven`].
+        lines: Option<Lines>,
+        spans: Vec<Span>,
     },
     Image {
         image: Image,
@@ -139,6 +156,12 @@ pub(crate) enum Kind {
     },
 }
 
+impl Kind {
+    fn label(text: &str, wrap: bool, cut: bool) -> Kind {
+        Kind::Label { text: text.into(), wrap, cut, lines: None, spans: vec![] }
+    }
+}
+
 pub(crate) struct Node {
     pub parent: Option<Id>,
     pub children: Vec<Id>,
@@ -160,6 +183,14 @@ pub(crate) struct Node {
     pub parts: Vec<(&'static str, Rc<Style>)>,
     /// The border box, in the window.
     pub rect: Rect,
+    /// Where a toolkit put it, counted from its parent.
+    pub local: Rect,
+    pub clip: bool,
+    pub fade: f32,
+    pub below: Vec<Drawing>,
+    pub above: Vec<Drawing>,
+    /// The style sheets that its tree was styled with, for the outermost widget.
+    pub age: u32,
     /// Laid out text, and the width it was laid out for.
     pub lines: Option<(Option<f32>, Buffer)>,
     pub widths: Option<(f32, f32)>,
@@ -199,7 +230,10 @@ pub struct Ui {
     pub(crate) show_focus: bool,
     pub(crate) actions: Vec<Action>,
     pub(crate) size: (f32, f32),
-    restyle: bool,
+    /// Widgets whose style, or that of what is in them, may be different now.
+    stale: Vec<Id>,
+    /// Goes up with every new style sheet.
+    age: u32,
     pub(crate) relayout: bool,
     pub(crate) redraw: bool,
 }
@@ -231,7 +265,8 @@ impl Ui {
             show_focus: false,
             actions: vec![],
             size: (0.0, 0.0),
-            restyle: true,
+            stale: vec![],
+            age: 1,
             relayout: true,
             redraw: true,
         };
@@ -265,10 +300,15 @@ impl Ui {
             style: Rc::default(),
             parts: vec![],
             rect: Rect::default(),
+            local: Rect::default(),
+            clip: false,
+            fade: 1.0,
+            below: vec![],
+            above: vec![],
+            age: 0,
             lines: None,
             widths: None,
         };
-        self.restyle = true;
         if let Some(index) = self.free.pop() {
             let slot = &mut self.nodes[index as usize];
             slot.1 = Some(node);
@@ -305,17 +345,17 @@ impl Ui {
 
     /// Text that stays on one line.
     pub fn text(&mut self, text: &str) -> Id {
-        self.create("label", Kind::Label { text: text.into(), wrap: false, cut: false })
+        self.create("label", Kind::label(text, false, false))
     }
 
     /// Text that may take several lines.
     pub fn paragraph(&mut self, text: &str) -> Id {
-        self.create("label", Kind::Label { text: text.into(), wrap: true, cut: false })
+        self.create("label", Kind::label(text, true, false))
     }
 
     /// Text on one line that ends in an ellipsis if there is too little room.
     pub fn short_text(&mut self, text: &str) -> Id {
-        self.create("label", Kind::Label { text: text.into(), wrap: false, cut: true })
+        self.create("label", Kind::label(text, false, true))
     }
 
     /// A picture that takes this much space. It keeps its shape and is centered.
@@ -374,8 +414,9 @@ impl Ui {
         assert!(!self.ancestors(parent).contains(&child), "widget can't contain itself");
         let children = &mut self.node_mut(parent).children;
         children.insert(at.min(children.len()), child);
+        self.relayout = true;
         self.node_mut(child).parent = Some(parent);
-        self.restyle = true;
+        self.mark(parent);
     }
 
     /// Remove a widget and everything in it.
@@ -383,6 +424,8 @@ impl Ui {
         assert!(id != self.root, "the window can't be removed");
         if let Some(p) = self.node(id).parent {
             self.node_mut(p).children.retain(|c| *c != id);
+            self.relayout = true;
+            self.mark(p);
         }
         let mut list = vec![id];
         while let Some(id) = list.pop() {
@@ -394,7 +437,6 @@ impl Ui {
                 gone.take_if(|g| *g == id);
             }
         }
-        self.restyle = true;
     }
 
     /// Remove everything in a widget.
@@ -411,7 +453,7 @@ impl Ui {
 
     pub fn set_css_id(&mut self, id: Id, name: &str) {
         self.node_mut(id).css_id = name.into();
-        self.restyle = true;
+        self.mark(id);
     }
 
     pub fn set_class(&mut self, id: Id, class: &str, on: bool) {
@@ -421,7 +463,7 @@ impl Ui {
             if on {
                 classes.push(class.into());
             }
-            self.restyle = true;
+            self.mark(id);
         }
     }
 
@@ -449,7 +491,9 @@ impl Ui {
 
     pub fn set_visible(&mut self, id: Id, on: bool) {
         self.node_mut(id).visible = on;
-        self.restyle = true;
+        // Others may be the first or last one now.
+        self.mark(self.node(id).parent.unwrap_or(id));
+        (self.relayout, self.redraw) = (true, true);
         if !on {
             self.forget_hidden();
         }
@@ -495,6 +539,7 @@ impl Ui {
                     anchor: new.len(),
                     text: new,
                     placeholder: std::mem::take(&mut f.placeholder),
+                    hidden: f.hidden,
                     ..Default::default()
                 }
             }
@@ -577,7 +622,7 @@ impl Ui {
     /// Replace the style sheet of one origin. Returns what was wrong with it;
     /// the rest of it applies.
     pub fn set_css(&mut self, origin: Origin, css: &str) -> Vec<Problem> {
-        self.restyle = true;
+        self.age += 1;
         self.styles.set(origin, css)
     }
 
@@ -590,17 +635,63 @@ impl Ui {
         let states = &mut self.node_mut(id).states;
         if states.has(state) != on {
             states.set(state, on);
-            self.restyle = true;
+            self.mark(id);
         }
     }
 
+    /// A widget looks different, or something is new or gone in it.
+    pub(crate) fn mark(&mut self, id: Id) {
+        if self.stale.last() != Some(&id) {
+            self.stale.push(id);
+        }
+    }
+
+    pub(crate) fn has_stale(&self) -> bool {
+        self.stale.iter().any(|id| self.exists(*id))
+    }
+
     pub(crate) fn update_styles(&mut self) {
-        if !std::mem::take(&mut self.restyle) {
+        self.update_tree(self.root);
+    }
+
+    /// Bring the styles of everything in an outermost widget up to date.
+    pub(crate) fn update_tree(&mut self, top: Id) {
+        if self.node(top).age != self.age {
+            self.node_mut(top).age = self.age;
+            self.stale.push(top);
+        }
+        if self.stale.is_empty() {
             return;
         }
-        self.redraw = true;
-        let mut path = vec![(self.root, 0, 1)];
-        self.style_node(&mut path, &Rc::default());
+        let mut list = std::mem::take(&mut self.stale);
+        list.sort_unstable();
+        list.dedup();
+        // Those in other trees have to wait, and what is in another one that has
+        // to be done is done with it.
+        let (mut ways, mut waiting) = (vec![], vec![]);
+        for id in list.iter().copied().filter(|id| self.exists(*id)) {
+            let way = self.ancestors(id);
+            if way.last() != Some(&top) {
+                waiting.push(id);
+            } else if !way[1..].iter().any(|a| list.binary_search(a).is_ok() || !self.node(*a).visible) {
+                ways.push(way);
+            }
+        }
+        self.stale = waiting;
+        for way in ways {
+            self.redraw = true;
+            let shown = |c: &&Id| self.node(**c).visible;
+            let place = |id: Id| match self.node(id).parent {
+                None => (id, 0, 1),
+                Some(p) => {
+                    let list: Vec<Id> = self.node(p).children.iter().filter(shown).copied().collect();
+                    (id, list.iter().position(|c| *c == id).unwrap_or(0), list.len())
+                }
+            };
+            let mut path: Vec<_> = way.iter().rev().map(|id| place(*id)).collect();
+            let above = way.get(1).map(|p| self.node(*p).style.clone()).unwrap_or_default();
+            self.style_node(&mut path, &above);
+        }
     }
 
     /// Style the last node in the path, then everything in it.

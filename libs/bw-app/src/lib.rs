@@ -10,7 +10,7 @@
 //! | `KNIGHT_FONTS` | Use only the fonts in this folder, so that tests look the same everywhere |
 //! | `XKB_DEFAULT_LAYOUT` and so on | Keyboard layout |
 mod kana;
-mod keyboard;
+pub mod keyboard;
 pub mod panels;
 pub mod settings;
 pub mod themes;

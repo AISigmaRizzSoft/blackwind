@@ -1,0 +1,46 @@
+# libknight from C: styles, text, entries, a menu, the clipboard and moving.
+session: ../sessions/knight.yaml
+steps:
+  - wait-focus: Knight
+  - expect-screen: opened
+  # typed
+  - key: 20
+  - key: 21
+  - key: 25
+  - key: 18
+  - key: 32
+  - expect-screen: typed
+  # Ctrl+A, C, V, V, which takes "Pasted " from the app itself.
+  - key-down: 29
+  - key: 30
+  - key: 46
+  - expect-screen: copied
+  - key: 47
+  - expect-screen: pasted
+  - key: 47
+  - key-up: 29
+  - expect-screen: pasted-twice
+  - key: 28
+  - expect-screen: entered
+  - move: [300, 280]
+  - click: right
+  - expect-screen: menu
+  - move: [340, 300]
+  - click: left
+  - expect-screen: chosen
+  # Clicking elsewhere closes it.
+  - move: [300, 280]
+  - click: right
+  - expect-screen: menu-again
+  - move: [10, 10]
+  - click: left
+  - expect-screen: menu-gone
+  - move: [300, 98]
+  - press: left
+  - wait-drag: Knight
+  - move: [340, 130]
+  - release: left
+  - expect-screen: moved
+  - close: Knight
+  - wait-no-window: Knight
+  - wait-program: {name: app, state: exited, code: 0}

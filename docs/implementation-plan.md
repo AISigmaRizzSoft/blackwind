@@ -539,12 +539,13 @@ libs/bwbus       messages and client for the systemb bus
 libs/bwwm        shared memory protocol, used by layers and compositor
 libs/bw32        protocol between win32 programs and their layer
 libs/tasklet     tasklet runtime and build step
-libs/knight      engine, plus gtk4/, adwaita/ and qt6/ interfaces
+libs/knight      engine
 systemb/         session broker
 compositor/
 layers/          native (a library), wayland, x11, win32
 shell/           desktop, settings
-compat/          optional programs for other systems' apps: dbus, linux-apps, wine, and nested
+compat/          optional programs for other systems' apps: dbus, linux-apps, wine, and nested,
+                 knight (libknight.so) and the toolkits on it: gtk4, adwaita and qt6
 greeter/
 testing/         test framework and scenarios
 tools/           developer utilities

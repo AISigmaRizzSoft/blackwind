@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Fonts, and turning text into lines of glyphs.
+use crate::driven::{Cut, Lines, Span};
 use crate::style::Style;
 use cosmic_text::{
-    fontdb, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
-    Wrap,
+    fontdb, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping, SwashCache,
+    TextDecoration, UnderlineStyle, Weight, Wrap,
 };
 use std::cell::{RefCell, RefMut};
 use std::path::Path;
@@ -65,7 +66,7 @@ impl Loaded {
     }
 
     /// Lay out text in lines of at most this width.
-    pub(crate) fn layout(&mut self, text: &str, style: &Style, width: Option<f32>) -> Buffer {
+    pub(crate) fn layout(&mut self, text: &str, spans: &[Span], style: &Style, width: Option<f32>) -> Buffer {
         let family = self.family(&style.font_family);
         let slant = if style.italic { cosmic_text::Style::Italic } else { cosmic_text::Style::Normal };
         let attrs = Attrs::new().family(family).weight(Weight(style.font_weight)).style(slant);
@@ -73,14 +74,50 @@ impl Loaded {
         let mut buffer = Buffer::new(&mut self.system, metrics);
         buffer.set_wrap(if width.is_some() { Wrap::WordOrGlyph } else { Wrap::None });
         buffer.set_size(width, None);
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        match spans {
+            [] => buffer.set_text(text, &attrs, Shaping::Advanced, None),
+            _ => buffer.set_rich_text(pieces(text, spans, &attrs, style), &attrs, Shaping::Advanced, None),
+        }
         buffer.shape_until_scroll(&mut self.system, false);
         buffer
     }
 
+    /// Text for a toolkit that says in detail what it wants.
+    pub(crate) fn layout_lines(
+        &mut self,
+        text: &str,
+        spans: &[Span],
+        style: &Style,
+        width: Option<f32>,
+        how: &Lines,
+    ) -> Buffer {
+        let wrap = how.wrap.then_some(width).flatten();
+        let mut b = self.layout(text, spans, style, wrap);
+        if how.wrap && !how.anywhere {
+            b.set_wrap(Wrap::Word);
+        }
+        let (Some(width), true) = (width, how.cut != Cut::Nothing) else {
+            b.shape_until_scroll(&mut self.system, false);
+            return b;
+        };
+        let most = if how.wrap { how.most } else { 1 };
+        let rows = b.layout_runs().count();
+        if size(&b).0 > width || most > 0 && rows > most {
+            let limit = EllipsizeHeightLimit::Lines(most.max(1));
+            b.set_ellipsize(match how.cut {
+                Cut::Start => Ellipsize::Start(limit),
+                Cut::Middle => Ellipsize::Middle(limit),
+                _ => Ellipsize::End(limit),
+            });
+            b.set_size(Some(width), None);
+        }
+        b.shape_until_scroll(&mut self.system, false);
+        b
+    }
+
     /// One line, with an ellipsis if it is too long.
     pub(crate) fn layout_cut(&mut self, text: &str, style: &Style, width: f32) -> Buffer {
-        let mut b = self.layout(text, style, None);
+        let mut b = self.layout(text, &[], style, None);
         if size(&b).0 > width {
             b.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
             b.set_size(Some(width), None);
@@ -90,11 +127,47 @@ impl Loaded {
     }
 
     /// Width of the longest word, and of the text without line breaks added.
-    pub(crate) fn widths(&mut self, text: &str, style: &Style) -> (f32, f32) {
-        let whole = size(&self.layout(text, style, None)).0;
+    pub(crate) fn widths(&mut self, text: &str, spans: &[Span], style: &Style) -> (f32, f32) {
+        let whole = size(&self.layout(text, spans, style, None)).0;
         let word = text.split_whitespace().max_by_key(|w| w.chars().count()).unwrap_or("");
-        (size(&self.layout(word, style, None)).0.min(whole), whole)
+        (size(&self.layout(word, &[], style, None)).0.min(whole), whole)
     }
+}
+
+/// A text in pieces that look the same. Later spans count more.
+fn pieces<'a>(text: &'a str, spans: &[Span], attrs: &Attrs<'a>, style: &Style) -> Vec<(&'a str, Attrs<'a>)> {
+    let mut ends: Vec<usize> = spans.iter().flat_map(|s| [s.range.start, s.range.end]).chain([0, text.len()]).collect();
+    ends.retain(|e| text.is_char_boundary(*e));
+    ends.sort_unstable();
+    ends.dedup();
+    let piece = |w: &[usize]| {
+        let (mut a, mut scale) = (attrs.clone(), 1.0);
+        let mut line = TextDecoration::new();
+        for s in spans.iter().filter(|s| s.range.start <= w[0] && s.range.end >= w[1]) {
+            a.weight = s.weight.map_or(a.weight, Weight);
+            if let Some(i) = s.italic {
+                a.style = if i { cosmic_text::Style::Italic } else { cosmic_text::Style::Normal };
+            }
+            if s.monospace {
+                a.family = Family::Monospace;
+            }
+            if s.underline {
+                line.underline = UnderlineStyle::Single;
+            }
+            line.strikethrough |= s.strike;
+            scale *= s.scale.unwrap_or(1.0);
+            if let Some(c) = s.color {
+                a.color_opt = Some(cosmic_text::Color(c));
+            }
+        }
+        a.text_decoration = line;
+        if scale != 1.0 {
+            let size = style.font_size * scale;
+            a.metrics_opt = Some(Metrics::new(size, (size * style.line_height).round()).into());
+        }
+        (&text[w[0]..w[1]], a)
+    };
+    ends.windows(2).map(piece).collect()
 }
 
 pub(crate) fn size(b: &Buffer) -> (f32, f32) {

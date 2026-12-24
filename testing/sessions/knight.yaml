@@ -1,0 +1,15 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  app:
+    run: target/apps/knight
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0, KNIGHT_FONTS: testing/fonts, XDG_CONFIG_HOME: /nonexistent}

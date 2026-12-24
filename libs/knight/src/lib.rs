@@ -20,6 +20,7 @@
 //! ```
 mod access;
 pub mod css;
+mod driven;
 mod input;
 mod layout;
 mod paint;
@@ -29,9 +30,10 @@ mod tree;
 
 pub use access::describe;
 pub use accesskit;
-pub use css::Problem;
+pub use css::{Problem, States};
+pub use driven::{Cut, Drawing, Lines, Span};
 pub use input::{Action, Event, Key, Modifiers, TextInput};
-pub use style::Origin;
+pub use style::{Origin, Style};
 pub use text::Fonts;
 pub use tree::{Align, Id, Image, Press, Rect, Ui};
 

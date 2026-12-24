@@ -18,6 +18,8 @@ pub struct Stroke {
     pub modifiers: Modifiers,
     /// What it types. Empty for shortcuts.
     pub text: String,
+    /// The X11 number of the symbol on it.
+    pub symbol: u32,
 }
 
 impl Keyboard {
@@ -25,12 +27,24 @@ impl Keyboard {
     pub fn new() -> Result<Keyboard> {
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
-        let keymap = xkb::Keymap::new_from_names(&context, "", "", "", "", None, flags)
-            .ok_or_else(|| Error::other("can't load the keyboard layout"))?;
+        let keymap = xkb::Keymap::new_from_names(&context, "", "", "", "", None, flags);
+        Keyboard::with(&context, keymap)
+    }
+
+    /// With a layout in xkbcommon's own format.
+    pub fn from_text(layout: String) -> Result<Keyboard> {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let (format, flags) = (xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_string(&context, layout, format, flags);
+        Keyboard::with(&context, keymap)
+    }
+
+    fn with(context: &xkb::Context, keymap: Option<xkb::Keymap>) -> Result<Keyboard> {
+        let keymap = keymap.ok_or_else(|| Error::other("can't load the keyboard layout"))?;
         let language = ["LC_ALL", "LC_CTYPE", "LANG"].iter().find_map(std::env::var_os);
         // Does without where there are no such tables.
         let table =
-            compose::Table::new_from_locale(&context, &language.unwrap_or("C.UTF-8".into()), compose::COMPILE_NO_FLAGS);
+            compose::Table::new_from_locale(context, &language.unwrap_or("C.UTF-8".into()), compose::COMPILE_NO_FLAGS);
         let compose = table.ok().map(|t| compose::State::new(&t, compose::STATE_NO_FLAGS));
         Ok(Keyboard { state: xkb::State::new(&keymap), keymap, compose })
     }
@@ -46,9 +60,24 @@ impl Keyboard {
         self.state.update_key((code + 8).into(), direction);
     }
 
+    /// Someone else keeps track of modifiers: held, latched, locked, and the layout.
+    pub fn set(&mut self, held: u32, latched: u32, locked: u32, layout: u32) {
+        self.state.update_mask(held, latched, locked, 0, 0, layout);
+    }
+
+    /// Modifiers as X11 has them: shift 1, caps lock 2, ctrl 4, alt 8, super 64.
+    pub fn mask(&self) -> u32 {
+        self.state.serialize_mods(xkb::STATE_MODS_EFFECTIVE) & 0xff
+    }
+
     /// Whether holding this key repeats it.
     pub fn repeats(&self, code: u32) -> bool {
         self.keymap.key_repeats((code + 8).into())
+    }
+
+    /// What is on a key, for when it goes up.
+    pub fn plain(&self, code: u32) -> Stroke {
+        Stroke { symbol: self.state.key_get_one_sym((code + 8).into()).raw(), ..Default::default() }
     }
 
     /// What pressing a key means now.
@@ -78,28 +107,30 @@ impl Keyboard {
             _ => None,
         };
         if shortcut {
-            return Stroke { key, modifiers, text: String::new() };
+            return Stroke { key, modifiers, text: String::new(), symbol: symbol.raw() };
         }
         let mut text = self.state.key_get_utf8(code);
         if let Some(c) = &mut self.compose {
             if c.feed(symbol) == compose::FeedResult::Accepted {
                 match c.status() {
-                    compose::Status::Composing => return Stroke { modifiers, ..Default::default() },
+                    compose::Status::Composing => {
+                        return Stroke { modifiers, symbol: sym::KEY_Multi_key, ..Default::default() }
+                    }
                     compose::Status::Composed => {
                         let text = c.utf8().unwrap_or_default();
                         c.reset();
-                        return Stroke { key: None, modifiers, text };
+                        return Stroke { key: None, modifiers, text, symbol: symbol.raw() };
                     }
                     compose::Status::Cancelled => {
                         c.reset();
-                        return Stroke { modifiers, ..Default::default() };
+                        return Stroke { modifiers, symbol: sym::KEY_Multi_key, ..Default::default() };
                     }
                     compose::Status::Nothing => {}
                 }
             }
         }
         text.retain(|c| !c.is_control());
-        Stroke { key, modifiers, text }
+        Stroke { key, modifiers, text, symbol: symbol.raw() }
     }
 
     /// The Latin letter on a key, looking at other layouts if the current one
@@ -148,7 +179,7 @@ mod tests {
         let copy = k.stroke(46);
         assert_eq!((copy.key, copy.text.as_str()), (Some(Key::Letter('c')), ""));
         k.reset();
-        assert_eq!(k.stroke(28), Stroke { key: Some(Key::Enter), ..Default::default() });
+        assert_eq!(k.stroke(28).key, Some(Key::Enter));
         assert!(k.repeats(30) && !k.repeats(SHIFT));
     }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Drawing. Everything is a rounded rectangle, a shadow of one, or a glyph.
+use crate::driven::Drawing;
 use crate::input::{cursor_x, text_left};
 use crate::style::{Color, Gradient, Shadow, Sides, Style};
 use crate::tree::{Id, Image, Kind, Rect, Ui};
@@ -315,11 +316,55 @@ impl Canvas<'_> {
         });
     }
 
+    fn drawings(&mut self, list: &[Drawing], (x, y): (f32, f32), clip: Rect, fade: f32) {
+        for d in list {
+            // They have as many pixels as they need.
+            let (w, h) = (d.image.width as f32 / self.scale, d.image.height() as f32 / self.scale);
+            let at = Rect { x: x + d.x, y: y + d.y, w, h };
+            self.image(at, &Style::default(), &d.image, false, clip, fade);
+        }
+    }
+
     fn text(&mut self, fonts: &crate::Fonts, lines: &Buffer, (x, y): (f32, f32), color: Color, clip: Rect) {
+        self.text_in(fonts, lines, (x, y), None, color, clip);
+    }
+
+    /// The same, with lines where they should be in this width.
+    fn text_in(
+        &mut self,
+        fonts: &crate::Fonts,
+        lines: &Buffer,
+        (x, y): (f32, f32),
+        across: Option<(f32, f32)>,
+        color: Color,
+        clip: Rect,
+    ) {
         let base = cosmic_text::Color::rgb(0, 0, 0);
         let fonts = &mut *fonts.get();
         for run in lines.layout_runs() {
+            let x = x + across.map_or(0.0, |(width, part)| ((width - run.line_w).max(0.0) * part).round());
+            let own = |c: Option<cosmic_text::Color>| match c.map(|c| c.as_rgba_tuple()) {
+                Some((r, g, b, a)) => Color([r, g, b, a].map(|v| v as f32 / 255.0)).fade(color.0[3]),
+                None => color,
+            };
+            for d in run.decorations {
+                let glyphs = &run.glyphs[d.glyph_range.clone()];
+                let from = glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+                let to = glyphs.iter().map(|g| g.x + g.w).fold(f32::MIN, f32::max);
+                let (what, color) = (&d.data.text_decoration, own(d.color_opt));
+                let on = [
+                    (what.underline != cosmic_text::UnderlineStyle::None, &d.data.underline_metrics),
+                    (what.strikethrough, &d.data.strikethrough_metrics),
+                ];
+                for m in on.into_iter().filter(|(on, _)| *on).map(|(_, m)| m) {
+                    let y = y + run.line_y - m.offset * d.font_size;
+                    let mut line = self.scaled(Rect { x: x + from, y, w: to - from, h: 1.0 });
+                    line.h = self.thickness((m.thickness * d.font_size).max(1.0));
+                    self.fill(line, [0.0; 4], clip, |_, _| color);
+                }
+            }
             for g in run.glyphs {
+                let color = own(g.color_opt);
                 let at = (x * self.scale, ((y + run.line_y) * self.scale).round());
                 let p = g.physical(at, self.scale);
                 let Some(image) = fonts.glyphs.get_image(&mut fonts.system, p.cache_key) else { continue };
@@ -353,20 +398,24 @@ impl Ui {
     /// Draw the window into `width` pixels per row, 0xAARRGGBB with colors
     /// premultiplied. `scale` is the number of pixels per layout unit.
     pub fn paint(&mut self, pixels: &mut [u32], width: usize, scale: f32) {
+        self.paint_from(self.root(), pixels, width, scale);
+    }
+
+    pub(crate) fn paint_from(&mut self, top: Id, pixels: &mut [u32], width: usize, scale: f32) {
         let height = pixels.len() / width.max(1);
         pixels.fill(0);
         self.redraw = false;
         let mut canvas = Canvas { pixels, width: width as i32, height: height as i32, scale };
         let clip = Rect { x: 0.0, y: 0.0, w: width as f32, h: height as f32 };
         // Laying out text on the way needs the engine to be changeable.
-        self.paint_node(self.root(), &mut canvas, clip, 1.0);
+        self.paint_node(top, &mut canvas, clip, 1.0);
     }
 
     fn paint_node(&mut self, id: Id, canvas: &mut Canvas, clip: Rect, fade: f32) {
         self.lay_out_entry(id);
         let n = self.node(id);
         // This fades each thing by itself, so overlapping ones show through.
-        let fade = fade * n.style.opacity;
+        let fade = fade * n.style.opacity * n.fade;
         if !n.visible || fade == 0.0 {
             return;
         }
@@ -375,8 +424,20 @@ impl Ui {
         if let Some(image) = &n.backdrop {
             canvas.image(n.rect, &style, image, true, clip, fade);
         }
+        let corner = (n.rect.x, n.rect.y);
+        let (below, above) = (n.below.clone(), n.above.clone());
         let (mut inner_clip, mut bar) = (clip, None);
+        if n.clip {
+            inner_clip = clip.overlap(&canvas.scaled(n.rect.shrink(style.border.0)));
+        }
         match &n.kind {
+            Kind::Label { lines: Some(how), .. } => {
+                if let Some((_, lines)) = &n.lines {
+                    let at = (area.x, area.y + ((area.h - crate::text::size(lines).1) * how.at.1).round());
+                    let (lines, across) = (lines.clone(), Some((area.w, how.at.0)));
+                    canvas.text_in(&self.fonts, &lines, at, across, style.color.fade(fade), clip);
+                }
+            }
             Kind::Label { .. } => {
                 if let Some((_, lines)) = &n.lines {
                     let (at, lines) = ((text_left(area, lines), area.y), lines.clone());
@@ -406,7 +467,9 @@ impl Ui {
                 let (selection, placeholder) = (n.part("selection"), n.part("placeholder").clone());
                 let run = lines.layout_runs().next();
                 let spans = |from: usize, to: usize| -> Vec<Rect> {
-                    let highlight = run.iter().flat_map(|r| r.highlight(Cursor::new(0, from), Cursor::new(0, to)));
+                    let highlight = run
+                        .iter()
+                        .flat_map(|r| r.highlight(Cursor::new(0, f.place(from)), Cursor::new(0, f.place(to))));
                     highlight.map(|(x, w)| Rect { x: left + x, w, ..area }).collect()
                 };
                 let chosen = f.selection();
@@ -421,7 +484,7 @@ impl Ui {
                         canvas.fill(under, [0.0; 4], clip, |_, _| style.color.fade(fade));
                     }
                 }
-                let caret = Rect { x: left + cursor_x(lines, cursor), w: thin, ..area };
+                let caret = Rect { x: left + cursor_x(lines, f.place(cursor)), w: thin, ..area };
                 let (lines, hint) = (lines.clone(), f.placeholder.clone());
                 if focused {
                     let color = style.caret_color.unwrap_or(style.color).fade(fade);
@@ -429,7 +492,7 @@ impl Ui {
                     canvas.fill(caret, [0.0; 4], clip, |_, _| color);
                 }
                 if shown.is_empty() && !hint.is_empty() {
-                    let hint = self.fonts.get().layout(&hint, &placeholder, None);
+                    let hint = self.fonts.get().layout(&hint, &[], &placeholder, None);
                     let color = placeholder.color.fade(fade * placeholder.opacity);
                     canvas.text(&self.fonts, &hint, (text_left(area, &hint), area.y), color, clip);
                 } else {
@@ -446,9 +509,11 @@ impl Ui {
             }
             Kind::Box { .. } | Kind::Button { .. } => {}
         }
+        canvas.drawings(&below, corner, inner_clip, fade);
         for c in self.node(id).children.clone() {
             self.paint_node(c, canvas, inner_clip, fade);
         }
+        canvas.drawings(&above, corner, inner_clip, fade);
         if let Some(bar) = bar {
             let look = Style { background: style.color.fade(0.3), radius: Sides([2.0; 4]), ..Style::default() };
             canvas.decorate(bar, &look, inner_clip, fade);

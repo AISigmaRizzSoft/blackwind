@@ -51,6 +51,9 @@ impl States {
     pub const DISABLED: States = States(32);
     pub const CHECKED: States = States(64);
     pub const BACKDROP: States = States(128);
+    pub const INDETERMINATE: States = States(256);
+    /// Something that is being dragged could be dropped here.
+    pub const DROP: States = States(512);
 
     fn named(name: &str) -> Option<States> {
         Some(match name {
@@ -62,6 +65,7 @@ impl States {
             "disabled" => States::DISABLED,
             "checked" | "selected" => States::CHECKED,
             "backdrop" => States::BACKDROP,
+            "indeterminate" => States::INDETERMINATE,
             _ => return None,
         })
     }
@@ -348,6 +352,12 @@ fn tests(tokens: &[Token], i: &mut usize) -> Result<Vec<Test>, String> {
                     "root" => Test::Root,
                     _ => Test::State(States::named(n).ok_or(format!("unknown state :{n}"))?),
                 }
+            }
+            (Token::Char(':'), Some(Token::Function(n, inner)))
+                if n == "drop" && *trim(inner) == [Token::Ident("active".into())] =>
+            {
+                *i += 1;
+                Test::State(States::DROP)
             }
             (Token::Char(':'), Some(Token::Function(n, inner))) if n == "not" => {
                 *i += 1;

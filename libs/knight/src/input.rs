@@ -128,6 +128,28 @@ impl Field {
         (text, self.cursor + self.preedit.1)
     }
 
+    /// What the user sees of it, and where a byte position is in that.
+    pub fn looks(&self) -> String {
+        let shown = self.shown().0;
+        match self.hidden {
+            Some(c) => shown.chars().map(|_| c).collect(),
+            None => shown,
+        }
+    }
+
+    pub fn place(&self, at: usize) -> usize {
+        match self.hidden {
+            Some(c) => self.shown().0[..at].chars().count() * c.len_utf8(),
+            None => at,
+        }
+    }
+
+    fn unplace(&self, at: usize) -> usize {
+        let Some(c) = self.hidden else { return at };
+        let shown = self.shown().0;
+        shown.char_indices().nth(at / c.len_utf8()).map_or(shown.len(), |(i, _)| i)
+    }
+
     fn replace(&mut self, range: std::ops::Range<usize>, new: &str) {
         self.text.replace_range(range.clone(), new);
         self.cursor = range.start + new.len();
@@ -524,6 +546,13 @@ impl Ui {
 
     // Entries.
 
+    pub(crate) fn end_preedit(&mut self, id: Id) {
+        if matches!(self.node(id).kind, Kind::Entry(_)) {
+            self.field(id).preedit = Default::default();
+            self.edited(id);
+        }
+    }
+
     fn field(&mut self, id: Id) -> &mut Field {
         match &mut self.node_mut(id).kind {
             Kind::Entry(f) => f,
@@ -536,7 +565,7 @@ impl Ui {
     }
 
     /// Something about the text or cursor changed.
-    fn edited(&mut self, id: Id) {
+    pub(crate) fn edited(&mut self, id: Id) {
         self.node_mut(id).lines = None;
         self.redraw = true;
         self.show_cursor();
@@ -545,8 +574,8 @@ impl Ui {
     pub(crate) fn lay_out_entry(&mut self, id: Id) {
         let n = self.node(id);
         if let (Kind::Entry(f), None) = (&n.kind, &n.lines) {
-            let (text, style) = (f.shown().0, n.style.clone());
-            let lines = self.fonts.get().layout(&text, &style, None);
+            let (text, style) = (f.looks(), n.style.clone());
+            let lines = self.fonts.get().layout(&text, &[], &style, None);
             self.node_mut(id).lines = Some((None, lines));
         }
     }
@@ -558,14 +587,14 @@ impl Ui {
         let n = self.node(id);
         let (area, lines) = (n.content(), &n.lines.as_ref().unwrap().1);
         let Kind::Entry(f) = &n.kind else { return };
-        let (x, width) = (cursor_x(lines, f.shown().1), text::size(lines).0);
+        let (x, width) = (cursor_x(lines, f.place(f.shown().1)), text::size(lines).0);
         // Room for the cursor itself at the end.
         let most = (width + 2.0 - area.w).max(0.0);
         let to = f.scroll.clamp((x + 2.0 - area.w).max(0.0), x.max(0.0)).min(most);
         self.field(id).scroll = to;
     }
 
-    fn insert(&mut self, id: Id, text: &str) {
+    pub(crate) fn insert(&mut self, id: Id, text: &str) {
         let mut text = one_line(text);
         let f = self.field(id);
         f.preedit = Default::default();
@@ -585,12 +614,13 @@ impl Ui {
         }
     }
 
-    fn position_at(&mut self, id: Id, x: f32) -> usize {
+    pub(crate) fn position_at(&mut self, id: Id, x: f32) -> usize {
         self.lay_out_entry(id);
         let n = self.node(id);
         let lines = &n.lines.as_ref().unwrap().1;
         let Kind::Entry(f) = &n.kind else { return 0 };
         let at = lines.hit(x - text_left(n.content(), lines) + f.scroll, 0.0).map_or(0, |c| c.index);
+        let at = f.unplace(at);
         // The laid out text may have a preedit in it.
         let at = if at > f.cursor { at.saturating_sub(f.preedit.0.len()).max(f.cursor) } else { at };
         at.min(f.text.len())
@@ -616,15 +646,23 @@ impl Ui {
     /// Where a movement from the cursor ends.
     fn target(&mut self, id: Id, motion: Motion) -> usize {
         self.lay_out_entry(id);
-        let from = Cursor::new(0, self.field(id).cursor);
+        // Where words are is a secret too.
+        let motion = match (motion, self.field(id).hidden) {
+            (Motion::LeftWord | Motion::PreviousWord, Some(_)) => return 0,
+            (Motion::RightWord | Motion::NextWord, Some(_)) => return self.field(id).text.len(),
+            (m, _) => m,
+        };
+        let f = self.field(id);
+        let from = Cursor::new(0, f.place(f.cursor));
         // Taken out, since the fonts are needed too.
         let mut lines = self.node_mut(id).lines.take().unwrap();
         let to = lines.1.cursor_motion(&mut self.fonts.get().system, from, None, motion);
         self.node_mut(id).lines = Some(lines);
-        to.map_or(from.index, |(c, _)| c.index).min(self.field(id).text.len())
+        let f = self.field(id);
+        f.unplace(to.map_or(from.index, |(c, _)| c.index)).min(f.text.len())
     }
 
-    fn edit(&mut self, id: Id, key: Key, m: Modifiers) -> bool {
+    pub(crate) fn edit(&mut self, id: Id, key: Key, m: Modifiers) -> bool {
         if m.alt {
             return false;
         }
@@ -662,7 +700,8 @@ impl Ui {
                 return true;
             }
             Key::Letter(c @ ('c' | 'x')) if m.ctrl => {
-                if !selected.is_empty() {
+                // Passwords stay where they are.
+                if !selected.is_empty() && self.field(id).hidden.is_none() {
                     self.actions.push(Action::Copy(selected));
                     if c == 'x' {
                         self.delete(id, selection);
@@ -679,7 +718,9 @@ impl Ui {
         } else if !selection.is_empty() && !m.shift && !m.ctrl {
             // Letting go of a selection goes to its end on that side.
             let lines = &self.node(id).lines.as_ref().unwrap().1;
-            let start_is_left = cursor_x(lines, selection.start) <= cursor_x(lines, selection.end);
+            let Kind::Entry(f) = &self.node(id).kind else { return true };
+            let x = |at| cursor_x(lines, f.place(at));
+            let start_is_left = x(selection.start) <= x(selection.end);
             let to = if start_is_left == (key == Key::Left) { selection.start } else { selection.end };
             self.move_cursor(id, to, false);
         } else {
@@ -703,7 +744,7 @@ impl Ui {
         let n = self.node(id);
         let (area, lines) = (n.content(), &n.lines.as_ref().unwrap().1);
         let Kind::Entry(f) = &n.kind else { return None };
-        let x = text_left(area, lines) + cursor_x(lines, f.shown().1) - f.scroll;
+        let x = text_left(area, lines) + cursor_x(lines, f.place(f.shown().1)) - f.scroll;
         let cursor = Rect { x, w: 1.0, ..area };
         Some(TextInput { entry: id, cursor, text: f.text.clone(), selection: f.selection() })
     }
