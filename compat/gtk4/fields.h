@@ -55,20 +55,21 @@ typedef struct {
 #define GTK_LABEL_FIELDS \
     char *shown; GArray *spans; gunichar mnemonic; int sel_from, sel_to; PangoLayout *pango_layout; \
     GArray *links; gboolean pressed; PangoAttrList *markup_attrs;
-#define GTK_TEXT_FIELDS gboolean inserting; double grab_x; gboolean width_known; char *shown_text; int sel_a, sel_b; gboolean dragging;
-#define GTK_ENTRY_FIELDS GtkWidget *inner; GtkWidget *icons[2]; gboolean activatable[2]; guint pulse;
+#define GTK_TEXT_FIELDS gboolean typing, quiet, dragging, focused; int sel_a, sel_b, grab; gulong ids[4]; GPtrArray *undo; guint undone; GtkWidget *menu;
+#define GTK_ENTRY_FIELDS GtkWidget *inner, *icons[2], *progress; guint pulse;
 #define GTK_ENTRY_BUFFER_FIELDS GString *string;
 #define GTK_BUILDER_FIELDS \
-    GHashTable *objects; GSList *order; char *domain; GObject *template_object; GType template_type; void *later;
-#define GTK_BUILDER_C_SCOPE_FIELDS GHashTable *symbols;
+    GHashTable *objects; GSList *order, *delayed, *finals; const char *const *only; const char *file; \
+    GType template_type; int depth;
+#define GTK_BUILDER_CSCOPE_FIELDS GHashTable *symbols;
 #define GTK_CUSTOM_LAYOUT_FIELDS GtkCustomRequestModeFunc mode; GtkCustomMeasureFunc measure; GtkCustomAllocateFunc allocate;
 #define GTK_CENTER_LAYOUT_FIELDS GtkWidget *start, *center, *end; GtkOrientation orientation; GtkBaselinePosition base;
 #define GTK_FIXED_LAYOUT_CHILD_FIELDS double x, y;
-#define GTK_STACK_FIELDS GPtrArray *list; GtkWidget *old; gint64 since; guint tick;
+#define GTK_STACK_FIELDS GPtrArray *list; GListModel *model; GtkWidget *shown, *old; gint64 since; guint tick; int dx, dy, last_w, last_h; gboolean fade; double at;
 #define GTK_REVEALER_FIELDS double at, from, to; gint64 since; guint tick;
 #define GTK_VIEWPORT_FIELDS gulong ids[2];
-#define GTK_SCROLLED_WINDOW_FIELDS GtkWidget *bars[2]; gboolean shown[2]; GtkWidget *view; gulong ids[2]; double vx, vy; guint tick; gint64 last;
-#define GTK_PANED_FIELDS GtkWidget *handle; int start; int space;
+#define GTK_SCROLLED_WINDOW_FIELDS GtkWidget *bars[2]; gboolean shown[2], busy, own_view, placed; double last[2];
+#define GTK_PANED_FIELDS GtkWidget *handle; double grab; gboolean dragging; int space, last;
 #define GTK_ACTION_BAR_FIELDS GtkWidget *box, *start, *end, *revealer;
 #define GTK_WINDOW_CONTROLS_FIELDS GtkWidget *root;
 #define GTK_HEADER_BAR_FIELDS GtkWidget *handle, *center, *start, *end, *label, *controls[2];
@@ -101,3 +102,20 @@ typedef struct {
 #define GDK_CONTENT_DESERIALIZER_FIELDS \
     const char *type; GType gtype; GValue value; GInputStream *stream; int priority; GCancellable *cancel; \
     gpointer data, task_data; GDestroyNotify free; GTask *task;
+#define GTK_STACK_PAGE_FIELDS GtkStack *stack;
+#define GTK_STACK_SWITCHER_FIELDS GtkSelectionModel *pages; GPtrArray *buttons; gulong ids[2]; gboolean busy;
+#define GTK_STACK_SIDEBAR_FIELDS GtkWidget *list; GtkSelectionModel *pages; gulong ids[2]; gboolean busy;
+#define GTK_NOTEBOOK_FIELDS GPtrArray *list; GtkWidget *header, *tabs, *scroll, *stack, *actions[2]; gboolean busy;
+#define GTK_NOTEBOOK_PAGE_FIELDS GtkNotebook *book; GtkWidget *box; gulong gone;
+#define GTK_EXPANDER_FIELDS GtkWidget *box, *title, *arrow;
+#define GTK_SEARCH_BAR_FIELDS GtkWidget *revealer, *box, *center, *close; GtkEditable *entry; GtkEventController *keys;
+#define GTK_PASSWORD_ENTRY_FIELDS GtkWidget *inner, *caps, *peek; GtkEventController *keys;
+#define GTK_SEARCH_ENTRY_FIELDS GtkWidget *inner, *icon, *clear, *capture; guint later; GtkEventController *keys;
+#define GTK_SPIN_BUTTON_FIELDS GtkWidget *inner, *up, *down; guint repeat; GtkWidget *held; gulong ids[2]; gboolean showing; double by;
+#define GTK_EDITABLE_LABEL_FIELDS GtkWidget *stack, *label, *inner;
+#define GTK_MENU_BUTTON_FIELDS GtkWidget *button, *box, *image, *text, *arrow; GtkMenuButtonCreatePopupFunc make; gpointer make_data; GDestroyNotify make_free; gulong closed; gboolean busy;
+#define GTK_POPOVER_MENU_FIELDS GtkWidget *stack; GPtrArray *models; GHashTable *customs; guint later, pages; gboolean old;
+#define GTK_POPOVER_MENU_BAR_FIELDS GPtrArray *items; GtkWidget *open;
+#define GTK_DIALOG_FIELDS GtkWidget *box, *area, *actions, *action_box, *bar; GtkEventController *keys; gboolean built;
+#define GTK_MESSAGE_DIALOG_FIELDS GtkWidget *box, *title, *more;
+#define GTK_INFO_BAR_FIELDS GtkWidget *revealer, *box, *content, *actions, *close; int first;

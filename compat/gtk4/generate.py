@@ -51,6 +51,8 @@ WEAK = {("GtkWidget", "parent"), ("GtkWidget", "root"), ("GtkWindow", "transient
         ("GtkLayoutChild", "layout-manager"), ("GtkLayoutChild", "child-widget")}
 # Properties for a widget that is directly in the one that has it.
 CHILDREN = {"child", "start-child", "end-child", "center-widget", "start-widget", "end-widget"}
+EDITABLE = {"cursor-position", "editable", "enable-undo", "max-width-chars", "selection-bound", "text", "width-chars",
+            "xalign"}
 INDIRECT = {"GtkScrolledWindow", "GtkPopover", "GtkSearchBar", "GtkExpander", "GtkMenuButton", "GtkStackPage",
             "GtkOverlayLayout"}
 # Not GObjects, so they are written by hand, or not in the headers.
@@ -561,6 +563,13 @@ class Writer:
                     setter = None if give else setter
                 elif params(s)[0].get("transfer-ownership") == "full":
                     setter = None
+            if name != "GtkText" and p.name in EDITABLE and is_a(e, self.space, "GtkWidget") and \
+                    any(i.get("name") == "Editable" for i in e.findall(CORE + "implements")):
+                # The text in it has these.
+                gets.append(f"    case {p.number}: kg_editable_property(o, \"{p.name}\", v, NULL); break;")
+                if p.writable:
+                    sets.append(f"    case {p.number}: kg_editable_property(o, \"{p.name}\", NULL, v); break;")
+                continue
             if p.readable:
                 whole = g is not None and g.find(CORE + "return-value").get("transfer-ownership") != "none"
                 verb = "take" if getter and whole and not k.number else "set"

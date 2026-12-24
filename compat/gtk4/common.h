@@ -15,6 +15,9 @@ gboolean gtk_true_handled(GSignalInvocationHint *, GValue *, const GValue *, gpo
 /* For a class with a property for a widget in it. */
 void kg_child_changed(GtkWidget *self, GtkWidget *old, GtkWidget *now);
 
+/* A property that a widget has from the text in it: one of these is NULL. */
+void kg_editable_property(GObject *, const char *name, GValue *get, const GValue *set);
+
 #include "fields.h"
 #include "gdk-fields.h"
 #include "gsk-fields.h"

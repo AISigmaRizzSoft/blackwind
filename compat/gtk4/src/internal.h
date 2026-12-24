@@ -11,6 +11,7 @@ struct _GtkWidgetClassPrivate {
     guint activate_signal;
     GtkAccessibleRole role;
     GBytes *template;
+    char *template_file;
     GtkBuilderScope *scope;
     GList *children;  /* KgTemplateChild */
     GList *shortcuts; /* GtkShortcut */
@@ -62,7 +63,6 @@ gboolean kg_focus_children(GtkWidget *, GtkDirectionType);
 void kg_bin_measure(GtkWidget *, GtkOrientation, int, int *, int *, int *, int *);
 void kg_bin_allocate(GtkWidget *, int, int, int);
 void kg_put_at(GtkWidget *child, int x, int y, int w, int h);
-void kg_template_free(GtkWidget *, GType);
 
 /* layout.c */
 void kg_orientation_class(GtkWidget *);
@@ -139,8 +139,9 @@ void kg_parse_markup(const char *markup, char **text, GArray **links, PangoAttrL
 char *kg_strip_mnemonic(const char *text, gunichar *key, int *at);
 GArray *kg_spans_of(PangoAttrList *, float font_size);
 
-/* builder.c */
-void kg_template_init(GtkWidget *, GType);
+
+/* buttons.c */
+GtkWidget *kg_check_mark(gboolean radio);
 
 /* icons.c */
 GdkPaintable *kg_icon(GtkWidget *, const char *name, int size);
