@@ -17,6 +17,7 @@
 //!   `debug`): inspect and drive the desktop. Input takes the same path that
 //!   real devices will.
 mod desktop;
+mod memory;
 mod output;
 mod pointer;
 mod screen;
@@ -90,7 +91,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         "screenshot" => {
             if output.as_ref().is_some_and(|o| o.takes_scenes()) {
                 // Nobody else draws here, and this doesn't count as shown.
-                screen.draw(&desktop.parts());
+                draw_all(desktop, screen, output);
             } else if desktop.needs_drawing() {
                 present(desktop, screen, output);
             }
@@ -104,7 +105,13 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         }
         "thumbnail" => {
             let side = |key| unsigned(key).map(|v| v.clamp(1, 1024));
-            let (w, h, pixels) = desktop.thumbnail(unsigned("id")?, side("width")?, side("height")?)?;
+            let (id, width, height) = (unsigned("id")?, side("width")?, side("height")?);
+            let mut parts = desktop.parts_of(id);
+            parts.retain(|p| p.pixels.is_closed());
+            output.iter_mut().for_each(|o| o.read_for_us(&parts));
+            let thumbnail = desktop.thumbnail(id, width, height);
+            parts.iter().for_each(|p| p.pixels.set_copy(None));
+            let (w, h, pixels) = thumbnail?;
             let memory = SharedMemory::create(pixels.len() * 4).map_err(|e| e.to_string())?;
             memory.copy_in(0, &pixels);
             let handle = memory.handle().map_err(|e| e.to_string())?;
@@ -138,6 +145,14 @@ fn size(arg: Option<String>) -> Result<(i32, i32), String> {
     text.split_once('x').and_then(|(w, h)| Some((parse(w)?, parse(h)?))).ok_or(format!("bad screen size {text}"))
 }
 
+/// Draw what somebody else draws on the screen.
+fn draw_all(desktop: &Desktop, screen: &mut Screen, output: &mut Option<Output>) {
+    let parts = desktop.parts();
+    output.iter_mut().for_each(|o| o.read_for_us(&parts));
+    screen.draw(&parts);
+    parts.iter().for_each(|p| p.pixels.set_copy(None));
+}
+
 /// Draw the screen in memory.
 fn present(desktop: &mut Desktop, screen: &mut Screen, output: &mut Option<Output>) {
     let parts = desktop.scene();
@@ -153,6 +168,7 @@ fn lose(output: &mut Option<Output>, desktop: &mut Desktop, why: std::io::Error)
     }
     *output = None;
     desktop.release_all();
+    desktop.set_direct(false);
     // Scenes that it still had to show won't be, so that apps would wait.
     desktop.redraw();
 }

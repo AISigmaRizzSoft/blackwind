@@ -61,6 +61,8 @@ struct State {
     cursor: Option<(Id, (i32, i32))>,
     /// Without it, apps let the processor draw.
     card: Option<Card>,
+    /// The card also draws the screen, so that it needs no copies.
+    direct: bool,
     screen: (u32, u32),
     outputs: Vec<WlOutput>,
     /// Frame callbacks of things that aren't in a window, such as cursors.
@@ -89,6 +91,7 @@ impl State {
             Event::Screen { width, height } => return self.resize_screen(width, height),
             Event::WindowsChanged | Event::Switch { .. } | Event::Launcher | Event::Dragging { .. } => return,
             Event::Minimized { .. } | Event::Settled { .. } | Event::Workspace { .. } => return,
+            Event::Direct { direct } => return self.set_direct(direct),
             Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),
             Event::Cancelled { source, .. } => return self.offer_cancelled(source),
             Event::Accepted { source, action } => return self.drag_accepted(source, action),
@@ -207,6 +210,7 @@ fn run(name: &str, device: Option<&Path>) -> Result<()> {
         clipboard: Default::default(),
         cursor: None,
         card,
+        direct: false,
         screen,
         outputs: vec![],
         later: vec![],

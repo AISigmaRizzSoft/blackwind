@@ -13,9 +13,12 @@
 //! | Super alone | Open the launcher, if a shell is running |
 //! | Super+left drag | Move |
 //! | Super+right drag | Resize by the nearest corner |
-use crate::screen::{Rect, Screen};
-use bwos::{Handle, SharedMemory, Source};
-use bwwm::{Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_SIZE, MAX_WINDOWS};
+use crate::memory::Memory;
+use crate::screen::{over_any, Rect, Screen};
+use bwos::{Handle, Source};
+use bwwm::{
+    Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_LENT, MAX_SIZE, MAX_WINDOWS,
+};
 use bwwm::{Kind, Order, Shape, MAX_CURSOR};
 use bwwm::{Level, BOTTOM, FULLSCREEN, LEFT, MAXIMIZED, MINIMIZED, RESIZING, RIGHT, TOP};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,7 +48,7 @@ struct Layer {
     /// Part of the desktop shell: may place its windows and see all others.
     shell: bool,
     server: Server,
-    buffers: BTreeMap<u32, Rc<SharedMemory>>,
+    buffers: BTreeMap<u32, Rc<Memory>>,
 }
 
 /// Layer number and record index.
@@ -59,7 +62,9 @@ pub struct Window {
     /// The geometry, on screen.
     pub rect: Rect,
     pub record: Record,
-    buffer: Rc<SharedMemory>,
+    buffer: Rc<Memory>,
+    /// The memory of the record's inlay, and its size.
+    inlay: Option<(Rc<Memory>, (i32, i32))>,
     presented: Option<u32>,
     pub state: u32,
     /// Where to go back to from maximized or full screen.
@@ -76,11 +81,13 @@ pub struct Window {
     want: Option<(i32, i32)>,
 }
 
-/// A window as it should be on screen now.
+/// A window as it should be on screen now, or its inlay.
 pub struct Part {
     pub rect: Rect,
-    pub pixels: Rc<SharedMemory>,
+    pub pixels: Rc<Memory>,
     pub alpha: bool,
+    /// Different for any other content of the same memory.
+    pub version: u32,
     window: (Key, u32),
     serial: u32,
 }
@@ -91,11 +98,6 @@ pub type Drawn = ((Key, u32), u32);
 impl Part {
     pub fn drawn(&self) -> Drawn {
         (self.window, self.serial)
-    }
-
-    /// Different for any other content.
-    pub fn version(&self) -> u32 {
-        self.serial
     }
 }
 
@@ -149,6 +151,8 @@ impl Default for Look {
 
 #[derive(Default)]
 pub struct Desktop {
+    /// See [`Event::Direct`].
+    direct: bool,
     layers: BTreeMap<u32, Layer>,
     next_layer: u32,
     /// Back to front. Popups are always above their parent.
@@ -215,6 +219,24 @@ impl Window {
         Rect { x: r.x - g.x as i32, y: r.y - g.y as i32, w: self.record.width as i32, h: self.record.height as i32 }
     }
 
+    fn parts(&self) -> Vec<Part> {
+        let (rect, r, window) = (self.pixels(), &self.record, (self.key, self.id));
+        let part = |rect, pixels: &Rc<Memory>, alpha, version| Part {
+            rect,
+            pixels: pixels.clone(),
+            alpha,
+            version,
+            window,
+            serial: r.serial,
+        };
+        let mut all = vec![part(rect, &self.buffer, r.alpha, r.content)];
+        if let (Some(i), Some((memory, (w, h)))) = (r.inlay, &self.inlay) {
+            let rect = Rect { x: rect.x + i.x as i32, y: rect.y + i.y as i32, w: *w, h: *h };
+            all.push(part(rect, memory, i.alpha, r.serial));
+        }
+        all
+    }
+
     fn takes(&self, x: i32, y: i32) -> bool {
         let (p, i) = (self.pixels(), self.record.input);
         Rect { x: p.x + i.x as i32, y: p.y + i.y as i32, w: i.w as i32, h: i.h as i32 }.contains(x, y)
@@ -228,6 +250,7 @@ impl Desktop {
         let _ = server.push(Event::Screen { width: screen.w as u32, height: screen.h as u32 });
         self.screen = (screen.w, screen.h);
         let _ = server.push(workspace(self.work()));
+        let _ = server.push(Event::Direct { direct: self.direct });
         self.next_layer += 1;
         self.layers.insert(self.next_layer, Layer { name: name.into(), shell, server, buffers: BTreeMap::new() });
         self.changed |= shell;
@@ -310,10 +333,18 @@ impl Desktop {
             Request::Detach { buffer } => drop(layer.buffers.remove(&buffer).ok_or("detached an unknown buffer")?),
             Request::Attach { buffer, memory } => {
                 let total: usize = layer.buffers.values().map(|b| b.words()).sum();
-                if layer.buffers.len() >= MAX_BUFFERS || memory.words() > MAX_BUFFER_WORDS - total {
+                if layer.buffers.len() >= MAX_BUFFERS + MAX_LENT || memory.words() > MAX_BUFFER_WORDS - total {
                     return Err("too many buffers".into());
                 }
-                if layer.buffers.insert(buffer, Rc::new(memory)).is_some() {
+                if layer.buffers.insert(buffer, Rc::new(Memory::Shared(memory))).is_some() {
+                    return Err("attached a buffer twice".into());
+                }
+            }
+            Request::Lend { buffer, memory } => {
+                if layer.buffers.values().filter(|b| matches!(***b, Memory::Lent(..))).count() >= MAX_LENT {
+                    return Err("too much graphics memory".into());
+                }
+                if layer.buffers.insert(buffer, Rc::new(Memory::lent(memory))).is_some() {
                     return Err("attached a buffer twice".into());
                 }
             }
@@ -370,7 +401,7 @@ impl Desktop {
                 }
                 if self.hover.is_some_and(|h| h.0 == id) {
                     let mut pixels = vec![0; (w * h) as usize];
-                    buffer.copy_out(0, &mut pixels);
+                    buffer.line(w as usize, 0, 0, &mut pixels);
                     self.look = Look::Image { size: (w, h), hot, pixels };
                 }
             }
@@ -537,6 +568,19 @@ impl Desktop {
         if buffer.words() < (w * h) as usize {
             return Err("window is larger than its buffer".into());
         }
+        let inlay = match record.inlay {
+            Some(i) => {
+                let memory = layer.buffers.get(&i.buffer).ok_or("window shows an unknown inlay")?;
+                let Memory::Lent(m, _) = &**memory else { return Err("the inlay isn't graphics memory".into()) };
+                let (iw, ih) = (m.layout().width, m.layout().height);
+                let fits = |at: u32, size: usize, room: u32| size <= room.saturating_sub(at) as usize;
+                if !fits(i.x, iw, w) || !fits(i.y, ih, h) {
+                    return Err("the inlay is outside the window".into());
+                }
+                Some((memory.clone(), (iw as i32, ih as i32)))
+            }
+            None => None,
+        };
         if old.is_some_and(|w| w.record.popup.map(|p| p.parent) != record.popup.map(|p| p.parent)) {
             return Err("window changed its parent".into());
         }
@@ -604,6 +648,7 @@ impl Desktop {
                 rect,
                 record,
                 buffer,
+                inlay,
                 presented: None,
                 state: 0,
                 restore: None,
@@ -624,6 +669,7 @@ impl Desktop {
             (window.rect.w, window.rect.h) = (gw, gh);
             window.record = record;
             window.buffer = buffer;
+            window.inlay = inlay;
             window.asked = None;
             let mut to = window.place.take().unwrap_or((window.rect.x, window.rect.y));
             match (place.filter(|_| !dragged), &mut window.restore) {
@@ -851,9 +897,26 @@ impl Desktop {
         const SAMPLES: u32 = 4;
         let mut sums = vec![[0u32; 4]; (tw * th) as usize];
         let mut line = vec![0; g.w as usize];
+        let mut inlay = vec![];
+        if let Some((memory, (iw, ih))) = &w.inlay {
+            inlay.resize((iw * ih) as usize, 0);
+            let lines = inlay.chunks_exact_mut(*iw as usize).enumerate();
+            lines.for_each(|(y, l)| memory.line(*iw as usize, 0, y, l));
+        }
         for sy in 0..th * SAMPLES {
             let y = g.y + (sy as u64 * g.h as u64 / (th * SAMPLES) as u64) as u32;
-            w.buffer.copy_out((y * w.record.width + g.x) as usize, &mut line);
+            w.buffer.line(w.record.width as usize, g.x as usize, y as usize, &mut line);
+            if let (Some(i), Some((_, (iw, ih)))) = (w.record.inlay, &w.inlay) {
+                let (iw, ih) = (*iw as u32, *ih as u32);
+                let (left, right) = (i.x.max(g.x), (i.x + iw).min(g.x + g.w));
+                if left < right && (i.y..i.y + ih).contains(&y) {
+                    let start = ((y - i.y) * iw + left - i.x) as usize;
+                    let from = &inlay[start..][..(right - left) as usize];
+                    for (to, p) in line[(left - g.x) as usize..].iter_mut().zip(from) {
+                        *to = if i.alpha { over_any(*p, *to) } else { p | 0xff000000 };
+                    }
+                }
+            }
             for sx in 0..tw * SAMPLES {
                 let p = line[(sx as u64 * g.w as u64 / (tw * SAMPLES) as u64) as usize];
                 let p = if w.record.alpha { p } else { p | 0xff000000 };
@@ -1427,14 +1490,21 @@ impl Desktop {
     /// The same, just to look at it.
     pub fn parts(&self) -> Vec<Part> {
         let shown = self.windows.iter().filter(|w| !self.is_minimized(w));
-        let part = |w: &Window| Part {
-            rect: w.pixels(),
-            pixels: w.buffer.clone(),
-            alpha: w.record.alpha,
-            window: (w.key, w.id),
-            serial: w.record.serial,
-        };
-        shown.map(part).collect()
+        shown.flat_map(Window::parts).collect()
+    }
+
+    /// The same for one window, even if it is hidden.
+    pub fn parts_of(&self, id: u32) -> Vec<Part> {
+        self.windows.iter().filter(|w| w.id == id).flat_map(Window::parts).collect()
+    }
+
+    /// Whether graphics memory goes to the screen as it is.
+    pub fn set_direct(&mut self, direct: bool) {
+        if std::mem::replace(&mut self.direct, direct) != direct {
+            self.layers.keys().copied().collect::<Vec<_>>().into_iter().for_each(|l| {
+                self.send((l, 0), Event::Direct { direct });
+            });
+        }
     }
 
     /// Tell layers what is now on screen. Hidden apps wait with drawing until

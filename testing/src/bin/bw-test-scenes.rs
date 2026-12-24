@@ -2,8 +2,9 @@
 //! Shows the screen like bw-screen does with a graphics card, but nowhere. OpenGL
 //! puts the scenes together, by the processor if there is nothing else. Whenever
 //! nothing changes for a moment, the result has to be what the compositor draws
-//! by itself. Every time it is, a line in target/scenes says so. Ends once all
-//! windows are gone.
+//! by itself. Every time it is, a line in target/scenes says so, or in the file
+//! that the first argument names. Ends once all windows are gone. With `leave` as
+//! the second argument, also when the pointer is in the corner.
 use bwbus::{map, Bus, Value};
 use bwos::paint::{Canvas, Painter};
 use bwos::{wait, Access, Channel, SharedMemory, Wait};
@@ -34,7 +35,7 @@ fn compare(bus: &mut Bus, canvas: &Canvas) -> Res {
 }
 
 fn run() -> Res {
-    let mut said = std::fs::File::create("target/scenes")?;
+    let mut said = std::fs::File::create(std::env::args().nth(1).unwrap_or("target/scenes".into()))?;
     let mut bus = Bus::connect()?;
     let (_, mut handles) = bus.call("compositor", "connect-screen", map([]), &[])?;
     let channel = Channel::from_handle(handles.remove(0));
@@ -54,6 +55,8 @@ fn run() -> Res {
                 // From before it knew.
                 Show::Frame { memory, frame } => send(Input::Done { memory, frame })?,
                 Show::Buffer { number } => composer.add(number, handle)?,
+                Show::Lent { number, layout } => composer.add_lent(number, handle, layout)?,
+                Show::Read { number } => composer.read(number, handle)?,
                 Show::Forget { number } => composer.forget(number),
                 Show::Scene { number, .. } => {
                     composer.draw(canvas.as_ref().ok_or("no size")?, &pictures)?;
@@ -83,6 +86,12 @@ fn run() -> Res {
             if let [.., top, _] = &last[..] {
                 writeln!(said, "{} pictures, the top one at {}, {}", last.len(), top.x, top.y)?;
                 good += 1;
+                // Leave earlier, if we should.
+                let corner = last.last().is_some_and(|p| p.x <= 0 && p.y <= 0);
+                if corner && std::env::args().nth(2).is_some_and(|a| a == "leave") {
+                    println!("ok    {scenes} scenes, {good} of them compared");
+                    return Ok(());
+                }
             } else if good > 0 {
                 println!("ok    {scenes} scenes, {good} of them compared");
                 return Ok(());

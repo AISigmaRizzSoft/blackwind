@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Software drawing onto a screen that exists only in memory.
 use crate::desktop::{Look, Part};
+use crate::memory::Memory;
 use crate::pointer;
 use bwos::SharedMemory;
 use bwwm::output::BACKGROUND;
@@ -34,6 +35,12 @@ pub struct Screen {
 /// Size, pointing pixel, and pixels.
 pub type Image = ((u32, u32), (u32, u32), Vec<u32>);
 
+/// Put a premultiplied color over another one.
+pub fn over_any(top: u32, under: u32) -> u32 {
+    let left = ((under >> 24) * (255 - (top >> 24)) + 127) / 255;
+    ((top >> 24) + left).min(255) << 24 | over(top, under)
+}
+
 /// Put a premultiplied color over an opaque one.
 fn over(top: u32, under: u32) -> u32 {
     let a = 255 - (top >> 24);
@@ -55,7 +62,7 @@ impl Screen {
         self.draw_all(&list);
     }
 
-    fn draw_all(&mut self, windows: &[(Rect, &SharedMemory, bool)]) {
+    fn draw_all(&mut self, windows: &[(Rect, &Memory, bool)]) {
         let all = Rect { x: 0, y: 0, w: self.w, h: self.h };
         if !windows.iter().any(|(r, _, alpha)| !alpha && r.covers(&all)) {
             self.pixels.fill(BACKGROUND);
@@ -71,15 +78,15 @@ impl Screen {
                 continue;
             }
             for y in r.y.max(0)..(r.y + r.h).min(self.h) {
-                let from = ((y - r.y) * r.w + left - r.x) as usize;
+                let (from_x, from_y) = ((left - r.x) as usize, (y - r.y) as usize);
                 let to = (y * self.w) as usize;
                 let row = &mut self.pixels[to + left as usize..to + right as usize];
                 if !alpha {
-                    pixels.copy_out(from, row);
+                    pixels.line(r.w as usize, from_x, from_y, row);
                     continue;
                 }
                 let line = &mut line[..row.len()];
-                pixels.copy_out(from, line);
+                pixels.line(r.w as usize, from_x, from_y, line);
                 for (d, s) in row.iter_mut().zip(line) {
                     *d = match *s >> 24 {
                         0 if *s == 0 => *d,
@@ -128,10 +135,10 @@ impl Screen {
 mod tests {
     use super::*;
 
-    fn solid(c: u32, n: usize) -> SharedMemory {
+    fn solid(c: u32, n: usize) -> Memory {
         let m = SharedMemory::create(n * 4).unwrap();
         m.copy_in(0, &vec![c; n]);
-        m
+        Memory::Shared(m)
     }
 
     #[test]

@@ -224,6 +224,8 @@ impl Server {
     /// Change something about the windows in a top. What comes into view gets
     /// its background, and the apps are told to draw it.
     pub fn rearrange(&mut self, top: u32, change: impl FnOnce(&mut Server)) {
+        // Not everything that gets another place is cleared.
+        self.settle(top);
         let before = self.seen(top);
         change(self);
         self.visible.borrow_mut().clear();
@@ -285,6 +287,7 @@ impl Server {
         }
         let (Some(top), (x, y)) = (self.top_of(id), self.origin(owner)) else { return };
         let Some(canvas) = self.windows[&top].top.as_ref().map(|t| t.canvas.clone()) else { return };
+        canvas.borrow_mut().settle();
         match &self.windows[&owner].background {
             Background::Color(c) => {
                 fill(&mut canvas.borrow_mut(), part, &[part.bounds()], &Paint::Color(*c), Mode::COPY)
@@ -307,6 +310,7 @@ impl Server {
         ring.remove(&Rect::new(x, y, w.w, w.h));
         let Some(top) = self.top_of(id) else { return };
         if let Some(t) = &self.windows[&top].top {
+            t.canvas.borrow_mut().settle();
             fill(&mut t.canvas.borrow_mut(), &ring, &[ring.bounds()], &Paint::Color(w.border_color), Mode::COPY);
         }
         self.mark(top);

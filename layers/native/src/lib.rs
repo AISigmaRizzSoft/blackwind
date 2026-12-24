@@ -7,13 +7,16 @@
 mod streams;
 
 use bwbus::{map, Bus};
+use bwos::gpu::GraphicsMemory;
 use bwos::{wait, Handle, SharedMemory, Wait};
 pub use bwwm::MAXIMIZED;
 pub use bwwm::MAX_SIZE;
 use bwwm::{Client, MAX_WINDOWS};
-pub use bwwm::{Event, Kind, Level, Order, Paste, Place, Popup, Record, Shape, Shell};
+pub use bwwm::{Event, Inlay, Kind, Level, Order, Paste, Place, Popup, Record, Shape, Shell};
+use std::any::Any;
 use std::collections::BTreeSet;
 use std::io::{Error, Result};
+use std::rc::Rc;
 use std::time::Duration;
 pub use streams::{Incoming, Outgoing};
 
@@ -145,6 +148,12 @@ impl Display {
     /// does nothing if the previous frame isn't on screen yet. Try again after
     /// [`Event::Presented`].
     pub fn draw(&mut self, window: u32, pixels: &[u32]) -> Result<bool> {
+        self.draw_with(window, pixels, None)
+    }
+
+    /// The same with a picture in graphics memory on top, and something to keep
+    /// for as long as that one shows.
+    pub fn draw_with(&mut self, window: u32, pixels: &[u32], inlay: Option<(Inlay, Rc<dyn Any>)>) -> Result<bool> {
         let w = self.get(window)?;
         if pixels.len() != (w.record.width * w.record.height) as usize {
             return Err(Error::other("wrong number of pixels"));
@@ -156,13 +165,35 @@ impl Display {
         let (id, memory) = &w.buffers[w.front];
         memory.copy_in(0, pixels);
         w.record.buffer = *id;
+        w.record.content = w.record.content.wrapping_add(1);
+        self.show(window, inlay)?;
+        Ok(true)
+    }
+
+    /// The same, but only the inlay is new.
+    pub fn draw_inlay(&mut self, window: u32, inlay: (Inlay, Rc<dyn Any>)) -> Result<bool> {
+        if !self.get(window)?.presented {
+            return Ok(false);
+        }
+        self.show(window, Some(inlay))?;
+        Ok(true)
+    }
+
+    fn show(&mut self, window: u32, inlay: Option<(Inlay, Rc<dyn Any>)>) -> Result<()> {
+        let w = self.get(window)?;
         w.record.serial = w.record.serial.wrapping_add(1);
         w.presented = false;
+        w.record.inlay = inlay.as_ref().map(|i| i.0);
         let (record, old) = (w.record.clone(), std::mem::take(&mut w.old));
         self.client.write(window as usize, &record);
+        self.client.keep(window as usize, record.serial, inlay.map(|i| i.1));
         self.client.commit(window as usize)?;
-        old.into_iter().try_for_each(|b| self.client.detach(b))?;
-        Ok(true)
+        old.into_iter().try_for_each(|b| self.client.detach(b))
+    }
+
+    /// See [`Client::lend`].
+    pub fn lend(&mut self, memory: &Rc<GraphicsMemory>) -> Result<Option<u32>> {
+        self.client.lend(memory)
     }
 
     pub fn destroy(&mut self, window: u32) -> Result<()> {

@@ -194,8 +194,8 @@ Notepad run and take input.
 - Graphics cards (DRI3 1.2 and Present 1.2): OpenGL and Vulkan apps draw with the card through their own driver
   and hand us the memory. We only take memory with the pixels line by line, so that the layer needs no graphics
   driver. If the app's driver keeps the processor out of its memory, Mesa's `libgbm` has the card copy it for us.
-  The layer copies each finished picture into its window, at most 60 per second, until the compositor can take the
-  card's memory directly (M2c). `bw-x11 :N DEVICE` chooses the card, otherwise it is the computer's main one.
+  If the card also puts the windows together, it takes that memory as it is (see M2b below). Otherwise, or if the
+  window has more in that place, the layer copies each finished picture, at most 60 per second. `bw-x11 :N DEVICE` chooses the card, otherwise it is the computer's main one.
   AMD cards from before GFX9 (Vega) and those of Nvidia can't make such memory or don't say so. With them, and
   without any card, the processor draws as before. `x11: apps draw ...` in the log says which it is.
   `bw-test-gpu-x11` plays the driver, with shared memory instead of a card's. By hand, both ways were tried with
@@ -439,7 +439,7 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
 
 **Left out of M2a:**
 
-- Buffers in GPU memory (M2c). Until then every picture of an app is copied once by the processor.
+- Buffers in GPU memory. M2c brought them, see below.
 - Damage tracking. Any change redraws the whole window and the whole screen, which is simple but slow at
   high resolutions.
 - Fractional scale, input methods, touch, and window decorations for apps that don't draw their own
@@ -450,8 +450,13 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
 - Several things by the graphics card, which M2c began: the compositor says which window goes where, and `bw-screen`
   or `bw-nested` puts them together with OpenGL ES (`bwos::paint`, `bwwm::scene`), so that the compositor itself
   needs no driver. If a card can't do it, or fails later, the compositor draws as before, and the windows stay.
-  `scenes.yaml` compares both ways of drawing. Still to do: windows straight from the app's graphics memory, the
-  pointer as a layer of its own, only drawing what changed, and memory that isn't arranged line by line.
+  `scenes.yaml` compares both ways of drawing.
+- Pictures straight from the app's graphics memory work like this: a window can have one of them (`bwwm::Inlay`) on
+  top of its own pixels, which are for title bars and shadows. Layers may use that after `Event::Direct`, and an app
+  gets its memory back when the next picture is on screen. If that ends, layers copy again. The compositor only
+  passes the memory on, and for screenshots asks the program with the driver if it can't read it. The `direct-*`
+  scenarios test it. Still to do: the pointer as a layer of its own, only drawing what changed, and memory that
+  isn't arranged line by line.
 - More than 60 frames a second, and showing frames exactly in step with the monitor
 - Several monitors at once, choosing a resolution, scaling, rotation, and turning the monitor off when idle
 - Settings for mice and touchpads. Touchpads tap to click and scroll naturally.

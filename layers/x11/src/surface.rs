@@ -13,6 +13,9 @@ pub struct Surface {
     pub pixels: Vec<u32>,
     /// Where the graphics card draws it.
     pub buffer: Option<Rc<bwos::gpu::GraphicsMemory>>,
+    /// For windows: a picture that goes to the screen without a copy, over the
+    /// pixels here.
+    pub inlay: Option<crate::gpu::Inlay>,
 }
 
 /// What a freed pixmap may still be used for, such as a window's background,
@@ -29,7 +32,7 @@ pub fn depth_mask(depth: u8) -> u32 {
 
 impl Surface {
     pub fn new(w: i32, h: i32, depth: u8) -> Surface {
-        Surface { w, h, depth, pixels: vec![0; w as usize * h as usize], buffer: None }
+        Surface { w, h, depth, pixels: vec![0; w as usize * h as usize], buffer: None, inlay: None }
     }
 
     pub fn bounds(&self) -> Rect {
@@ -349,7 +352,7 @@ pub fn write_image(s: &Surface, planes: u32) -> Vec<u8> {
 
 /// One plane after the other, the highest first.
 pub fn write_planes(s: &Surface, planes: u32) -> Vec<u8> {
-    let plane = |b: u8| Surface { depth: 1, pixels: s.pixels.iter().map(|p| p >> b & 1).collect(), buffer: None, ..*s };
+    let plane = |b: u8| Surface { pixels: s.pixels.iter().map(|p| p >> b & 1).collect(), ..Surface::new(s.w, s.h, 1) };
     (0..s.depth).rev().filter(|b| planes >> b & 1 != 0).flat_map(|b| write_image(&plane(b), 1)).collect()
 }
 
@@ -378,7 +381,7 @@ mod tests {
     fn images() {
         for depth in [1, 8, 16, 24, 32] {
             let pixels: Vec<u32> = (0..35).map(|i: u32| i.wrapping_mul(0x9e3779b9) & depth_mask(depth)).collect();
-            let s = Surface { w: 7, h: 5, depth, pixels, buffer: None };
+            let s = Surface { w: 7, h: 5, depth, pixels, buffer: None, inlay: None };
             let bytes = write_image(&s, u32::MAX);
             assert_eq!(read_image(&bytes, 7, 5, 0, depth).unwrap().pixels, s.pixels);
             assert!(read_image(&bytes[1..], 7, 5, 0, depth).is_none());

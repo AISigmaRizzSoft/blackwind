@@ -12,10 +12,11 @@
 //! - [`Process`]: a started program.
 //! - [`wait`]: sleep until any [`Source`] is ready.
 //! - `console`: the computer's own screen and input, if that feature is on.
+//! - `gpu`: pictures in the memory of graphics cards. A computer may have none.
 //!
 //! Nothing outside this crate may use platform APIs directly. Interface layers
-//! whose protocol is itself tied to a platform get what they need from modules
-//! of their own, such as `unix` and `gpu`. Nothing else may use those.
+//! whose protocol is itself tied to a platform get what they need from `unix`,
+//! which nothing else may use.
 
 #[cfg(target_os = "linux")]
 mod linux;

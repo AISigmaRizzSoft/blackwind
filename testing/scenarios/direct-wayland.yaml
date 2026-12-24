@@ -1,0 +1,12 @@
+# Graphics memory of Wayland apps goes to the screen without a copy, while a program
+# puts the windows together that can take it. When that one leaves, everything
+# has to look the same, with copies.
+session: ../sessions/direct-wayland.yaml
+steps:
+  - wait-focus: Checked Wayland
+  - expect-screen: direct
+  - move: [0, 0]
+  - wait-program: {name: screen, state: exited, code: 0}
+  - expect-screen: copied
+  - close: Checked Wayland
+  - wait-program: {name: wayland-app, state: exited, code: 0}

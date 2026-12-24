@@ -1,0 +1,12 @@
+# Graphics memory of X11 apps goes to the screen without a copy, while a program
+# puts the windows together that can take it. When that one leaves, everything
+# has to look the same, with copies.
+session: ../sessions/direct-x11.yaml
+steps:
+  - wait-focus: Checked X11
+  - expect-screen: direct
+  - move: [0, 0]
+  - wait-program: {name: screen, state: exited, code: 0}
+  - expect-screen: copied
+  - key: 1
+  - wait-program: {name: x11-app, state: exited, code: 0}

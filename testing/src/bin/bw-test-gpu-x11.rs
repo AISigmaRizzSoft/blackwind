@@ -3,7 +3,8 @@
 //! that over. Checks all answers, then leaves a picture until a key is pressed.
 //!
 //! The memory is not a graphics card's, so that this works without one. With the
-//! card's device as an argument, it is.
+//! card's device as an argument, it is. With `direct` as the last one, the screen
+//! is supposed to take that memory without a copy.
 use bwos::gpu::{GraphicsMemory, Layout, RenderDevice, SharedFence};
 use std::error::Error;
 use std::os::fd::OwnedFd;
@@ -40,7 +41,7 @@ struct App {
 
 /// Memory with room for a picture, as a driver would arrange it.
 fn memory() -> Res<GraphicsMemory> {
-    if let Some(card) = std::env::args().nth(1) {
+    if let Some(card) = std::env::args().nth(1).filter(|a| a != "direct") {
         return Ok(RenderDevice::at(card.as_ref())?.allocate(W as u32, H as u32, false)?);
     }
     Ok(GraphicsMemory::plain(Layout { width: W, height: H, offset: OFFSET, stride: STRIDE })?)
@@ -144,6 +145,82 @@ impl App {
     }
 }
 
+/// The screen shows our memory itself, so we get it back later.
+fn direct(a: &App) -> Res {
+    let (c, window, stride) = (&a.c, a.window, a.layout.stride);
+    let all = present::EventMask::COMPLETE_NOTIFY | present::EventMask::IDLE_NOTIFY;
+    c.present_select_input(a.eid, window, all)?.check()?;
+    let memory = [memory()?, memory()?, memory()?];
+    let mut p = vec![];
+    for (i, m) in memory.iter().enumerate() {
+        paint(m, |x, _| 0x330000 + (i as u32) * 0x4000 + x as u32)?;
+        p.push(a.pixmap(m.handle()?, (W, H), stride, 24, 0)?.ok_or("refused good memory")?);
+    }
+    let gc = c.generate_id()?;
+    c.create_gc(gc, window, &CreateGCAux::new().foreground(0xffcc00))?;
+    let bar = |y| c.poly_fill_rectangle(window, gc, &[Rectangle { x: 0, y, width: 50, height: 10 }]);
+
+    // Once it is shown, which may take until the screen is there.
+    let mut serial = 0;
+    loop {
+        serial += 1;
+        a.present(p[0], serial, 0, 0, 0, 0, &[])?;
+        match a.next()? {
+            Event::PresentCompleteNotify(e) if e.mode == CompleteMode::FLIP => break,
+            Event::PresentCompleteNotify(_) => a.idle(serial, p[0])?,
+            e => return Err(format!("{e:?}").into()),
+        }
+        check!(serial < 100, "waits for the screen");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    check!(a.quiet()?, "keeps what it shows");
+    for i in 1..30 {
+        a.present(p[i % 3], serial + i as u32, 0, 0, 0, 0, &[])?;
+        a.completed(serial + i as u32, CompleteMode::FLIP)?;
+        a.idle(serial + i as u32 - 1, p[(i - 1) % 3])?;
+    }
+    serial += 29;
+    check!(a.quiet()?, "gives back the one before");
+
+    // Reading and drawing go on from what it shows.
+    check!(a.seen(window, 100, 50)? == 0x338064, "reads the window");
+    check!(a.quiet()?, "still shows the same memory");
+    a.present(p[1], serial + 1, 0, 0, 0, 0, &[])?;
+    a.completed(serial + 1, CompleteMode::FLIP)?;
+    a.idle(serial, p[2])?;
+    bar(20)?.check()?;
+    a.idle(serial + 1, p[1])?;
+    check!(a.seen(window, 9, 25)? == 0xffcc00 && a.seen(window, 9, 35)? == 0x334009, "draws over it");
+
+    // Not everything can go there as it is.
+    let region = c.generate_id()?;
+    c.xfixes_create_region(region, &[Rectangle { x: 100, y: 100, width: 50, height: 40 }])?;
+    a.present(p[0], serial + 2, region, 0, 0, 0, &[])?;
+    a.completed(serial + 2, CompleteMode::COPY)?;
+    a.idle(serial + 2, p[0])?;
+    check!(a.seen(window, 100, 100)? == 0x330064 && a.seen(window, 99, 100)? == 0x334063, "copies parts");
+    a.present(p[2], serial + 3, 0, 0, 0, 0, &[])?;
+    a.completed(serial + 3, CompleteMode::FLIP)?;
+    let child = c.generate_id()?;
+    let aux = CreateWindowAux::new().background_pixel(0x00aa55);
+    c.create_window(0, child, window, 20, 20, 60, 40, 0, WindowClass::INPUT_OUTPUT, 0, &aux)?;
+    c.map_window(child)?.check()?;
+    a.idle(serial + 3, p[2])?;
+    a.present(p[0], serial + 4, 0, 0, 0, 0, &[])?;
+    a.completed(serial + 4, CompleteMode::COPY)?;
+    a.idle(serial + 4, p[0])?;
+    check!(a.seen(window, 19, 30)? == 0x330013 && a.seen(child, 5, 5)? == 0x00aa55, "leaves windows inside alone");
+    c.destroy_window(child)?.check()?;
+
+    // The last word is a picture straight from memory.
+    paint(&memory[1], |x, y| if (x / 20 + y / 20) % 2 == 0 { 0x3366cc } else { 0xf0f0f0 })?;
+    a.present(p[1], serial + 5, 0, 0, 0, 0, &[])?;
+    a.completed(serial + 5, CompleteMode::FLIP)?;
+    c.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, b"Checked X11")?.check()?;
+    while !matches!(c.wait_for_event()?, Event::KeyPress(_)) {}
+    Ok(())
+}
+
 fn run() -> Res {
     let (c, n) = x11rb::connect(None)?;
     let (root, visual) = (c.setup().roots[n].root, c.setup().roots[n].root_visual);
@@ -170,6 +247,9 @@ fn run() -> Res {
     let a = App { c, window, eid, layout };
     let c = &a.c;
 
+    if std::env::args().next_back().is_some_and(|a| a == "direct") {
+        return direct(&a);
+    }
     let device: OwnedFd = c.dri3_open(root, 0)?.reply()?.device_fd;
     check!(std::fs::File::from(device).metadata().is_ok(), "gave us its device");
     let kinds = c.dri3_get_supported_modifiers(window, 24, 32)?.reply()?;

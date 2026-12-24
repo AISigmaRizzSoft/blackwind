@@ -72,7 +72,7 @@ pub struct Content {
     pub w: i32,
     pub h: i32,
     /// Ignore the top byte of each pixel.
-    opaque: bool,
+    pub opaque: bool,
     pub pixels: Rc<Pixels>,
 }
 

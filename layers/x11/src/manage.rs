@@ -47,6 +47,8 @@ pub struct Top {
     /// Where the app put it, if it did.
     place: Option<Place>,
     dirty: bool,
+    /// Only the inlay is new.
+    new_inlay: bool,
     /// Whether it was ever shown.
     shown: bool,
 }
@@ -378,6 +380,7 @@ impl Server {
             wanted: None,
             place: None,
             dirty: true,
+            new_inlay: false,
             shown: false,
         };
         top.extents = self.read_extents(id);
@@ -505,6 +508,7 @@ impl Server {
                 let Some(top) = &mut w.top else { return };
                 let mut new = Surface::new(width + 2 * w.border, height + 2 * w.border, w.depth);
                 let all = new.bounds().into();
+                top.canvas.borrow_mut().settle();
                 copy(&mut new, &all, &top.canvas.borrow(), 0, 0, Mode::COPY);
                 *top.canvas.borrow_mut() = new;
             });
@@ -645,6 +649,10 @@ impl Server {
     pub fn minimized_top(&mut self, id: u32, minimized: bool) {
         if let Some(top) = self.windows.get_mut(&id).and_then(|w| w.top.as_mut()) {
             top.state = top.state & !MINIMIZED | if minimized { MINIMIZED } else { 0 };
+            if minimized {
+                // The app may need its memory to go on.
+                self.settle(id);
+            }
             self.show_state(id);
             self.set_numbers(id, "WM_STATE", "WM_STATE", &[if minimized { 3 } else { 1 }, 0]);
         }
@@ -718,9 +726,22 @@ impl Server {
         }
     }
 
+    /// The same if there is only another picture in the same place.
+    pub fn mark_inlay(&mut self, id: u32, same_place: bool) {
+        if let Some(top) = self.windows.get_mut(&id).and_then(|w| w.top.as_mut()) {
+            top.new_inlay = true;
+            top.dirty |= !same_place;
+        }
+    }
+
+    pub fn is_hidden(&self, id: u32) -> bool {
+        let top = self.windows.get(&id).and_then(|w| w.top.as_ref());
+        top.is_none_or(|t| t.slot.is_none() || t.state & MINIMIZED != 0)
+    }
+
     /// Send windows that changed to the compositor.
     pub fn draw_tops(&mut self) {
-        let due = |w: &&u32| self.windows[w].top.as_ref().is_some_and(|t| t.dirty && t.slot.is_some());
+        let due = |w: &&u32| self.windows[w].top.as_ref().is_some_and(|t| (t.dirty || t.new_inlay) && t.slot.is_some());
         let mut tops: Vec<u32> = self.windows[&ROOT].children.iter().filter(due).copied().collect();
         // Popups need what they belong to first.
         tops.sort_by_key(|t| self.popup_line(*t).len());
@@ -734,6 +755,22 @@ impl Server {
         }
         let w = &self.windows[&id];
         let top = w.top.as_ref().unwrap();
+        // Apps with parts of their own transparency say what isn't.
+        let is_solid = |i: &crate::gpu::Inlay| self.opaque_parts(id).iter().any(|r| r.within(&i.at).rects() == [i.at]);
+        let (left, above, ..) = top.added();
+        let inlay = top.canvas.borrow().inlay.as_ref().map(|i| {
+            let (x, y) = ((i.at.x0 + left) as u32, (i.at.y0 + above) as u32);
+            let alpha = i.alpha && !is_solid(i);
+            (bw_native::Inlay { buffer: i.buffer, x, y, alpha }, i.used.clone() as Rc<dyn std::any::Any>)
+        });
+        if !top.dirty && top.shown {
+            if let Some(i) = inlay {
+                let r = self.display.draw_inlay(slot, i);
+                self.sent(r);
+            }
+            self.windows.get_mut(&id).unwrap().top.as_mut().unwrap().new_inlay = false;
+            return;
+        }
         let mut place = None;
         if let Some(parent) = top.parent.filter(|_| w.free) {
             let p = &self.windows[&parent];
@@ -781,6 +818,12 @@ impl Server {
                 pixels[start..][..from.len()].iter_mut().zip(from).for_each(|(p, f)| *p = f | opaque);
             }
         }
+        // What is there from before must not shine through.
+        if let Some(i) = canvas.inlay.as_ref().filter(|i| i.alpha) {
+            for y in i.at.y0..i.at.y1 {
+                pixels[(y + above) as usize * width + (left + i.at.x0) as usize..][..i.at.w() as usize].fill(0);
+            }
+        }
         drop(canvas);
         for r in solid.flat_map(|r| shape.within(&r).rects().to_vec()) {
             for y in r.y0..r.y1 {
@@ -804,12 +847,12 @@ impl Server {
             (r.owner, r.above, r.passive, r.place) = (owner, stays_above, passive, wish);
             (r.geometry, r.input) = (area(geometry), area(input));
             (r.title, r.app, r.popup, r.alpha) = (title, app, place, alpha);
-            display.draw(slot, &pixels)
+            display.draw_with(slot, &pixels, inlay)
         };
         let r = show(&mut self.display);
         if self.sent(r) == Some(true) {
             let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
-            (top.dirty, top.shown) = (false, true);
+            (top.dirty, top.new_inlay, top.shown) = (false, false, true);
         }
     }
 

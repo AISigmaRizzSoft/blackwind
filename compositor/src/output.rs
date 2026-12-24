@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! A program that shows the screen somewhere and sends input. See
 //! [`bwwm::output`]. Without one, the screen is only in memory.
-use crate::desktop::{Desktop, Drawn, Look};
+use crate::desktop::{Desktop, Drawn, Look, Part};
+use crate::memory::Memory;
 use crate::screen::{Rect, Screen};
 use bwos::{Channel, Handle, SharedMemory};
 use bwwm::output::{encode, encode_scene, next, possible, Input, Picture, Show, FRAMES, MAX_PICTURES};
@@ -17,6 +18,8 @@ const FRAME: Duration = Duration::from_micros(16_667);
 const SCENE: Duration = Duration::from_millis(2);
 /// If nobody looks, because the monitor is off for example, apps go on slowly.
 const UNSEEN: Duration = Duration::from_secs(1);
+/// How long the program may take to copy pictures for us.
+const READING: Duration = Duration::from_millis(200);
 
 pub struct Output {
     pub channel: Channel,
@@ -38,17 +41,43 @@ pub struct Output {
 struct Scenes {
     last: u32,
     /// Memory that the program has, by number.
-    buffers: Vec<(u32, Rc<SharedMemory>)>,
+    buffers: Vec<(u32, Rc<Memory>)>,
     last_buffer: u32,
     /// The scene that nobody has seen yet, and since when.
     waiting: Option<(u32, Vec<Drawn>, Instant)>,
     pointer: Option<Pointer>,
 }
 
+/// What to send, with a handle.
+type Messages = Vec<(Vec<u8>, Option<Handle>)>;
+
+impl Scenes {
+    /// What the program calls this memory. If it doesn't know it yet, that will
+    /// be the first thing to say.
+    fn number(&mut self, memory: &Rc<Memory>, to_say: &mut Messages) -> Result<u32> {
+        if let Some((n, _)) = self.buffers.iter().find(|(_, m)| Rc::ptr_eq(m, memory)) {
+            return Ok(*n);
+        }
+        self.last_buffer = self.last_buffer.wrapping_add(1);
+        let number = self.last_buffer;
+        to_say.push(match &**memory {
+            Memory::Shared(m) => (encode(&Show::Buffer { number }), Some(m.handle()?)),
+            Memory::Lent(m, _) => {
+                let l = m.layout();
+                // It was checked to fit into memory that exists.
+                let layout = [l.width, l.height, l.offset, l.stride].map(|v| v as u32);
+                (encode(&Show::Lent { number, layout }), Some(m.to_send()?))
+            }
+        });
+        self.buffers.push((number, memory.clone()));
+        Ok(number)
+    }
+}
+
 /// The pointer as memory.
 struct Pointer {
     look: Look,
-    memory: Rc<SharedMemory>,
+    memory: Rc<Memory>,
     size: (u32, u32),
     hot: (u32, u32),
 }
@@ -121,6 +150,7 @@ impl Output {
                 Input::Compose { scenes } => {
                     self.seen(desktop, None);
                     self.scenes = scenes.then(Scenes::default);
+                    desktop.set_direct(scenes);
                     self.old = true;
                 }
                 Input::Shown { scene } => self.seen(desktop, Some(scene)),
@@ -190,7 +220,7 @@ impl Output {
         self.drawn = self.pointer.then(|| desktop.pointer());
         self.old = false;
         let s = self.scenes.as_mut().unwrap();
-        let mut messages: Vec<(Vec<u8>, Option<Handle>)> = vec![];
+        let mut messages: Messages = vec![];
 
         // Only we have it, so the layer has given it up.
         s.buffers.retain(|(number, memory)| {
@@ -200,16 +230,6 @@ impl Output {
             }
             used
         });
-        let mut number_of = |memory: &Rc<SharedMemory>| -> Result<u32> {
-            if let Some((n, _)) = s.buffers.iter().find(|(_, m)| Rc::ptr_eq(m, memory)) {
-                return Ok(*n);
-            }
-            s.last_buffer = s.last_buffer.wrapping_add(1);
-            messages.push((encode(&Show::Buffer { number: s.last_buffer }), Some(memory.handle()?)));
-            s.buffers.push((s.last_buffer, memory.clone()));
-            Ok(s.last_buffer)
-        };
-
         let all = Rect { x: 0, y: 0, w: screen.w, h: screen.h };
         let is_seen = |i: usize| {
             let r = parts[i].rect;
@@ -219,8 +239,8 @@ impl Output {
         let mut pictures = vec![];
         for p in (0..parts.len()).filter(|i| is_seen(*i)).map(|i| &parts[i]) {
             pictures.push(Picture {
-                buffer: number_of(&p.pixels)?,
-                version: p.version(),
+                buffer: s.number(&p.pixels, &mut messages)?,
+                version: p.version,
                 x: p.rect.x,
                 y: p.rect.y,
                 width: p.rect.w as u32,
@@ -233,11 +253,17 @@ impl Output {
                 let (size, hot, pixels) = screen.image(look);
                 let memory = SharedMemory::create(pixels.len() * 4)?;
                 memory.copy_in(0, pixels);
-                s.pointer = Some(Pointer { look: look.clone(), memory: Rc::new(memory), size: *size, hot: *hot });
+                s.pointer = Some(Pointer {
+                    look: look.clone(),
+                    memory: Rc::new(Memory::Shared(memory)),
+                    size: *size,
+                    hot: *hot,
+                });
             }
             let Pointer { memory, size, hot, .. } = s.pointer.as_ref().unwrap();
+            let (memory, size, hot) = (memory.clone(), *size, *hot);
             pictures.push(Picture {
-                buffer: number_of(memory)?,
+                buffer: s.number(&memory, &mut messages)?,
                 version: 0,
                 x: x - hot.0 as i32,
                 y: y - hot.1 as i32,
@@ -250,12 +276,42 @@ impl Output {
         s.last = s.last.wrapping_add(1);
         s.waiting = Some((s.last, parts.iter().map(|p| p.drawn()).collect(), Instant::now()));
         messages.push((encode_scene(s.last, &pictures[first..]), None));
+        self.say(messages)
+    }
+
+    fn say(&self, messages: Messages) -> Result<()> {
         for (bytes, handle) in messages {
             if !self.channel.try_send(&bytes, &handle.iter().collect::<Vec<_>>())? {
                 return Err(Error::new(ErrorKind::TimedOut, "it stopped reading"));
             }
         }
         Ok(())
+    }
+
+    /// Let the program copy pictures that we can't read, so that we have them
+    /// for a moment. Those that don't work stay black.
+    pub fn read_for_us(&mut self, parts: &[Part]) {
+        let Some(s) = &mut self.scenes else { return };
+        let (mut messages, mut copies) = (vec![], vec![]);
+        for p in parts.iter().filter(|p| p.pixels.is_closed()) {
+            let words = (p.rect.w * p.rect.h) as usize;
+            let copy = SharedMemory::create((words + 1) * 4).and_then(|m| Ok((m.handle()?, m)));
+            let (Ok((handle, copy)), Ok(number)) = (copy, s.number(&p.pixels, &mut messages)) else { continue };
+            messages.push((encode(&Show::Read { number }), Some(handle)));
+            copies.push((p, copy, words));
+        }
+        if self.say(messages).is_err() {
+            return;
+        }
+        let end = Instant::now() + READING;
+        for (p, copy, words) in copies {
+            while copy.load(words) == 0 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if copy.load(words) == 1 {
+                p.pixels.set_copy(Some(copy));
+            }
+        }
     }
 
     pub fn show(&mut self, desktop: &Desktop, screen: &mut Screen) -> Result<()> {

@@ -71,6 +71,7 @@ impl Server {
             Event::Screen { width, height } => return self.resize_screen(width, height),
             Event::WindowsChanged | Event::Switch { .. } | Event::Launcher => return,
             Event::Presented { .. } | Event::Removed { .. } | Event::Settled { .. } => return,
+            Event::Direct { direct } => return self.set_direct(direct),
             Event::Workspace { x, y, width, height } => {
                 return self.show_workspace([x as u32, y as u32, width, height])
             }
@@ -255,6 +256,7 @@ fn run() -> Result<()> {
             server.end(id, None);
         }
         server.draw_tops();
+        server.give_back();
         server.show_pointer();
         if let Some(e) = server.lost.take() {
             return Err(e);

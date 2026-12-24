@@ -3,8 +3,10 @@
 //!
 //!     bw-rogue ungranted | records | malformed | crash
 use bwbus::{map, Bus, Value};
+use bwos::gpu::{GraphicsMemory, Layout};
 use bwos::{Access, Channel, Received, SharedMemory};
 use std::io::ErrorKind;
+use std::time::Duration;
 
 type Res = Result<(), Box<dyn std::error::Error>>;
 
@@ -114,6 +116,53 @@ fn records(bus: &mut Bus) -> Res {
     Ok(())
 }
 
+/// Where a record has its inlay.
+const INLAY_AT: usize = 58;
+
+/// Pictures in graphics memory that don't fit into their window or aren't any.
+fn inlays(bus: &mut Bus) -> Res {
+    let l = Layout { width: 32, height: 16, offset: 8, stride: 200 };
+    // The layout that is claimed, then buffer and place of the inlay.
+    let good = ([32, 16, 8, 200], [2, 32, 48]);
+    let cases = [
+        ("the edge", good, true),
+        ("too far right", (good.0, [2, 33, 48]), false),
+        ("too far down", (good.0, [2, 32, 49]), false),
+        ("very far", (good.0, [2, u32::MAX, u32::MAX - 15]), false),
+        ("an unknown one", (good.0, [3, 0, 0]), false),
+        ("shared memory", (good.0, [1, 0, 0]), false),
+        ("nothing", ([0, 16, 8, 200], good.1), false),
+        ("lines that overlap", ([51, 16, 8, 200], good.1), false),
+        ("more than there is", ([32, 1000, 8, 200], good.1), false),
+        ("far more", ([32, u32::MAX, u32::MAX, u32::MAX], good.1), false),
+    ];
+    for (name, (layout, inlay), fine) in cases {
+        let (_, mut h) = bus.call("compositor", "connect-layer", map([]), &[])?;
+        let channel = Channel::from_handle(h.remove(2));
+        let records = SharedMemory::open(h.remove(0), Access::ReadWrite)?;
+        let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let (pixels, memory) = (SharedMemory::create(64 * 64 * 4)?, GraphicsMemory::plain(l)?);
+        channel.send(&bytes(&[2, 1, 0]), &[&pixels.handle()?])?;
+        channel.send(&bytes(&[[16, 2, 0].as_slice(), &layout].concat()), &[&memory.to_send()?])?;
+        for (i, v) in [2, 1 | 512, 64, 64, 1, 1, 0, 0, 0, 0, 0, 0, 64, 64, 0, 0, 64, 64].into_iter().enumerate() {
+            records.store(8 + i, v);
+        }
+        inlay.into_iter().enumerate().for_each(|(i, v)| records.store(8 + INLAY_AT + i, v));
+        // It may be gone already.
+        let _ = channel.send(&bytes(&[1, 0, 0]), &[]);
+        let limit = Duration::from_millis(if fine { 300 } else { 5000 });
+        let mut kept = true;
+        while kept && bwos::wait(&[bwos::Wait::read(&channel)], Some(limit))?[0] {
+            kept = !matches!(channel.recv(), Ok(Received::Closed) | Err(_));
+        }
+        if kept != fine {
+            return Err(format!("an inlay with {name}: kept is {kept}").into());
+        }
+    }
+    eprintln!("rogue: inlays are checked");
+    Ok(())
+}
+
 fn main() -> Res {
     let mode = std::env::args().nth(1).unwrap_or_default();
     if mode == "malformed" {
@@ -129,7 +178,7 @@ fn main() -> Res {
     let mut bus = Bus::connect()?;
     match mode.as_str() {
         "ungranted" => ungranted(&mut bus),
-        "records" => records(&mut bus),
+        "records" => records(&mut bus).and_then(|_| inlays(&mut bus)),
         "crash" => std::process::abort(),
         _ => Err(format!("unknown mode {mode}").into()),
     }

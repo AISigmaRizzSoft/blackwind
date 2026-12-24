@@ -5,7 +5,7 @@
 //! over the other, in their own size. The libraries are Mesa's or another
 //! driver's, and loaded when they are needed, so that nothing depends on them.
 use crate::gpu::{Driver, GraphicsMemory, Layout, RenderDevice};
-use crate::SharedMemory;
+use crate::{Handle, SharedMemory};
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::AsRawFd;
@@ -262,11 +262,16 @@ pub struct Picture {
     gl: Rc<Gl>,
     texture: c_uint,
     size: (u32, u32),
+    /// If the pixels are in memory of others.
+    image: Pointer,
 }
 
 impl Drop for Picture {
     fn drop(&mut self) {
         unsafe { (self.gl.f.delete_textures)(1, &self.texture) };
+        if !self.image.is_null() {
+            unsafe { (self.gl.f.destroy_image)(self.gl.display, self.image) };
+        }
     }
 }
 
@@ -355,7 +360,7 @@ impl Painter {
                 (f.texture_parameter)(TEXTURE, what, value);
             }
         }
-        Ok(Picture { gl: self.gl.clone(), texture, size })
+        Ok(Picture { gl: self.gl.clone(), texture, size, image: NOTHING })
     }
 
     /// Without pixels yet, for [`Painter::fill`].
@@ -384,17 +389,54 @@ impl Painter {
         self.gl.check("copy a picture")
     }
 
-    /// Use memory of the card as it is. What is drawn is what it has then.
-    pub fn borrow(&self, memory: &GraphicsMemory) -> Result<Picture> {
-        let Layout { width, height, .. } = memory.layout();
-        let p = self.picture((width as u32, height as u32))?;
-        let image = self.gl.image(memory)?;
-        unsafe {
-            (self.gl.f.image_texture)(TEXTURE, image);
-            (self.gl.f.destroy_image)(self.gl.display, image);
+    /// The same for pixels that are here already.
+    pub fn fill_with(&self, p: &Picture, pixels: &[u32]) -> Result<()> {
+        let (w, h) = p.size;
+        if pixels.len() < w as usize * h as usize {
+            return Err(ErrorKind::InvalidInput.into());
         }
-        self.gl.check("draw this memory")?;
+        let f = &self.gl.f;
+        unsafe {
+            (f.bind_texture)(TEXTURE, p.texture);
+            (f.texture_part)(TEXTURE, 0, 0, 0, w as c_int, h as c_int, BGRA, BYTES, pixels.as_ptr().cast());
+        }
+        self.gl.check("copy a picture")
+    }
+
+    /// Use memory of the card as it is, without a copy. Fails if this card can't.
+    pub fn borrow(&self, memory: &GraphicsMemory) -> Result<Picture> {
+        if self.card.is_none() || memory.is_plain() {
+            return Err(ErrorKind::Unsupported.into());
+        }
+        let Layout { width, height, .. } = memory.layout();
+        let mut p = self.picture((width as u32, height as u32))?;
+        p.image = self.gl.image(memory)?;
+        self.renew(&p)?;
         Ok(p)
+    }
+
+    /// Others have drawn in the memory that was borrowed.
+    pub fn renew(&self, p: &Picture) -> Result<()> {
+        if !p.image.is_null() {
+            unsafe {
+                (self.gl.f.bind_texture)(TEXTURE, p.texture);
+                (self.gl.f.image_texture)(TEXTURE, p.image);
+            }
+        }
+        self.gl.check("draw this memory")
+    }
+
+    /// Memory of an app. If the processor can't read it, the card helps.
+    pub fn receive(&self, handle: Handle, layout: Layout) -> Result<GraphicsMemory> {
+        let memory = GraphicsMemory::receive(handle, layout)?;
+        match &self.card {
+            Some(card) if !memory.is_readable() => {
+                let again = card.open(memory.handle()?, layout);
+                // Drawing it may still work.
+                Ok(again.unwrap_or(memory))
+            }
+            _ => Ok(memory),
+        }
     }
 
     /// Something to draw on. If it is for a monitor, that can show it as it is.

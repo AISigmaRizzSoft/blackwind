@@ -23,24 +23,32 @@ pub mod output;
 #[cfg(target_os = "linux")]
 pub mod scene;
 
+use bwos::gpu::{GraphicsMemory, Layout};
 use bwos::{Access, Channel, Handle, Received, SharedMemory, Source};
-use std::collections::VecDeque;
+use std::any::Any;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind, Result};
+use std::rc::{Rc, Weak};
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const MAX_WINDOWS: usize = 256;
 /// Most buffers a layer may have attached, and their total size.
 pub const MAX_BUFFERS: usize = 1024;
 pub const MAX_BUFFER_WORDS: usize = 512 << 20; // 2 GiB
+/// Most pictures in graphics memory that a layer may pass on. They don't count as
+/// buffers.
+pub const MAX_LENT: usize = 256;
 pub const MAX_SIZE: u32 = 8192;
 const MAGIC: u32 = 0x4d57_5742;
 const HEADER: usize = 8;
-const RECORD: usize = 57;
+const RECORD: usize = 61;
 const TITLE_AT: usize = 18;
 const APP_AT: usize = TITLE_AT + TITLE_BYTES / 4;
 /// Length of the app name, then level and position of shell windows, then where
 /// other windows want to be and how often they said so.
 const MORE_AT: usize = APP_AT + TITLE_BYTES / 4;
+/// After that: which version of the buffer it is, and the inlay.
+const CONTENT_AT: usize = MORE_AT + 7;
 const TITLE_BYTES: usize = 64;
 /// Room for everything a layer can cause by itself: a few events for each of
 /// its windows, if it waits for the answers.
@@ -64,6 +72,8 @@ const OWNED: u32 = 32;
 const PASSIVE: u32 = 64;
 const ABOVE: u32 = 128;
 const PLACED: u32 = 256;
+const INLAY: u32 = 512;
+const INLAY_ALPHA: u32 = 1024;
 
 /// Window states, combined with `|`.
 pub const MAXIMIZED: u32 = 1;
@@ -215,6 +225,18 @@ pub struct Place {
     pub count: u32,
 }
 
+/// A picture that an app has drawn with the graphics card, over the window's own
+/// pixels. It has to fit inside. Use this only after [`Event::Direct`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inlay {
+    /// From [`Client::lend`].
+    pub buffer: u32,
+    pub x: u32,
+    pub y: u32,
+    /// Like that of the window.
+    pub alpha: bool,
+}
+
 /// State of one window, as its layer wants it.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Record {
@@ -224,6 +246,9 @@ pub struct Record {
     pub buffer: u32,
     /// Changes whenever there is something new to show.
     pub serial: u32,
+    /// Changes whenever the pixels in the buffer do.
+    pub content: u32,
+    pub inlay: Option<Inlay>,
     /// Pixels have transparency, with colors premultiplied. Otherwise the top
     /// byte is ignored.
     pub alpha: bool,
@@ -409,6 +434,11 @@ pub enum Event {
         width: u32,
         height: u32,
     },
+    /// Whether pictures in graphics memory go to the screen as they are, so that
+    /// copying them would be a waste. If not, inlays are slow or don't show.
+    Direct {
+        direct: bool,
+    },
 }
 
 impl Event {
@@ -442,6 +472,7 @@ impl Event {
             Event::Minimized { window, minimized } => [26, window, minimized as u32, 0, 0, 0],
             Event::Settled { window } => [27, window, 0, 0, 0, 0],
             Event::Workspace { x, y, width, height } => [28, 0, x as u32, y as u32, width, height],
+            Event::Direct { direct } => [29, 0, direct as u32, 0, 0, 0],
         }
     }
 
@@ -475,6 +506,7 @@ impl Event {
             26 => Event::Minimized { window, minimized: a != 0 },
             27 => Event::Settled { window },
             28 => Event::Workspace { x: a as i32, y: b as i32, width: c, height: d },
+            29 => Event::Direct { direct: a != 0 },
             _ => return None,
         })
     }
@@ -514,6 +546,11 @@ pub enum Request {
     Attach {
         buffer: u32,
         memory: SharedMemory,
+    },
+    /// The same with memory that an app got from the graphics card.
+    Lend {
+        buffer: u32,
+        memory: GraphicsMemory,
     },
     Detach {
         buffer: u32,
@@ -599,6 +636,7 @@ const POINTER: u32 = 12;
 const POINTER_IMAGE: u32 = 13;
 const ACTIVATE: u32 = 14;
 const ORDER: u32 = 15;
+const LEND: u32 = 16;
 
 fn invalid(text: &str) -> Error {
     Error::new(ErrorKind::InvalidData, text)
@@ -606,6 +644,16 @@ fn invalid(text: &str) -> Error {
 
 fn words(bytes: &[u8]) -> Vec<u32> {
     bytes.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
+}
+
+/// How a picture is arranged, in messages.
+pub(crate) fn layout_words(l: Layout) -> [u32; 4] {
+    [l.width, l.height, l.offset, l.stride].map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+}
+
+pub(crate) fn layout_from(w: [u32; 4]) -> Layout {
+    let [width, height, offset, stride] = w.map(|v| v as usize);
+    Layout { width, height, offset, stride }
 }
 
 fn request_bytes(kind: u32, id: u32, arg: u32) -> Vec<u8> {
@@ -659,12 +707,17 @@ impl Server {
         };
         let (head, text) = bytes.split_at_checked(12).ok_or_else(|| invalid("bad request"))?;
         let [kind, id, arg] = words(head)[..] else { return Err(invalid("bad request")) };
-        let text = || String::from_utf8(text.into()).map_err(|_| invalid("bad request"));
+        let utf8 = || String::from_utf8(text.into()).map_err(|_| invalid("bad request"));
         Ok(Some(match (kind, handles.len()) {
             (COMMIT, 0) => Request::Commit { window: id },
             (REMOVE, 0) => Request::Remove { window: id },
             (ATTACH, 1) => {
                 Request::Attach { buffer: id, memory: SharedMemory::open(handles.remove(0), Access::ReadOnly)? }
+            }
+            (LEND, 1) => {
+                let layout = words(text)[..].try_into().map_err(|_| invalid("bad request"))?;
+                let memory = GraphicsMemory::receive(handles.remove(0), layout_from(layout))?;
+                Request::Lend { buffer: id, memory }
             }
             (DETACH, 0) => Request::Detach { buffer: id },
             (MOVE, 0) => Request::Move { window: id },
@@ -673,9 +726,9 @@ impl Server {
             (OFFER_THIS, 0) if arg != 0 => Request::Offer {
                 kind: Kind::new(id).ok_or_else(|| invalid("bad kind"))?,
                 source: arg,
-                formats: text()?,
+                formats: utf8()?,
             },
-            (PASTE, 1) => Request::Paste { offer: id, format: text()?, to: handles.remove(0) },
+            (PASTE, 1) => Request::Paste { offer: id, format: utf8()?, to: handles.remove(0) },
             (ACCEPT, 0) => Request::Accept { offer: id, action: arg },
             (FINISH, 0) => Request::Finish { offer: id, action: arg },
             (POINTER, 0) => Request::Pointer(*Shape::ALL.get(id as usize).ok_or_else(|| invalid("bad shape"))?),
@@ -721,7 +774,11 @@ impl Server {
             let area = |i: usize| Area { x: copy[i], y: copy[i + 1], w: copy[i + 2], h: copy[i + 3] };
             let popup = Popup { parent: copy[7], x: copy[8] as i32, y: copy[9] as i32 };
             let popup = (copy[1] & POPUP != 0).then_some(popup);
+            let [content, buffer, x, y] = std::array::from_fn(|i| copy[CONTENT_AT + i]);
+            let inlay = Inlay { buffer, x, y, alpha: copy[1] & INLAY_ALPHA != 0 };
             return Slot::Used(Record {
+                content,
+                inlay: (copy[1] & INLAY != 0).then_some(inlay),
                 width: copy[2],
                 height: copy[3],
                 buffer: copy[4],
@@ -804,6 +861,8 @@ impl Server {
     }
 }
 
+type Kept = VecDeque<(u32, Option<Rc<dyn Any>>)>;
+
 /// A layer's end.
 pub struct Client {
     records: SharedMemory,
@@ -811,6 +870,11 @@ pub struct Client {
     channel: Channel,
     tail: u32,
     pastes: VecDeque<Paste>,
+    /// Graphics memory that the compositor knows, by number.
+    lent: Vec<(u32, Weak<GraphicsMemory>)>,
+    last_lent: u32,
+    /// What windows still show, by window and serial. See [`Client::keep`].
+    kept: BTreeMap<u32, Kept>,
 }
 
 impl Client {
@@ -824,7 +888,16 @@ impl Client {
                 return Err(invalid("compositor speaks a different protocol version"));
             }
         }
-        Ok(Client { records, events, channel: Channel::from_handle(channel), tail: 0, pastes: VecDeque::new() })
+        Ok(Client {
+            records,
+            events,
+            channel: Channel::from_handle(channel),
+            tail: 0,
+            pastes: VecDeque::new(),
+            lent: vec![],
+            last_lent: 0,
+            kept: BTreeMap::new(),
+        })
     }
 
     pub fn source(&self) -> &dyn Source {
@@ -839,6 +912,58 @@ impl Client {
         self.channel.send(&request_bytes(DETACH, buffer, 0), &[])
     }
 
+    /// Pass graphics memory on, or find the number that it has got already. It
+    /// can be used until nobody else has it any more. None if there is too much.
+    pub fn lend(&mut self, memory: &Rc<GraphicsMemory>) -> Result<Option<u32>> {
+        if let Some((n, _)) = self.lent.iter().find(|(_, m)| std::ptr::eq(m.as_ptr(), &**memory)) {
+            return Ok(Some(*n));
+        }
+        self.take_back()?;
+        if self.lent.len() >= MAX_LENT {
+            return Ok(None);
+        }
+        // Apart from the numbers that layers count up.
+        self.last_lent = self.last_lent.wrapping_add(1) | 1 << 31;
+        let mut bytes = request_bytes(LEND, self.last_lent, 0);
+        bytes.extend(layout_words(memory.layout()).iter().flat_map(|w| w.to_le_bytes()));
+        self.channel.send(&bytes, &[&memory.to_send()?])?;
+        self.lent.push((self.last_lent, Rc::downgrade(memory)));
+        Ok(Some(self.last_lent))
+    }
+
+    fn take_back(&mut self) -> Result<()> {
+        while let Some(i) = self.lent.iter().position(|(_, m)| m.strong_count() == 0) {
+            let (number, _) = self.lent.swap_remove(i);
+            self.detach(number)?;
+        }
+        Ok(())
+    }
+
+    /// Keep something until this window, which gets this serial now, shows
+    /// another one. That is how to know when an app may use its memory again.
+    pub fn keep(&mut self, window: usize, serial: u32, thing: Option<Rc<dyn Any>>) {
+        // Those without anything only matter as the end of earlier ones.
+        if thing.is_some() || self.kept.contains_key(&(window as u32)) {
+            self.kept.entry(window as u32).or_default().push_back((serial, thing));
+        }
+    }
+
+    fn let_go(&mut self, event: Event) {
+        match event {
+            Event::Presented { window, serial } => {
+                let Some(list) = self.kept.get_mut(&window) else { return };
+                if let Some(i) = list.iter().position(|(s, _)| *s == serial) {
+                    list.drain(..i);
+                }
+                if list.iter().all(|(_, t)| t.is_none()) {
+                    self.kept.remove(&window);
+                }
+            }
+            Event::Removed { window } => drop(self.kept.remove(&window)),
+            _ => {}
+        }
+    }
+
     fn write_slot(&self, window: usize, record: Option<&Record>) {
         let at = HEADER + window * RECORD;
         let seq = self.records.load(at);
@@ -851,6 +976,8 @@ impl Client {
                 | (r.place.is_some() as u32 * PLACED)
                 | (r.passive as u32 * PASSIVE)
                 | (r.above as u32 * ABOVE)
+                | (r.inlay.is_some() as u32 * INLAY)
+                | (r.inlay.is_some_and(|i| i.alpha) as u32 * INLAY_ALPHA)
                 | shell
         });
         self.records.store(at + 1, flags);
@@ -877,7 +1004,9 @@ impl Client {
             let at_place = r.place.unwrap_or(Place { x: 0, y: 0, count: 0 });
             let shell = [app, s.level as u32, s.x as u32, s.y as u32];
             let place = [at_place.x as u32, at_place.y as u32, at_place.count];
-            for (i, w) in shell.into_iter().chain(place).enumerate() {
+            let inlay = r.inlay.map_or([0; 3], |i| [i.buffer, i.x, i.y]);
+            let all = shell.into_iter().chain(place).chain([r.content]).chain(inlay);
+            for (i, w) in all.enumerate() {
                 self.records.store(at + MORE_AT + i, w);
             }
         }
@@ -1009,10 +1138,12 @@ impl Client {
             self.tail = self.tail.wrapping_add(1);
             self.records.store(2, self.tail);
             // Skip kinds added by a newer compositor.
-            if event.is_some() {
-                return Ok(event);
+            if let Some(event) = event {
+                self.let_go(event);
+                return Ok(Some(event));
             }
         }
+        self.take_back()?;
         Ok(None)
     }
 }
@@ -1038,6 +1169,8 @@ mod tests {
             height: 4,
             buffer: 5,
             serial: 6,
+            content: 60,
+            inlay: Some(Inlay { buffer: 61, x: 62, y: 63, alpha: true }),
             alpha: true,
             geometry: area(10),
             input: area(20),
@@ -1057,6 +1190,34 @@ mod tests {
         c.remove(5).unwrap();
         assert!(matches!(s.next_request().unwrap(), Some(Request::Remove { window: 5 })));
         assert_eq!(s.read(5), Slot::Unused);
+    }
+
+    #[test]
+    fn graphics_memory_is_kept_as_long_as_it_shows() {
+        let (mut s, mut c) = pair();
+        let layout = Layout { width: 3, height: 2, offset: 8, stride: 16 };
+        let memory = Rc::new(GraphicsMemory::plain(layout).unwrap());
+        let n = c.lend(&memory).unwrap().unwrap();
+        assert_eq!(c.lend(&memory).unwrap(), Some(n));
+        let Some(Request::Lend { buffer, memory: same }) = s.next_request().unwrap() else { panic!() };
+        assert_eq!((buffer, same.layout()), (n, layout));
+        assert!(s.next_request().unwrap().is_none());
+
+        let app = Rc::downgrade(&memory);
+        c.keep(4, 1, Some(memory));
+        c.keep(4, 2, None);
+        for (serial, there) in [(1, true), (2, false)] {
+            assert!(s.push(Event::Presented { window: 4, serial }));
+            while c.next_event().unwrap().is_some() {}
+            assert_eq!(app.upgrade().is_some(), there);
+        }
+        assert!(matches!(s.next_request().unwrap(), Some(Request::Detach { buffer }) if buffer == n));
+        assert!(c.kept.is_empty());
+        // Lines that overlap or don't fit.
+        for (stride, height) in [(11, 2), (16, 3)] {
+            let handle = same.to_send().unwrap();
+            assert!(GraphicsMemory::receive(handle, Layout { stride, height, ..layout }).is_err());
+        }
     }
 
     #[test]

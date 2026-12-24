@@ -54,8 +54,8 @@ update. Everything is in `/opt/blackwind`, except the file that greeters look fo
 
 - Real screens are new, and tested in a virtual machine only. Ctrl+Alt+F3 leads to a text console if something
   is wrong, and Ctrl+Alt with the F key of your session leads back.
-- The graphics card puts the windows together if it can, but the processor still copies each window there first,
-  so video and games on large screens take a lot of processor time.
+- The graphics card puts the windows together if it can, and takes the pictures of apps that draw with it as they
+  are. The log says `draws from the memory of apps, without copies` then. Other windows are copied by the processor.
 - With more than one monitor it uses one, at its preferred size, and turns the others off. To choose, put its name
   in `/opt/blackwind/sessions/screen.yaml`. `ls /sys/class/drm` lists the names.
 - There is no lock screen yet, and the screen never turns off by itself.

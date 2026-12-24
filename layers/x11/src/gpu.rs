@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! DRI3 and Present: apps draw with the graphics card and hand over its memory.
 //!
-//! We ask for memory with the pixels line by line, which the processor can read,
-//! and copy each picture into its window when it is time.
+//! We ask for memory with the pixels line by line, which the processor can read.
+//! If the card also draws the screen, the compositor gets the memory as it is.
+//! Otherwise, or if there is more in that part of the window, we copy each picture
+//! into its window when it is time.
 use crate::draw::Target;
 use crate::region::{Rect, Region};
 use crate::server::*;
@@ -56,6 +58,52 @@ impl Surface {
     }
 }
 
+/// See [`Surface::inlay`].
+pub struct Inlay {
+    pub memory: Rc<GraphicsMemory>,
+    /// The compositor's number for it.
+    pub buffer: u32,
+    pub at: Rect,
+    /// It has transparency.
+    pub alpha: bool,
+    pub used: Rc<Used>,
+}
+
+/// Tells an app that its memory is free, once nobody has this any more.
+pub struct Used {
+    window: u32,
+    serial: u32,
+    pixmap: u32,
+    idle_fence: u32,
+    free: Free,
+}
+
+/// The same without the way to tell: window, serial, pixmap and fence.
+type Free = Rc<RefCell<Vec<(u32, u32, u32, u32)>>>;
+
+impl Drop for Used {
+    fn drop(&mut self) {
+        self.free.borrow_mut().push((self.window, self.serial, self.pixmap, self.idle_fence));
+    }
+}
+
+impl Surface {
+    /// Copy the inlay after all, because the pixels are needed.
+    pub fn settle(&mut self) {
+        let Some(i) = self.inlay.take() else { return };
+        let (width, r) = (self.w as usize, i.at);
+        let mask = depth_mask(self.depth);
+        let opaque = if self.depth == 32 && !i.alpha { 0xff00_0000 } else { 0 };
+        let rows = self.pixels.chunks_exact_mut(width).take(r.y1 as usize).skip(r.y0 as usize);
+        let lines = rows.map(|row| &mut row[r.x0 as usize..r.x1 as usize]).enumerate();
+        // If that fails, there is nothing better than the pixels from before.
+        let _ = i.memory.read(0, lines);
+        for y in r.y0..r.y1 {
+            self.row_mut(y)[r.x0 as usize..r.x1 as usize].iter_mut().for_each(|p| *p = *p & mask | opaque);
+        }
+    }
+}
+
 struct Picture {
     surface: Shared,
     pixmap: u32,
@@ -89,6 +137,9 @@ pub struct Presenting {
     watchers: Vec<Watcher>,
     /// When each window got its last picture.
     shown: HashMap<u32, u64>,
+    /// The compositor takes graphics memory. See [`bwwm::Event::Direct`].
+    pub direct: bool,
+    free: Free,
 }
 
 impl Presenting {
@@ -413,12 +464,82 @@ impl Server {
                 continue;
             }
             let job = self.presenting.jobs.remove(i);
+            let mut mode = CompleteMode::COPY;
             if let Some(p) = &job.picture {
-                self.show(job.client, job.window, p);
+                if self.show_direct(&job, p) {
+                    // The app needs one more picture than with copies.
+                    mode = CompleteMode::FLIP;
+                } else {
+                    self.show(job.client, job.window, p);
+                }
                 self.presenting.shown.insert(job.window, now);
             }
-            self.finish_job(job, CompleteMode::COPY);
+            self.finish_job(job, mode);
         }
+    }
+
+    /// Let the compositor have the picture itself, if nothing else is in its place.
+    fn show_direct(&mut self, job: &Job, p: &Picture) -> bool {
+        if !self.presenting.direct {
+            return false;
+        }
+        let from = p.surface.borrow();
+        let Some(memory) = &from.buffer else { return false };
+        let Some((top, canvas, clip, (x, y))) = self.canvas_of(job.window) else { return false };
+        let at = Rect::new(x + p.at.0, y + p.at.1, from.w, from.h);
+        let whole = |r: &Region| r.rects() == [at];
+        if !whole(&clip.within(&at)) || p.update.as_ref().is_some_and(|u| !whole(&u.moved(x, y).within(&at))) {
+            return false;
+        }
+        // Hidden windows aren't shown, and would keep all of the app's memory.
+        if self.is_hidden(top) || self.windows[&top].shape.is_some() {
+            return false;
+        }
+        let buffer = match self.display.lend(memory) {
+            Ok(Some(n)) => n,
+            Ok(None) => return false,
+            Err(e) => {
+                self.sent::<()>(Err(e));
+                return false;
+            }
+        };
+        let mut c = canvas.borrow_mut();
+        let alpha = c.depth == 32 && from.depth == 32;
+        let same = c.inlay.as_ref().is_some_and(|i| (i.at, i.alpha) == (at, alpha));
+        if !same {
+            // It may have been somewhere else.
+            c.settle();
+        }
+        let free = self.presenting.free.clone();
+        let used = Used { window: job.window, serial: job.serial, pixmap: p.pixmap, idle_fence: p.idle_fence, free };
+        c.inlay = Some(Inlay { memory: memory.clone(), buffer, at, alpha, used: Rc::new(used) });
+        drop(c);
+        self.mark_inlay(top, same);
+        true
+    }
+
+    /// Whether graphics memory goes to the screen as it is.
+    pub fn set_direct(&mut self, direct: bool) {
+        self.presenting.direct = direct;
+        if !direct {
+            let all: Vec<u32> = self.windows.iter().filter(|(_, w)| w.top.is_some()).map(|(id, _)| *id).collect();
+            all.into_iter().for_each(|id| self.settle(id));
+        }
+    }
+
+    /// Copy the inlay of a top, and show that instead.
+    pub fn settle(&mut self, top: u32) {
+        let Some(t) = self.windows.get(&top).and_then(|w| w.top.as_ref()) else { return };
+        if t.canvas.borrow().inlay.is_some() {
+            t.canvas.borrow_mut().settle();
+            self.mark(top);
+        }
+    }
+
+    /// Give back what the compositor doesn't need any more.
+    pub fn give_back(&mut self) {
+        let free = std::mem::take(&mut *self.presenting.free.borrow_mut());
+        free.into_iter().for_each(|(window, serial, pixmap, fence)| self.is_free(window, serial, pixmap, fence));
     }
 
     fn show(&mut self, client: u32, window: u32, p: &Picture) {
@@ -482,21 +603,26 @@ impl Server {
                 msc,
             });
         }
-        let Some(p) = job.picture else { return };
-        if let Some(Thing::Fence(f)) = self.things.get_mut(&p.idle_fence) {
+        if let Some(p) = job.picture.filter(|_| mode != CompleteMode::FLIP) {
+            self.is_free(job.window, job.serial, p.pixmap, p.idle_fence);
+        }
+    }
+
+    fn is_free(&mut self, window: u32, serial: u32, pixmap: u32, idle_fence: u32) {
+        if let Some(Thing::Fence(f)) = self.things.get_mut(&idle_fence) {
             f.give();
         }
-        self.tell_watchers(job.window, present::EventMask::IDLE_NOTIFY, |event| IdleNotifyEvent {
+        self.tell_watchers(window, present::EventMask::IDLE_NOTIFY, |event| IdleNotifyEvent {
             response_type: GE_GENERIC_EVENT,
             extension: PRESENT.major,
             sequence: 0,
             length: 0,
             event_type: IDLE_NOTIFY_EVENT,
             event,
-            window: job.window,
-            serial: job.serial,
-            pixmap: p.pixmap,
-            idle_fence: p.idle_fence,
+            window,
+            serial,
+            pixmap,
+            idle_fence,
         });
     }
 

@@ -41,6 +41,18 @@ pub enum Show {
     Buffer {
         number: u32,
     },
+    /// The same for memory of the graphics card. The rest says how the picture is
+    /// arranged, see [`bwos::gpu::Layout`].
+    Lent {
+        number: u32,
+        layout: [u32; 4],
+    },
+    /// Please copy the picture in such memory to the shared memory that comes
+    /// along. Then make the word after the pixels 1, or 2 if it can't be done.
+    /// The compositor waits for this, but not long.
+    Read {
+        number: u32,
+    },
     /// No scene from now on uses this one.
     Forget {
         number: u32,
@@ -135,16 +147,20 @@ impl Pack for Show {
             Show::Buffer { number } => [3, number, 0, 0, 0, 0, 0, 0],
             Show::Forget { number } => [4, number, 0, 0, 0, 0, 0, 0],
             Show::Scene { number, pictures } => [5, number, pictures, 0, 0, 0, 0, 0],
+            Show::Lent { number, layout: [a, b, c, d] } => [6, number, a, b, c, d, 0, 0],
+            Show::Read { number } => [7, number, 0, 0, 0, 0, 0, 0],
         }
     }
 
-    fn unpack([kind, a, b, c, ..]: Words) -> Option<Show> {
+    fn unpack([kind, a, b, c, d, e, ..]: Words) -> Option<Show> {
         Some(match kind {
             1 => Show::Memory { number: a, width: b, height: c },
             2 => Show::Frame { memory: a, frame: b },
             3 => Show::Buffer { number: a },
             4 => Show::Forget { number: a },
             5 => Show::Scene { number: a, pictures: b },
+            6 => Show::Lent { number: a, layout: [b, c, d, e] },
+            7 => Show::Read { number: a },
             _ => return None,
         })
     }
@@ -267,6 +283,8 @@ mod tests {
             Show::Frame { memory: 1, frame: 2 },
             Show::Buffer { number: 4 },
             Show::Forget { number: 4 },
+            Show::Lent { number: 4, layout: [5, 6, 7, 8] },
+            Show::Read { number: 9 },
         ];
         for s in show {
             b.send(&encode(&s), &[]).unwrap();

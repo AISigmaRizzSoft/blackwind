@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Windows and popups (xdg-shell), and how they become BlackWind windows.
+use crate::gpu::Pixels;
 use crate::positioner::Placement;
 use crate::surface::{Rect, Role};
 use crate::{Id, State};
@@ -54,6 +55,9 @@ enum Kind {
     },
 }
 
+/// A part of a window, with its position.
+type Made = (Rc<Pixels>, i32, i32);
+
 pub struct Window {
     resource: XdgSurface,
     kind: Kind,
@@ -70,6 +74,11 @@ pub struct Window {
     buffers: [Option<(u32, SharedMemory)>; 2],
     front: usize,
     serial: u32,
+    /// Counts what was drawn to the buffers, and what that was made of.
+    content: u32,
+    drawn: Vec<Made>,
+    /// Whether an inlay was left out of that.
+    inlaid: bool,
     /// What we last sent is on screen, so the other buffer is free.
     presented: bool,
     /// Something changed since, and whether that includes the picture.
@@ -99,6 +108,9 @@ impl Window {
             buffers: [None, None],
             front: 0,
             serial: 0,
+            content: 0,
+            drawn: vec![],
+            inlaid: false,
             presented: true,
             changed: false,
             redraw: false,
@@ -347,6 +359,12 @@ impl State {
         }
     }
 
+    pub fn set_direct(&mut self, direct: bool) {
+        self.direct = direct;
+        // With copies again, or without.
+        self.windows.values_mut().for_each(|w| (w.changed, w.redraw) = (true, true));
+    }
+
     fn due(&self) -> Vec<Id> {
         self.windows.iter().filter(|(_, w)| w.is_due()).map(|(id, _)| *id).collect()
     }
@@ -408,8 +426,22 @@ impl State {
         }
 
         let mut old = None;
-        if w.redraw {
-            let (pixels, alpha) = self.compose(&parts, area);
+        let inlay = self.uncopied(&parts, area);
+        let mut rest = parts.clone();
+        if let Some((i, ..)) = &inlay {
+            rest.remove(*i);
+        }
+        let made_of = |(id, x, y): &(Id, i32, i32)| Some((self.surfaces[id].content.as_ref()?.pixels.clone(), *x, *y));
+        let made_of: Vec<_> = rest.iter().filter(|_| inlay.is_some()).filter_map(made_of).collect();
+        let w = &self.windows[&id];
+        // Often only what the card draws is new.
+        let same = |(a, b): (&Made, &Made)| Rc::ptr_eq(&a.0, &b.0) && (a.1, a.2) == (b.1, b.2);
+        let is_same = inlay.is_some()
+            && w.area == area
+            && w.drawn.len() == made_of.len()
+            && w.drawn.iter().zip(&made_of).all(same);
+        if w.inlaid != inlay.is_some() || w.redraw && !is_same {
+            let (pixels, alpha) = self.compose(&rest, area);
             let (need, back) = (pixels.len(), w.front ^ 1);
             let have = w.buffers[back].as_ref().map_or(0, |(_, b)| b.words());
             if have < need || have > need * 4 {
@@ -439,8 +471,8 @@ impl State {
             }
             let w = self.windows.get_mut(&id).unwrap();
             w.front = back;
-            w.redraw = false;
             w.area = area;
+            (w.content, w.drawn, w.inlaid) = (w.content.wrapping_add(1), made_of, inlay.is_some());
             w.buffers[back].as_ref().unwrap().1.copy_in(0, &pixels);
             w.alpha = alpha;
         }
@@ -453,7 +485,9 @@ impl State {
         }
         let first = w.serial == 0;
         w.serial += 1;
-        (w.changed, w.presented) = (false, false);
+        (w.changed, w.redraw, w.presented) = (false, false, false);
+        record.content = w.content;
+        record.inlay = inlay.as_ref().map(|i| i.1);
         record.serial = w.serial;
         record.alpha = w.alpha;
         record.buffer = w.buffers[w.front].as_ref().unwrap().0;
@@ -464,6 +498,7 @@ impl State {
             }
         }
         self.compositor.write(slot, &record);
+        self.compositor.keep(slot, record.serial, inlay.map(|(.., lent)| lent as Rc<dyn std::any::Any>));
         let mut r = self.compositor.commit(slot);
         if let Some((n, _)) = old {
             r = r.and(self.compositor.detach(n));

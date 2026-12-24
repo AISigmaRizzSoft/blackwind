@@ -3,7 +3,8 @@
 //! hands that over. Checks the answers, then leaves a picture until it is closed.
 //!
 //! The memory is not a graphics card's, so that this works without one. With the
-//! card's device as an argument, it is.
+//! card's device as an argument, it is. With `direct` as the last one, the screen
+//! is supposed to take that memory without a copy.
 use bwos::gpu::{GraphicsMemory, Layout, RenderDevice};
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -54,7 +55,7 @@ struct App {
 }
 
 fn memory() -> Res<GraphicsMemory> {
-    if let Some(card) = std::env::args().nth(1) {
+    if let Some(card) = std::env::args().nth(1).filter(|a| a != "direct") {
         return Ok(RenderDevice::at(card.as_ref())?.allocate(W as u32, H as u32, false)?);
     }
     Ok(GraphicsMemory::plain(Layout { width: W, height: H, offset: 64, stride: 1024 })?)
@@ -124,6 +125,47 @@ fn run() -> Res {
     toplevel.set_title("Drawing".into());
     surface.commit();
     queue.roundtrip(&mut app)?;
+    if std::env::args().next_back().is_some_and(|a| a == "direct") {
+        let id = |b: &WlBuffer| b.id().protocol_id();
+        let mut n = 0;
+        let mut show = |app: &mut App, queue: &mut EventQueue<App>, m, b: &WlBuffer, color| -> Res {
+            paint(m, |x, _| color + x as u32)?;
+            app.released.remove(&id(b));
+            surface.frame(&q, ());
+            surface.attach(Some(b), 0, 0);
+            surface.commit();
+            n += 1;
+            until(queue, app, |a| a.frames == n)?;
+            queue.roundtrip(app)?;
+            Ok(())
+        };
+        // Copied until the screen is there.
+        let mut tries = 0;
+        loop {
+            show(&mut app, &mut queue, &memory[0], &one, 0x3300)?;
+            if !app.released.contains(&id(&one)) {
+                break;
+            }
+            tries += 1;
+            check!(tries < 100, "waits for the screen");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        for i in 0..20 {
+            let (m, b, before) = if i % 2 == 0 { (&memory[1], &two, &one) } else { (&memory[0], &one, &two) };
+            show(&mut app, &mut queue, m, b, 0x3300 + i)?;
+            until(&mut queue, &mut app, |a| a.released.contains(&id(before)))?;
+            if app.released.contains(&id(b)) {
+                return Err("gave back what it shows".into());
+            }
+        }
+        println!("ok    shows memory without a copy, and gives back the one before");
+        paint(&memory[1], |x, y| if (x / 20 + y / 20) % 2 == 0 { 0xcc6633 } else { 0xf0f0f0 })?;
+        surface.attach(Some(&two), 0, 0);
+        toplevel.set_title("Checked Wayland".into());
+        surface.commit();
+        two.destroy();
+        return until(&mut queue, &mut app, |a| a.closed);
+    }
     // In turns, each when it isn't in use any more, as drivers do it.
     paint(&memory[0], |_, _| 0xcc3300)?;
     let id = |b: &WlBuffer| b.id().protocol_id();

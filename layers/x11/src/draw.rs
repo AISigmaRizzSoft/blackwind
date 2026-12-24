@@ -261,15 +261,24 @@ impl Server {
         Ok(())
     }
 
+    /// The top of a window that can be seen, what to draw on, and which part of
+    /// that and where the window is.
+    pub fn canvas_of(&self, id: u32) -> Option<(u32, Shared, Region, (i32, i32))> {
+        let top = self.top_of(id).filter(|_| id != ROOT && self.is_visible(id))?;
+        let canvas = self.windows[&top].top.as_ref()?.canvas.clone();
+        Some((top, canvas, (*self.visible(id, false)).clone(), self.origin(id)))
+    }
+
     /// Where to draw for a window or pixmap.
     pub fn target(&self, id: u32, inferiors: bool) -> Res<Target> {
         if let Some(w) = self.windows.get(&id) {
             if w.input_only {
                 return Err(Fail(BAD_MATCH, id));
             }
-            let top = self.top_of(id).filter(|_| id != ROOT && self.is_visible(id));
-            if let Some((top, canvas)) = top.and_then(|t| Some((t, self.windows[&t].top.as_ref()?.canvas.clone()))) {
-                let ((x, y), clip) = (self.origin(id), (*self.visible(id, inferiors)).clone());
+            if let Some((top, canvas, clip, (x, y))) = self.canvas_of(id) {
+                // The pixels matter from now on.
+                canvas.borrow_mut().settle();
+                let clip = if inferiors { (*self.visible(id, true)).clone() } else { clip };
                 return Ok(Target { surface: canvas, x, y, clip, depth: w.depth, top: Some(top) });
             }
             // Drawing on what can't be seen has no effect.

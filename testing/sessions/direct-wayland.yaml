@@ -1,0 +1,21 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  screen:
+    run: bw-test-scenes
+    args: [target/direct-wayland, leave]
+    after: [compositor]
+    grants: [screen, debug]
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0, /dev/null]
+    after: [screen]
+    grants: [layer]
+  wayland-app:
+    run: bw-test-gpu-wayland
+    args: [direct]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}

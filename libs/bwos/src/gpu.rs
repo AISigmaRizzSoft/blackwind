@@ -358,7 +358,8 @@ impl GraphicsMemory {
         let seals = unsafe { libc::fcntl(raw, libc::F_GET_SEALS) };
         let plain = seals >= 0 && seals & FIXED_SIZE == FIXED_SIZE;
         if !plain {
-            sync(raw, READ)?;
+            // Nothing has begun, so this doesn't wait for the card. Other files
+            // don't know what it means.
             sync(raw, READ | END)?;
         }
         let size = check(unsafe { libc::lseek(raw, 0, libc::SEEK_END) } as i64)? as usize;
@@ -382,6 +383,30 @@ impl GraphicsMemory {
     pub fn plain(layout: Layout) -> Result<GraphicsMemory> {
         let size = layout.end().ok_or(ErrorKind::InvalidInput)?;
         GraphicsMemory::open(crate::SharedMemory::create(size)?.handle()?.into(), layout)
+    }
+
+    /// Memory that came from another process, which had it from an app. Reading
+    /// it may turn out to be impossible, see [`GraphicsMemory::is_readable`].
+    pub fn receive(handle: crate::Handle, layout: Layout) -> Result<GraphicsMemory> {
+        if layout.width == 0 || layout.height == 0 || layout.stride / 4 < layout.width {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        GraphicsMemory::open(handle.0, layout)
+    }
+
+    /// To send it to another process.
+    pub fn to_send(&self) -> Result<crate::Handle> {
+        Ok(crate::Handle(self.handle()?))
+    }
+
+    /// Whether [`GraphicsMemory::read`] works.
+    pub fn is_readable(&self) -> bool {
+        !matches!(self.way, Way::Denied)
+    }
+
+    /// Whether it isn't a card's at all, as in tests.
+    pub(crate) fn is_plain(&self) -> bool {
+        matches!(self.way, Way::Mapped { plain: true, .. })
     }
 
     pub fn layout(&self) -> Layout {

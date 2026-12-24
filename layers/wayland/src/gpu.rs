@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! linux-dmabuf: apps draw with the graphics card and hand over its memory.
 //!
-//! As in the X11 layer, we ask for memory with the pixels line by line, and copy
-//! each picture when its window is drawn. Until the card has finished, the
-//! window waits, and other apps don't.
-use crate::surface::{shrink, BufferInfo};
+//! As in the X11 layer, we ask for memory with the pixels line by line. If the
+//! card also draws the screen, the compositor gets the memory as it is. Otherwise
+//! we copy each picture when its window is drawn. Until the card has finished,
+//! the window waits, and other apps don't.
+use crate::surface::{shrink, BufferInfo, Rect};
 use crate::{Id, State};
 use bwos::gpu::{GraphicsMemory, Layout, RenderDevice};
 use bwos::unix::sealed_file;
-use bwwm::MAX_SIZE;
+use bwwm::{Inlay, MAX_SIZE};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::io::Result;
@@ -60,9 +61,9 @@ impl Card {
     }
 }
 
-/// A picture that the app gets back once we have copied it, or don't need it.
-struct Lent {
-    memory: Rc<GraphicsMemory>,
+/// A picture that the app gets back once nobody needs it any more.
+pub struct Lent {
+    pub memory: Rc<GraphicsMemory>,
     buffer: WlBuffer,
     scale: usize,
 }
@@ -77,7 +78,7 @@ impl Drop for Lent {
 /// are needed.
 pub struct Pixels {
     here: OnceCell<Vec<u32>>,
-    lent: RefCell<Option<Lent>>,
+    lent: RefCell<Option<Rc<Lent>>>,
 }
 
 impl Pixels {
@@ -86,7 +87,7 @@ impl Pixels {
     }
 
     pub fn lent(memory: Rc<GraphicsMemory>, buffer: WlBuffer, scale: usize) -> Pixels {
-        Pixels { here: OnceCell::new(), lent: Some(Lent { memory, buffer, scale }).into() }
+        Pixels { here: OnceCell::new(), lent: Some(Rc::new(Lent { memory, buffer, scale })).into() }
     }
 
     /// Waits for the card, if it hasn't finished.
@@ -103,6 +104,11 @@ impl Pixels {
         })
     }
 
+    /// The picture as it is, if it was never copied.
+    pub fn uncopied(&self) -> Option<Rc<Lent>> {
+        self.lent.borrow().clone().filter(|l| l.scale == 1)
+    }
+
     /// What to wait for before `get` returns at once.
     pub fn unfinished(&self) -> Option<Rc<GraphicsMemory>> {
         let lent = self.lent.borrow();
@@ -111,6 +117,32 @@ impl Pixels {
 }
 
 impl State {
+    /// The part of a window that can go to the screen without a copy: its number,
+    /// where it goes within `area`, and the memory. The others are below it, or
+    /// beside it.
+    pub fn uncopied(&mut self, parts: &[(Id, i32, i32)], area: Rect) -> Option<(usize, Inlay, Rc<Lent>)> {
+        if !self.direct {
+            return None;
+        }
+        let content = |i: usize| self.surfaces[&parts[i].0].content.as_ref();
+        let rect = |i: usize| content(i).map(|c| Rect { x: parts[i].1, y: parts[i].2, w: c.w, h: c.h });
+        let i = (0..parts.len()).rev().find(|i| content(*i).is_some_and(|c| c.pixels.uncopied().is_some()))?;
+        let r = rect(i)?;
+        let covered = (i + 1..parts.len()).any(|above| rect(above).is_some_and(|a| a.overlap(&r).is_some()));
+        if covered || area.overlap(&r) != Some(r) {
+            return None;
+        }
+        let c = content(i)?;
+        let (lent, alpha) = (c.pixels.uncopied()?, !c.opaque);
+        match self.compositor.lend(&lent.memory) {
+            Ok(n) => Some((i, Inlay { buffer: n?, x: (r.x - area.x) as u32, y: (r.y - area.y) as u32, alpha }, lent)),
+            Err(e) => {
+                self.sent(Err(e));
+                None
+            }
+        }
+    }
+
     /// What the graphics card still has to finish before a window can be drawn.
     /// Nothing if the app doesn't wait for that either, but has brought another
     /// picture since. The newest would never be finished then.
