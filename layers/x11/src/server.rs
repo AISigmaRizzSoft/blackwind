@@ -92,8 +92,9 @@ const RES: Extension = extension(res::X11_EXTENSION_NAME, 139, 0, 0);
 pub const SYNC: Extension = extension("SYNC", 140, 112, 172);
 pub const DRI3: Extension = extension("DRI3", 141, 0, 0);
 pub const PRESENT: Extension = extension("Present", 142, 0, 0);
+pub const VIDMODE: Extension = extension("XFree86-VidModeExtension", 143, 0, 176);
 const GET_GEOMETRY: u8 = 19;
-const EXTENSIONS: [Extension; 15] = [
+const EXTENSIONS: [Extension; 16] = [
     extension(bigreq::X11_EXTENSION_NAME, 128, 0, 0),
     extension(xc_misc::X11_EXTENSION_NAME, 129, 0, 0),
     SHM,
@@ -109,6 +110,7 @@ const EXTENSIONS: [Extension; 15] = [
     SYNC,
     DRI3,
     PRESENT,
+    VIDMODE,
 ];
 
 struct Extensions;

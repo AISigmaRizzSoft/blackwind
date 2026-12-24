@@ -185,7 +185,7 @@ Notepad run and take input.
   One app can still slow down the others with requests that take long, such as drawing in enormous windows,
   as on any X server with one thread.
 - Extensions: BIG-REQUESTS, XC-MISC, MIT-SHM, RENDER, XFIXES, SHAPE, RANDR, XInput 1 and 2, XKB, GLX, SYNC, DRI3,
-  Present, X-Resource and Generic Event. Every request of RANDR and XInput 1 gets a proper answer, since most
+  Present, XFree86-VidMode, X-Resource and Generic Event. Every request of RANDR and XInput 1 gets a proper answer, since most
   apps quit at the first error.
   `bw-compare-x11` also checks that we refuse what Xvfb refuses, and nothing else.
 - OpenGL: the app's own library (Mesa) draws, and the layer only says which kinds of surfaces there are. Apps
@@ -200,9 +200,10 @@ Notepad run and take input.
   without any card, the processor draws as before. `x11: apps draw ...` in the log says which it is.
   `bw-test-gpu-x11` plays the driver, with shared memory instead of a card's. By hand, both ways were tried with
   Mesa in a virtual machine with a 3D card (QEMU's `virtio-gpu-gl-pci`). Vulkan works on an
-  AMD card (Renoir).
+  AMD card (Renoir), through the X11 layer.
 - The Wayland layer takes such memory too (linux-dmabuf, version 4), with the same limits. A window waits until
   the card has finished its picture, and other apps don't. `bw-test-gpu-wayland` tests that.
+  Mesa crashes apps if we offer this and the driver can't make such memory, so we ask the driver first.
 - SYNC doesn't offer the counter for how long the user has been away, as that is not for every app to know.
 - Processes count as one app if they share a session (in the sense of Unix) or if one started the other and
   both programs are in the same folder. Steam's browser changes a window of Steam's, for example.

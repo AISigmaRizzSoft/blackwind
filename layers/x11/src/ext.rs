@@ -10,7 +10,7 @@ use std::rc::Rc;
 use x11rb_protocol::protocol::shape::{SK, SO};
 use x11rb_protocol::protocol::xproto::{ClipOrdering, ImageFormat, Rectangle};
 use x11rb_protocol::protocol::Request as R;
-use x11rb_protocol::protocol::{bigreq, randr, render, res, shape, shm, xc_misc, xfixes};
+use x11rb_protocol::protocol::{bigreq, randr, render, res, shape, shm, xc_misc, xf86vidmode as vidmode, xfixes};
 
 /// More questions than this in one request make no sense.
 const MAX_ASKED: usize = 256;
@@ -750,6 +750,113 @@ impl Server {
             }
             R::RandrConfigureProviderProperty(r) => return Err(Fail(BAD_PROVIDER, r.provider)),
             R::RandrChangeProviderProperty(r) => return Err(Fail(BAD_PROVIDER, r.provider)),
+            r => return self.video_mode(c, r),
+        }
+        Ok(())
+    }
+
+    /// What there was before RANDR. Mesa still asks this for the refresh rate,
+    /// and Chromium asks Mesa for each picture.
+    fn video_mode(&mut self, c: u32, request: R) -> Res {
+        let (w, h) = (self.screen.0 as u16, self.screen.1 as u16);
+        // Sixty times a second, without a rest: the clock counts thousands.
+        let htotal = w.next_multiple_of(50);
+        let dotclock = (htotal as u32 * h as u32 * 60).div_ceil(1000);
+        let (sequence, length) = (0, 0);
+        let same = |width: u16, height: u16| {
+            if (width, height) == (w, h) {
+                Ok(())
+            } else {
+                Err(Fail(VIDMODE.error + vidmode::MODE_UNSUITABLE_ERROR, 0))
+            }
+        };
+        match request {
+            R::Xf86vidmodeQueryVersion(_) => {
+                self.reply(c, vidmode::QueryVersionReply { sequence, length, major_version: 2, minor_version: 2 });
+            }
+            R::Xf86vidmodeGetModeLine(_) => {
+                let r = vidmode::GetModeLineReply {
+                    sequence,
+                    length,
+                    dotclock,
+                    hdisplay: w,
+                    hsyncstart: w,
+                    hsyncend: w,
+                    htotal,
+                    hskew: 0,
+                    vdisplay: h,
+                    vsyncstart: h,
+                    vsyncend: h,
+                    vtotal: h,
+                    flags: Default::default(),
+                    private: vec![],
+                };
+                self.reply(c, r);
+            }
+            R::Xf86vidmodeGetAllModeLines(_) => {
+                let mode = vidmode::ModeInfo {
+                    dotclock,
+                    hdisplay: w,
+                    hsyncstart: w,
+                    hsyncend: w,
+                    htotal,
+                    vdisplay: h,
+                    vsyncstart: h,
+                    vsyncend: h,
+                    vtotal: h,
+                    ..Default::default()
+                };
+                self.reply(c, vidmode::GetAllModeLinesReply { sequence, length, modeinfo: vec![mode] });
+            }
+            R::Xf86vidmodeValidateModeLine(r) => {
+                let status = if same(r.hdisplay, r.vdisplay).is_ok() { 0 } else { 1 };
+                self.reply(c, vidmode::ValidateModeLineReply { sequence, length, status });
+            }
+            // The one that there is.
+            R::Xf86vidmodeSwitchToMode(r) => same(r.hdisplay, r.vdisplay)?,
+            R::Xf86vidmodeGetMonitor(_) => {
+                let r = vidmode::GetMonitorReply {
+                    sequence,
+                    length,
+                    hsync: vec![],
+                    vsync: vec![],
+                    vendor: b"BlackWind".to_vec(),
+                    alignment_pad: vec![0; 3],
+                    model: b"Screen".to_vec(),
+                };
+                self.reply(c, r);
+            }
+            R::Xf86vidmodeGetViewPort(_) => {
+                self.reply(c, vidmode::GetViewPortReply { sequence, length, x: 0, y: 0 });
+            }
+            R::Xf86vidmodeGetDotClocks(_) => {
+                let flags = vidmode::ClockFlag::PROGRAMABLE;
+                let r = vidmode::GetDotClocksReply { sequence, length, flags, clocks: 0, maxclocks: 0, clock: vec![] };
+                self.reply(c, r);
+            }
+            // In parts of ten thousand.
+            R::Xf86vidmodeGetGamma(_) => {
+                let (red, green, blue) = (10_000, 10_000, 10_000);
+                self.reply(c, vidmode::GetGammaReply { sequence, length, red, green, blue });
+            }
+            // No curves of its own for each app.
+            R::Xf86vidmodeGetGammaRampSize(_) => {
+                self.reply(c, vidmode::GetGammaRampSizeReply { sequence, length, size: 0 });
+            }
+            R::Xf86vidmodeGetPermissions(_) => {
+                let permissions = vidmode::Permission::READ;
+                self.reply(c, vidmode::GetPermissionsReply { sequence, length, permissions });
+            }
+            R::Xf86vidmodeSetClientVersion(_) | R::Xf86vidmodeLockModeSwitch(_) | R::Xf86vidmodeSetViewPort(_) => {}
+            R::Xf86vidmodeModModeLine(_)
+            | R::Xf86vidmodeSwitchMode(_)
+            | R::Xf86vidmodeAddModeLine(_)
+            | R::Xf86vidmodeDeleteModeLine(_)
+            | R::Xf86vidmodeSetGamma(_)
+            | R::Xf86vidmodeGetGammaRamp(_)
+            | R::Xf86vidmodeSetGammaRamp(_) => {
+                return Err(Fail(VIDMODE.error + vidmode::EXTENSION_DISABLED_ERROR, 0));
+            }
             r => return self.render(c, r),
         }
         Ok(())

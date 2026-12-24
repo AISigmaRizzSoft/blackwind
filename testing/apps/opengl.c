@@ -76,6 +76,8 @@ int main( void )
     PFNGLXCREATECONTEXTATTRIBSARBPROC create;
     GLXFBConfig plain, clear;
     GLXContext context, other;
+    PFNGLXGETMSCRATEOMLPROC rate;
+    int32_t top = 0, bottom = 0;
     XVisualInfo *v;
     Window main, inner, glass, shown;
     GLXPbuffer buffer;
@@ -126,6 +128,10 @@ int main( void )
 
         triangle( main, context, 0, 0, 0.5f );
         glXSwapBuffers( dpy, main );
+        /* Chromium asks this for each picture. */
+        rate = (PFNGLXGETMSCRATEOMLPROC)glXGetProcAddressARB( (const GLubyte *)"glXGetMscRateOML" );
+        need( rate && rate( dpy, main, &top, &bottom ), "no refresh rate" );
+        need( bottom > 0 && top == 60 * bottom, "wrong refresh rate" );
         triangle( shown, other, 0.5f, 0, 0 );
         glXSwapBuffers( dpy, shown );
         XNextEvent( dpy, &e );

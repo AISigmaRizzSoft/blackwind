@@ -215,7 +215,7 @@ fn nonsense(r: &mut Random, base: u32) -> Vec<u8> {
         5 => ([1, 8, 12, 53, 55, 56][r.below(6) as usize], r.next() as u8),
         6 => (128 + r.below(10) as u8, r.below(62) as u8),
         7 if r.below(8) == 0 => (139, r.below(7) as u8),
-        7 if r.below(4) == 0 => (140 + r.below(3) as u8, r.below(22) as u8),
+        7 if r.below(4) == 0 => (140 + r.below(4) as u8, r.below(22) as u8),
         7 => (138, r.below(37) as u8),
         _ => (131, r.below(37) as u8),
     };
