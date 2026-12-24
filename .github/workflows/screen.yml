@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+# Real screens and input, in a virtual machine. Only if something about them changed.
+name: Screen
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [screen/**, libs/bwos/**, libs/bwwm/src/output.rs, compositor/src/output.rs, sessions/**, testing/vm/**, .github/workflows/screen.yml]
+permissions:
+  contents: read
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libxkbcommon-dev libinput-dev libseat-dev libudev-dev qemu-system-x86 qemu-utils
+      - run: sudo chmod 666 /dev/kvm
+      - run: rustup toolchain install # the version in rust-toolchain.toml
+      - run: cargo build --release --workspace --locked
+      - run: testing/vm/screen.py
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen
+          path: |
+            target/vm/pictures
+            target/vm/serial.log
+          if-no-files-found: ignore

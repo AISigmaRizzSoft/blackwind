@@ -30,7 +30,7 @@ fi
 
 cargo build --release --workspace --locked
 # Exactly what the session starts.
-programs=$(sed -n 's/^ *run: *//p' sessions/nested.yaml)
+programs=$(sed -n 's/^ *run: *//p' sessions/*.yaml | sort -u)
 for p in systemb $programs; do
     [ -x "target/release/$p" ] || fail "target/release/$p is missing"
 done
@@ -44,11 +44,9 @@ for p in systemb $programs; do
     $root install -m 755 "target/release/$p" "$dir/bin/$p"
 done
 $root install -m 755 sessions/start.sh "$dir/bin/blackwind"
-$root install -m 644 sessions/nested.yaml "$dir/sessions/nested.yaml"
+$root install -m 644 sessions/*.yaml "$dir/sessions/"
 $root install -m 644 LICENSE "$dir/LICENSE"
 $root install -m 644 install/blackwind.desktop "$entry"
 
 echo "Done. Choose BlackWind in your greeter, or run $dir/bin/blackwind for a window."
-command -v cage >/dev/null ||
-    echo "The greeter's entry needs cage, which isn't installed. Your distribution has a package for it."
 echo "To remove it: $dir/uninstall.sh"

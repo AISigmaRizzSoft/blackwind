@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["libs/*", "systemb", "compositor", "layers/*", "shell/*", "compat/*", "testing"]
+members = ["libs/*", "systemb", "compositor", "screen", "layers/*", "shell/*", "compat/*", "testing"]
 exclude = ["experiments", "compat/wine"] # the driver is in C and has its own build.sh
 
 [workspace.package]
@@ -18,9 +18,13 @@ bw-app = { path = "libs/bw-app" }
 bw-native = { path = "layers/native" }
 knight = { path = "libs/knight" }
 accesskit = "0.25"
+drm = "0.15"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+input = { version = "0.10", default-features = false, features = ["udev", "libinput_1_19"] }
 libc = "0.2"
+libseat = "0.2"
 png = "0.18"
+udev = "0.9"
 wayland-client = "0.31"
 wayland-protocols = "0.32"
 wayland-server = "0.31"

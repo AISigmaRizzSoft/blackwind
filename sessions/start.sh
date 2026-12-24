@@ -5,14 +5,13 @@
 #     start.sh [SESSION.yaml]
 #
 # On an X11 or Wayland desktop it opens a window there, and closing that ends
-# it. From a greeter or a text console it fills the screen. BlackWind can't
-# drive a real screen by itself yet, so cage does that part.
+# it. From a greeter or a text console it uses the whole screen.
 #
 # It stays apart from a desktop around it: it has its own D-Bus and its own
 # folder for sockets. Your files and settings are your own.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
-session=${1:-$here/../sessions/nested.yaml}
+session=nested
 programs=$here
 [ -x "$programs/systemb" ] || programs=$here/../target/release
 
@@ -21,9 +20,7 @@ if [ -z "$DISPLAY$WAYLAND_DISPLAY" ]; then
     log=${XDG_STATE_HOME:-$HOME/.local/state}/blackwind
     mkdir -p "$log"
     exec >"$log/session.log" 2>&1
-    command -v cage >/dev/null || { echo "BlackWind needs cage to use the whole screen"; exit 1; }
-    # -s: Ctrl+Alt+F1 and so on keep working. With more than one screen, use one.
-    exec cage -d -s -m last -- "$here/$(basename "$0")" "$session"
+    session=screen
 fi
 
 outer=${XDG_RUNTIME_DIR:-/nonexistent}
@@ -49,4 +46,4 @@ if [ -z "$XKB_DEFAULT_LAYOUT" ]; then
     [ -z "$name" ] || export XKB_DEFAULT_LAYOUT="$name"
     [ -z "$name" ] || [ -z "$variant" ] || export XKB_DEFAULT_VARIANT="$variant"
 fi
-"$programs/systemb" "$session"
+"$programs/systemb" "${1:-$here/../sessions/$session.yaml}"

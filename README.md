@@ -3,18 +3,23 @@
 A full-stack, system-portable desktop environment, built mainly to flex and troll,
 that a COSMIC user should still be able to daily drive.
 
-Status: **M4c, customizable desktop**. There is a desktop with panels to arrange as you like, launcher, Alt+Tab
+Status: **M2b, real screens**. There is a desktop with panels to arrange as you like, launcher, Alt+Tab
 and notifications, a settings window, and themes, all on BlackWind's own UI engine. Terminals, GTK and Qt programs and Chromium run too,
 through Wayland or our own X server, and share the clipboard and drag and drop. Windows programs run in Wine
 with a driver of our own, and need neither. It runs in a window on the desktop you
-have, or as a session of its own with cage's help.
+have, or as a session of its own that drives the screen, keyboard and mouse itself.
 
 ![Switching windows with Alt+Tab](testing/scenarios/shell-switcher.png)
 
 ## Try it
 
-Needs Rust on Linux 5.4 or later, and libxkbcommon (`libxkbcommon-dev` on Debian and Ubuntu). This opens
-BlackWind in a window on the X11 or Wayland desktop you are using:
+Needs Rust on Linux 5.4 or later, and libxkbcommon, libinput 1.19, libseat and libudev. On Debian and Ubuntu:
+
+```bash
+sudo apt install libxkbcommon-dev libinput-dev libseat-dev libudev-dev
+```
+
+This opens BlackWind in a window on the X11 or Wayland desktop you are using:
 
 ```bash
 ./run.sh
@@ -47,9 +52,13 @@ update. Everything is in `/opt/blackwind`, except the file that greeters look fo
 /opt/blackwind/uninstall.sh
 ```
 
-- BlackWind can't drive a real screen by itself yet, so the session needs [cage](https://github.com/cage-kiosk/cage),
-  a small compositor that shows one program on the whole screen. Distributions have a package for it.
-- With more than one screen it uses one. There is no lock screen yet.
+- Real screens are new, and tested in a virtual machine only. Ctrl+Alt+F3 leads to a text console if something
+  is wrong, and Ctrl+Alt with the F key of your session leads back.
+- It draws without the graphics card's help, so large screens and video take a lot of processor time.
+- With more than one monitor it uses one, at its preferred size, and turns the others off. To choose, put its name
+  in `/opt/blackwind/sessions/screen.yaml`. `ls /sys/class/drm` lists the names.
+- There is no lock screen yet, and the screen never turns off by itself.
+- If the program that drives the screen crashes, it starts again and your windows are still there.
 - If it returns to the greeter, `~/.local/state/blackwind/session.log` says why.
 - The system's `PATH` stays as it is. systemb adds BlackWind's folder for the programs in its session.
 
@@ -63,6 +72,13 @@ It also tests with real Linux apps, as far as they are installed, and says which
 
 This runs everything CI does, ending with scripted sessions such as
 [`click.yaml`](testing/scenarios/click.yaml): start a session, open a window, click it, compare the screen.
+To test real screens and input, this starts Ubuntu in a virtual machine and logs in there. It needs QEMU, but not
+root:
+
+```bash
+cargo build --release --workspace && testing/vm/screen.py
+```
+
 After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml` and look at the new images.
 
 ## How it fits together
@@ -98,6 +114,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `libs/bw-app` | Connects the engine to a window, the keyboard and the user's settings |
 | `systemb` | Session broker |
 | `compositor` | Windows, focus, input, drawing |
+| `screen` | `bw-screen`, which shows that on the computer's own screen, with its keyboard and mouse |
 | `layers/native` | Library for BlackWind's own windows |
 | `layers/wayland` | `bw-wayland`, which Wayland apps connect to |
 | `layers/x11` | `bw-x11`, our own X server and window manager, which X11 apps connect to |

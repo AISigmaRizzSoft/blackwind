@@ -11,6 +11,7 @@
 //! - [`Pipe`]: a stream of bytes, whose ends can be sent as handles.
 //! - [`Process`]: a started program.
 //! - [`wait`]: sleep until any [`Source`] is ready.
+//! - `console`: the computer's own screen and input, if that feature is on.
 //!
 //! Nothing outside this crate may use platform APIs directly. Interface layers
 //! whose protocol is itself tied to a platform get what they need from a module
@@ -20,6 +21,8 @@
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::*;
+#[cfg(all(target_os = "linux", feature = "console"))]
+pub mod console;
 #[cfg(target_os = "linux")]
 pub mod unix;
 

@@ -72,7 +72,7 @@ A C-compatible interface with one implementation per platform, chosen at build t
 - displays, GPU buffers, input devices, seat and session control
 - authentication, power and suspend
 
-On Linux this means memfd, Unix sockets, epoll, DRM/KMS, GBM, libinput, logind and PAM.
+On Linux this means memfd, Unix sockets, epoll, DRM/KMS, GBM, libinput, logind through libseat, and PAM.
 
 Notes:
 
@@ -154,7 +154,7 @@ is not used, not even at first. X apps get a new server, written in Rust from th
 - No screen of its own: each top-level window becomes a BlackWind window. The layer is also the window
   manager that apps expect to find, so nothing else has to know the conventions for titles, icons and dialogs.
 - Only what current apps use: windows, properties, selections, basic drawing, and the extensions listed below.
-  Present, DRI3 and GLX follow once there are GPU buffers (M2b).
+  Present, DRI3 and GLX follow once there are GPU buffers (M2c).
 - Dropped: server-side fonts beyond a built-in minimum, connections over the network, clients of the other
   byte order, drivers, other window managers and compositors.
 - *Proposal:* apps can't watch each other. In X any app can read every key and window. Here they see only
@@ -191,7 +191,7 @@ Left out, as none of the apps above need it:
 
 - SYNC, COMPOSITE, DAMAGE, XTEST and MIT-SCREEN-SAVER. Without SYNC, apps draw while they are resized instead
   of taking turns with us. Without XTEST, `xdotool` can't type.
-- GLX, DRI3 and Present, until there are GPU buffers (M2b). Apps draw in software.
+- GLX, DRI3 and Present, until there are GPU buffers (M2c). Apps draw in software.
 - Windows of one app embedded in another's (XEMBED), as old tray icons and plugins do
 - Animated pointers stay at their first picture
 - Several keyboards or pointers, and touch
@@ -393,8 +393,9 @@ flowchart LR
 | **M0** | Decisions D1–D6 and the three experiments below | Each experiment has a written yes or no |
 | **M1, done** | `libbwos` for Linux, systemb, shared memory protocol, headless compositor, test framework | A script starts a session, opens a native window, clicks it and checks a screenshot, in CI |
 | **M2a, done** | Wayland layer, basic window management, still on a screen in memory | A terminal, GTK 4 and Qt 6 apps and a browser run, take input and open menus |
-| **Nested, done** | BlackWind in a window on an X11 or Wayland desktop, by an optional program. The compositor only knows a screen in shared memory | `./run.sh` on a real machine. `./install.sh` adds a session for greeters, with cage driving the screen until M2b |
-| **M2b, needs a machine to test on** | Real displays and input, cursors, GPU buffers | A terminal and a browser are usable on real hardware |
+| **Nested, done** | BlackWind in a window on an X11 or Wayland desktop, by an optional program. The compositor only knows a screen in shared memory | `./run.sh` on a real machine. `./install.sh` adds a session for greeters |
+| **M2b, done in a virtual machine** | Real displays and input, by a program of its own. The compositor still only knows a screen in shared memory | A terminal and a browser are usable, from a greeter, on Ubuntu in a virtual machine. Still to do on real hardware |
+| **M2c** | GPU buffers for apps and for drawing, a pointer drawn by the graphics card, several monitors | A video plays smoothly at the size of a large monitor |
 | **M3, done** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4a, done** | Shell: background, icons, panel, menus, launcher, Alt+Tab, notifications. Linux apps in the launcher, D-Bus emulation with notifications. Still on a screen in memory. | A Linux app is found in the launcher, started from it, shown on the panel, and notifies the user through D-Bus |
 | **M4b, done** | X11 layer with our own server | xterm, a GTK 3 app, a Qt app on its X11 backend and a Wine program run, take input, and share the clipboard with Wayland apps |
@@ -415,12 +416,20 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
 
 **Left out of M2a:**
 
-- Everything that needs hardware: displays, input devices, the cursor, and buffers in GPU memory. Until
-  then apps draw in software, and the headless screen runs at a fixed 60 frames a second.
+- Buffers in GPU memory (M2c). Until then apps draw in software.
 - Damage tracking. Any change redraws the whole window and the whole screen, which is simple but slow at
   high resolutions.
 - Fractional scale, input methods, touch, and window decorations for apps that don't draw their own
 - Tiling
+
+**Left out of M2b:**
+
+- Anything by the graphics card. Every frame is copied to it whole, and the pointer is part of the frame.
+- More than 60 frames a second, and showing frames exactly in step with the monitor
+- Several monitors at once, choosing a resolution, scaling, rotation, and turning the monitor off when idle
+- Settings for mice and touchpads. Touchpads tap to click and scroll naturally.
+- The lights on the keyboard, touch screens, drawing tablets and gestures
+- Graphics cards that are plugged in while it runs, unless the one in use has no monitor
 
 **Left out of M3:**
 

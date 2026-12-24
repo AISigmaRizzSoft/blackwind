@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MIT
+//! Shows a BlackWind session on the computer's own screen, and gives it the
+//! keyboard and mouse.
+//!
+//!     bw-screen [MONITOR]
+//!
+//! MONITOR is a name such as `HDMI-A-1`, for when there are several. Only one is
+//! used. The compositor knows nothing of all this, see [`bwwm::output`]. If this
+//! crashes and starts again, all windows are still there.
+//!
+//! Ctrl+Alt+F1 to F12 go to other sessions and text consoles.
+use bwbus::{map, until_session_ends, Bus};
+use bwos::console::{Console, Event};
+use bwos::{wait, Access, Channel, SharedMemory, Wait};
+use bwwm::output::{encode, next, possible, Input, Show, FRAMES};
+use std::io::{Error, Result};
+
+const CTRL: [u32; 2] = [29, 97];
+const ALT: [u32; 2] = [56, 100];
+
+/// The number of an F key.
+fn function_key(code: u32) -> Option<u32> {
+    match code {
+        59..=68 => Some(code - 58),
+        87 | 88 => Some(code - 76),
+        _ => None,
+    }
+}
+
+/// Turns what devices do into what the desktop understands.
+#[derive(Default)]
+struct Devices {
+    /// Two keyboards can hold the same key.
+    keys: Vec<u32>,
+    buttons: Vec<u32>,
+    at: (f64, f64),
+    /// Until then the pointer is in the middle.
+    moved: bool,
+    /// Less than a whole step of scrolling.
+    rest: (f64, f64),
+    size: (u32, u32),
+}
+
+/// What to do about an event.
+#[derive(Debug, PartialEq)]
+enum Do {
+    Send(Input),
+    SwitchTo(u32),
+}
+
+impl Devices {
+    fn resize(&mut self, size: (u32, u32)) -> Input {
+        if !self.moved {
+            self.at = (size.0 as f64 / 2.0, size.1 as f64 / 2.0);
+        }
+        self.size = size;
+        self.move_to(self.at)
+    }
+
+    fn pointer(&self) -> Input {
+        Input::Pointer { x: self.at.0 as i32, y: self.at.1 as i32 }
+    }
+
+    fn move_to(&mut self, (x, y): (f64, f64)) -> Input {
+        let end = |size: u32| size.saturating_sub(1) as f64;
+        self.at = (x.clamp(0.0, end(self.size.0)), y.clamp(0.0, end(self.size.1)));
+        self.pointer()
+    }
+
+    fn event(&mut self, event: Event) -> Vec<Do> {
+        let send = |i| vec![Do::Send(i)];
+        match event {
+            Event::Key { code, pressed: true } => {
+                let is_first = !self.keys.contains(&code);
+                self.keys.push(code);
+                let has = |any: [u32; 2]| self.keys.iter().any(|k| any.contains(k));
+                match function_key(code).filter(|_| has(CTRL) && has(ALT)) {
+                    Some(n) => vec![Do::SwitchTo(n)],
+                    None if is_first => send(Input::Key { code, pressed: true }),
+                    None => vec![],
+                }
+            }
+            Event::Key { code, .. } => {
+                let Some(i) = self.keys.iter().position(|k| *k == code) else { return vec![] };
+                self.keys.swap_remove(i);
+                match self.keys.contains(&code) {
+                    true => vec![],
+                    false => send(Input::Key { code, pressed: false }),
+                }
+            }
+            Event::Move { x, y } => {
+                self.moved = true;
+                let old = self.pointer();
+                let new = self.move_to((self.at.0 + x, self.at.1 + y));
+                if new == old {
+                    return vec![];
+                }
+                send(new)
+            }
+            Event::MoveTo { x, y } => {
+                self.moved = true;
+                let new = self.move_to((x * self.size.0 as f64, y * self.size.1 as f64));
+                send(new)
+            }
+            Event::Button { button, pressed } => {
+                let held = self.buttons.iter().position(|b| *b == button);
+                match held {
+                    Some(i) if !pressed => drop(self.buttons.swap_remove(i)),
+                    None if pressed => self.buttons.push(button),
+                    _ => return vec![],
+                }
+                send(Input::Button { button, pressed })
+            }
+            Event::Scroll { x, y } => {
+                let all = (self.rest.0 + x, self.rest.1 + y);
+                self.rest = (all.0.fract(), all.1.fract());
+                match (all.0 as i32, all.1 as i32) {
+                    (0, 0) => vec![],
+                    (x, y) => send(Input::Scroll { x, y }),
+                }
+            }
+            Event::Away => {
+                self.keys.clear();
+                self.rest = (0.0, 0.0);
+                let up = std::mem::take(&mut self.buttons).into_iter();
+                let mut all: Vec<Do> = up.map(|button| Do::Send(Input::Button { button, pressed: false })).collect();
+                all.extend([Do::Send(Input::KeysAway), Do::Send(Input::PointerAway)]);
+                all
+            }
+            Event::Back => send(self.pointer()),
+            Event::Screen => vec![],
+        }
+    }
+}
+
+/// The compositor's memory.
+struct Memory {
+    number: u32,
+    size: (u32, u32),
+    pixels: SharedMemory,
+}
+
+fn run() -> Result<()> {
+    let mut bus = Bus::connect()?;
+    let mut console = Console::open(std::env::args().nth(1))?;
+    let (_, handles) = bus.call("compositor", "connect-screen", map([]), &[])?;
+    let handle = handles.into_iter().next().ok_or_else(|| Error::other("the compositor sent no channel"))?;
+    let channel = Channel::from_handle(handle);
+    let send = |input: Input| channel.send(&encode(&input), &[]);
+
+    let mut devices = Devices::default();
+    let mut memory: Option<Memory> = None;
+    // Frames that nobody has seen yet, and the first time everything is there.
+    let mut waiting: Vec<(u32, u32)> = vec![];
+    let mut is_ready = false;
+    let fit = |console: &Console, now: Option<(u32, u32)>| match console.size().map(|(w, h)| possible(w, h)) {
+        Some((width, height)) if now != Some((width, height)) => send(Input::Size { width, height }),
+        _ => Ok(()),
+    };
+    fit(&console, None)?;
+    loop {
+        while let Some((message, handle)) = next::<Show>(&channel)? {
+            match message {
+                Show::Memory { number, width, height } => {
+                    let handle = handle.ok_or_else(|| Error::other("the compositor sent no memory"))?;
+                    let pixels = SharedMemory::open(handle, Access::ReadOnly)?;
+                    if pixels.words() < (width * height * FRAMES) as usize {
+                        return Err(Error::other("the compositor sent too little memory"));
+                    }
+                    memory = Some(Memory { number, size: (width, height), pixels });
+                    send(devices.resize((width, height)))?;
+                }
+                Show::Frame { memory, frame } => waiting.push((memory, frame)),
+            }
+        }
+        // Only the last one matters. Without a screen it waits, and the
+        // compositor stops drawing when it has no more frames.
+        if console.can_show() {
+            for (i, (number, frame)) in waiting.iter().enumerate() {
+                if let Some(m) = memory.as_ref().filter(|m| m.number == *number && i + 1 == waiting.len()) {
+                    let start = *frame as usize * (m.size.0 * m.size.1) as usize;
+                    console.show(&m.pixels, start, m.size)?;
+                }
+                send(Input::Done { memory: *number, frame: *frame })?;
+            }
+            if !waiting.is_empty() && !std::mem::replace(&mut is_ready, true) {
+                bus.ready()?;
+            }
+            waiting.clear();
+        }
+        let sources = console.sources()?;
+        let mut waits = vec![Wait::read(bus.source()), Wait::read(&channel)];
+        waits.extend(sources.iter().map(|s| Wait::read(s)));
+        wait(&waits, None)?;
+        while let Some(call) = bus.next_call()? {
+            bus.reply(&call, Err("no methods here".into()))?;
+        }
+        for event in console.events()? {
+            if event == Event::Screen {
+                fit(&console, memory.as_ref().map(|m| m.size))?;
+            }
+            for what in devices.event(event) {
+                match what {
+                    Do::Send(input) => send(input)?,
+                    Do::SwitchTo(number) => console.switch_to(number),
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    if let Err(e) = until_session_ends(run()) {
+        eprintln!("screen: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn devices() -> Devices {
+        let mut d = Devices::default();
+        d.resize((1280, 720));
+        assert_eq!(d.resize((800, 600)), Input::Pointer { x: 400, y: 300 });
+        d
+    }
+
+    fn key(code: u32, pressed: bool) -> Event {
+        Event::Key { code, pressed }
+    }
+
+    #[test]
+    fn pointer_stays_on_the_screen() {
+        let mut d = devices();
+        assert_eq!(d.event(Event::Move { x: 0.4, y: 0.0 }), []);
+        assert_eq!(d.event(Event::Move { x: 0.7, y: 0.0 }), [Do::Send(Input::Pointer { x: 401, y: 300 })]);
+        assert_eq!(d.event(Event::Move { x: 1e9, y: -1e9 }), [Do::Send(Input::Pointer { x: 799, y: 0 })]);
+        assert_eq!(d.event(Event::MoveTo { x: 0.5, y: 1.0 }), [Do::Send(Input::Pointer { x: 400, y: 599 })]);
+        assert_eq!(d.resize((320, 200)), Input::Pointer { x: 319, y: 199 });
+    }
+
+    #[test]
+    fn two_keyboards() {
+        let mut d = devices();
+        assert_eq!(d.event(key(30, true)).len(), 1);
+        assert_eq!(d.event(key(30, true)), []);
+        assert_eq!(d.event(key(30, false)), []);
+        assert_eq!(d.event(key(30, false)).len(), 1);
+        assert_eq!(d.event(key(30, false)), []);
+    }
+
+    #[test]
+    fn other_sessions() {
+        let mut d = devices();
+        assert_eq!(d.event(key(61, true)).len(), 1);
+        d.event(key(61, false));
+        d.event(key(29, true));
+        d.event(key(100, true));
+        assert_eq!(d.event(key(61, true)), [Do::SwitchTo(3)]);
+        assert_eq!(d.event(key(88, true)), [Do::SwitchTo(12)]);
+        d.event(Event::Button { button: 1, pressed: true });
+        let up = Do::Send(Input::Button { button: 1, pressed: false });
+        assert_eq!(d.event(Event::Away), [up, Do::Send(Input::KeysAway), Do::Send(Input::PointerAway)]);
+        // Nothing is held any more.
+        assert_eq!(d.event(key(61, true)).len(), 1);
+        assert!(matches!(d.event(Event::Back)[..], [Do::Send(Input::Pointer { .. })]));
+    }
+
+    #[test]
+    fn slow_scrolling_adds_up() {
+        let mut d = devices();
+        assert_eq!(d.event(Event::Scroll { x: 0.0, y: 0.6 }), []);
+        assert_eq!(d.event(Event::Scroll { x: 0.0, y: 0.6 }), [Do::Send(Input::Scroll { x: 0, y: 1 })]);
+    }
+}

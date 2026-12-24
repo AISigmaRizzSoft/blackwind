@@ -7,3 +7,11 @@ publish.workspace = true
 
 [dependencies]
 libc.workspace = true
+drm = { workspace = true, optional = true }
+input = { workspace = true, optional = true }
+libseat = { workspace = true, optional = true }
+udev = { workspace = true, optional = true }
+
+[features]
+# The computer's own screen and input. Needs libinput, libseat and libudev.
+console = ["dep:drm", "dep:input", "dep:libseat", "dep:udev"]
