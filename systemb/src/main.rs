@@ -428,10 +428,29 @@ impl<'a> From<&'a Peer> for Wait<'a> {
     }
 }
 
-/// Programs shipped with BlackWind sit beside systemb; others come from PATH.
+/// The folder of systemb and the other programs shipped with BlackWind.
+fn own_folder() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
+}
+
+/// Our own programs come first, others are found through PATH.
 fn find(run: &str) -> PathBuf {
-    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(run)));
-    beside.filter(|p| !run.contains('/') && p.is_file()).unwrap_or_else(|| Path::new(run).to_path_buf())
+    let ours = own_folder().map(|f| f.join(run));
+    ours.filter(|p| !run.contains('/') && p.is_file()).unwrap_or_else(|| Path::new(run).to_path_buf())
+}
+
+/// Let everything in the session find our programs, so that installing them
+/// needs no change to the system's PATH. Last, so they never hide another's.
+fn extend_path() {
+    let Some(ours) = own_folder() else { return };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut all: Vec<PathBuf> = std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty()).collect();
+    if !all.contains(&ours) {
+        all.push(ours);
+        if let Ok(path) = std::env::join_paths(all) {
+            std::env::set_var("PATH", path);
+        }
+    }
 }
 
 fn run() -> std::result::Result<i32, String> {
@@ -456,6 +475,7 @@ fn run() -> std::result::Result<i32, String> {
         running: vec![],
         result: None,
     };
+    extend_path();
     if debug {
         let channel = Channel::inherited().map_err(|e| format!("--debug-channel: {e}"))?;
         log(format_args!("debugging is on: this session can be watched and controlled"));

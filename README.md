@@ -7,7 +7,7 @@ Status: **M8, Windows programs**. There is a desktop with a panel, launcher, Alt
 settings window, all on BlackWind's own UI engine. Terminals, GTK and Qt programs and Chromium run too,
 through Wayland or our own X server, and share the clipboard and drag and drop. Windows programs run in Wine
 with a driver of our own, and need neither. It runs in a window on the desktop you
-have. There is nothing to log into yet.
+have, or as a session of its own with cage's help.
 
 ![Switching windows with Alt+Tab](testing/scenarios/shell-switcher.png)
 
@@ -32,6 +32,26 @@ files. What runs is in [`sessions/nested.yaml`](sessions/nested.yaml).
   open there already.
 - On Wayland, a desktop that doesn't draw title bars for others, such as GNOME, shows the window without one.
   With a scaled screen the picture is enlarged, so it is blurry.
+
+## Install it
+
+```bash
+./install.sh
+```
+
+Then choose BlackWind in your greeter. Run it as yourself; it asks for root once it has built. Run it again to
+update. Everything is in `/opt/blackwind`, except the file that greeters look for,
+`/usr/share/wayland-sessions/blackwind.desktop`. This removes all of it:
+
+```bash
+/opt/blackwind/uninstall.sh
+```
+
+- BlackWind can't drive a real screen by itself yet, so the session needs [cage](https://github.com/cage-kiosk/cage),
+  a small compositor that shows one program on the whole screen. Distributions have a package for it.
+- With more than one screen it uses one. There is no lock screen yet.
+- If it returns to the greeter, `~/.local/state/blackwind/session.log` says why.
+- The system's `PATH` stays as it is. systemb adds BlackWind's folder for the programs in its session.
 
 ## Test it
 
@@ -88,7 +108,8 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
-| `sessions` | Sessions to use |
+| `sessions` | The session to use, and the script that starts it |
+| `install` | What `install.sh` needs |
 | `compat/wine` | [The driver for Wine 9.0](compat/wine/README.md) |
 | `testing` | `bwtest`, its scenarios, and programs for it to run |
 

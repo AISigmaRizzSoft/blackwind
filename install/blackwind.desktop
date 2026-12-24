@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+[Desktop Entry]
+Type=Application
+Name=BlackWind
+Comment=The BlackWind desktop
+Exec=/opt/blackwind/bin/blackwind
+TryExec=/opt/blackwind/bin/blackwind
+DesktopNames=BlackWind
