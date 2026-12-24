@@ -242,7 +242,9 @@ textview > border { background: @headerbar_bg }
 
 /* ---- Menus and what floats ---- */
 
-popover { padding: 4px }
+popover { padding: 4px; color: @popover_fg_color }
+popover listview, popover gridview, popover list { background: transparent }
+popover.menu listview > row { border-radius: 6px; padding: 6px 10px }
 popover > contents {
     background: mix(@view_bg, @window_fg, 0.05);
     border: 1px solid @line;
@@ -303,7 +305,7 @@ list.navigation-sidebar, .navigation-sidebar { background: transparent; padding:
 .navigation-sidebar > separator { margin: 6px }
 .navigation-sidebar > row:selected { background: alpha(@window_fg, 0.12) }
 listview.view.separators > row { border-bottom: 1px solid @line }
-columnview > header > button { background: transparent; border-radius: 0; padding: 4px 8px }
+columnview > header > button { background: transparent; border-radius: 0; border: none; padding: 4px 6px }
 columnview > header > button label { opacity: 0.6 }
 columnview > listview > row { padding: 0 }
 columnview > listview > row > cell { padding: 8px 6px }

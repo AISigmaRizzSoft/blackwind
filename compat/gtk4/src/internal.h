@@ -113,6 +113,9 @@ void kg_controller_set_widget(GtkEventController *, GtkWidget *);
 void kg_forget(GtkWidget *); /* it isn't shown any more */
 void kg_focus_moved(GtkWidget *old, GtkWidget *now);
 void kg_scroll_to_focus(GtkWidget *);
+void kg_list_reach(GtkWidget *view, GtkWidget *);
+void kg_scroll_property(GtkWidget *, GtkAdjustment *, gulong *, GCallback);
+void kg_set_scrolling(GtkAdjustment *, double size, double page);
 void kg_window_keys(KgWindow *, gboolean here);
 void kg_pointer_check(void); /* what is under it may be something else now */
 KgWindow *kg_pointer_window(double *x, double *y);

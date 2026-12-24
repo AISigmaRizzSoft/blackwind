@@ -591,19 +591,30 @@ unsafe extern "C" fn kn_window(title: *const c_char) -> c_int {
     with(0, |l| Some(l.windows.window(&title)))
 }
 
+impl CPlace {
+    fn place(&self) -> Place {
+        Place {
+            at: (self.x, self.y),
+            size: (self.width, self.height),
+            anchor: self.anchor,
+            gravity: self.gravity,
+            offset: (self.dx, self.dy),
+            flip: (self.flip_x != 0, self.flip_y != 0),
+            grab: self.grab != 0,
+        }
+    }
+}
+
 #[no_mangle]
 unsafe extern "C" fn kn_popup(parent: c_int, place: *const CPlace, width: c_int, height: c_int) -> c_int {
     let Some(p) = (unsafe { place.as_ref() }) else { return 0 };
-    let place = Place {
-        at: (p.x, p.y),
-        size: (p.width, p.height),
-        anchor: p.anchor,
-        gravity: p.gravity,
-        offset: (p.dx, p.dy),
-        flip: (p.flip_x != 0, p.flip_y != 0),
-        grab: p.grab != 0,
-    };
-    with(0, |l| l.windows.popup(parent, &place, (width, height)))
+    with(0, |l| l.windows.popup(parent, &p.place(), (width, height)))
+}
+
+#[no_mangle]
+unsafe extern "C" fn kn_popup_move(window: c_int, place: *const CPlace, width: c_int, height: c_int) -> c_int {
+    let Some(p) = (unsafe { place.as_ref() }) else { return 0 };
+    with(0, |l| Some(l.windows.move_popup(window, &p.place(), (width, height)) as c_int))
 }
 
 #[no_mangle]

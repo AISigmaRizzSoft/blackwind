@@ -590,7 +590,7 @@ impl Ui {
         let (x, width) = (cursor_x(lines, f.place(f.shown().1)), text::size(lines).0);
         // Room for the cursor itself at the end.
         let most = (width + 2.0 - area.w).max(0.0);
-        let to = f.scroll.clamp((x + 2.0 - area.w).max(0.0), x.max(0.0)).min(most);
+        let to = f.scroll.clamp((x + 2.0 - area.w).clamp(0.0, x.max(0.0)), x.max(0.0)).min(most);
         self.field(id).scroll = to;
     }
 

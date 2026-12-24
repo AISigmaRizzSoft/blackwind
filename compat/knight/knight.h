@@ -131,6 +131,8 @@ typedef struct {
 /* A window appears with the first kn_draw, which has to wait for KN_CONFIGURE. */
 int kn_window(const char *title);
 int kn_popup(int parent, const KnPlace *, int width, int height); /* 0 if it can't */
+/* Another place and size, which KN_PLACED confirms. If 0, close it and open another. */
+int kn_popup_move(int popup, const KnPlace *, int width, int height);
 void kn_close(int window);
 void kn_set_title(int window, const char *title);
 void kn_set_parent(int window, int parent); /* or 0 */

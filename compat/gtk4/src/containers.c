@@ -761,7 +761,9 @@ void gtk_viewport_scroll_to(GtkViewport *v, GtkWidget *w, GtkScrollInfo *info) {
 /* The focus went to this widget, so it should be seen. */
 void kg_scroll_to_focus(GtkWidget *w) {
     for (GtkWidget *at = W(w)->parent; at; at = W(at)->parent)
-        if (GTK_IS_VIEWPORT(at) && V(at)->scroll_to_focus && w != V(at)->child)
+        if (GTK_IS_LIST_BASE(at))
+            kg_list_reach(at, w);
+        else if (GTK_IS_VIEWPORT(at) && V(at)->scroll_to_focus && w != V(at)->child)
             gtk_viewport_scroll_to(GTK_VIEWPORT(at), w, NULL);
 }
 

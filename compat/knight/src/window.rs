@@ -295,6 +295,31 @@ impl Windows {
     pub fn popup(&mut self, parent: i32, p: &Place, size: (i32, i32)) -> Option<i32> {
         let qh = self.queue.handle();
         let parent = self.state.windows.get(&parent)?.shell.clone();
+        let how = self.positioner(p, size);
+        let surface = self.compositor.create_surface(&qh, ());
+        let shell = self.state.base.get_xdg_surface(&surface, &qh, ());
+        let popup = shell.get_popup(Some(&parent), &how, &qh, ());
+        how.destroy();
+        if p.grab {
+            popup.grab(&self.state.seat, self.state.serial);
+        }
+        Some(self.add(surface, shell, Role::Popup(popup), size))
+    }
+
+    /// Gives an open popup another place and size, unless it has to be opened again for that.
+    pub fn move_popup(&mut self, window: i32, p: &Place, size: (i32, i32)) -> bool {
+        let Some(Role::Popup(popup)) = self.state.windows.get(&window).map(|w| &w.role) else { return false };
+        if popup.version() < xdg_popup::REQ_REPOSITION_SINCE {
+            return false;
+        }
+        let how = self.positioner(p, size);
+        popup.reposition(&how, 0);
+        how.destroy();
+        true
+    }
+
+    fn positioner(&self, p: &Place, size: (i32, i32)) -> XdgPositioner {
+        let qh = self.queue.handle();
         let how: XdgPositioner = self.state.base.create_positioner(&qh, ());
         how.set_size(size.0.max(1), size.1.max(1));
         how.set_anchor_rect(p.at.0, p.at.1, p.size.0.max(1), p.size.1.max(1));
@@ -326,14 +351,7 @@ impl Windows {
         adjust.set(ConstraintAdjustment::FlipX, p.flip.0);
         adjust.set(ConstraintAdjustment::FlipY, p.flip.1);
         how.set_constraint_adjustment(adjust);
-        let surface = self.compositor.create_surface(&qh, ());
-        let shell = self.state.base.get_xdg_surface(&surface, &qh, ());
-        let popup = shell.get_popup(Some(&parent), &how, &qh, ());
-        how.destroy();
-        if p.grab {
-            popup.grab(&self.state.seat, self.state.serial);
-        }
-        Some(self.add(surface, shell, Role::Popup(popup), size))
+        how
     }
 
     pub fn close(&mut self, window: i32) {

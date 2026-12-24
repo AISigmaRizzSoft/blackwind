@@ -149,3 +149,16 @@ typedef struct {
     GtkListBoxUpdateHeaderFunc head; gpointer head_data; GDestroyNotify head_free; gboolean heading;
 #define GTK_FLOW_BOX_FIELDS KG_ROWS_FIELDS
 #define GTK_LIST_BOX_ROW_FIELDS GtkWidget *header;
+#define GTK_LIST_ITEM_FIELDS GtkWidget *holder;
+#define GTK_LIST_HEADER_FIELDS GtkWidget *holder;
+#define GTK_LIST_BASE_FIELDS \
+    GtkSelectionModel *watched; GtkListItemFactory *makes, *makes_head; GPtrArray *rows, *spare; GArray *sizes; \
+    guint n, columns, least, most, anchor, now, from; double delta, guess; int across; gulong ids[2]; \
+    gboolean one_click, busy, wants_focus; GtkListTabBehavior tab; GtkColumnView *table;
+#define GTK_COLUMN_VIEW_FIELDS GListStore *all; GtkWidget *head, *list; GtkColumnViewColumn *drag; double drag_from; gulong ids[2];
+#define GTK_COLUMN_VIEW_COLUMN_FIELDS GtkWidget *title_button, *title_label, *arrow; int x, w, dragged;
+#define GTK_COLUMN_VIEW_SORTER_FIELDS GPtrArray *by; GArray *down;
+#define GTK_DROP_DOWN_FIELDS \
+    GtkWidget *button, *shown, *popup, *list, *search, *arrow, *empty, *stack; GtkListItem *item; GtkListItemFactory *own, *own_list; \
+    GtkSingleSelection *chosen, *offered; GtkFilterListModel *filtered; gboolean busy;
+#define GTK_TREE_EXPANDER_FIELDS GtkWidget *arrow; gulong id;

@@ -842,11 +842,15 @@ void gtk_popover_present(GtkPopover *p) {
     popover_size(me, &w, &h);
     KnPlace at = popover_place(p, w);
     if (!k->number || w != P(p)->popup_w || h != P(p)->popup_h || memcmp(&at, &P(p)->place, sizeof at)) {
-        if (k->number)
-            kg_window_hidden(k);
         P(p)->popup_w = w;
         P(p)->popup_h = h;
         P(p)->place = at;
+        if (k->number && kn_popup_move(k->number, &at, w, h)) {
+            P(p)->opening = FALSE;
+            return;
+        }
+        if (k->number)
+            kg_window_hidden(k);
         int number = kn_popup(in->number, &at, w, h);
         if (number)
             kg_window_shown(k, number);

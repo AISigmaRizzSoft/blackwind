@@ -53,7 +53,7 @@ WEAK = {("GtkWidget", "parent"), ("GtkWidget", "root"), ("GtkWindow", "transient
 CHILDREN = {"child", "start-child", "end-child", "center-widget", "start-widget", "end-widget"}
 EDITABLE = {"cursor-position", "editable", "enable-undo", "max-width-chars", "selection-bound", "text", "width-chars",
             "xalign"}
-INDIRECT = {"GtkScrolledWindow", "GtkPopover", "GtkSearchBar", "GtkExpander", "GtkMenuButton", "GtkStackPage",
+INDIRECT = {"GtkListItem", "GtkListHeader", "GtkColumnViewCell", "GtkScrolledWindow", "GtkPopover", "GtkSearchBar", "GtkExpander", "GtkMenuButton", "GtkStackPage",
             "GtkOverlayLayout"}
 # Not GObjects, so they are written by hand, or not in the headers.
 OWN_KIND = {"GskNglRenderer", "GskBroadwayRenderer", "GtkExpression", "GskRenderNode", "GdkEvent", "GtkParamSpecExpression"}

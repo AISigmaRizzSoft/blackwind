@@ -419,7 +419,7 @@ static gboolean draw(gpointer data) {
         if (!w->restyle)
             break;
     }
-    if (w->number && g_list_find(windows, w)) {
+    if (g_list_find(windows, w) && w->number && w->configured) {
         kg_draw_below(widget);
         if (!kn_draw(w->number, kg_node(widget), w->width, w->height))
             w->wants = w->waiting = TRUE;
