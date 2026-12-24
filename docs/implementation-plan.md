@@ -15,7 +15,7 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
 - Four parts of the design contradict each other or leave a gap (section 3). Settle those before
   freezing any interface.
 - The language is decided: Rust, with C++ for Qt. Licensing (MIT, with LGPL toolkit
-  replacements) and rewriting instead of forking are decided too. Three decisions remain (section 2).
+  replacements) and rewriting instead of forking are decided too. Four decisions remain (section 2).
 
 ## 2. Decisions needed first
 
@@ -27,6 +27,7 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
 | D4 | Licensing | **Decided 2026-12-23:** no clean-room rule. The GTK and Qt replacements keep the LGPL; everything else is MIT. See [LICENSING.md](../LICENSING.md). | It decides who may write the code and whether upstream source may be used. |
 | D5 | Custom OS: what does its kernel offer? | Fill in the OS abstraction checklist in 4.1 | It sets the lowest common denominator for shared memory, handle passing, executable mappings and GPU. |
 | D6 | Rewrite the toolkits, or fork them? | **Decided 2026-12-23:** rewrite. Upstream GTK and Qt source may be consulted and reused inside the replacement libraries only. No GPL-only Qt modules. | It sets how the replacements are written. Reading the source also lowers the biggest risk from experiment 2, undocumented behaviour. |
+| D7 | How far does native win32 go? | Windows, input and the clipboard first (4.4). Drawing win32 controls with libknight, as for GTK and Qt, is a possible second step. | It decides whether win32 is one more interface layer or also a third toolkit to replace. |
 
 ## 3. Conflicts and gaps in the design
 
@@ -142,8 +143,45 @@ torn reads, and one event ring per direction. The compositor treats all of it as
 |---|---|---|
 | Native | S | For the shell, greeter and tests (3.1) |
 | Wayland | L | First app layer. Core protocol, xdg-shell, dmabuf, fractional scale, text input, clipboard, plus a private extension for libknight layout data |
-| X11 | M, then L | Start with Xwayland on the Wayland layer. A direct X server backend can follow. |
-| win32 | L | A Wine display driver. Until then, Wine runs through X11 or Wayland. |
+| X11 | XL | Our own X server, `bw-x11`. No Xwayland and no X.org code. |
+| win32 | L | A native layer, `bw-win32`, with a matching passthrough driver for Wine |
+
+**X11, decided 2026-12-24: a custom layer.** X.org's code is what BlackWind wants to get rid of, so Xwayland
+is not used, not even at first. X apps get a new server, written in Rust from the protocol's documentation.
+
+- `x11rb-protocol` (MIT or Apache-2.0) is generated from the protocol's description and can parse requests on
+  the server's side. That leaves the behavior to write, not the message formats.
+- No screen of its own: each top-level window becomes a BlackWind window. The layer is also the window
+  manager that apps expect to find, so nothing else has to know the conventions for titles, icons and dialogs.
+- Only what current apps use: windows, properties, selections, basic drawing, and the extensions BIG-REQUESTS,
+  MIT-SHM, RENDER, XFIXES, SHAPE, SYNC, RANDR, XInput 2, XKB, COMPOSITE and DAMAGE. Present, DRI3 and GLX
+  follow once there are GPU buffers (M2b).
+- Dropped: server-side fonts beyond a built-in minimum, connections over the network, clients of the other
+  byte order, drivers, other window managers and compositors.
+- *Proposal:* apps can't watch each other. In X any app can read every key and window. Here they see only
+  their own, with exceptions the user grants, for example to a screenshot tool.
+
+Steps, each with real apps as its test:
+
+1. Windows, properties, input, drawing by the app (images and MIT-SHM): a small test client
+2. Basic drawing and RENDER: xterm, then GTK 3 and Qt with their X11 backends
+3. Selections shared with Wayland apps, menus, dialogs, drag and drop: a browser and an editor
+4. Wine, as a large real-world test and until the win32 layer exists
+
+The risk is the long tail: old apps rely on details that are written down nowhere. The answer is a list of
+tested apps that grows, as with the toolkits.
+
+**win32: native, with a passthrough driver for Wine.** The layer speaks the win32 model itself: window
+handles in a tree, styles, owners, stacking, the non-client area, focus and activation, raw input, clipboard
+formats, DPI. Translating those to X11 or Wayland and back is where they get lost today.
+
+- `bw-win32` keeps that state and is an interface layer like the others.
+- The Wine driver, in the place of `winex11.drv` or `winewayland.drv`, only passes calls and pixels through.
+  Wine keeps doing everything else, such as loading programs, files, the registry and most of the API.
+- Wine's driver interface is internal and changes between releases, so the driver is built for one Wine version
+  at a time. Keeping it thin is what makes that bearable.
+- The driver needs Wine's internal headers, so it would be LGPL-2.1-or-later like Wine, in a directory of its
+  own. The layer stays MIT. [LICENSING.md](../LICENSING.md) gets an entry when the first code lands.
 
 ### 4.5 libtasklet (L)
 
@@ -236,6 +274,20 @@ Wallpaper, icons, panels, panel menus and alt-tab, built on libknight's own API,
 first real user. *Proposal on the open question:* skip the full screen overview at first. It uses the
 same thumbnails and window list as alt-tab, so it is easy to add later.
 
+**Customizable desktop, added to the roadmap 2026-12-24.** The user decides what is on the desktop, not only
+its colors. *Proposal:*
+
+- The layout is data in the settings: any number of panels, each with its edge, size, screen and list of parts.
+  Today's panel becomes the default layout, with no special case in the code.
+- Launcher button, window list, clock and session menu become parts that can be added, removed and reordered.
+  So can desktop widgets.
+- An edit mode: drag parts around, add from a list, undo, reset. Everything also works by editing the file.
+- Shortcuts, window placement, what the corners do, and wallpaper per screen are settings too.
+- A theme is a folder with CSS, wallpaper and a layout, so a whole look can be shared as one thing. Themes
+  contain no code.
+- Parts from others run as separate programs that send libknight widgets over the bus, so a bad one can't
+  take the panel down or read the user's windows.
+
 ### 4.8 Greeter and locker (M)
 
 "Single process" cannot span login and lock: before login it runs as a system account, afterwards as
@@ -275,7 +327,7 @@ and the Linux convention on the other. A session without them works, and just ca
 | `bw-linux-apps`, done | `.desktop` files, icon themes | Offers apps to systemb |
 | `bw-dbus`, notifications done | D-Bus session bus | Calls on systemb's bus. It is the D-Bus daemon itself, so no other is needed. |
 | Later, on `bw-dbus` | Portals, tray icons, media keys, screen readers (AT-SPI), IBus and Fcitx | Shell, settings, libknight |
-| Later | X11, through Xwayland at first | An interface layer |
+| `bw-x11`, next | X11, with our own server (4.4) | An interface layer |
 
 ## 5. Build order
 
@@ -289,7 +341,8 @@ flowchart LR
   K --> M5[M5 Impersonation]
   M4 --> M6[M6 Lazy drawing and tasklets]
   M5 --> M6
-  M4 --> M7[M7 Custom OS, win32]
+  M4 --> M7[M7 Custom OS]
+  M4 --> M8[M8 Native win32]
 ```
 
 | Milestone | Contents | Done when |
@@ -300,13 +353,16 @@ flowchart LR
 | **M2b, needs a machine to test on** | Real displays and input, cursors, GPU buffers | A terminal and a browser are usable on real hardware |
 | **M3, done** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4a, done** | Shell: background, icons, panel, menus, launcher, Alt+Tab, notifications. Linux apps in the launcher, D-Bus emulation with notifications. Still on a screen in memory. | A Linux app is found in the launcher, started from it, shown on the panel, and notifies the user through D-Bus |
-| **M4b** | Greeter/locker, Xwayland, portals, the rest of 4.10 and 4.11 | A COSMIC user works on it for a week without switching back |
+| **M4b** | X11 layer with our own server | xterm, a GTK 3 app, a Qt app on its X11 backend and a Wine program run, take input, and share the clipboard with Wayland apps |
+| **M4c** | Customizable desktop | A user moves, adds and removes panels and their parts with the mouse, and hands the result to someone else as a theme |
+| **M4d** | Greeter/locker, portals, the rest of 4.10 and 4.11 | A COSMIC user works on it for a week without switching back |
 | **M5** | GTK4/libadwaita and Qt6 in parallel, growing the tested app list | First target: GNOME Console and qpwgraph run unmodified |
 | **M6** | Lazy drawing for libknight windows, tasklets for the busiest messages | Lazy drawing beats the ordinary path in a benchmark, a server can change its ring format without breaking a running app, and turning either off breaks nothing |
-| **M7** | Custom OS port, Wine driver | Changes stay inside `libbwos` and the new layer |
+| **M7** | Custom OS port | Changes stay inside `libbwos` |
+| **M8** | Native win32 layer and its Wine driver | A win32 program with owned dialogs, menus and a custom title bar behaves as on Windows, without an X11 or Wayland layer in the session |
 
 M5 is what makes BlackWind BlackWind. M4 is what makes it usable. Keeping them separate means a slow
-M5 never blocks having a working desktop.
+M5 never blocks having a working desktop. M8 depends only on M4, so it can come before M5 to M7.
 
 **Left out of M1 on purpose,** to be added when something needs it:
 
@@ -345,7 +401,7 @@ M5 never blocks having a working desktop.
 - Vector icons. Many Linux apps have nothing else, and show a letter instead.
 - Buttons, icons and a history for notifications. `bw-dbus` reports one as closed only if the app closed it.
 - Controls for sound, network, Bluetooth and battery on the panel, which need hardware to test
-- Moving panels or having several, and more than one screen
+- Moving panels or having several (M4c), and more than one screen
 - A setting for the wallpaper in the settings window. It is in the settings file (`wallpaper`).
 - D-Bus services that start when called, and passing file descriptors, which portals need
 - Windows of the shell appear and disappear without animation
