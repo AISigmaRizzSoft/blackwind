@@ -391,7 +391,7 @@ and the Linux convention on the other. A session without them works, and just ca
 |---|---|---|
 | `bw-wayland`, done | Wayland | An interface layer |
 | `bw-linux-apps`, done | `.desktop` files, icon themes | Offers apps to systemb |
-| `bw-dbus`, notifications done | D-Bus session bus | Calls on systemb's bus. It is the D-Bus daemon itself, so no other is needed. |
+| `bw-dbus`, notifications done | D-Bus session bus | Calls on systemb's bus. It is the D-Bus daemon itself, so no other is needed. It passes file descriptors, with which Steam starts Proton. |
 | Later, on `bw-dbus` | Portals, tray icons, media keys, screen readers (AT-SPI), IBus and Fcitx | Shell, settings, libknight |
 | `bw-x11`, done | X11, with our own server (4.4) | An interface layer |
 
@@ -476,7 +476,7 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
 - Controls for sound, network, Bluetooth and battery on the panel, which need hardware to test
 - More than one screen
 - A setting for the wallpaper in the settings window. It is in the settings file (`wallpaper`).
-- D-Bus services that start when called, and passing file descriptors, which portals need
+- D-Bus services that start when called, which portals need
 - Windows of the shell appear and disappear without animation
 
 **Left out of M4c:**

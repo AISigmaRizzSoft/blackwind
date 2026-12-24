@@ -2,7 +2,7 @@
 //! Who is on the bus, what they are called, and who gets which message.
 //!
 //! Nothing here does input or output, so that it can be tested on its own.
-use crate::wire::{is_bus_name, Message, Writer, CALL, ERROR, NO_REPLY, REPLY, SIGNAL};
+use crate::wire::{is_bus_name, Handles, Message, Writer, CALL, ERROR, NO_REPLY, REPLY, SIGNAL};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const DRIVER: &str = "org.freedesktop.DBus";
@@ -17,6 +17,7 @@ const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 const INVALID: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 const NO_OWNER: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 const NO_SERVICE: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
+const NOT_SUPPORTED: &str = "org.freedesktop.DBus.Error.NotSupported";
 const LIMITS: &str = "org.freedesktop.DBus.Error.LimitsExceeded";
 
 const INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.DBus">
@@ -104,6 +105,8 @@ struct Peer {
     said_hello: bool,
     user: u32,
     process: u32,
+    /// Whether it can get handles.
+    handles: bool,
     rules: Vec<(String, Rule)>,
 }
 
@@ -121,7 +124,7 @@ pub struct Broker {
     /// Who has to answer, whom, and which call.
     waiting: BTreeSet<(u32, u32, u32)>,
     /// Messages to deliver.
-    pub out: Vec<(u32, Vec<u8>)>,
+    pub out: Vec<(u32, Vec<u8>, Handles)>,
     /// Calls to the services we provide, with who made them.
     pub calls: Vec<(u32, Message)>,
 }
@@ -146,7 +149,14 @@ impl Broker {
     }
 
     pub fn join(&mut self, peer: u32, user: u32, process: u32) {
-        self.peers.insert(peer, Peer { said_hello: false, user, process, rules: vec![] });
+        self.peers.insert(peer, Peer { said_hello: false, user, process, handles: false, rules: vec![] });
+    }
+
+    /// The app has said that it can get handles.
+    pub fn takes_handles(&mut self, peer: u32) {
+        if let Some(p) = self.peers.get_mut(&peer) {
+            p.handles = true;
+        }
     }
 
     pub fn leave(&mut self, peer: u32) {
@@ -185,13 +195,22 @@ impl Broker {
         self.serial
     }
 
+    /// False if the app can't get this message. It would close the connection.
+    fn send(&mut self, to: u32, m: &Message) -> bool {
+        let fits = m.expects == 0 || self.peers.get(&to).is_some_and(|p| p.handles);
+        if fits {
+            self.out.push((to, m.encode(), m.handles.clone()));
+        }
+        fits
+    }
+
     fn respond(&mut self, to: u32, call: &Message, m: Message) {
         if call.flags & NO_REPLY == 0 {
             // From the name that was called, or the one behind it.
             let sender = if [DRIVER, ""].contains(&&*call.destination) { DRIVER.into() } else { unique(US) };
             let serial = self.next_serial();
             let m = Message { serial, sender, reply_to: call.serial, destination: unique(to), flags: NO_REPLY, ..m };
-            self.out.push((to, m.encode()));
+            self.send(to, &m);
         }
     }
 
@@ -244,8 +263,8 @@ impl Broker {
         let mut bytes = None;
         let mut out = vec![];
         for (id, p) in &self.peers {
-            if p.rules.iter().any(|(_, r)| r.fits(m, &sender, &texts)) {
-                out.push((*id, bytes.get_or_insert_with(|| m.encode()).clone()));
+            if (m.expects == 0 || p.handles) && p.rules.iter().any(|(_, r)| r.fits(m, &sender, &texts)) {
+                out.push((*id, bytes.get_or_insert_with(|| m.encode()).clone(), m.handles.clone()));
             }
         }
         self.out.extend(out);
@@ -259,7 +278,7 @@ impl Broker {
         for (peer, member) in [(old, "NameLost"), (new, "NameAcquired")] {
             if let Some(p) = peer.filter(|p| self.peers.contains_key(p)) {
                 let m = self.signal(DRIVER_PATH, DRIVER, member, "s", Writer::default().string(name).done());
-                self.out.push((p, Message { destination: unique(p), ..m }.encode()));
+                self.send(p, &Message { destination: unique(p), ..m });
             }
         }
     }
@@ -329,7 +348,10 @@ impl Broker {
                         }
                         self.waiting.insert((to, from, m.serial));
                     }
-                    self.out.push((to, m.encode()));
+                    if !self.send(to, &m) {
+                        self.waiting.remove(&(to, from, m.serial));
+                        self.refuse(from, &m, NOT_SUPPORTED, "The app can't get file descriptors");
+                    }
                 }
                 None => {
                     let error = if m.destination.starts_with(':') { NO_OWNER } else { NO_SERVICE };
@@ -339,15 +361,16 @@ impl Broker {
             REPLY | ERROR => {
                 // Only to those who asked.
                 if let Some(to) = self.find(&m.destination) {
-                    if self.waiting.remove(&(from, to, m.reply_to)) {
-                        self.out.push((to, m.encode()));
+                    if self.waiting.remove(&(from, to, m.reply_to)) && !self.send(to, &m) {
+                        let call = Message { serial: m.reply_to, ..Default::default() };
+                        self.refuse(to, &call, NOT_SUPPORTED, "The answer has file descriptors");
                     }
                 }
             }
             SIGNAL if m.destination.is_empty() => self.broadcast(from, &m),
             SIGNAL => {
                 if let Some(to) = self.find(&m.destination).filter(|t| *t != US) {
-                    self.out.push((to, m.encode()));
+                    self.send(to, &m);
                 }
             }
             // The specification says to ignore kinds we don't know.
@@ -512,7 +535,7 @@ mod tests {
 
     /// What was sent, and to whom.
     fn sent(b: &mut Broker) -> Vec<(u32, Message)> {
-        std::mem::take(&mut b.out).iter().map(|(to, m)| (*to, Message::parse(m).unwrap())).collect()
+        std::mem::take(&mut b.out).iter().map(|(to, m, _)| (*to, Message::parse(m).unwrap())).collect()
     }
 
     fn with(peers: u32) -> Broker {
@@ -578,6 +601,26 @@ mod tests {
             b.receive(1, call(to, "Do", 9, "", vec![]));
             assert_eq!(sent(&mut b)[0].1.error, error, "{to}");
         }
+    }
+
+    #[test]
+    fn handles() {
+        let mut b = with(2);
+        let body = Writer::default().u32(0).done();
+        let m = Message { expects: 1, ..call(":1.2", "Do", 7, "h", body) };
+        b.receive(1, m.clone());
+        assert_eq!(sent(&mut b)[0].1.error, NOT_SUPPORTED);
+        // Nothing is left to wait for.
+        assert!(b.waiting.is_empty());
+        b.takes_handles(2);
+        b.receive(1, m.clone());
+        assert_eq!(sent(&mut b)[0].0, 2);
+        // The one who asked can't take the answer.
+        let reply =
+            Message { kind: REPLY, serial: 2, reply_to: 7, destination: ":1.1".into(), path: String::new(), ..m };
+        b.receive(2, reply);
+        let got = sent(&mut b);
+        assert_eq!((got[0].0, &*got[0].1.error, got[0].1.reply_to), (1, NOT_SUPPORTED, 7));
     }
 
     #[test]

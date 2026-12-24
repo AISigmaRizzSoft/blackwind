@@ -10,26 +10,31 @@
 //! find it by themselves if NAME is `bus`. Otherwise, or if there is a
 //! `DBUS_SESSION_BUS_ADDRESS` from elsewhere, set that to `unix:path=...`.
 //!
-//! So far it provides notifications. It doesn't pass file descriptors, and
-//! doesn't start services when they are called.
+//! So far it provides notifications. It doesn't
+//! start services when they are called.
 mod broker;
 mod notifications;
 mod wire;
 
 use broker::Broker;
 use bwbus::{until_session_ends, Bus};
+use bwos::gpu::{read_with_handles, write_with_handles};
 use bwos::unix::Watch;
 use bwos::{wait, Wait};
 use notifications::Notifications;
-use std::collections::BTreeMap;
-use std::io::{Error, ErrorKind, Read, Result, Write};
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{Error, ErrorKind, Result};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use wire::Message;
+use std::rc::Rc;
+use wire::{Handles, Message};
 
 const MAX_APPS: usize = 512;
 /// Longest line while an app introduces itself.
 const MAX_LINE: usize = 4096;
+/// Handles that wait for the rest of their message, or for an app to take them.
+const MAX_HANDLES: usize = 64;
 /// An app that lets this much pile up isn't reading.
 const MAX_QUEUED: usize = 64 << 20;
 
@@ -39,15 +44,42 @@ struct App {
     open: bool,
     /// Whether it has shown who it is.
     known: bool,
+    /// Whether it wants handles.
+    takes_handles: bool,
     input: Vec<u8>,
+    /// What came with the input, in order.
+    handles: Vec<OwnedFd>,
     output: Vec<u8>,
+    /// What goes with the output, and at which byte.
+    passed: VecDeque<(usize, Handles)>,
 }
 
 impl App {
+    fn new(stream: UnixStream) -> App {
+        App {
+            stream: Watch(stream),
+            open: false,
+            known: false,
+            takes_handles: false,
+            input: vec![],
+            handles: vec![],
+            output: vec![],
+            passed: VecDeque::new(),
+        }
+    }
+
+    /// Send a message to the app, once it reads.
+    fn queue(&mut self, bytes: Vec<u8>, handles: Handles) {
+        if !handles.0.is_empty() {
+            self.passed.push_back((self.output.len(), handles));
+        }
+        self.output.extend(bytes);
+    }
+
     /// Read what there is. False if the app has left.
     fn read(&mut self) -> Result<bool> {
         let mut part = [0; 65536];
-        match self.stream.0.read(&mut part) {
+        match read_with_handles(&self.stream.0, &mut part, &mut self.handles) {
             Ok(0) => Ok(false),
             Ok(n) => {
                 self.input.extend(&part[..n]);
@@ -61,15 +93,26 @@ impl App {
     fn write(&mut self) -> Result<()> {
         let mut done = 0;
         while done < self.output.len() {
-            match self.stream.0.write(&self.output[done..]) {
-                Ok(n) => done += n,
+            // Handles go with the first byte of what is written at once.
+            let next = |i: usize| self.passed.get(i).map_or(self.output.len(), |p| p.0);
+            let now = !self.passed.is_empty() && next(0) == done;
+            let (handles, end) = if now { (&self.passed[0].1 .0[..], next(1)) } else { (&[][..], next(0)) };
+            match write_with_handles(&self.stream.0, &self.output[done..end], handles) {
+                Ok(n) => {
+                    done += n;
+                    if now && n > 0 {
+                        self.passed.pop_front();
+                    }
+                }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e),
             }
         }
         self.output.drain(..done);
-        if self.output.len() > MAX_QUEUED {
+        self.passed.iter_mut().for_each(|p| p.0 -= done);
+        let handles: usize = self.passed.iter().map(|p| p.1 .0.len()).sum();
+        if self.output.len() > MAX_QUEUED || handles > MAX_HANDLES {
             return Err(Error::other("doesn't read its messages"));
         }
         Ok(())
@@ -102,7 +145,10 @@ impl App {
                     break;
                 }
                 (Some("BEGIN"), ..) => return Err(Error::other("didn't say who it is")),
-                // NEGOTIATE_UNIX_FD, for one.
+                (Some("NEGOTIATE_UNIX_FD"), ..) if self.known => {
+                    self.takes_handles = true;
+                    "AGREE_UNIX_FD".into()
+                }
                 _ => "ERROR".into(),
             };
             self.output.extend(format!("{answer}\r\n").as_bytes());
@@ -116,8 +162,14 @@ impl App {
         let Some(n) = Message::length(&self.input).map_err(bad)?.filter(|n| *n <= self.input.len()) else {
             return Ok(None);
         };
-        let m = Message::parse(&self.input[..n]).map_err(bad)?;
+        let mut m = Message::parse(&self.input[..n]).map_err(bad)?;
         self.input.drain(..n);
+        // They come no later than the end of their message.
+        let count = m.expects as usize;
+        if count > self.handles.len() || count > 0 && !self.takes_handles {
+            return Err(Error::other("didn't send the handles that it announced"));
+        }
+        m.handles = Handles(Rc::new(self.handles.drain(..count).collect()));
         Ok(Some(m))
     }
 }
@@ -137,11 +189,17 @@ impl Server {
             return Ok(false);
         }
         app.introduce(&self.id)?;
+        if app.takes_handles {
+            self.broker.takes_handles(id);
+        }
         while app.open {
             let Some(m) = app.message()? else { break };
             if !self.broker.receive(id, m) {
                 return Err(Error::other("didn't say hello"));
             }
+        }
+        if app.handles.len() > MAX_HANDLES {
+            return Err(Error::other("sent handles without messages"));
         }
         Ok(true)
     }
@@ -160,9 +218,9 @@ impl Server {
             for (from, m) in std::mem::take(&mut self.broker.calls) {
                 self.notifications.call(&mut self.broker, bus, from, &m)?;
             }
-            for (to, bytes) in std::mem::take(&mut self.broker.out) {
+            for (to, bytes, handles) in std::mem::take(&mut self.broker.out) {
                 if let Some(app) = self.apps.get_mut(&to) {
-                    app.output.extend(bytes);
+                    app.queue(bytes, handles);
                 }
             }
             for id in self.apps.keys().copied().collect::<Vec<_>>() {
@@ -242,8 +300,7 @@ fn run() -> Result<()> {
                     stream.set_nonblocking(true)?;
                     last = last.checked_add(1).ok_or_else(|| Error::other("too many connections"))?;
                     s.broker.join(last, user, process);
-                    let app = App { stream: Watch(stream), open: false, known: false, input: vec![], output: vec![] };
-                    s.apps.insert(last, app);
+                    s.apps.insert(last, App::new(stream));
                 }
             }
         }
@@ -253,4 +310,77 @@ fn run() -> Result<()> {
 
 fn main() -> Result<()> {
     until_session_ends(run())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    /// An app that has connected, and its end.
+    fn connected(hello: &[u8]) -> (App, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let mut app = App::new(ours);
+        write_with_handles(&theirs, hello, &[]).unwrap();
+        app.read().unwrap();
+        app.introduce("0").unwrap();
+        assert!(app.open);
+        app.write().unwrap();
+        let mut answer = [0; 100];
+        read_with_handles(&theirs, &mut answer, &mut vec![]).unwrap();
+        (app, theirs)
+    }
+
+    fn file(path: &str) -> OwnedFd {
+        std::fs::File::open(path).unwrap().into()
+    }
+
+    fn number(h: &OwnedFd) -> u64 {
+        std::fs::File::from(h.try_clone().unwrap()).metadata().unwrap().rdev()
+    }
+
+    #[test]
+    fn handles_stay_with_their_message() {
+        let introduction = b"\0AUTH EXTERNAL 30\r\nNEGOTIATE_UNIX_FD\r\nBEGIN\r\n";
+        let (mut app, theirs) = connected(introduction);
+        let message = |expects| {
+            let (path, interface, member) = ("/a".into(), "a.b".into(), "C".into());
+            Message { kind: wire::SIGNAL, serial: 1, path, interface, member, expects, ..Default::default() }.encode()
+        };
+        let files = ["/dev/null", "/dev/zero", "/dev/full"];
+        // The first one comes in two parts.
+        write_with_handles(&theirs, &message(1)[..20], &[file(files[0])]).unwrap();
+        app.read().unwrap();
+        assert!(app.message().unwrap().is_none());
+        write_with_handles(&theirs, &[&message(1)[20..], &message(0)].concat(), &[]).unwrap();
+        write_with_handles(&theirs, &message(2), &[file(files[1]), file(files[2])]).unwrap();
+        (0..3).for_each(|_| assert!(app.read().unwrap()));
+        let got: Vec<Message> = std::iter::from_fn(|| app.message().unwrap()).collect();
+        assert_eq!(got.iter().map(|m| m.handles.0.len()).collect::<Vec<_>>(), [1, 0, 2]);
+
+        // And on to another app.
+        let (mut other, theirs) = connected(introduction);
+        got.iter().for_each(|m| other.queue(m.encode(), m.handles.clone()));
+        other.write().unwrap();
+        assert!(other.passed.is_empty() && other.output.is_empty());
+        let (mut bytes, mut handles) = (Vec::<u8>::new(), vec![]);
+        while bytes.len() < got.iter().map(|m| m.encode().len()).sum() {
+            let mut part = [0; 1000];
+            let n = read_with_handles(&theirs, &mut part, &mut handles).unwrap();
+            bytes.extend(&part[..n]);
+        }
+        assert_eq!(bytes, got.iter().flat_map(|m| m.encode()).collect::<Vec<u8>>());
+        let numbers: Vec<u64> = handles.iter().map(number).collect();
+        assert_eq!(numbers, files.map(|f| number(&file(f))));
+    }
+
+    #[test]
+    fn missing_handles() {
+        let (mut app, theirs) = connected(b"\0AUTH EXTERNAL 30\r\nNEGOTIATE_UNIX_FD\r\nBEGIN\r\n");
+        let m = Message { kind: wire::REPLY, serial: 1, reply_to: 1, expects: 1, ..Default::default() };
+        write_with_handles(&theirs, &m.encode(), &[]).unwrap();
+        app.read().unwrap();
+        assert!(app.message().is_err());
+    }
 }

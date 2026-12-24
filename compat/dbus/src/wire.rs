@@ -4,10 +4,14 @@
 //! Everything is checked, including the body: apps' D-Bus libraries disconnect
 //! when they get an invalid message, so passing one on would let any app cut off
 //! any other.
+use std::os::fd::OwnedFd;
+use std::rc::Rc;
 
 /// Largest message. The specification allows 128 MiB, which nobody needs.
 pub const MAX_MESSAGE: usize = 16 << 20;
 const MAX_FIELDS: usize = 64 << 10;
+/// Most handles in one message.
+const MAX_HANDLES: u32 = 16;
 /// How deep values may be nested.
 const MAX_DEPTH: usize = 64;
 
@@ -29,6 +33,17 @@ fn ensure(good: bool) -> Res<()> {
     }
 }
 
+/// File descriptors that go along with a message.
+#[derive(Clone, Debug, Default)]
+pub struct Handles(pub Rc<Vec<OwnedFd>>);
+
+/// They are only numbers, and different ones in each program.
+impl PartialEq for Handles {
+    fn eq(&self, other: &Handles) -> bool {
+        self.0.len() == other.0.len()
+    }
+}
+
 /// An empty text means that there is no such field.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Message {
@@ -45,6 +60,9 @@ pub struct Message {
     pub sender: String,
     pub signature: String,
     pub body: Vec<u8>,
+    /// How many handles there have to be.
+    pub expects: u32,
+    pub handles: Handles,
 }
 
 fn pad(n: usize, to: usize) -> usize {
@@ -110,11 +128,13 @@ pub struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
     big: bool,
+    /// How many handles came along.
+    handles: u32,
 }
 
 impl<'a> Reader<'a> {
     fn new(bytes: &'a [u8], big: bool) -> Self {
-        Reader { bytes, at: 0, big }
+        Reader { bytes, at: 0, big, handles: 0 }
     }
 
     fn take(&mut self, n: usize) -> Res<&'a [u8]> {
@@ -195,7 +215,7 @@ impl<'a> Reader<'a> {
                 }
                 Ok(())
             }
-            // We don't do file descriptors.
+            b'h' => ensure(self.u32()? < self.handles),
             _ => Err(Invalid),
         }
     }
@@ -275,7 +295,7 @@ impl Message {
         let Some(head) = bytes.get(..16) else { return Ok(None) };
         let big = head[0] == b'B';
         ensure((big || head[0] == b'l') && head[3] == 1)?;
-        let mut r = Reader { bytes: head, at: 4, big };
+        let mut r = Reader { at: 4, ..Reader::new(head, big) };
         let body = r.u32()? as usize;
         r.at = 12;
         let fields = r.u32()? as usize;
@@ -286,7 +306,7 @@ impl Message {
     /// From exactly the bytes of one message.
     pub fn parse(bytes: &[u8]) -> Res<Message> {
         ensure(Message::length(bytes)? == Some(bytes.len()))?;
-        let mut r = Reader { bytes, at: 4, big: bytes[0] == b'B' };
+        let mut r = Reader { at: 4, ..Reader::new(bytes, bytes[0] == b'B') };
         let body = r.u32()? as usize;
         let mut m =
             Message { big_endian: r.big, kind: bytes[1], flags: bytes[2], serial: r.u32()?, ..Default::default() };
@@ -298,9 +318,8 @@ impl Message {
             let wanted = match code {
                 1 => "o",
                 2 | 3 | 4 | 6 | 7 => "s",
-                5 => "u",
+                5 | 9 => "u",
                 8 => "g",
-                9 => return Err(Invalid),
                 _ => {
                     ensure(!kind.is_empty() && type_length(kind.as_bytes(), 0)? == kind.len())?;
                     r.skip(kind)?;
@@ -310,6 +329,7 @@ impl Message {
             ensure(kind == wanted)?;
             match code {
                 5 => m.reply_to = r.u32()?,
+                9 => m.expects = r.u32()?,
                 8 => m.signature = r.signature()?.into(),
                 _ => {
                     let text = r.string()?.to_string();
@@ -333,7 +353,7 @@ impl Message {
         ensure(r.at == end)?;
         r.align(8)?;
         m.body = r.take(body)?.to_vec();
-        ensure(m.serial != 0)?;
+        ensure(m.serial != 0 && m.expects <= MAX_HANDLES)?;
         ensure(match m.kind {
             CALL => !m.path.is_empty() && !m.member.is_empty(),
             REPLY => m.reply_to != 0,
@@ -372,10 +392,10 @@ impl Message {
                 w.put_string(text);
             }
         }
-        if self.reply_to != 0 {
+        for (code, number) in [(5, self.reply_to), (9, self.expects)].into_iter().filter(|(_, n)| *n != 0) {
             w.align(8);
-            w.bytes.extend([5, 1, b'u', 0]);
-            w.put_u32(self.reply_to);
+            w.bytes.extend([code, 1, b'u', 0]);
+            w.put_u32(number);
         }
         if !self.signature.is_empty() {
             w.align(8);
@@ -391,7 +411,7 @@ impl Message {
     }
 
     pub fn arguments(&self) -> Reader<'_> {
-        Reader::new(&self.body, self.big_endian)
+        Reader { handles: self.expects, ..Reader::new(&self.body, self.big_endian) }
     }
 
     /// The arguments that are text, up to the first that isn't there.
@@ -450,6 +470,21 @@ mod tests {
             ..sample(false)
         };
         assert_eq!(Message::parse(&hints.encode()).unwrap(), hints);
+    }
+
+    #[test]
+    fn handles() {
+        let with = |expects, index| Message {
+            signature: "h".into(),
+            body: Writer::default().u32(index).done(),
+            expects,
+            ..sample(false)
+        };
+        let m = with(2, 1);
+        assert_eq!(Message::parse(&m.encode()).unwrap(), m);
+        for (expects, index) in [(0, 0), (2, 2), (17, 0)] {
+            assert!(Message::parse(&with(expects, index).encode()).is_err());
+        }
     }
 
     #[test]
