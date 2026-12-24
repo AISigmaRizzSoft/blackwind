@@ -6,6 +6,10 @@ steps:
   - expect-screen: window
   - key: 63
   - expect-screen: full
+  # The black one stays behind, however late it comes.
+  - key: 67
+  - pause: 500
+  - expect-screen: full
   - key: 63
   - expect-screen: window
   - key: 63

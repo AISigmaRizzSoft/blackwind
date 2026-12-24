@@ -1046,7 +1046,11 @@ impl Desktop {
                 Some(Level::Overlay) => 5,
             }
         };
-        let heights: Vec<i32> = self.windows.iter().map(|w| height(self.root(w.key))).collect();
+        // One that covers the screen but never takes a key is a backdrop, however
+        // late it came. What belongs in front of it does so at every height.
+        let is_backdrop = |k: Key| self.find(k).is_some_and(|w| w.record.passive && w.state & FULLSCREEN != 0);
+        let place = |k: Key| 2 * height(k) + !is_backdrop(k) as i32;
+        let heights: Vec<i32> = self.windows.iter().map(|w| place(self.root(w.key))).collect();
         let mut list: Vec<_> = heights.into_iter().zip(std::mem::take(&mut self.windows)).collect();
         list.sort_by_key(|(h, _)| *h);
         self.windows = list.into_iter().map(|(_, w)| w).collect();

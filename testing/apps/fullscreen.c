@@ -2,7 +2,8 @@
 /* Goes to full screen and back with F5 as many RPG Maker games do, without
  * switching the screen: a black window over everything, and before it the game's
  * own window without a frame, as large as its shape allows.
- * F6 to F8 make the window itself cover the screen, in the ways of other games. */
+ * F6 to F8 make the window itself cover the screen, in the ways of other games.
+ * F9 shows the black window once more, which puts it on top. */
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -97,6 +98,13 @@ static LRESULT CALLBACK proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) DestroyWindow( hwnd );
         if (wp >= VK_F6 && wp <= VK_F8) cover( wp );
+        if (wp == VK_F9)
+        {
+            ShowWindow( back, SW_HIDE );
+            Sleep( 100 );
+            SetWindowPos( back, HWND_TOPMOST, 0, 0, 0, 0,
+                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW );
+        }
         if (wp != VK_F5) return 0;
         full = !full;
         resize();
