@@ -3,6 +3,7 @@
 //!
 //!     bw-rogue-x11 spy SECONDS               try to spy on other apps, for this long
 //!     bw-rogue-x11 noise SEED COUNT ROUNDS   send many requests that make no sense
+//!     bw-rogue-x11 states                    look at a window's states all the time
 use std::error::Error;
 use std::io::IoSlice;
 use std::time::{Duration, Instant};
@@ -23,6 +24,36 @@ fn denied(result: Result<(), ReplyError>, what: &str) -> Res {
         Err(ReplyError::X11Error(e)) if e.error_kind == ErrorKind::Access => Ok(()),
         r => Err(format!("{what}: {r:?} instead of no access").into()),
     }
+}
+
+/// A window that is mapped as maximized is never said to be anything else.
+fn states() -> Res {
+    let (c, n): (RustConnection, _) = x11rb::connect(None)?;
+    let (root, window) = (c.setup().roots[n].root, c.generate_id()?);
+    let atom = |name: &str| -> Res<Atom> { Ok(c.intern_atom(false, name.as_bytes())?.reply()?.atom) };
+    let (state, maximized) = (atom("_NET_WM_STATE")?, atom("_NET_WM_STATE_MAXIMIZED_VERT")?);
+    let across = atom("_NET_WM_STATE_MAXIMIZED_HORZ")?;
+    c.create_window(0, window, root, 0, 0, 200, 100, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new())?;
+    c.change_property32(PropMode::REPLACE, window, state, AtomEnum::ATOM, &[maximized, across])?;
+    c.map_window(window)?;
+    let look = || c.get_property(false, window, state, AtomEnum::ATOM, 0, 100);
+    // The first ones go out together with the others.
+    let first = (0..20).map(|_| look()).collect::<Result<Vec<_>, _>>()?;
+    let mut all = first.into_iter().map(|p| p.reply()).collect::<Result<Vec<_>, _>>()?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(300) {
+        all.push(look()?.reply()?);
+    }
+    let bad = all.iter().filter(|p| !p.value32().is_some_and(|mut v| v.any(|a| a == maximized))).count();
+    if bad > 0 {
+        return Err(format!("{bad} of {} times it wasn't maximized", all.len()).into());
+    }
+    // It really is.
+    let width = c.get_geometry(window)?.reply()?.width;
+    if width == 200 {
+        return Err("it kept its size".into());
+    }
+    Ok(())
 }
 
 /// Only finds out what a window manager needs to know, not what the user does.
@@ -454,6 +485,7 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let number = |i: usize| args.get(i).and_then(|a| a.parse::<u64>().ok());
     let result = match args.first() {
+        Some(&"states") => states(),
         Some(&"spy") => spy(number(1).unwrap_or(1)),
         Some(&"noise") => {
             let (first, count) = (number(1).unwrap_or(1), number(2).unwrap_or(1));
@@ -465,7 +497,7 @@ fn main() {
                 Ok(())
             })
         }
-        _ => Err("usage: bw-rogue-x11 spy SECONDS or bw-rogue-x11 noise".into()),
+        _ => Err("usage: bw-rogue-x11 states, bw-rogue-x11 spy SECONDS or bw-rogue-x11 noise".into()),
     };
     if let Err(e) = result {
         println!("bw-rogue-x11: {e}");

@@ -1,0 +1,4 @@
+# A window that begins as maximized never looks like anything else to its app.
+session: ../sessions/x11-states.yaml
+steps:
+  - wait-program: {name: states, state: exited, code: 0}

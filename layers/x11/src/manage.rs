@@ -51,6 +51,13 @@ pub struct Top {
     state: u32,
     /// The state we asked the compositor for, until it has answered.
     asked: Option<u32>,
+    /// The app chose a size right after it asked to leave full screen, so what the
+    /// compositor remembers from before is out of date.
+    chose: bool,
+    /// What it was mapped with, until the compositor knows. Taking that away for a
+    /// moment would look like the user did it, and Wine then gives the window the
+    /// keyboard.
+    begins: Option<u32>,
     /// The size to go back to from being maximized.
     first: (i32, i32),
     /// What the compositor asked for.
@@ -220,7 +227,7 @@ impl Server {
         let Some(top) = self.windows.get(&id).and_then(|w| w.top.as_ref()).filter(|t| t.parent.is_none()) else {
             return;
         };
-        let state = top.state;
+        let state = top.begins.unwrap_or(top.state);
         let ours = [
             ("_NET_WM_STATE_MAXIMIZED_VERT", state & MAXIMIZED != 0),
             ("_NET_WM_STATE_MAXIMIZED_HORZ", state & MAXIMIZED != 0),
@@ -391,6 +398,8 @@ impl Server {
             extents: [0; 4],
             state: 0,
             asked: None,
+            chose: false,
+            begins: Some(state).filter(|s| *s != 0),
             first: size,
             wanted: None,
             place: None,
@@ -544,7 +553,10 @@ impl Server {
         let w = self.windows.get_mut(&id).unwrap();
         if let Some(top) = w.top.as_mut().filter(|_| (w.w, w.h) != (width, height)) {
             top.first = (width, height);
-            if top.state & (MAXIMIZED | FULLSCREEN) == 0 {
+            // An app that is leaving full screen has to hear its new size at once.
+            // Wine gets confused if the first answer is still the old one.
+            if top.asked.unwrap_or(top.state) & (MAXIMIZED | FULLSCREEN) == 0 {
+                top.chose = top.asked.is_some() && !w.free;
                 top.wanted = None;
                 self.set_size(id, width, height);
             }
@@ -624,6 +636,10 @@ impl Server {
         let Some(w) = self.windows.get_mut(&id) else { return };
         let Some(top) = &mut w.top else { return };
         top.state = state;
+        // It may also be about something from before.
+        if state != 0 {
+            top.begins = None;
+        }
         if top.asked == Some(state & (MAXIMIZED | FULLSCREEN)) {
             top.asked = None;
         }
@@ -631,6 +647,12 @@ impl Server {
             f.set_maximized(state & MAXIMIZED != 0);
         }
         let free = state & (MAXIMIZED | FULLSCREEN) == 0;
+        if top.chose && !free {
+            // About something from before.
+            return;
+        }
+        let chose = std::mem::take(&mut top.chose) && free;
+        let (width, height) = if chose { (0, 0) } else { (width, height) };
         let (_, _, more_w, more_h) = top.added();
         let (around_w, around_h) = match top.frame {
             Some(_) => {
@@ -776,7 +798,10 @@ impl Server {
 
     fn draw_top(&mut self, id: u32) {
         let Some(slot) = self.slot(id) else { return };
-        if !self.display.is_ready(slot) {
+        // The compositor answers soon. Before that, a smaller picture would be in
+        // the corner of the screen.
+        let leaving = self.windows[&id].top.as_ref().is_some_and(|t| t.chose && t.asked.is_some());
+        if leaving || !self.display.is_ready(slot) {
             return;
         }
         let w = &self.windows[&id];
@@ -1005,7 +1030,7 @@ impl Server {
         };
         let Some(slot) = top.slot else { return };
         // Apps ask for several things in a row, before the first is answered.
-        let old = top.asked.map_or(top.state, |a| a | top.state & MINIMIZED);
+        let old = top.asked.or(top.begins).map_or(top.state, |a| a | top.state & MINIMIZED);
         let r = match self.atom_name(m.type_) {
             b"_NET_WM_STATE" => {
                 let mut bits = 0;
@@ -1028,7 +1053,7 @@ impl Server {
                 } else {
                     if new & MINIMIZED == 0 {
                         let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
-                        top.asked = Some(new & (MAXIMIZED | FULLSCREEN));
+                        (top.asked, top.begins) = (Some(new & (MAXIMIZED | FULLSCREEN)), None);
                     }
                     self.display.set_state(slot, new)
                 }
