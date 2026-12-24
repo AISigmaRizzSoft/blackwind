@@ -24,6 +24,17 @@ const MAX_TOPS: usize = 100;
 /// each window has two buffers, and four for a moment while it is resized.
 const MAX_AREA: i64 = 120 << 20;
 
+/// If any of this is different, some lines of the canvas aren't enough.
+#[derive(Default, PartialEq)]
+struct Told {
+    title: String,
+    app: String,
+    flags: [bool; 4],
+    owner: Option<u32>,
+    place: Option<Popup>,
+    solid: Vec<Rect>,
+}
+
 /// A window on the desktop.
 pub struct Top {
     pub canvas: Shared,
@@ -47,6 +58,10 @@ pub struct Top {
     /// Where the app put it, if it did.
     place: Option<Place>,
     dirty: bool,
+    /// What the last picture depended on, besides the canvas.
+    told: Told,
+    /// Only lines that the canvas knows are new.
+    drawn: bool,
     /// Only the inlay is new.
     new_inlay: bool,
     /// Whether it was ever shown.
@@ -380,6 +395,8 @@ impl Server {
             wanted: None,
             place: None,
             dirty: true,
+            told: Told::default(),
+            drawn: false,
             new_inlay: false,
             shown: false,
         };
@@ -726,6 +743,13 @@ impl Server {
         }
     }
 
+    /// The same if there is only something new on its canvas.
+    pub fn mark_drawn(&mut self, id: u32) {
+        if let Some(top) = self.windows.get_mut(&id).and_then(|w| w.top.as_mut()) {
+            top.drawn = true;
+        }
+    }
+
     /// The same if there is only another picture in the same place.
     pub fn mark_inlay(&mut self, id: u32, same_place: bool) {
         if let Some(top) = self.windows.get_mut(&id).and_then(|w| w.top.as_mut()) {
@@ -741,7 +765,9 @@ impl Server {
 
     /// Send windows that changed to the compositor.
     pub fn draw_tops(&mut self) {
-        let due = |w: &&u32| self.windows[w].top.as_ref().is_some_and(|t| (t.dirty || t.new_inlay) && t.slot.is_some());
+        let due = |w: &&u32| {
+            self.windows[w].top.as_ref().is_some_and(|t| (t.dirty || t.drawn || t.new_inlay) && t.slot.is_some())
+        };
         let mut tops: Vec<u32> = self.windows[&ROOT].children.iter().filter(due).copied().collect();
         // Popups need what they belong to first.
         tops.sort_by_key(|t| self.popup_line(*t).len());
@@ -763,12 +789,14 @@ impl Server {
             let alpha = i.alpha && !is_solid(i);
             (bw_native::Inlay { buffer: i.buffer, x, y, alpha }, i.used.clone() as Rc<dyn std::any::Any>)
         });
-        if !top.dirty && top.shown {
+        let some = !top.dirty && top.shown;
+        if some && (!top.drawn || top.canvas.borrow().touched.is_empty()) {
             if let Some(i) = inlay {
                 let r = self.display.draw_inlay(slot, i);
                 self.sent(r);
             }
-            self.windows.get_mut(&id).unwrap().top.as_mut().unwrap().new_inlay = false;
+            let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
+            (top.drawn, top.new_inlay) = (false, false);
             return;
         }
         let mut place = None;
@@ -795,12 +823,29 @@ impl Server {
         let solid = self.opaque_parts(id);
         let w = self.windows.get_mut(&id).unwrap();
         let top = w.top.as_mut().unwrap();
+        let told = Told {
+            title: title.clone(),
+            app: app.clone(),
+            flags: [active, carried, stays_above, passive],
+            owner,
+            place,
+            solid: solid.iter().flat_map(|s| s.rects()).copied().collect(),
+        };
+        let some = some && top.told == told;
+        top.told = told;
         let (left, above, more_w, more_h) = top.added();
         let full = Rect::new(0, 0, w.w + 2 * w.border, w.h + 2 * w.border);
         let (width, height) = ((full.w() + more_w) as usize, (full.h() + more_h) as usize);
-        let mut pixels = vec![0u32; width * height];
+        // Which lines to draw, counted from the top of our picture and the canvas.
+        let touched = std::mem::take(&mut top.canvas.borrow_mut().touched);
+        let (first, lines) = match some {
+            true => (touched.start + above, touched.len()),
+            false => (0, height),
+        };
+        let lined = Rect::new(0, first - above, full.w(), lines as i32);
+        let mut pixels = vec![0u32; width * lines];
         let solid = solid.iter().flat_map(|s| s.rects()).copied();
-        if above > 0 {
+        if above > 0 && !some {
             let f = top.frame.as_mut().unwrap();
             let bar = f.draw(w.w, active);
             for (y, row) in bar.chunks_exact(w.w as usize).enumerate() {
@@ -811,23 +856,25 @@ impl Server {
         let canvas = top.canvas.borrow();
         let opaque = if w.depth == 32 { 0 } else { 0xff00_0000 };
         let shape = w.shape.as_ref().map_or(full.into(), |s| s.moved(w.border, w.border).within(&full));
+        let shape = shape.within(&lined);
         for r in shape.rects() {
             for y in r.y0..r.y1 {
                 let from = &canvas.row(y)[r.x0 as usize..r.x1 as usize];
-                let start = (y + above) as usize * width + (left + r.x0) as usize;
+                let start = (y + above - first) as usize * width + (left + r.x0) as usize;
                 pixels[start..][..from.len()].iter_mut().zip(from).for_each(|(p, f)| *p = f | opaque);
             }
         }
         // What is there from before must not shine through.
         if let Some(i) = canvas.inlay.as_ref().filter(|i| i.alpha) {
-            for y in i.at.y0..i.at.y1 {
-                pixels[(y + above) as usize * width + (left + i.at.x0) as usize..][..i.at.w() as usize].fill(0);
+            let at = i.at.meet(&lined);
+            for y in at.y0..at.y1 {
+                pixels[(y + above - first) as usize * width + (left + i.at.x0) as usize..][..i.at.w() as usize].fill(0);
             }
         }
         drop(canvas);
         for r in solid.flat_map(|r| shape.within(&r).rects().to_vec()) {
             for y in r.y0..r.y1 {
-                let start = (y + above) as usize * width + (left + r.x0) as usize;
+                let start = (y + above - first) as usize * width + (left + r.x0) as usize;
                 pixels[start..][..r.w() as usize].iter_mut().for_each(|p| *p |= 0xff00_0000);
             }
         }
@@ -847,12 +894,13 @@ impl Server {
             (r.owner, r.above, r.passive, r.place) = (owner, stays_above, passive, wish);
             (r.geometry, r.input) = (area(geometry), area(input));
             (r.title, r.app, r.popup, r.alpha) = (title, app, place, alpha);
-            display.draw_with(slot, &pixels, inlay)
+            let part = bw_native::Area { x: 0, y: first as u32, w: width as u32, h: lines as u32 };
+            display.draw_part(slot, part, &pixels, inlay)
         };
         let r = show(&mut self.display);
         if self.sent(r) == Some(true) {
             let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
-            (top.dirty, top.new_inlay, top.shown) = (false, false, true);
+            (top.dirty, top.drawn, top.new_inlay, top.shown) = (false, false, false, true);
         }
     }
 

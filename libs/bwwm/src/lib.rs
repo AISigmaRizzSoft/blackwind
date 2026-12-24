@@ -19,6 +19,7 @@
 //! A layer can't see or touch another layer's memory. The compositor treats
 //! everything a layer writes as hostile: it copies a record once, then checks
 //! the copy.
+pub mod changes;
 pub mod output;
 #[cfg(target_os = "linux")]
 pub mod scene;
@@ -30,7 +31,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind, Result};
 use std::rc::{Rc, Weak};
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 pub const MAX_WINDOWS: usize = 256;
 /// Most buffers a layer may have attached, and their total size.
 pub const MAX_BUFFERS: usize = 1024;
@@ -41,13 +42,13 @@ pub const MAX_LENT: usize = 256;
 pub const MAX_SIZE: u32 = 8192;
 const MAGIC: u32 = 0x4d57_5742;
 const HEADER: usize = 8;
-const RECORD: usize = 61;
+const RECORD: usize = 65;
 const TITLE_AT: usize = 18;
 const APP_AT: usize = TITLE_AT + TITLE_BYTES / 4;
 /// Length of the app name, then level and position of shell windows, then where
 /// other windows want to be and how often they said so.
 const MORE_AT: usize = APP_AT + TITLE_BYTES / 4;
-/// After that: which version of the buffer it is, and the inlay.
+/// After that: which version of the pixels it is, the inlay, and what changed.
 const CONTENT_AT: usize = MORE_AT + 7;
 const TITLE_BYTES: usize = 64;
 /// Room for everything a layer can cause by itself: a few events for each of
@@ -246,8 +247,11 @@ pub struct Record {
     pub buffer: u32,
     /// Changes whenever there is something new to show.
     pub serial: u32,
-    /// Changes whenever the pixels in the buffer do.
+    /// One more whenever the pixels are different ones.
     pub content: u32,
+    /// The only part that is different from the content before, if the size is the
+    /// same.
+    pub changed: Area,
     pub inlay: Option<Inlay>,
     /// Pixels have transparency, with colors premultiplied. Otherwise the top
     /// byte is ignored.
@@ -774,10 +778,12 @@ impl Server {
             let area = |i: usize| Area { x: copy[i], y: copy[i + 1], w: copy[i + 2], h: copy[i + 3] };
             let popup = Popup { parent: copy[7], x: copy[8] as i32, y: copy[9] as i32 };
             let popup = (copy[1] & POPUP != 0).then_some(popup);
-            let [content, buffer, x, y] = std::array::from_fn(|i| copy[CONTENT_AT + i]);
+            let [content, buffer, x, y, cx, cy, w, h] = std::array::from_fn(|i| copy[CONTENT_AT + i]);
+            let changed = Area { x: cx, y: cy, w, h };
             let inlay = Inlay { buffer, x, y, alpha: copy[1] & INLAY_ALPHA != 0 };
             return Slot::Used(Record {
                 content,
+                changed,
                 inlay: (copy[1] & INLAY != 0).then_some(inlay),
                 width: copy[2],
                 height: copy[3],
@@ -1005,7 +1011,12 @@ impl Client {
             let shell = [app, s.level as u32, s.x as u32, s.y as u32];
             let place = [at_place.x as u32, at_place.y as u32, at_place.count];
             let inlay = r.inlay.map_or([0; 3], |i| [i.buffer, i.x, i.y]);
-            let all = shell.into_iter().chain(place).chain([r.content]).chain(inlay);
+            let all = shell.into_iter().chain(place).chain([r.content]).chain(inlay).chain([
+                r.changed.x,
+                r.changed.y,
+                r.changed.w,
+                r.changed.h,
+            ]);
             for (i, w) in all.enumerate() {
                 self.records.store(at + MORE_AT + i, w);
             }
@@ -1170,6 +1181,7 @@ mod tests {
             buffer: 5,
             serial: 6,
             content: 60,
+            changed: Area { x: 64, y: 65, w: 66, h: 67 },
             inlay: Some(Inlay { buffer: 61, x: 62, y: 63, alpha: true }),
             alpha: true,
             geometry: area(10),

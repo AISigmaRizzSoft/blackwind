@@ -16,6 +16,7 @@
 use crate::memory::Memory;
 use crate::screen::{over_any, Rect, Screen};
 use bwos::{Handle, Source};
+use bwwm::output::Picture;
 use bwwm::{
     Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_LENT, MAX_SIZE, MAX_WINDOWS,
 };
@@ -86,8 +87,10 @@ pub struct Part {
     pub rect: Rect,
     pub pixels: Rc<Memory>,
     pub alpha: bool,
-    /// Different for any other content of the same memory.
+    /// See [`Picture`], also for the next ones.
     pub version: u32,
+    pub inlay: bool,
+    pub changed: Area,
     window: (Key, u32),
     serial: u32,
 }
@@ -98,6 +101,22 @@ pub type Drawn = ((Key, u32), u32);
 impl Part {
     pub fn drawn(&self) -> Drawn {
         (self.window, self.serial)
+    }
+
+    /// For drawing. The number says which memory it is.
+    pub fn picture(&self, buffer: u32) -> Picture {
+        Picture {
+            buffer,
+            version: self.version,
+            x: self.rect.x,
+            y: self.rect.y,
+            width: self.rect.w as u32,
+            height: self.rect.h as u32,
+            alpha: self.alpha,
+            window: self.window.1,
+            inlay: self.inlay,
+            changed: self.changed,
+        }
     }
 }
 
@@ -221,18 +240,20 @@ impl Window {
 
     fn parts(&self) -> Vec<Part> {
         let (rect, r, window) = (self.pixels(), &self.record, (self.key, self.id));
-        let part = |rect, pixels: &Rc<Memory>, alpha, version| Part {
+        let part = |rect, pixels: &Rc<Memory>, alpha, version, inlay| Part {
             rect,
             pixels: pixels.clone(),
             alpha,
             version,
+            inlay,
+            changed: r.changed,
             window,
             serial: r.serial,
         };
-        let mut all = vec![part(rect, &self.buffer, r.alpha, r.content)];
+        let mut all = vec![part(rect, &self.buffer, r.alpha, r.content, false)];
         if let (Some(i), Some((memory, (w, h)))) = (r.inlay, &self.inlay) {
             let rect = Rect { x: rect.x + i.x as i32, y: rect.y + i.y as i32, w: *w, h: *h };
-            all.push(part(rect, memory, i.alpha, r.serial));
+            all.push(part(rect, memory, i.alpha, r.serial, true));
         }
         all
     }
@@ -563,6 +584,9 @@ impl Desktop {
         let inside = |a: Area| a.x <= w && a.y <= h && a.w <= w - a.x && a.h <= h - a.y;
         if !inside(record.geometry) || record.geometry.w == 0 || record.geometry.h == 0 || !inside(record.input) {
             return Err("geometry or input is outside the window".into());
+        }
+        if !inside(record.changed) {
+            return Err("a change is outside the window".into());
         }
         let buffer = layer.buffers.get(&record.buffer).ok_or("window shows an unknown buffer")?.clone();
         if buffer.words() < (w * h) as usize {
@@ -1543,5 +1567,66 @@ impl Desktop {
             self.tell_shell(Event::WindowsChanged);
         }
         self.layers.values_mut().for_each(|l| l.server.flush());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bwos::SharedMemory;
+
+    #[test]
+    fn parts_are_as_good_as_everything() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |n: i32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ((seed >> 16) as u32 % n as u32) as i32
+        };
+        let (mut often, mut once) = (Screen::new(50, 40), Screen::new(50, 40));
+        let mut parts: Vec<Part> = vec![];
+        for round in 0..5000u32 {
+            let n = parts.len() as i32;
+            match next(10) {
+                0 | 1 if n < 7 => {
+                    let rect = Rect { x: next(60) - 15, y: next(60) - 15, w: 1 + next(30), h: 1 + next(30) };
+                    let pixels = SharedMemory::create((rect.w * rect.h * 4) as usize).unwrap();
+                    parts.push(Part {
+                        rect,
+                        pixels: Rc::new(Memory::Shared(pixels)),
+                        alpha: next(2) == 0,
+                        version: 0,
+                        inlay: false,
+                        changed: Area::default(),
+                        window: ((0, 0), round + 1),
+                        serial: 0,
+                    });
+                }
+                2 if n > 0 => drop(parts.remove(next(n) as usize)),
+                3 if n > 0 => {
+                    let p = parts.remove(next(n) as usize);
+                    parts.push(p);
+                }
+                4 if n > 0 => {
+                    let p = &mut parts[next(n) as usize];
+                    (p.rect.x, p.rect.y) = (next(60) - 15, next(60) - 15);
+                }
+                5.. if n > 0 => {
+                    let p = &mut parts[next(n) as usize];
+                    let (x, y) = (next(p.rect.w), next(p.rect.h));
+                    let (w, h) = (1 + next(p.rect.w - x), 1 + next(p.rect.h - y));
+                    let color = [0xff00_0000 | next(1 << 24) as u32, 0x8040_2010, 0][next(3) as usize];
+                    let Memory::Shared(m) = &*p.pixels else { unreachable!() };
+                    (y..y + h).for_each(|y| m.copy_in((y * p.rect.w + x) as usize, &vec![color; w as usize]));
+                    let [x, y, w, h] = [x, y, w, h].map(|v| v as u32);
+                    (p.version, p.changed) = (p.version + 1, Area { x, y, w, h });
+                }
+                _ => {}
+            }
+            often.update(&parts);
+            once.draw(&parts);
+            assert!(often.pixels == once.pixels, "round {round}");
+        }
     }
 }

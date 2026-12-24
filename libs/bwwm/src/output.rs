@@ -10,6 +10,7 @@
 //! that with [`Input::Compose`]. Then it gets no frames, but scenes: which part of
 //! which window's memory goes where. That memory belongs to other programs, which
 //! draw their next picture only after [`Input::Shown`].
+use crate::Area;
 use bwos::{Channel, Handle, Received};
 use std::io::{Error, ErrorKind, Result};
 
@@ -78,6 +79,13 @@ pub struct Picture {
     pub height: u32,
     /// 0xAARRGGBB, premultiplied. If not, the first byte says nothing.
     pub alpha: bool,
+    /// Whose picture this is. Zero is the pointer.
+    pub window: u32,
+    /// See [`crate::Inlay`]. Otherwise there is one picture for each window.
+    pub inlay: bool,
+    /// The only part that is different from the version before, unless this is an
+    /// inlay. Each version is one more than the one before.
+    pub changed: Area,
 }
 
 /// The color of a screen without windows.
@@ -131,9 +139,9 @@ pub enum Input {
     },
 }
 
-type Words = [u32; 8];
+type Words = [u32; 12];
 
-/// A message as eight words.
+/// A message as words.
 pub trait Pack: Sized {
     fn pack(&self) -> Words;
     fn unpack(words: Words) -> Option<Self>;
@@ -142,13 +150,13 @@ pub trait Pack: Sized {
 impl Pack for Show {
     fn pack(&self) -> Words {
         match *self {
-            Show::Memory { number, width, height } => [1, number, width, height, 0, 0, 0, 0],
-            Show::Frame { memory, frame } => [2, memory, frame, 0, 0, 0, 0, 0],
-            Show::Buffer { number } => [3, number, 0, 0, 0, 0, 0, 0],
-            Show::Forget { number } => [4, number, 0, 0, 0, 0, 0, 0],
-            Show::Scene { number, pictures } => [5, number, pictures, 0, 0, 0, 0, 0],
-            Show::Lent { number, layout: [a, b, c, d] } => [6, number, a, b, c, d, 0, 0],
-            Show::Read { number } => [7, number, 0, 0, 0, 0, 0, 0],
+            Show::Memory { number, width, height } => [1, number, width, height, 0, 0, 0, 0, 0, 0, 0, 0],
+            Show::Frame { memory, frame } => [2, memory, frame, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            Show::Buffer { number } => [3, number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            Show::Forget { number } => [4, number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            Show::Scene { number, pictures } => [5, number, pictures, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            Show::Lent { number, layout: [a, b, c, d] } => [6, number, a, b, c, d, 0, 0, 0, 0, 0, 0],
+            Show::Read { number } => [7, number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         }
     }
 
@@ -168,12 +176,15 @@ impl Pack for Show {
 
 impl Pack for Picture {
     fn pack(&self) -> Words {
-        let Picture { buffer, version, x, y, width, height, alpha } = *self;
-        [buffer, version, x as u32, y as u32, width, height, alpha as u32, 0]
+        let Picture { buffer, version, x, y, width, height, alpha, window, inlay, changed: c } = *self;
+        let kind = alpha as u32 | (inlay as u32) << 1;
+        [buffer, version, x as u32, y as u32, width, height, kind, window, c.x, c.y, c.w, c.h]
     }
 
-    fn unpack([buffer, version, x, y, width, height, alpha, _]: Words) -> Option<Picture> {
-        Some(Picture { buffer, version, x: x as i32, y: y as i32, width, height, alpha: alpha != 0 })
+    fn unpack([buffer, version, x, y, width, height, kind, window, cx, cy, cw, ch]: Words) -> Option<Picture> {
+        let (x, y, changed) = (x as i32, y as i32, Area { x: cx, y: cy, w: cw, h: ch });
+        let (alpha, inlay) = (kind & 1 != 0, kind & 2 != 0);
+        Some(Picture { buffer, version, x, y, width, height, alpha, window, inlay, changed })
     }
 }
 
@@ -191,7 +202,7 @@ impl Pack for Input {
             Input::Compose { scenes } => (9, scenes as u32, 0),
             Input::Shown { scene } => (10, scene, 0),
         };
-        [kind, a, b, 0, 0, 0, 0, 0]
+        [kind, a, b, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     }
 
     fn unpack([kind, a, b, ..]: Words) -> Option<Input> {
@@ -290,7 +301,18 @@ mod tests {
             b.send(&encode(&s), &[]).unwrap();
             assert_eq!(next::<Show>(&a).unwrap().unwrap().0, s);
         }
-        let one = Picture { buffer: 1, version: 2, x: -3, y: 4, width: 5, height: 6, alpha: true };
+        let one = Picture {
+            buffer: 1,
+            version: 2,
+            x: -3,
+            y: 4,
+            width: 5,
+            height: 6,
+            alpha: true,
+            window: 7,
+            inlay: true,
+            changed: Area { x: 8, y: 9, w: 10, h: 11 },
+        };
         let most = vec![one; MAX_PICTURES];
         b.send(&encode_scene(7, &most), &[]).unwrap();
         let (scene, _, pictures) = next_whole::<Show>(&a).unwrap().unwrap();

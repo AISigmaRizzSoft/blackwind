@@ -16,6 +16,9 @@ pub struct Surface {
     /// For windows: a picture that goes to the screen without a copy, over the
     /// pixels here.
     pub inlay: Option<crate::gpu::Inlay>,
+    /// For windows: from which line to which one something was drawn since this was
+    /// last looked at.
+    pub touched: std::ops::Range<i32>,
 }
 
 /// What a freed pixmap may still be used for, such as a window's background,
@@ -32,7 +35,7 @@ pub fn depth_mask(depth: u8) -> u32 {
 
 impl Surface {
     pub fn new(w: i32, h: i32, depth: u8) -> Surface {
-        Surface { w, h, depth, pixels: vec![0; w as usize * h as usize], buffer: None, inlay: None }
+        Surface { w, h, depth, pixels: vec![0; w as usize * h as usize], buffer: None, inlay: None, touched: 0..0 }
     }
 
     pub fn bounds(&self) -> Rect {
@@ -44,7 +47,14 @@ impl Surface {
         &self.pixels[y as usize * w..][..w]
     }
 
+    /// Lines will change without [`Surface::row_mut`].
+    pub fn touch(&mut self, from: i32, to: i32) {
+        let t = &self.touched;
+        self.touched = if t.is_empty() { from..to } else { t.start.min(from)..t.end.max(to) };
+    }
+
     pub fn row_mut(&mut self, y: i32) -> &mut [u32] {
+        self.touch(y, y + 1);
         let w = self.w as usize;
         &mut self.pixels[y as usize * w..][..w]
     }
@@ -381,7 +391,7 @@ mod tests {
     fn images() {
         for depth in [1, 8, 16, 24, 32] {
             let pixels: Vec<u32> = (0..35).map(|i: u32| i.wrapping_mul(0x9e3779b9) & depth_mask(depth)).collect();
-            let s = Surface { w: 7, h: 5, depth, pixels, buffer: None, inlay: None };
+            let s = Surface { w: 7, h: 5, depth, pixels, ..Surface::new(7, 5, depth) };
             let bytes = write_image(&s, u32::MAX);
             assert_eq!(read_image(&bytes, 7, 5, 0, depth).unwrap().pixels, s.pixels);
             assert!(read_image(&bytes[1..], 7, 5, 0, depth).is_none());

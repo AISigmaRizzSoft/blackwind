@@ -45,13 +45,17 @@ fn run() -> Res {
     send(Input::Compose { scenes: true })?;
     send(Input::Pointer { x: 100, y: 90 })?;
     bus.ready()?;
-    let mut canvas = None;
+    // They take turns, as on a screen, so that each has missed something.
+    let mut canvases = vec![];
     let mut last: Vec<Picture> = vec![];
     let (mut is_new, mut good, mut bad, mut scenes) = (false, 0, 0, 0);
     loop {
         while let Some((message, handle, pictures)) = next_whole::<Show>(&channel)? {
             match message {
-                Show::Memory { width, height, .. } => canvas = Some(composer.painter.canvas((width, height), false)?),
+                Show::Memory { width, height, .. } => {
+                    let new = (0..3).map(|_| composer.painter.canvas((width, height), false));
+                    canvases = new.collect::<Result<_, _>>()?;
+                }
                 // From before it knew.
                 Show::Frame { memory, frame } => send(Input::Done { memory, frame })?,
                 Show::Buffer { number } => composer.add(number, handle)?,
@@ -59,7 +63,8 @@ fn run() -> Res {
                 Show::Read { number } => composer.read(number, handle)?,
                 Show::Forget { number } => composer.forget(number),
                 Show::Scene { number, .. } => {
-                    composer.draw(canvas.as_ref().ok_or("no size")?, &pictures)?;
+                    canvases.rotate_left(1);
+                    composer.draw(canvases.first().ok_or("no size")?, &pictures)?;
                     send(Input::Shown { scene: number })?;
                     (last, is_new, scenes) = (pictures, true, scenes + 1);
                 }
@@ -74,7 +79,7 @@ fn run() -> Res {
         }
         if is_new {
             // Something may have changed this very moment.
-            if let Err(e) = compare(&mut bus, canvas.as_ref().ok_or("no size")?) {
+            if let Err(e) = compare(&mut bus, canvases.first().ok_or("no size")?) {
                 bad += 1;
                 if bad == 20 {
                     return Err(e);

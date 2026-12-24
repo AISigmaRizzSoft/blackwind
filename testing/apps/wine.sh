@@ -19,4 +19,4 @@ fi
 env -u WAYLAND_DISPLAY wine notepad || exit
 copied=$(wl-paste --no-newline)
 env -u WAYLAND_DISPLAY wineserver --kill
-[ "$copied" = "hi" ] || { echo "wl-paste got: $copied"; exit 1; }
+[ "$copied" = "hiXXX" ] || { echo "wl-paste got: $copied"; exit 1; }

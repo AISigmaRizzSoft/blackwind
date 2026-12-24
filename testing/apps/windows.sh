@@ -34,7 +34,7 @@ clipboard)
     printf 'schön €' | WAYLAND_DISPLAY=$TEST_WAYLAND wl-copy
     $wine notepad || end 1
     copied=$(WAYLAND_DISPLAY=$TEST_WAYLAND wl-paste --no-newline)
-    [ "$copied" = 'schön €x' ] || { echo "wl-paste got: $copied"; end 1; }
+    [ "$copied" = 'schön €xXXX' ] || { echo "wl-paste got: $copied"; end 1; }
     ;;
 *)
     $wine "$@" || end 1

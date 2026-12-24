@@ -440,8 +440,11 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
 **Left out of M2a:**
 
 - Buffers in GPU memory. M2c brought them, see below.
-- Damage tracking. Any change redraws the whole window and the whole screen, which is simple but slow at
-  high resolutions.
+- Drawing only what changed. It came later (`bwwm::changes`): layers compare new pictures with old ones, so apps
+  that repaint everything cost less too, and `Record::changed` says what is different. For X11 and Wayland apps they
+  only look at what was drawn. The compositor, or the program with the driver, redraws those places, and nothing if
+  nothing changed. Without a graphics card, whole frames still go from the compositor to `bw-screen` and `bw-nested`,
+  and those always tell the card or the desktop outside that everything is new.
 - Fractional scale, input methods, touch, and window decorations for apps that don't draw their own
 - Tiling
 
@@ -455,8 +458,8 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
   top of its own pixels, which are for title bars and shadows. Layers may use that after `Event::Direct`, and an app
   gets its memory back when the next picture is on screen. If that ends, layers copy again. The compositor only
   passes the memory on, and for screenshots asks the program with the driver if it can't read it. The `direct-*`
-  scenarios test it. Still to do: the pointer as a layer of its own, only drawing what changed, and memory that
-  isn't arranged line by line.
+  scenarios test it. Still to do: the pointer as a layer of its own, and memory that isn't arranged line by
+  line.
 - More than 60 frames a second, and showing frames exactly in step with the monitor
 - Several monitors at once, choosing a resolution, scaling, rotation, and turning the monitor off when idle
 - Settings for mice and touchpads. Touchpads tap to click and scroll naturally.

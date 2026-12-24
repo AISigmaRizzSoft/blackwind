@@ -649,7 +649,7 @@ impl Server {
 
     fn drawn(&mut self, t: &Target) {
         if let Some(top) = t.top.filter(|_| !t.clip.is_empty()) {
-            self.mark(top);
+            self.mark_drawn(top);
         }
         t.surface.borrow().push();
     }

@@ -4,9 +4,18 @@ session: ../sessions/wine.yaml
 steps:
   - wait-focus: Untitled - Notepad
   - pause: 1000
-  # hi
+  # hi, and X with each Shift and with Caps Lock.
   - key: 35
   - key: 23
+  - key-down: 42
+  - key: 45
+  - key-up: 42
+  - key-down: 54
+  - key: 45
+  - key-up: 54
+  - key: 58
+  - key: 45
+  - key: 58
   # Everything, by keys, then copy.
   - key-down: 29
   - key: 30

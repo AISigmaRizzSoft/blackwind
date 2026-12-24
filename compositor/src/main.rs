@@ -156,9 +156,9 @@ fn draw_all(desktop: &Desktop, screen: &mut Screen, output: &mut Option<Output>)
 /// Draw the screen in memory.
 fn present(desktop: &mut Desktop, screen: &mut Screen, output: &mut Option<Output>) {
     let parts = desktop.scene();
-    screen.draw(&parts);
+    let changed = screen.update(&parts);
     desktop.shown(&parts.iter().map(|p| p.drawn()).collect::<Vec<_>>());
-    output.iter_mut().for_each(|o| o.old = true);
+    output.iter_mut().for_each(|o| o.old |= changed);
 }
 
 /// The screen is only in memory again.

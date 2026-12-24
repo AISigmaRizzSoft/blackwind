@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Puts scenes together, for programs that show the screen. See
 //! [`Input::Compose`](crate::output::Input::Compose).
+use crate::changes::Changes;
 use crate::layout_from;
 use crate::output::{Picture, Show, BACKGROUND, FRAMES};
 use bwos::gpu::{GraphicsMemory, RenderDevice};
-use bwos::paint::{self, Canvas, Painter, Place};
+use bwos::paint::{self, Canvas, Painter};
 use bwos::{Access, Handle, SharedMemory};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Error, Result};
 
 enum Memory {
@@ -15,7 +16,7 @@ enum Memory {
     Lent(GraphicsMemory),
 }
 
-/// The memory of a window, and the same for drawing: which version it is, and
+/// Memory, and if it is lent the same for drawing: which version it is, and
 /// whether it is a copy.
 struct Buffer {
     memory: Memory,
@@ -25,6 +26,12 @@ struct Buffer {
 pub struct Composer {
     pub painter: Painter,
     buffers: HashMap<u32, Buffer>,
+    /// Copies of the windows' own pixels, with the buffer and version.
+    windows: HashMap<u32, (paint::Picture, u32, u32)>,
+    /// The last scene, which one that was, and how the last ones differed.
+    scene: Vec<Picture>,
+    count: u64,
+    changes: VecDeque<Changes>,
     /// Whether the log says how pictures of apps are drawn.
     said: bool,
 }
@@ -38,7 +45,15 @@ fn pixels(m: &GraphicsMemory) -> Result<Vec<u32>> {
 
 impl Composer {
     pub fn new(painter: Painter) -> Composer {
-        Composer { painter, buffers: HashMap::new(), said: false }
+        Composer {
+            painter,
+            buffers: HashMap::new(),
+            windows: HashMap::new(),
+            scene: vec![],
+            count: 0,
+            changes: VecDeque::new(),
+            said: false,
+        }
     }
 
     /// For [`Show::Buffer`](crate::output::Show::Buffer).
@@ -79,9 +94,39 @@ impl Composer {
         self.buffers.remove(&number);
     }
 
-    /// Draw a scene. The windows' memory isn't needed after this.
+    /// Bring our copy of a window up to date.
+    fn copy(&mut self, p: &Picture) -> Result<()> {
+        let unknown = || Error::other("the compositor shows memory that it didn't send");
+        let Memory::Shared(memory) = &self.buffers.get(&p.buffer).ok_or_else(unknown)?.memory else {
+            return Err(unknown());
+        };
+        let old = self.windows.remove(&p.window).filter(|(c, ..)| c.size() == (p.width, p.height));
+        let copy = match old {
+            Some((copy, buffer, version)) => {
+                if p.follows(version) {
+                    self.painter.fill_lines(&copy, memory, p.changed.y, p.changed.h)?;
+                } else if (buffer, version) != (p.buffer, p.version) {
+                    self.painter.fill(&copy, memory)?;
+                }
+                copy
+            }
+            None => {
+                let copy = self.painter.empty((p.width, p.height))?;
+                self.painter.fill(&copy, memory)?;
+                copy
+            }
+        };
+        self.windows.insert(p.window, (copy, p.buffer, p.version));
+        Ok(())
+    }
+
+    /// Draw a scene, or what changed since the one on the canvas. The windows'
+    /// memory isn't needed after this.
     pub fn draw(&mut self, on: &Canvas, scene: &[Picture]) -> Result<()> {
-        for p in scene {
+        for p in scene.iter().filter(|p| !p.inlay) {
+            self.copy(p)?;
+        }
+        for p in scene.iter().filter(|p| p.inlay) {
             let unknown = || Error::other("the compositor shows memory that it didn't send");
             let b = self.buffers.get_mut(&p.buffer).ok_or_else(unknown)?;
             let size = (p.width, p.height);
@@ -112,7 +157,7 @@ impl Composer {
                 }
             };
             match &b.memory {
-                Memory::Shared(m) => self.painter.fill(&picture, m)?,
+                Memory::Shared(_) => return Err(unknown()),
                 // An app may have made this in a way that nobody understands.
                 // That shouldn't be the end of anything else.
                 Memory::Lent(m) if is_copy => {
@@ -123,11 +168,30 @@ impl Composer {
             }
             b.picture = Some((picture, p.version, is_copy));
         }
+        self.windows.retain(|n, _| scene.iter().any(|p| !p.inlay && p.window == *n));
+
+        self.changes.push_front(Changes::between(&self.scene, scene));
+        self.changes.truncate(FRAMES as usize + 1);
+        (self.scene, self.count) = (scene.to_vec(), self.count + 1);
+        let missed = (self.count - on.shows.get()) as usize;
+        let changes = if on.shows.get() == 0 || missed > self.changes.len() {
+            Changes::everywhere()
+        } else {
+            let mut all = Changes::default();
+            self.changes.iter().take(missed).for_each(|c| all.extend(c));
+            all
+        };
         let pictures = scene.iter().filter_map(|p| {
-            let place = Place { x: p.x, y: p.y, width: p.width, height: p.height };
-            Some((&self.buffers.get(&p.buffer)?.picture.as_ref()?.0, place, p.alpha))
+            let picture = match p.inlay {
+                true => &self.buffers.get(&p.buffer)?.picture.as_ref()?.0,
+                false => &self.windows.get(&p.window)?.0,
+            };
+            Some((picture, p.place(), p.alpha))
         });
-        self.painter.draw(on, BACKGROUND, pictures)
+        let (width, height) = on.size();
+        self.painter.draw(on, BACKGROUND, &changes.within(width, height), pictures)?;
+        on.shows.set(self.count);
+        Ok(())
     }
 }
 
@@ -186,5 +250,117 @@ impl Card {
         self.composer.draw(&self.canvases[free], &pictures)?;
         (self.busy[free], self.drawn) = (true, Some(number));
         Ok(Some(free))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Area;
+
+    /// A window with two buffers, as layers have them.
+    struct Window {
+        at: Picture,
+        buffers: [(u32, SharedMemory); 2],
+        pixels: Vec<u32>,
+    }
+
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self, n: u32) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 16) as u32 % n
+        }
+    }
+
+    fn window(r: &mut Random, number: u32, last: &mut u32) -> Window {
+        let (width, height) = (1 + r.next(30), 1 + r.next(30));
+        let mut buffer = || {
+            *last += 1;
+            (*last, SharedMemory::create((width * height * 4) as usize).unwrap())
+        };
+        let buffers = [buffer(), buffer()];
+        let changed = Area { x: 0, y: 0, w: width, h: height };
+        let (x, y, alpha) = (r.next(60) as i32 - 15, r.next(60) as i32 - 15, r.next(2) == 0);
+        let buffer = buffers[0].0;
+        let at = Picture { buffer, version: 0, x, y, width, height, alpha, window: number, inlay: false, changed };
+        Window { at, buffers, pixels: vec![0; (width * height) as usize] }
+    }
+
+    impl Window {
+        /// Paint a part, in the buffer that isn't in front.
+        fn paint(&mut self, r: &mut Random) {
+            let (w, h) = (self.at.width, self.at.height);
+            let (x, y) = (r.next(w), r.next(h));
+            let changed = Area { x, y, w: 1 + r.next(w - x), h: 1 + r.next(h - y) };
+            let color = [0xff00_0000 | r.next(1 << 24), 0x8040_2010, 0][r.next(3) as usize];
+            for line in y..y + changed.h {
+                self.pixels[(line * w + x) as usize..][..changed.w as usize].fill(color);
+            }
+            self.at.version = self.at.version.wrapping_add(1);
+            self.at.changed = changed;
+            let (number, memory) = &self.buffers[self.at.version as usize % 2];
+            memory.copy_in(0, &self.pixels);
+            self.at.buffer = *number;
+        }
+    }
+
+    #[test]
+    fn parts_are_as_good_as_everything() {
+        let Ok(painter) = Painter::without_card() else { return eprintln!("skipped: no EGL") };
+        let (mut often, mut once) = (Composer::new(painter), Composer::new(Painter::without_card().unwrap()));
+        let canvases: Vec<Canvas> = (0..3).map(|_| often.painter.canvas((50, 40), false).unwrap()).collect();
+        let whole = once.painter.canvas((50, 40), false).unwrap();
+        let (mut r, mut last) = (Random(0x2545_f491_4f6c_dd1d), 0);
+        let mut windows: Vec<Window> = vec![];
+        for round in 0..3000 {
+            for _ in 0..1 + r.next(3) {
+                let n = windows.len() as u32;
+                match r.next(12) {
+                    0 | 1 if n < 7 => {
+                        let mut w = window(&mut r, 1000 + round * 4 + n, &mut last);
+                        for (number, memory) in &w.buffers {
+                            often.add(*number, Some(memory.handle().unwrap())).unwrap();
+                            once.add(*number, Some(memory.handle().unwrap())).unwrap();
+                        }
+                        w.paint(&mut r);
+                        windows.insert(r.next(n + 1) as usize, w);
+                    }
+                    2 if n > 0 => {
+                        let w = windows.remove(r.next(n) as usize);
+                        for (number, _) in w.buffers {
+                            often.forget(number);
+                            once.forget(number);
+                        }
+                    }
+                    3 if n > 0 => {
+                        let w = windows.remove(r.next(n) as usize);
+                        windows.push(w);
+                    }
+                    4 | 5 if n > 0 => {
+                        let w = &mut windows[r.next(n) as usize];
+                        (w.at.x, w.at.y) = (r.next(60) as i32 - 15, r.next(60) as i32 - 15);
+                    }
+                    6 if n > 0 => {
+                        let w = &mut windows[r.next(n) as usize];
+                        w.at.alpha = !w.at.alpha;
+                    }
+                    7.. if n > 0 => windows[r.next(n) as usize].paint(&mut r),
+                    _ => {}
+                }
+            }
+            // Some are hidden now and then, and miss what happens.
+            let scene: Vec<Picture> = windows.iter().map(|w| w.at).filter(|_| r.next(8) > 0).collect();
+            // They don't take turns evenly either.
+            let canvas = &canvases[r.next(3) as usize];
+            often.draw(canvas, &scene).unwrap();
+            whole.shows.set(0);
+            once.windows.clear();
+            once.draw(&whole, &scene).unwrap();
+            assert!(canvas.pixels() == whole.pixels(), "round {round}");
+        }
     }
 }

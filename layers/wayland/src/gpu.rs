@@ -90,6 +90,11 @@ impl Pixels {
         Pixels { here: OnceCell::new(), lent: Some(Rc::new(Lent { memory, buffer, scale })).into() }
     }
 
+    /// To change them, if they aren't the graphics card's.
+    pub fn get_mut(&mut self) -> Option<&mut [u32]> {
+        self.here.get_mut().map(Vec::as_mut_slice)
+    }
+
     /// Waits for the card, if it hasn't finished.
     pub fn get(&self) -> &[u32] {
         self.here.get_or_init(|| {

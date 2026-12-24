@@ -588,6 +588,7 @@ impl Server {
     pub fn focus_top(&mut self, top: u32, focused: bool) {
         if focused {
             self.input.active = Some(top);
+            self.mark(top);
             self.tell_state();
             self.raise(top);
             let (takes, asks) = self.focus_hints(top);
@@ -600,6 +601,7 @@ impl Server {
             }
         } else if self.input.active == Some(top) {
             self.input.active = None;
+            self.mark(top);
             self.input.held = None;
             // Nobody will tell us when they go up.
             for code in 8..=255 {

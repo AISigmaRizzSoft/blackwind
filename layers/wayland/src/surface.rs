@@ -130,6 +130,8 @@ pub struct Surface {
 
     // Not committed yet:
     buffer: Option<Option<WlBuffer>>,
+    /// Where the buffer has new pixels, if the app says so.
+    damage: Option<Rect>,
     next_scale: i32,
     pending: Changes,
     /// Committed, but waiting for the parent's commit.
@@ -174,6 +176,29 @@ pub fn shrink(mut all: Vec<u32>, w: usize, h: usize, stride: usize, scale: usize
 impl BufferInfo {
     pub fn on_card(number: u32, w: i32, h: i32, opaque: bool) -> BufferInfo {
         BufferInfo { from: Origin::Card(number), w, h, opaque }
+    }
+
+    /// Bring what a surface shows up to date where it has changed, and return
+    /// where that was. None if this needs everything.
+    fn read_part(&self, buffer: &WlBuffer, old: &mut Content, damage: Rect) -> std::io::Result<Option<Rect>> {
+        let Origin::Pool(pool, offset, stride) = &self.from else { return Ok(None) };
+        let whole = Rect { x: 0, y: 0, w: self.w, h: self.h };
+        if (old.w, old.h, old.opaque) != (self.w, self.h, self.opaque) {
+            return Ok(None);
+        }
+        let (Some(pixels), Some(r)) = (Rc::get_mut(&mut old.pixels).and_then(Pixels::get_mut), damage.overlap(&whole))
+        else {
+            return Ok(None);
+        };
+        let line = *stride as usize / 4;
+        let mut new = vec![0; line * (r.h as usize - 1) + r.w as usize];
+        pool.memory.read(*offset as u64 + (r.y as u64 * line as u64 + r.x as u64) * 4, &mut new)?;
+        buffer.release();
+        for (y, from) in (r.y..).zip(new.chunks(line)) {
+            let to = (y * self.w + r.x) as usize;
+            pixels[to..][..r.w as usize].copy_from_slice(&from[..r.w as usize]);
+        }
+        Ok(Some(r))
     }
 
     /// Shared memory is copied at once, and given back.
@@ -337,6 +362,8 @@ impl State {
         let Some(s) = self.surfaces.get_mut(&id) else { return };
         let mut changes = std::mem::take(&mut s.pending);
         let (resource, scale) = (s.resource.clone(), s.next_scale);
+        let damage = s.damage.take();
+        let mut painted = None;
         match s.buffer.take() {
             None => {}
             Some(None) => changes.content = Some(None),
@@ -352,8 +379,19 @@ impl State {
                 if used + (info.w * info.h) as usize > MAX_PIXELS {
                     return buffer.post_error(wl_shm::Error::InvalidFd, "too many pixels in use");
                 }
-                match info.read(&buffer, self.card.as_ref(), scale) {
-                    Ok(content) => changes.content = Some(Some(content)),
+                let at_once = scale == 1 && !self.waits_for_parent(id);
+                let s = self.surfaces.get_mut(&id).unwrap();
+                let content = s.content.as_mut().filter(|_| at_once && s.cached.is_none());
+                let result = match (content, damage) {
+                    (Some(c), Some(d)) => info.read_part(&buffer, c, d),
+                    _ => Ok(None),
+                };
+                let result = result.and_then(|part| match part {
+                    Some(_) => Ok((part, None)),
+                    None => Ok((None, Some(Some(info.read(&buffer, self.card.as_ref(), scale)?)))),
+                });
+                match result {
+                    Ok(new) => (painted, changes.content) = new,
                     Err(e) => return buffer.post_error(wl_shm::Error::InvalidFd, format!("can't read buffer: {e}")),
                 }
             }
@@ -364,7 +402,12 @@ impl State {
             return;
         }
         let redraw = self.apply(id, changes);
-        self.committed(id, redraw);
+        if let Some(part) = painted {
+            self.window_painted(self.root(id), id, part);
+        }
+        // The pointer is always drawn as a whole.
+        let is_pointer = self.cursor.is_some_and(|c| c.0 == id);
+        self.committed(id, redraw || painted.is_some() && is_pointer);
     }
 
     /// Put changes into effect, along with those of subsurfaces that waited for
@@ -492,6 +535,7 @@ impl Dispatch<WlCompositor, ()> for State {
                     stack: vec![(n, 0, 0)],
                     next_stack: None,
                     buffer: None,
+                    damage: None,
                     next_scale: 1,
                     pending: Changes::default(),
                     cached: None,
@@ -551,9 +595,17 @@ impl Dispatch<WlSurface, Id> for State {
                     s.next_scale = scale;
                 }
             }
+            // Only used at scale 1, where both are the same.
+            wl_surface::Request::Damage { x, y, width: w, height: h }
+            | wl_surface::Request::DamageBuffer { x, y, width: w, height: h } => {
+                let r = Rect { x, y, w, h };
+                if w > 0 && h > 0 {
+                    s.damage = Some(s.damage.map_or(r, |d| d.union(&r)));
+                }
+            }
             wl_surface::Request::Commit => state.commit(*id),
-            // Damage and opaque regions are hints we don't need yet, and we
-            // never ask for a rotated buffer.
+            // Opaque regions are a hint we don't need yet, and we never ask for a
+            // rotated buffer.
             _ => {}
         }
     }

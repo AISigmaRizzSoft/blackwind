@@ -297,7 +297,7 @@ impl Server {
             }
             _ => {}
         }
-        self.mark(top);
+        self.mark_drawn(top);
     }
 
     fn draw_border(&mut self, id: u32) {
@@ -313,7 +313,7 @@ impl Server {
             t.canvas.borrow_mut().settle();
             fill(&mut t.canvas.borrow_mut(), &ring, &[ring.bounds()], &Paint::Color(w.border_color), Mode::COPY);
         }
-        self.mark(top);
+        self.mark_drawn(top);
     }
 
     // Requests.

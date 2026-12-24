@@ -6,6 +6,7 @@ use crate::surface::{Rect, Role};
 use crate::{Id, State};
 use bwos::gpu::GraphicsMemory;
 use bwos::SharedMemory;
+use bwwm::changes::{catch_up, difference, write};
 use bwwm::{
     Area, Popup, Record, FULLSCREEN, MAXIMIZED, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_WINDOWS, MINIMIZED, RESIZING,
 };
@@ -77,6 +78,12 @@ pub struct Window {
     /// Counts what was drawn to the buffers, and what that was made of.
     content: u32,
     drawn: Vec<Made>,
+    /// Where the buffer in front is different from the content before, and the
+    /// other one from that in front. None if it has another size.
+    fresh: Area,
+    /// Parts of surfaces with new pixels, if that is all.
+    painted: Vec<(Id, Rect)>,
+    behind: Option<Area>,
     /// Whether an inlay was left out of that.
     inlaid: bool,
     /// What we last sent is on screen, so the other buffer is free.
@@ -110,6 +117,9 @@ impl Window {
             serial: 0,
             content: 0,
             drawn: vec![],
+            fresh: Area::default(),
+            painted: vec![],
+            behind: None,
             inlaid: false,
             presented: true,
             changed: false,
@@ -172,6 +182,15 @@ impl State {
         w.redraw |= redraw;
         if w.slot.is_none() {
             self.show(id);
+        }
+    }
+
+    /// A part of a surface has new pixels, and nothing else is different.
+    pub fn window_painted(&mut self, id: Id, surface: Id, part: Rect) {
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        match w.painted.iter_mut().find(|(s, _)| *s == surface) {
+            Some((_, p)) => *p = p.union(&part),
+            None => w.painted.push((surface, part)),
         }
     }
 
@@ -440,41 +459,63 @@ impl State {
             && w.area == area
             && w.drawn.len() == made_of.len()
             && w.drawn.iter().zip(&made_of).all(same);
-        if w.inlaid != inlay.is_some() || w.redraw && !is_same {
-            let (pixels, alpha) = self.compose(&rest, area);
-            let (need, back) = (pixels.len(), w.front ^ 1);
-            let have = w.buffers[back].as_ref().map_or(0, |(_, b)| b.words());
-            if have < need || have > need * 4 {
-                // A little extra, so that resizing doesn't need one each time.
-                let size = need + need / 8;
-                let owner = self.owner(id);
-                let theirs: usize =
-                    self.windows.iter().filter(|(i, _)| self.owner(**i) == owner).map(|(_, w)| w.words()).sum();
-                let slots = self.slots.len() * 2 + 2;
-                if theirs + size > APP_BUFFER_WORDS
-                    || self.buffer_words + size > MAX_BUFFER_WORDS
-                    || slots > MAX_BUFFERS
-                {
-                    return w.resource.post_error(xdg_surface::Error::InvalidSize, "windows use too much memory");
+        let new = w.inlaid != inlay.is_some() || w.redraw && !is_same;
+        // Only some parts, if that is enough.
+        let painted = w.painted.iter().filter_map(|(s, r)| {
+            let (_, x, y) = rest.iter().find(|(part, ..)| part == s)?;
+            Rect { x: r.x.saturating_add(*x), y: r.y.saturating_add(*y), ..*r }.overlap(&area)
+        });
+        let painted = painted.reduce(|a, b| a.union(&b));
+        let part = if new || w.area != area { Some(area) } else { painted };
+        if let Some(part) = part {
+            let (pixels, alpha) = self.compose(&rest, part);
+            let alpha = alpha || part != area && w.alpha;
+            let width = area.w as usize;
+            let all = Area { x: 0, y: 0, w: area.w as u32, h: area.h as u32 };
+            let at = within(part, area);
+            let front = w.buffers[w.front].as_ref().filter(|_| (w.area.w, w.area.h) == (area.w, area.h));
+            let same_size = w.content > 0 && front.is_some();
+            let changed = front.filter(|_| same_size).map_or(Some(all), |(_, f)| difference(f, width, at, &pixels));
+            if let Some(changed) = changed {
+                let (need, back) = (width * area.h as usize, w.front ^ 1);
+                let have = w.buffers[back].as_ref().map_or(0, |(_, b)| b.words());
+                if have < need || have > need * 4 {
+                    // A little extra, so that resizing doesn't need one each time.
+                    let size = need + need / 8;
+                    let owner = self.owner(id);
+                    let theirs: usize =
+                        self.windows.iter().filter(|(i, _)| self.owner(**i) == owner).map(|(_, w)| w.words()).sum();
+                    let slots = self.slots.len() * 2 + 2;
+                    if theirs + size > APP_BUFFER_WORDS
+                        || self.buffer_words + size > MAX_BUFFER_WORDS
+                        || slots > MAX_BUFFERS
+                    {
+                        return w.resource.post_error(xdg_surface::Error::InvalidSize, "windows use too much memory");
+                    }
+                    self.last_buffer = self.last_buffer.wrapping_add(1);
+                    let n = self.last_buffer;
+                    let memory = match SharedMemory::create(size * 4) {
+                        Ok(m) => m,
+                        Err(e) => return self.sent(Err(e)),
+                    };
+                    let r = self.compositor.attach(n, &memory);
+                    self.sent(r);
+                    self.buffer_words += memory.words();
+                    self.buffer_words -= have;
+                    old = self.windows.get_mut(&id).unwrap().buffers[back].replace((n, memory));
+                    self.windows.get_mut(&id).unwrap().behind = None;
                 }
-                self.last_buffer = self.last_buffer.wrapping_add(1);
-                let n = self.last_buffer;
-                let memory = match SharedMemory::create(size * 4) {
-                    Ok(m) => m,
-                    Err(e) => return self.sent(Err(e)),
-                };
-                let r = self.compositor.attach(n, &memory);
-                self.sent(r);
-                self.buffer_words += memory.words();
-                self.buffer_words -= have;
-                old = self.windows.get_mut(&id).unwrap().buffers[back].replace((n, memory));
+                let w = self.windows.get_mut(&id).unwrap();
+                let memory = &w.buffers[back].as_ref().unwrap().1;
+                if let Some((_, front)) = w.buffers[w.front].as_ref().filter(|_| same_size) {
+                    catch_up(front, memory, width, w.behind.unwrap_or(all));
+                }
+                write(memory, width, changed, at, &pixels);
+                w.front = back;
+                (w.content, w.fresh, w.behind) = (w.content.wrapping_add(1), changed, same_size.then_some(changed));
             }
             let w = self.windows.get_mut(&id).unwrap();
-            w.front = back;
-            w.area = area;
-            (w.content, w.drawn, w.inlaid) = (w.content.wrapping_add(1), made_of, inlay.is_some());
-            w.buffers[back].as_ref().unwrap().1.copy_in(0, &pixels);
-            w.alpha = alpha;
+            (w.drawn, w.inlaid, w.area, w.alpha) = (made_of, inlay.is_some(), area, alpha);
         }
 
         let w = self.windows.get_mut(&id).unwrap();
@@ -485,8 +526,10 @@ impl State {
         }
         let first = w.serial == 0;
         w.serial += 1;
+        w.painted.clear();
         (w.changed, w.redraw, w.presented) = (false, false, false);
         record.content = w.content;
+        record.changed = w.fresh;
         record.inlay = inlay.as_ref().map(|i| i.1);
         record.serial = w.serial;
         record.alpha = w.alpha;

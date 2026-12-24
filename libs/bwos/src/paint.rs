@@ -6,6 +6,7 @@
 //! driver's, and loaded when they are needed, so that nothing depends on them.
 use crate::gpu::{Driver, GraphicsMemory, Layout, RenderDevice};
 use crate::{Handle, SharedMemory};
+use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::AsRawFd;
@@ -18,6 +19,14 @@ pub struct Place {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+impl Place {
+    pub fn touches(&self, o: &Place) -> bool {
+        let apart = |a: i32, size: u32, b: i32| a as i64 + size as i64 <= b as i64;
+        let beside = apart(self.x, self.width, o.x) || apart(o.x, o.width, self.x);
+        !beside && !apart(self.y, self.height, o.y) && !apart(o.y, o.height, self.y)
+    }
 }
 
 macro_rules! functions {
@@ -62,6 +71,7 @@ functions! {
     blend: c"glBlendFunc" (c_uint, c_uint);
     check_framebuffer: c"glCheckFramebufferStatus" (c_uint) -> c_uint;
     clear: c"glClear" (c_uint);
+    scissor: c"glScissor" (c_int, c_int, c_int, c_int);
     clear_color: c"glClearColor" (f32, f32, f32, f32);
     compile: c"glCompileShader" (c_uint);
     create_program: c"glCreateProgram" () -> c_uint;
@@ -107,6 +117,7 @@ const FRAMEBUFFER: c_uint = 0x8d40;
 const RENDERBUFFER: c_uint = 0x8d41;
 const COLOR: c_uint = 0x8ce0;
 const BLEND: c_uint = 0x0be2;
+const SCISSOR: c_uint = 0x0c11;
 /// Our pixels are 0xAARRGGBB, which is this order in memory.
 const BGRA: c_uint = 0x80e1;
 const BYTES: c_uint = 0x1401;
@@ -290,6 +301,8 @@ pub struct Canvas {
     texture: Option<Picture>,
     /// To show it somewhere.
     memory: Option<GraphicsMemory>,
+    /// For whoever draws, to remember what is on it. Zero at first.
+    pub shows: Cell<u64>,
 }
 
 impl Drop for Canvas {
@@ -375,8 +388,13 @@ impl Painter {
     /// Copy the first pixels of memory to the card. There are no gaps between
     /// lines.
     pub fn fill(&self, p: &Picture, from: &SharedMemory) -> Result<()> {
+        self.fill_lines(p, from, 0, p.size.1)
+    }
+
+    /// The same for some of the lines: from which on, and how many.
+    pub fn fill_lines(&self, p: &Picture, from: &SharedMemory, first: u32, lines: u32) -> Result<()> {
         let (w, h) = p.size;
-        if from.words() < w as usize * h as usize {
+        if from.words() < w as usize * h as usize || first.checked_add(lines).is_none_or(|end| end > h) {
             return Err(ErrorKind::InvalidInput.into());
         }
         let f = &self.gl.f;
@@ -384,7 +402,8 @@ impl Painter {
             (f.bind_texture)(TEXTURE, p.texture);
             // The memory can't shrink. If somebody changes it meanwhile, they get
             // to see a mix.
-            (f.texture_part)(TEXTURE, 0, 0, 0, w as c_int, h as c_int, BGRA, BYTES, from.address().cast());
+            let at = from.address().add(first as usize * w as usize);
+            (f.texture_part)(TEXTURE, 0, 0, first as c_int, w as c_int, lines as c_int, BGRA, BYTES, at.cast());
         }
         self.gl.check("copy a picture")
     }
@@ -442,7 +461,8 @@ impl Painter {
     /// Something to draw on. If it is for a monitor, that can show it as it is.
     pub fn canvas(&self, size: (u32, u32), for_monitor: bool) -> Result<Canvas> {
         let f = &self.gl.f;
-        let mut c = Canvas { gl: self.gl.clone(), size, framebuffer: 0, renderbuffer: 0, texture: None, memory: None };
+        let gl = self.gl.clone();
+        let mut c = Canvas { gl, size, framebuffer: 0, renderbuffer: 0, texture: None, memory: None, shows: 0.into() };
         unsafe {
             (f.new_framebuffers)(1, &mut c.framebuffer);
             match &self.card {
@@ -474,12 +494,14 @@ impl Painter {
 
     /// Draw pictures from back to front, on one color. The flag says whether they
     /// are transparent. Doesn't wait for the card. Whoever uses the memory next
-    /// does, as drivers take care of that among themselves.
+    /// does, as drivers take care of that among themselves. Only these parts
+    /// change, which have to be inside.
     pub fn draw<'a>(
         &self,
         on: &Canvas,
         background: u32,
-        pictures: impl Iterator<Item = (&'a Picture, Place, bool)>,
+        parts: &[Place],
+        pictures: impl Iterator<Item = (&'a Picture, Place, bool)> + Clone,
     ) -> Result<()> {
         let f = &self.gl.f;
         let (w, h) = (on.size.0 as f32, on.size.1 as f32);
@@ -488,18 +510,23 @@ impl Painter {
             (f.bind_framebuffer)(FRAMEBUFFER, on.framebuffer);
             (f.viewport)(0, 0, on.size.0 as c_int, on.size.1 as c_int);
             (f.clear_color)(part(16), part(8), part(0), 1.0);
-            (f.clear)(0x4000);
-            for (picture, place, alpha) in pictures {
-                if alpha {
-                    (f.enable)(BLEND)
-                } else {
-                    (f.disable)(BLEND)
+            (f.enable)(SCISSOR);
+            for part in parts {
+                (f.scissor)(part.x, part.y, part.width as c_int, part.height as c_int);
+                (f.clear)(0x4000);
+                for (picture, place, alpha) in pictures.clone().filter(|p| p.1.touches(part)) {
+                    if alpha {
+                        (f.enable)(BLEND)
+                    } else {
+                        (f.disable)(BLEND)
+                    }
+                    (f.bind_texture)(TEXTURE, picture.texture);
+                    let (x, y) = (place.x as f32 * 2.0 / w - 1.0, place.y as f32 * 2.0 / h - 1.0);
+                    (f.uniform)(self.gl.place, x, y, place.width as f32 * 2.0 / w, place.height as f32 * 2.0 / h);
+                    (f.draw)(5, 0, 4);
                 }
-                (f.bind_texture)(TEXTURE, picture.texture);
-                let (x, y) = (place.x as f32 * 2.0 / w - 1.0, place.y as f32 * 2.0 / h - 1.0);
-                (f.uniform)(self.gl.place, x, y, place.width as f32 * 2.0 / w, place.height as f32 * 2.0 / h);
-                (f.draw)(5, 0, 4);
             }
+            (f.disable)(SCISSOR);
             (f.flush)();
         }
         self.gl.check("draw")
@@ -522,8 +549,20 @@ mod tests {
         assert!(p.fill(&p.empty((3, 3)).unwrap(), &memory).is_err());
         let canvas = p.canvas((5, 3), false).unwrap();
         let place = |x, y| Place { x, y, width: 3, height: 2 };
-        p.draw(&canvas, 0x204060, [(&picture, place(-1, 0), false), (&picture, place(2, 1), true)].into_iter())
-            .unwrap();
+        let all = Place { x: 0, y: 0, width: 5, height: 3 };
+        let pictures = [(&picture, place(-1, 0), false), (&picture, place(2, 1), true)].into_iter();
+        p.draw(&canvas, 0x204060, &[all], pictures).unwrap();
+        // Changes nothing but one point, which gets its color back.
+        let (one, other) = (Place { x: 3, y: 2, width: 1, height: 1 }, p.empty((3, 2)).unwrap());
+        let nothing = [(&other, all, false)].into_iter();
+        p.draw(&canvas, 0xffffff, &[one], nothing.clone().take(0)).unwrap();
+        assert_eq!(canvas.pixels()[13] & 0xff_ffff, 0xffffff);
+        assert_ne!(canvas.pixels()[12] & 0xff_ffff, 0xffffff);
+        let again = [(&picture, place(-1, 0), false), (&picture, place(2, 1), true)].into_iter();
+        p.draw(&canvas, 0x204060, &[one], again).unwrap();
+        // Lines that are the same already, and too many.
+        p.fill_lines(&picture, &memory, 1, 1).unwrap();
+        assert!(p.fill_lines(&picture, &memory, 1, 2).is_err());
         let got: Vec<u32> = canvas.pixels().iter().map(|p| p & 0xff_ffff).collect();
         let b = 0x204060;
         // Half of the background shines through, premultiplied.

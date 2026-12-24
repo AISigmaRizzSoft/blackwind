@@ -558,6 +558,7 @@ impl Server {
         let (mut to, mut failed) = (t.surface.borrow_mut(), None);
         let (width, mask) = (to.w as usize, depth_mask(from.depth));
         for r in clip.rects() {
+            to.touch(r.y0, r.y1);
             let rows = to.pixels.chunks_exact_mut(width).enumerate().take(r.y1 as usize).skip(r.y0 as usize);
             let lines = rows.map(|(line, row)| ((line as i32 - y) as usize, &mut row[r.x0 as usize..r.x1 as usize]));
             if let Err(e) = b.read((r.x0 - x) as usize, lines) {
@@ -577,7 +578,7 @@ impl Server {
 
     fn shown(&mut self, t: &Target) {
         if let Some(top) = t.top.filter(|_| !t.clip.is_empty()) {
-            self.mark(top);
+            self.mark_drawn(top);
         }
     }
 

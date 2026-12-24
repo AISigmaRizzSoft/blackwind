@@ -3,9 +3,10 @@
 //! [`bwwm::output`]. Without one, the screen is only in memory.
 use crate::desktop::{Desktop, Drawn, Look, Part};
 use crate::memory::Memory;
-use crate::screen::{Rect, Screen};
+use crate::screen::Screen;
 use bwos::{Channel, Handle, SharedMemory};
 use bwwm::output::{encode, encode_scene, next, possible, Input, Picture, Show, FRAMES, MAX_PICTURES};
+use bwwm::Area;
 use std::io::{Error, ErrorKind, Result};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -46,6 +47,9 @@ struct Scenes {
     /// The scene that nobody has seen yet, and since when.
     waiting: Option<(u32, Vec<Drawn>, Instant)>,
     pointer: Option<Pointer>,
+    /// What the last one had, and whether another one would have been the same.
+    pictures: Vec<Picture>,
+    is_same: bool,
 }
 
 /// What to send, with a handle.
@@ -183,7 +187,7 @@ impl Output {
 
     /// The least time from one picture to the next.
     pub fn pace(&self) -> Duration {
-        if self.takes_scenes() {
+        if self.scenes.as_ref().is_some_and(|s| !s.is_same) {
             SCENE
         } else {
             FRAME
@@ -218,7 +222,7 @@ impl Output {
     pub fn show_scene(&mut self, desktop: &mut Desktop, screen: &mut Screen) -> Result<()> {
         let parts = desktop.scene();
         self.drawn = self.pointer.then(|| desktop.pointer());
-        self.old = false;
+        let is_first = std::mem::take(&mut self.old);
         let s = self.scenes.as_mut().unwrap();
         let mut messages: Messages = vec![];
 
@@ -230,23 +234,9 @@ impl Output {
             }
             used
         });
-        let all = Rect { x: 0, y: 0, w: screen.w, h: screen.h };
-        let is_seen = |i: usize| {
-            let r = parts[i].rect;
-            let beside = r.x >= all.w || r.y >= all.h || r.x + r.w <= 0 || r.y + r.h <= 0;
-            !beside && !parts[i + 1..].iter().any(|above| !above.alpha && above.rect.covers(&r))
-        };
         let mut pictures = vec![];
-        for p in (0..parts.len()).filter(|i| is_seen(*i)).map(|i| &parts[i]) {
-            pictures.push(Picture {
-                buffer: s.number(&p.pixels, &mut messages)?,
-                version: p.version,
-                x: p.rect.x,
-                y: p.rect.y,
-                width: p.rect.w as u32,
-                height: p.rect.h as u32,
-                alpha: p.alpha,
-            });
+        for p in screen.seen(&parts) {
+            pictures.push(p.picture(s.number(&p.pixels, &mut messages)?));
         }
         if let Some(((x, y), look)) = &self.drawn {
             if s.pointer.as_ref().is_none_or(|p| p.look != *look) {
@@ -262,20 +252,31 @@ impl Output {
             }
             let Pointer { memory, size, hot, .. } = s.pointer.as_ref().unwrap();
             let (memory, size, hot) = (memory.clone(), *size, *hot);
+            let buffer = s.number(&memory, &mut messages)?;
             pictures.push(Picture {
-                buffer: s.number(&memory, &mut messages)?,
-                version: 0,
+                buffer,
+                version: buffer,
                 x: x - hot.0 as i32,
                 y: y - hot.1 as i32,
                 width: size.0,
                 height: size.1,
                 alpha: true,
+                window: 0,
+                inlay: false,
+                changed: Area { x: 0, y: 0, w: size.0, h: size.1 },
             });
         }
-        let first = pictures.len().saturating_sub(MAX_PICTURES);
+        pictures.drain(..pictures.len().saturating_sub(MAX_PICTURES));
+        // Nobody would see a difference. Apps may go on.
+        s.is_same = !is_first && pictures == s.pictures;
+        if s.is_same {
+            desktop.shown(&parts.iter().map(|p| p.drawn()).collect::<Vec<_>>());
+            return self.say(messages);
+        }
         s.last = s.last.wrapping_add(1);
         s.waiting = Some((s.last, parts.iter().map(|p| p.drawn()).collect(), Instant::now()));
-        messages.push((encode_scene(s.last, &pictures[first..]), None));
+        messages.push((encode_scene(s.last, &pictures), None));
+        s.pictures = pictures;
         self.say(messages)
     }
 

@@ -9,6 +9,8 @@ mod streams;
 use bwbus::{map, Bus};
 use bwos::gpu::GraphicsMemory;
 use bwos::{wait, Handle, SharedMemory, Wait};
+use bwwm::changes::{catch_up, difference, write};
+pub use bwwm::Area;
 pub use bwwm::MAXIMIZED;
 pub use bwwm::MAX_SIZE;
 use bwwm::{Client, MAX_WINDOWS};
@@ -34,6 +36,10 @@ struct Window {
     /// Which buffer the record shows.
     front: usize,
     presented: bool,
+    /// Whether the front buffer has a picture with this size, and where the other
+    /// one is different if it has one too.
+    drawn: bool,
+    behind: Option<Area>,
     /// Buffers of the previous size, to give back after the next draw.
     old: Vec<u32>,
 }
@@ -66,7 +72,8 @@ impl Display {
         }
         let buffers = self.buffers(width, height)?;
         let record = Record { buffer: buffers[0].0, title: title.into(), ..Record::plain(width, height) };
-        let window = Some(Window { record, buffers, front: 0, presented: true, old: vec![] });
+        let window =
+            Some(Window { record, buffers, front: 0, presented: true, drawn: false, behind: None, old: vec![] });
         if slot == self.windows.len() {
             self.windows.push(window);
         } else {
@@ -110,6 +117,7 @@ impl Display {
         let w = self.get(window)?;
         w.old.extend(w.buffers.iter().map(|b| b.0));
         w.buffers = buffers;
+        (w.drawn, w.behind) = (false, None);
         w.record = Record { width, height, geometry: Record::plain(width, height).geometry, ..w.record.clone() };
         w.record.input = w.record.geometry;
         Ok(())
@@ -148,24 +156,47 @@ impl Display {
     /// does nothing if the previous frame isn't on screen yet. Try again after
     /// [`Event::Presented`].
     pub fn draw(&mut self, window: u32, pixels: &[u32]) -> Result<bool> {
-        self.draw_with(window, pixels, None)
+        let r = &self.get(window)?.record;
+        let all = Area { x: 0, y: 0, w: r.width, h: r.height };
+        self.draw_part(window, all, pixels, None)
     }
 
-    /// The same with a picture in graphics memory on top, and something to keep
-    /// for as long as that one shows.
-    pub fn draw_with(&mut self, window: u32, pixels: &[u32], inlay: Option<(Inlay, Rc<dyn Any>)>) -> Result<bool> {
+    /// The same for a part, if the window has been drawn with this size before.
+    /// The rest stays as it is. There may be a picture in graphics memory on top,
+    /// with something to keep for as long as that one shows.
+    pub fn draw_part(
+        &mut self,
+        window: u32,
+        part: Area,
+        pixels: &[u32],
+        inlay: Option<(Inlay, Rc<dyn Any>)>,
+    ) -> Result<bool> {
         let w = self.get(window)?;
-        if pixels.len() != (w.record.width * w.record.height) as usize {
+        let fits = |at: u32, size: u32, all: u32| size > 0 && at.checked_add(size).is_some_and(|end| end <= all);
+        let all = Area { x: 0, y: 0, w: w.record.width, h: w.record.height };
+        if !fits(part.x, part.w, all.w) || !fits(part.y, part.h, all.h) || !w.drawn && part != all {
+            return Err(Error::other("no such part"));
+        }
+        if pixels.len() != (part.w * part.h) as usize {
             return Err(Error::other("wrong number of pixels"));
         }
         if !w.presented {
             return Ok(false);
         }
-        w.front ^= 1;
-        let (id, memory) = &w.buffers[w.front];
-        memory.copy_in(0, pixels);
-        w.record.buffer = *id;
-        w.record.content = w.record.content.wrapping_add(1);
+        let width = w.record.width as usize;
+        let changed = if w.drawn { difference(&w.buffers[w.front].1, width, part, pixels) } else { Some(all) };
+        if let Some(c) = changed {
+            w.front ^= 1;
+            let (id, memory) = &w.buffers[w.front];
+            if w.drawn {
+                catch_up(&w.buffers[w.front ^ 1].1, memory, width, w.behind.unwrap_or(all));
+            }
+            write(memory, width, c, part, pixels);
+            w.record.buffer = *id;
+            w.record.content = w.record.content.wrapping_add(1);
+            w.record.changed = c;
+            (w.behind, w.drawn) = (w.drawn.then_some(c), true);
+        }
         self.show(window, inlay)?;
         Ok(true)
     }

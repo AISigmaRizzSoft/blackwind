@@ -4,7 +4,8 @@ use crate::desktop::{Look, Part};
 use crate::memory::Memory;
 use crate::pointer;
 use bwos::SharedMemory;
-use bwwm::output::BACKGROUND;
+use bwwm::changes::Changes;
+use bwwm::output::{Picture, BACKGROUND};
 use bwwm::Shape;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +28,9 @@ impl Rect {
 pub struct Screen {
     pub w: i32,
     pub h: i32,
-    pixels: Vec<u32>,
+    pub pixels: Vec<u32>,
+    /// What they show, if that is known.
+    shows: Option<Vec<Picture>>,
     /// The last shape of the pointer, since drawing one takes a while.
     shape: Option<(Option<Shape>, Image)>,
 }
@@ -53,19 +56,45 @@ fn over(top: u32, under: u32) -> u32 {
 
 impl Screen {
     pub fn new(w: i32, h: i32) -> Self {
-        Screen { w, h, pixels: vec![BACKGROUND; (w * h) as usize], shape: None }
+        Screen { w, h, pixels: vec![BACKGROUND; (w * h) as usize], shows: None, shape: None }
     }
 
     /// Draw windows, given from back to front.
     pub fn draw(&mut self, windows: &[Part]) {
-        let list: Vec<_> = windows.iter().map(|p| (p.rect, &*p.pixels, p.alpha)).collect();
-        self.draw_all(&list);
+        self.shows = None;
+        self.update(windows);
     }
 
-    fn draw_all(&mut self, windows: &[(Rect, &Memory, bool)]) {
-        let all = Rect { x: 0, y: 0, w: self.w, h: self.h };
+    /// The same, but only what changed since. Returns whether anything did.
+    pub fn update(&mut self, windows: &[Part]) -> bool {
+        let seen = self.seen(windows);
+        // Versions are enough to know them by.
+        let new: Vec<Picture> = seen.iter().map(|p| p.picture(0)).collect();
+        let changes = self.shows.as_ref().map_or_else(Changes::everywhere, |old| Changes::between(old, &new));
+        let list: Vec<_> = seen.iter().map(|p| (p.rect, &*p.pixels, p.alpha)).collect();
+        for p in changes.within(self.w as u32, self.h as u32) {
+            self.draw_all(&list, Rect { x: p.x, y: p.y, w: p.width as i32, h: p.height as i32 });
+        }
+        self.shows = Some(new);
+        !changes.is_empty()
+    }
+
+    /// Those that aren't beside the screen or behind another one.
+    pub fn seen<'a>(&self, parts: &'a [Part]) -> Vec<&'a Part> {
+        let is_seen = |i: &usize| {
+            let r = parts[*i].rect;
+            let beside = r.x >= self.w || r.y >= self.h || r.x + r.w <= 0 || r.y + r.h <= 0;
+            !beside && !parts[i + 1..].iter().any(|above| !above.alpha && above.rect.covers(&r))
+        };
+        (0..parts.len()).filter(is_seen).map(|i| &parts[i]).collect()
+    }
+
+    /// Draw this part of the screen, which must not be larger.
+    fn draw_all(&mut self, windows: &[(Rect, &Memory, bool)], all: Rect) {
         if !windows.iter().any(|(r, _, alpha)| !alpha && r.covers(&all)) {
-            self.pixels.fill(BACKGROUND);
+            for y in all.y..all.y + all.h {
+                self.pixels[(y * self.w + all.x) as usize..][..all.w as usize].fill(BACKGROUND);
+            }
         }
         let mut line = vec![0; self.w as usize];
         for (i, (r, pixels, alpha)) in windows.iter().enumerate() {
@@ -73,11 +102,11 @@ impl Screen {
             if windows[i + 1..].iter().any(|(above, _, alpha)| !alpha && above.covers(r)) {
                 continue;
             }
-            let (left, right) = (r.x.max(0), (r.x + r.w).min(self.w));
+            let (left, right) = (r.x.max(all.x), (r.x + r.w).min(all.x + all.w));
             if left >= right {
                 continue;
             }
-            for y in r.y.max(0)..(r.y + r.h).min(self.h) {
+            for y in r.y.max(all.y)..(r.y + r.h).min(all.y + all.h) {
                 let (from_x, from_y) = ((left - r.x) as usize, (y - r.y) as usize);
                 let to = (y * self.w) as usize;
                 let row = &mut self.pixels[to + left as usize..to + right as usize];
@@ -146,10 +175,14 @@ mod tests {
         let (a, b) = (solid(1, 16), solid(2, 4));
         let picture = |x, y, w, h, pixels| (Rect { x, y, w, h }, pixels, false);
         let mut s = Screen::new(4, 3);
-        s.draw_all(&[picture(-2, -2, 4, 4, &a), picture(1, 1, 2, 2, &b)]);
+        let all = Rect { x: 0, y: 0, w: 4, h: 3 };
+        s.draw_all(&[picture(-2, -2, 4, 4, &a), picture(1, 1, 2, 2, &b)], all);
         let g = BACKGROUND;
         assert_eq!(s.pixels, [1, 1, g, g, 1, 2, 2, g, g, 2, 2, g]);
-        s.draw_all(&[picture(9, 9, 4, 4, &a), picture(-9, 0, 4, 4, &a)]);
+        // Only a part.
+        s.draw_all(&[picture(0, 0, 4, 4, &a)], Rect { x: 1, y: 2, w: 2, h: 1 });
+        assert_eq!(s.pixels, [1, 1, g, g, 1, 2, 2, g, g, 1, 1, g]);
+        s.draw_all(&[picture(9, 9, 4, 4, &a), picture(-9, 0, 4, 4, &a)], all);
         assert!(s.pixels.iter().all(|p| *p == g));
     }
 
@@ -161,7 +194,7 @@ mod tests {
         for (c, expected) in [(0, 0x00ff00), (0xff123456, 0x123456), (0x80800000, 0x807f00), (0x00ffffff, 0xffffff)] {
             let above = solid(c, 1);
             let pictures = [(&below, false), (&above, true)].map(|(pixels, alpha)| (all, pixels, alpha));
-            s.draw_all(&pictures);
+            s.draw_all(&pictures, all);
             assert_eq!(s.pixels[0] & 0xffffff, expected, "{c:x}");
         }
     }
