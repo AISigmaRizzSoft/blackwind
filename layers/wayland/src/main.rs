@@ -174,7 +174,15 @@ fn run(name: &str, device: Option<&Path>) -> Result<()> {
     clipboard::globals(&handle);
     cursor::globals(&handle);
     output::globals(&handle);
-    let card = match device.map_or_else(RenderDevice::find, RenderDevice::at).and_then(Card::new) {
+    let find = || {
+        let card = RenderDevice::find()?;
+        if card.makes_lines() {
+            Ok(card)
+        } else {
+            Err(Error::other("its driver can't make memory that we can read"))
+        }
+    };
+    let card = match device.map_or_else(find, RenderDevice::at).and_then(Card::new) {
         Ok(card) => {
             gpu::globals(&handle);
             Some(card)

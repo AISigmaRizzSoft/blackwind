@@ -6,7 +6,7 @@
 use crate::linux::FIXED_SIZE;
 use crate::Source;
 use std::cell::OnceCell;
-use std::ffi::{c_int, c_void, CStr};
+use std::ffi::{c_int, c_uint, c_void, CStr};
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -126,6 +126,20 @@ impl RenderDevice {
         self.driver.get_or_init(load).clone().ok_or(ErrorKind::Unsupported.into())
     }
 
+    /// Whether apps can ask its driver for memory with the pixels line by line.
+    /// With drivers that can't do that, Mesa crashes Wayland apps that try. If
+    /// we have no way to find out, we hope for the best.
+    pub fn makes_lines(&self) -> bool {
+        let Ok(driver) = self.driver() else { return true };
+        unsafe {
+            let memory = (driver.create_as)(driver.device, 64, 64, WITH_ALPHA, &0, 1);
+            if !memory.is_null() {
+                (driver.destroy)(memory);
+            }
+            !memory.is_null()
+        }
+    }
+
     /// Memory for a picture. Apps usually bring their own.
     pub fn allocate(&self, width: u32, height: u32, alpha: bool) -> Result<GraphicsMemory> {
         let driver = self.driver()?;
@@ -210,6 +224,7 @@ const LINEAR: u32 = 1 << 4;
 struct Driver {
     device: *mut c_void,
     create: Create,
+    create_as: CreateAs,
     import: ImportMemory,
     handle: GetHandle,
     stride: GetStride,
@@ -222,6 +237,7 @@ struct Driver {
 
 type Open = unsafe extern "C" fn(c_int) -> *mut c_void;
 type Create = unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32) -> *mut c_void;
+type CreateAs = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const u64, c_uint) -> *mut c_void;
 type ImportMemory = unsafe extern "C" fn(*mut c_void, u32, *mut c_void, u32) -> *mut c_void;
 type GetHandle = unsafe extern "C" fn(*mut c_void) -> c_int;
 type GetStride = unsafe extern "C" fn(*mut c_void) -> u32;
@@ -261,6 +277,7 @@ impl Driver {
             let mut driver = Driver {
                 device: std::ptr::null_mut(),
                 create: std::mem::transmute::<*mut c_void, Create>(find(c"gbm_bo_create")?),
+                create_as: std::mem::transmute::<*mut c_void, CreateAs>(find(c"gbm_bo_create_with_modifiers")?),
                 import: std::mem::transmute::<*mut c_void, ImportMemory>(find(c"gbm_bo_import")?),
                 handle: std::mem::transmute::<*mut c_void, GetHandle>(find(c"gbm_bo_get_fd")?),
                 stride: std::mem::transmute::<*mut c_void, GetStride>(find(c"gbm_bo_get_stride")?),
