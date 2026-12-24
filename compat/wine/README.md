@@ -27,7 +27,7 @@ Wine prefix, before X11 and Wayland, so the same prefix still works on other des
 Ubuntu 24.04:
 
 ```bash
-sudo apt install wine wine64-tools libwine-dev gcc-mingw-w64-x86-64
+sudo apt install wine wine64 wine64-tools libwine-dev gcc-mingw-w64-x86-64
 ```
 
 For 32-bit programs too, which most old games are:

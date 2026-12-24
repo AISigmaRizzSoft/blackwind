@@ -866,11 +866,9 @@ impl Desktop {
 
     fn end_drag(&mut self) {
         let drag = self.drag.take();
-        if let Some(Drag::Move { window, .. } | Drag::Resize { window, .. }) = drag {
-            self.tell_places();
-            self.send(window, Event::Settled { window: window.1 });
-        }
-        if let Some(Drag::Resize { window, size, .. }) = drag {
+        let Some(Drag::Move { window, .. } | Drag::Resize { window, .. }) = drag else { return };
+        self.tell_places();
+        if let Some(Drag::Resize { size, .. }) = drag {
             // Say once more, without the resizing state.
             if let Some(w) = self.find_mut(window) {
                 w.want = Some(size);
@@ -878,6 +876,8 @@ impl Desktop {
             }
             self.ask(window);
         }
+        // Last, so that it is about the final size.
+        self.send(window, Event::Settled { window: window.1 });
     }
 
     fn remove(&mut self, gone: impl Fn(&Window) -> bool) {

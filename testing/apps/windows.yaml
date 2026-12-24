@@ -49,6 +49,8 @@ steps:
   - move: [235, 190]
   - press: left
   - wait-drag: Custom
+  # Faster than it can answer. What counts is where it is dropped.
+  - move: [285, 240]
   - move: [335, 290]
   - release: left
   - wait-line: {file: target/windows/said, line: custom dropped 40 45 340 295}

@@ -391,7 +391,8 @@ pub enum Event {
         window: u32,
         minimized: bool,
     },
-    /// The user has let go of the window after moving or resizing it.
+    /// The user has let go of the window after moving or resizing it. The final
+    /// place and size come before this.
     Settled {
         window: u32,
     },

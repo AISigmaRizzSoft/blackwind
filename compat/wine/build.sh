@@ -11,6 +11,8 @@ case $(wine --version 2>/dev/null) in
 wine-9.0*) ;;
 *) echo "This is for Wine 9.0, whose interface for drivers no other version has." >&2; exit 1 ;;
 esac
+# Without it, 32-bit Wine makes prefixes that can't run 64-bit programs.
+command -v /usr/lib/wine/wine64 >/dev/null || { echo "Needs 64-bit Wine too, the package wine64." >&2; exit 1; }
 
 # Wine's name for a processor, those of Debian, Rust and the compiler for
 # Windows, and options.
