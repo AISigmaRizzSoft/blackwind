@@ -10,7 +10,7 @@ use std::ffi::{c_int, c_void, CStr};
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -108,6 +108,11 @@ impl RenderDevice {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The system's number for it, which apps recognize it by.
+    pub fn number(&self) -> Result<u64> {
+        Ok(std::fs::metadata(&self.path)?.rdev())
     }
 
     /// For an app, to draw with.

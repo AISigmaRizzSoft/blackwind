@@ -7,6 +7,7 @@
 //!
 //! The second form keeps to the rules, but does one thing as fast as it can:
 //! open and close windows, or maximize and restore.
+use bwos::gpu::{GraphicsMemory, Layout};
 use bwos::unix::sealed_file;
 use std::fs::File;
 use std::os::fd::AsFd;
@@ -21,6 +22,10 @@ use wayland_client::{delegate_noop, event_created_child, globals::*, Connection,
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
@@ -108,6 +113,20 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for Quiet {
     event_created_child!(Quiet, ZwpPrimarySelectionDeviceV1, [0 => (ZwpPrimarySelectionOfferV1, ())]);
 }
 
+impl Dispatch<ZwpLinuxBufferParamsV1, ()> for Quiet {
+    fn event(
+        _: &mut Self,
+        _: &ZwpLinuxBufferParamsV1,
+        _: <ZwpLinuxBufferParamsV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+    event_created_child!(Quiet, ZwpLinuxBufferParamsV1, [0 => (WlBuffer, ())]);
+}
+
+delegate_noop!(Quiet: ignore ZwpLinuxDmabufV1);
 macro_rules! ignore { ($($t:ty),*) => { $(delegate_noop!(Quiet: ignore $t);)* } }
 ignore!(WlBuffer, WlCallback, WlCompositor, WlDataDeviceManager, WlDataOffer, WlDataSource, WlKeyboard);
 ignore!(WlOutput, WlPointer, WlRegion, WlSeat, WlShm, WlShmPool, WlSubcompositor, WlSubsurface, WlSurface);
@@ -141,6 +160,8 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let file = sealed_file(&vec![0x90; 256 * 256 * 4])?;
     let pool = shm.create_pool(file.as_fd(), 256 * 256 * 4, &q, ());
     // Says it is larger than it is.
+    let dmabuf: Option<ZwpLinuxDmabufV1> = globals.bind(&q, 4..=4, ()).ok();
+    let card = GraphicsMemory::plain(Layout { width: 100, height: 100, offset: 64, stride: 1024 })?;
     let short = shm.create_pool(sealed_file(&[1; 64])?.as_fd(), 1 << 24, &q, ());
     // How careful to be. A careless one is thrown out early, a careful one gets
     // into deeper states.
@@ -306,6 +327,26 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
                 if let (Some(s), Some(b)) = (s, r.pick(&buffers)) {
                     s.attach(Some(&b), r.number() * slip as i32, 0);
                     s.commit();
+                }
+            }
+            32 | 33 => {
+                let Some(dmabuf) = &dmabuf else { continue };
+                let p = dmabuf.create_params(&q, ());
+                let (w, h) = if slip { (r.number(), r.number()) } else { (1 + r.below(100) as i32, 100) };
+                let (offset, stride) = if slip { (r.number() as u32, r.number() as u32) } else { (64, 1024) };
+                let format = if slip && r.below(2) == 0 { r.number() as u32 } else { u32::from_le_bytes(*b"AR24") };
+                for i in 0..if slip { r.below(3) } else { 1 } {
+                    p.add(card.handle()?.as_fd(), i as u32, offset, stride, 0, 0);
+                }
+                if r.below(3) == 0 {
+                    p.create(w, h, format, Flags::empty());
+                } else {
+                    buffers.push(p.create_immed(w, h, format, Flags::empty(), &q, ()));
+                }
+                p.destroy();
+                if r.below(3) == 0 {
+                    // In use, perhaps.
+                    buffers.pop().inspect(|b| b.destroy());
                 }
             }
             26 | 27 => drop(queue.roundtrip(&mut Quiet).map_err(|_| n)),

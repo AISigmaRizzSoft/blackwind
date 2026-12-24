@@ -1,0 +1,8 @@
+# Wayland apps hand over graphics memory (linux-dmabuf).
+session: ../sessions/gpu-wayland.yaml
+steps:
+  - wait-focus: Checked
+  - expect-screen: shown
+  - close: Checked
+  - wait-program: {name: driver, state: exited, code: 0}
+  - wait-program: {name: wayland, state: ready, starts: 1}

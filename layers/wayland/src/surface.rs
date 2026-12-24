@@ -5,6 +5,7 @@
 //!
 //! Pixels are copied out of the app's memory as soon as they are committed.
 //! After that the app can do what it likes with its buffer.
+use crate::gpu::{buffer_gone, Card, Pixels};
 use crate::{Id, State};
 use bwos::unix::AppMemory;
 use bwwm::MAX_SIZE;
@@ -72,13 +73,13 @@ pub struct Content {
     pub h: i32,
     /// Ignore the top byte of each pixel.
     opaque: bool,
-    pixels: Rc<Vec<u32>>,
+    pub pixels: Rc<Pixels>,
 }
 
 impl Content {
     /// One line of pixels, with their transparency.
     pub fn row(&self, y: i32) -> Vec<u32> {
-        let row = &self.pixels[(y * self.w) as usize..][..self.w as usize];
+        let row = &self.pixels.get()[(y * self.w) as usize..][..self.w as usize];
         row.iter().map(|p| if self.opaque { p | 0xff000000 } else { *p }).collect()
     }
 }
@@ -119,6 +120,8 @@ pub struct Surface {
     /// None takes input everywhere.
     input: Option<Region>,
     pub frames: Vec<WlCallback>,
+    /// A picture was replaced before the graphics card had finished it.
+    pub hurry: bool,
     /// Subsurfaces from back to front, with their positions. Includes the
     /// surface itself, at zero.
     stack: Vec<(Id, i32, i32)>,
@@ -139,35 +142,59 @@ pub struct Pool {
 }
 
 pub struct BufferInfo {
-    pool: Arc<Pool>,
-    offset: i32,
+    from: Origin,
     w: i32,
     h: i32,
-    stride: i32,
     opaque: bool,
 }
 
-impl BufferInfo {
-    fn read(&self, scale: i32) -> std::io::Result<Content> {
-        let (w, h, stride) = (self.w as usize, self.h as usize, self.stride as usize / 4);
-        let mut all = vec![0; stride * (h - 1) + w];
-        self.pool.memory.read(self.offset as u64, &mut all)?;
-        let scale = scale as usize;
-        if scale > 1 {
-            // Our screen has scale 1. Taking every nth pixel will do.
-            let row = |y: usize| &all[y * scale * stride..][..w];
-            all = (0..h / scale).flat_map(|y| row(y).iter().step_by(scale).take(w / scale).copied()).collect();
-        } else if stride > w {
-            for y in 1..h {
-                all.copy_within(y * stride..y * stride + w, y * w);
-            }
-            all.truncate(w * h);
-        }
-        let pixels = Rc::new(all);
-        Ok(Content { w: (w / scale) as i32, h: (h / scale) as i32, opaque: self.opaque, pixels })
-    }
+enum Origin {
+    /// Shared memory, with the offset and the stride.
+    Pool(Arc<Pool>, i32, i32),
+    /// What `Card` knows by this number.
+    Card(u32),
 }
 
+/// Take the pixels out of memory with `stride` of them from line to line. Our
+/// screen has scale 1. For others, taking every nth pixel will do.
+pub fn shrink(mut all: Vec<u32>, w: usize, h: usize, stride: usize, scale: usize) -> Vec<u32> {
+    if scale > 1 {
+        let row = |y: usize| &all[y * scale * stride..][..w];
+        return (0..h / scale).flat_map(|y| row(y).iter().step_by(scale).take(w / scale).copied()).collect();
+    }
+    if stride > w {
+        for y in 1..h {
+            all.copy_within(y * stride..y * stride + w, y * w);
+        }
+        all.truncate(w * h);
+    }
+    all
+}
+
+impl BufferInfo {
+    pub fn on_card(number: u32, w: i32, h: i32, opaque: bool) -> BufferInfo {
+        BufferInfo { from: Origin::Card(number), w, h, opaque }
+    }
+
+    /// Shared memory is copied at once, and given back.
+    fn read(&self, buffer: &WlBuffer, card: Option<&Card>, scale: i32) -> std::io::Result<Content> {
+        let (w, h, by) = (self.w as usize, self.h as usize, scale as usize);
+        let pixels = match &self.from {
+            Origin::Pool(pool, offset, stride) => {
+                let stride = *stride as usize / 4;
+                let mut all = vec![0; stride * (h - 1) + w];
+                pool.memory.read(*offset as u64, &mut all)?;
+                buffer.release();
+                Pixels::here(shrink(all, w, h, stride, by))
+            }
+            Origin::Card(n) => {
+                let memory = card.and_then(|c| c.memory(*n)).ok_or(std::io::ErrorKind::NotFound)?;
+                Pixels::lent(memory, buffer.clone(), by)
+            }
+        };
+        Ok(Content { w: self.w / scale, h: self.h / scale, opaque: self.opaque, pixels: Rc::new(pixels) })
+    }
+}
 /// Put one premultiplied color over another.
 fn over(top: u32, under: u32) -> u32 {
     let a = 255 - (top >> 24);
@@ -178,8 +205,9 @@ fn over(top: u32, under: u32) -> u32 {
 /// Draw one surface into a picture covering `area`.
 fn blend(content: &Content, x: i32, y: i32, area: Rect, to: &mut [u32]) {
     let Some(r) = area.overlap(&Rect { x, y, w: content.w, h: content.h }) else { return };
+    let pixels = content.pixels.get();
     for line in r.y..r.bottom() {
-        let from = &content.pixels[((line - y) * content.w + r.x - x) as usize..][..r.w as usize];
+        let from = &pixels[((line - y) * content.w + r.x - x) as usize..][..r.w as usize];
         let to = &mut to[((line - area.y) * area.w + r.x - area.x) as usize..][..r.w as usize];
         for (t, f) in to.iter_mut().zip(from) {
             *t = match f >> 24 {
@@ -320,15 +348,14 @@ impl State {
                 }
                 let owner = resource.client().map(|c| c.id());
                 let theirs = self.surfaces.values().filter(|s| s.resource.client().map(|c| c.id()) == owner);
-                let used: usize = theirs.filter_map(|s| s.content.as_ref()).map(|c| c.pixels.len()).sum();
+                let used: usize = theirs.filter_map(|s| s.content.as_ref()).map(|c| (c.w * c.h) as usize).sum();
                 if used + (info.w * info.h) as usize > MAX_PIXELS {
                     return buffer.post_error(wl_shm::Error::InvalidFd, "too many pixels in use");
                 }
-                match info.read(scale) {
+                match info.read(&buffer, self.card.as_ref(), scale) {
                     Ok(content) => changes.content = Some(Some(content)),
                     Err(e) => return buffer.post_error(wl_shm::Error::InvalidFd, format!("can't read buffer: {e}")),
                 }
-                buffer.release();
             }
         }
         if self.waits_for_parent(id) {
@@ -348,6 +375,7 @@ impl State {
         earlier.add(changes);
         let mut redraw = earlier.content.is_some() || earlier.input.is_some();
         if let Some(c) = earlier.content {
+            s.hurry |= s.content.as_ref().is_some_and(|c| c.pixels.unfinished().is_some());
             s.content = c;
         }
         if let Some(i) = earlier.input {
@@ -460,6 +488,7 @@ impl Dispatch<WlCompositor, ()> for State {
                     content: None,
                     input: None,
                     frames: vec![],
+                    hurry: false,
                     stack: vec![(n, 0, 0)],
                     next_stack: None,
                     buffer: None,
@@ -705,7 +734,7 @@ impl Dispatch<WlShmPool, Arc<Pool>> for State {
                 if !good {
                     return resource.post_error(wl_shm::Error::InvalidStride, "buffer doesn't fit");
                 }
-                init.init(id, BufferInfo { pool: pool.clone(), offset, w, h, stride, opaque });
+                init.init(id, BufferInfo { from: Origin::Pool(pool.clone(), offset, stride), w, h, opaque });
             }
             wl_shm_pool::Request::Resize { size } => {
                 if size < *limit {
@@ -728,5 +757,11 @@ impl Dispatch<WlBuffer, BufferInfo> for State {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+    }
+
+    fn destroyed(state: &mut Self, client: ClientId, _: &WlBuffer, info: &BufferInfo) {
+        if let Origin::Card(n) = info.from {
+            buffer_gone(state, client, n);
+        }
     }
 }

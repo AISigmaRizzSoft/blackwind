@@ -2,16 +2,18 @@
 //! The Wayland interface layer: apps connect here as if this were a Wayland
 //! compositor, and their windows are passed on to the real one.
 //!
-//!     bw-wayland SOCKET_NAME
+//!     bw-wayland SOCKET_NAME [/dev/dri/renderD128]
 //!
 //! The socket goes in `XDG_RUNTIME_DIR`. It exists once this is ready, so apps
 //! should start after it, with `WAYLAND_DISPLAY` set to its name. The keyboard
-//! layout comes from the usual `XKB_DEFAULT_LAYOUT` and related variables.
+//! layout comes from the usual `XKB_DEFAULT_LAYOUT` and related variables. The
+//! graphics card for apps is the computer's main one, if not said otherwise.
 //!
 //! One process serves all Wayland apps, so nothing an app does may crash it or
 //! make the compositor drop it.
 mod clipboard;
 mod cursor;
+mod gpu;
 mod output;
 mod positioner;
 mod seat;
@@ -19,12 +21,15 @@ mod shell;
 mod surface;
 
 use bwbus::{map, until_session_ends, Bus};
+use bwos::gpu::RenderDevice;
 use bwos::unix::Watch;
 use bwos::{wait, Wait};
 use bwwm::{Client, Event};
+use gpu::Card;
 use std::collections::BTreeMap;
 use std::io::{Error, Result};
 use std::os::fd::AsFd;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use surface::Surface;
@@ -54,6 +59,8 @@ struct State {
     clipboard: clipboard::Clipboard,
     /// The surface that is the pointer now, and the pixel that points.
     cursor: Option<(Id, (i32, i32))>,
+    /// Without it, apps let the processor draw.
+    card: Option<Card>,
     screen: (u32, u32),
     outputs: Vec<WlOutput>,
     /// Frame callbacks of things that aren't in a window, such as cursors.
@@ -147,7 +154,7 @@ impl ClientData for App {
     fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
 }
 
-fn run(name: &str) -> Result<()> {
+fn run(name: &str, device: Option<&Path>) -> Result<()> {
     let mut bus = Bus::connect()?;
     let (_, handles) = bus.call("compositor", "connect-layer", map([]), &[])?;
     let mut compositor = Client::new(handles)?;
@@ -167,6 +174,16 @@ fn run(name: &str) -> Result<()> {
     clipboard::globals(&handle);
     cursor::globals(&handle);
     output::globals(&handle);
+    let card = match device.map_or_else(RenderDevice::find, RenderDevice::at).and_then(Card::new) {
+        Ok(card) => {
+            gpu::globals(&handle);
+            Some(card)
+        }
+        Err(e) => {
+            eprintln!("wayland: apps draw without the graphics card: {e}");
+            None
+        }
+    };
     let socket = ListeningSocket::bind(name).map_err(|e| Error::other(format!("socket {name}: {e}")))?;
     let mut state = State {
         display: handle,
@@ -181,6 +198,7 @@ fn run(name: &str) -> Result<()> {
         seat: seat::Seat::new()?,
         clipboard: Default::default(),
         cursor: None,
+        card,
         screen,
         outputs: vec![],
         later: vec![],
@@ -210,8 +228,10 @@ fn run(name: &str) -> Result<()> {
         }
         let timeout = (!state.later.is_empty()).then_some(Duration::from_millis(16));
         let (apps, new) = (Watch(display.as_fd()), Watch(socket.as_fd()));
-        let sources =
-            [Wait::read(state.compositor.source()), Wait::read(bus.source()), Wait::read(&apps), Wait::read(&new)];
+        let drawing = state.waits();
+        let mut sources =
+            vec![Wait::read(state.compositor.source()), Wait::read(bus.source()), Wait::read(&apps), Wait::read(&new)];
+        sources.extend(drawing.iter().map(|m| Wait::read(&**m)));
         if !wait(&sources, timeout)?.contains(&true) {
             let time = state.time();
             state.later.drain(..).for_each(|c| c.done(time));
@@ -220,9 +240,12 @@ fn run(name: &str) -> Result<()> {
 }
 
 fn main() {
-    let result = match std::env::args().nth(1) {
-        Some(name) if !name.contains('/') => until_session_ends(run(&name)),
-        _ => Err(Error::other("usage: bw-wayland SOCKET_NAME")),
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match &args[..] {
+        [name, device @ ..] if !name.contains('/') && device.len() < 2 => {
+            until_session_ends(run(name, device.first().map(Path::new)))
+        }
+        _ => Err(Error::other("usage: bw-wayland SOCKET_NAME [/dev/dri/renderD128]")),
     };
     if let Err(e) = result {
         eprintln!("wayland: {e}");

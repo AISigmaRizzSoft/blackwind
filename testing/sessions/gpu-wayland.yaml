@@ -1,0 +1,16 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    # The program doesn't use the device, only gets to know it.
+    args: [blackwind-0, /dev/null]
+    after: [compositor]
+    grants: [layer]
+  driver:
+    run: bw-test-gpu-wayland
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}

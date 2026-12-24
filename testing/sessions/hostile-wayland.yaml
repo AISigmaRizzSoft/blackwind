@@ -6,7 +6,7 @@ programs:
     essential: true
   wayland:
     run: bw-wayland
-    args: [blackwind-0]
+    args: [blackwind-0, /dev/null]
     after: [compositor]
     grants: [layer]
   window:

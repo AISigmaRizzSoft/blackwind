@@ -3,10 +3,12 @@
 use crate::positioner::Placement;
 use crate::surface::{Rect, Role};
 use crate::{Id, State};
+use bwos::gpu::GraphicsMemory;
 use bwos::SharedMemory;
 use bwwm::{
     Area, Popup, Record, FULLSCREEN, MAXIMIZED, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_WINDOWS, MINIMIZED, RESIZING,
 };
+use std::rc::Rc;
 use std::sync::Mutex;
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
@@ -109,6 +111,11 @@ impl Window {
 
     fn words(&self) -> usize {
         self.buffers.iter().flatten().map(|(_, b)| b.words()).sum()
+    }
+
+    /// Whether to draw it now.
+    fn is_due(&self) -> bool {
+        self.slot.is_some() && self.changed && self.presented
     }
 }
 
@@ -340,6 +347,15 @@ impl State {
         }
     }
 
+    fn due(&self) -> Vec<Id> {
+        self.windows.iter().filter(|(_, w)| w.is_due()).map(|(id, _)| *id).collect()
+    }
+
+    /// Graphics memory that windows wait for.
+    pub fn waits(&self) -> Vec<Rc<GraphicsMemory>> {
+        self.due().into_iter().flat_map(|id| self.unfinished(id)).collect()
+    }
+
     /// Send windows that changed to the compositor.
     pub fn draw_waiting(&mut self) {
         // Windows that had to wait for a record.
@@ -350,11 +366,9 @@ impl State {
                 self.show(id);
             }
         }
-        let due = |w: &Window| w.slot.is_some() && w.changed && w.presented;
-        let ids: Vec<Id> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
-        for id in ids {
+        for id in self.due() {
             // An earlier one may have taken this one down.
-            if self.windows.get(&id).is_some_and(due) {
+            if self.windows.get(&id).is_some_and(Window::is_due) && self.unfinished(id).is_empty() {
                 self.draw(id);
             }
         }
@@ -433,7 +447,9 @@ impl State {
 
         let w = self.windows.get_mut(&id).unwrap();
         for (part, ..) in &parts {
-            w.waiting.append(&mut self.surfaces.get_mut(part).unwrap().frames);
+            let s = self.surfaces.get_mut(part).unwrap();
+            w.waiting.append(&mut s.frames);
+            s.hurry = false;
         }
         let first = w.serial == 0;
         w.serial += 1;

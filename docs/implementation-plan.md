@@ -199,7 +199,10 @@ Notepad run and take input.
   AMD cards from before GFX9 (Vega) and those of Nvidia can't make such memory or don't say so. With them, and
   without any card, the processor draws as before. `x11: apps draw ...` in the log says which it is.
   `bw-test-gpu-x11` plays the driver, with shared memory instead of a card's. By hand, both ways were tried with
-  Mesa in a virtual machine with a 3D card (QEMU's `virtio-gpu-gl-pci`). Vulkan on a real card is untested.
+  Mesa in a virtual machine with a 3D card (QEMU's `virtio-gpu-gl-pci`). Vulkan works on an
+  AMD card (Renoir).
+- The Wayland layer takes such memory too (linux-dmabuf, version 4), with the same limits. A window waits until
+  the card has finished its picture, and other apps don't. `bw-test-gpu-wayland` tests that.
 - SYNC doesn't offer the counter for how long the user has been away, as that is not for every app to know.
 - Processes count as one app if they share a session (in the sense of Unix) or if one started the other and
   both programs are in the same folder. Steam's browser changes a window of Steam's, for example.
