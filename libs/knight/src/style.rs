@@ -225,6 +225,9 @@ impl Values<'_> {
     }
 
     fn length(&self, t: &Token) -> Option<f32> {
+        if matches!(t, Token::Function(name, _) if name == "calc") {
+            return self.calc(std::slice::from_ref(t)).and_then(|(n, length)| (length || n == 0.0).then_some(n));
+        }
         let Token::Number(n, unit) = t else { return None };
         Some(match unit.as_str() {
             "px" => *n,
@@ -234,6 +237,43 @@ impl Values<'_> {
             "rem" => n * self.root_font,
             _ => return None,
         })
+    }
+
+    /// Sums and products, and if it's a length. Parentheses can't be nested
+    /// deeper than the tokens are.
+    fn calc(&self, tokens: &[Token]) -> Option<(f32, bool)> {
+        let (mut sum, mut product): (Option<(f32, bool)>, Option<(f32, bool)>) = (None, None);
+        let (mut sign, mut by) = (1.0, None);
+        let add = |sum: Option<(f32, bool)>, sign: f32, (n, l): (f32, bool)| match sum {
+            None => Some((sign * n, l)),
+            Some((m, k)) => (k == l).then_some((m + sign * n, l)),
+        };
+        for t in tokens {
+            match t {
+                Token::Space => {}
+                Token::Char('+' | '-') | Token::Ident(_)
+                    if matches!(t, Token::Char(_)) || *t == Token::Ident("-".into()) =>
+                {
+                    sum = Some(add(sum, sign, product.take().filter(|_| by.is_none())?)?);
+                    sign = if *t == Token::Char('+') { 1.0 } else { -1.0 };
+                }
+                Token::Char(c @ ('*' | '/')) if by.is_none() && product.is_some() => by = Some(*c),
+                t => {
+                    let (n, l) = match t {
+                        Token::Number(n, unit) if unit.is_empty() => (*n, false),
+                        Token::Function(name, inner) if name.is_empty() || name == "calc" => self.calc(inner)?,
+                        t => (self.length(t)?, true),
+                    };
+                    product = Some(match (product, by.take()) {
+                        (None, None) => (n, l),
+                        (Some((m, k)), Some('*')) if !(k && l) => (m * n, k || l),
+                        (Some((m, k)), Some('/')) if !l && n != 0.0 => (m / n, k),
+                        _ => return None,
+                    });
+                }
+            }
+        }
+        add(sum, sign, product.filter(|_| by.is_none())?).filter(|(n, _)| n.is_finite())
     }
 
     fn positive(&self, t: &Token) -> Option<f32> {
@@ -388,6 +428,16 @@ impl Values<'_> {
                 s.font_weight = match one()? {
                     Token::Ident(w) if w == "normal" => 400,
                     Token::Ident(w) if w == "bold" => 700,
+                    Token::Ident(w) if w == "bolder" => match self.parent.font_weight {
+                        ..350 => 400,
+                        350..550 => 700,
+                        _ => 900,
+                    },
+                    Token::Ident(w) if w == "lighter" => match self.parent.font_weight {
+                        ..550 => 100,
+                        550..750 => 400,
+                        _ => 700,
+                    },
                     Token::Number(n, u) if u.is_empty() && (1.0..=1000.0).contains(n) => *n as u16,
                     _ => return None,
                 }
@@ -755,6 +805,22 @@ mod tests {
     }
 
     #[test]
+    fn sums() {
+        let (_, b, p) = styles(
+            "window { font-size: 10px; font-weight: bold; --gap: 4px }
+             button { min-height: calc(44px * 5 + var(--gap) * 4); min-width: calc((30px - 1em) / 2 - 3 * 2px);
+             padding: calc(1px - -2px) calc(2 * calc(1px + 1px)); font-weight: bolder; margin: calc(1px - 4px) }",
+        );
+        assert_eq!(p, []);
+        assert_eq!((b.min_height, b.min_width), (236.0, 4.0));
+        assert_eq!((b.padding, b.font_weight, b.margin.0[0]), (Sides([3.0, 4.0, 3.0, 4.0]), 900, -3.0));
+        for wrong in ["2px * 2px", "1px + 1", "1px / 0", "1px / 2px", "1px +", "* 2px", "1px 2px", "", "3", "1px + * 2"]
+        {
+            let (_, b, p) = styles(&format!("button {{ margin: calc({wrong}) }}"));
+            assert_eq!((p.len(), b.margin.0[0]), (1, 0.0), "{wrong}");
+        }
+    }
+    #[test]
     fn loops_and_nonsense() {
         let (_, b, p) = styles(
             "@define-color a @b; @define-color b @a; window { --x: var(--y); --y: var(--x) }
@@ -810,6 +876,10 @@ mod tests {
             "1e9",
             "border",
             "inherit",
+            "calc(",
+            "*",
+            "-",
+            ")",
         ];
         let mut r = 1u64;
         for _ in 0..20_000 {

@@ -326,9 +326,9 @@ calendar > grid > label.other-month { opacity: 0.35 }
 
 notebook > header { background: @headerbar_bg; border-bottom: 1px solid @line; padding: 4px 4px 0 }
 notebook > header.bottom { border-bottom: none; border-top: 1px solid @line }
-notebook > header > tabs > tab { padding: 5px 12px; border-radius: 7px 7px 0 0; border-spacing: 6px; min-height: 24px }
-notebook > header > tabs > tab:hover { background: @control }
-notebook > header > tabs > tab:checked { background: alpha(@window_fg, 0.13); box-shadow: 0 -2px 0 @accent }
+notebook > header tabs > tab { padding: 5px 12px; border-radius: 7px 7px 0 0; border-spacing: 6px; min-height: 24px }
+notebook > header tabs > tab:hover { background: @control }
+notebook > header tabs > tab:checked { background: alpha(@window_fg, 0.13); box-shadow: 0 -2px 0 @accent }
 stackswitcher > button { padding: 5px 14px }
 stacksidebar row { padding: 10px 6px }
 searchbar > revealer > box, actionbar > revealer > box {
@@ -402,6 +402,8 @@ tabbar tab:selected { background: @control }
 tabbar tabbox { padding: 6px 5px; border-spacing: 5px }
 banner > revealer > widget { background: alpha(@accent, 0.25); padding: 6px }
 splitbutton { border-radius: 7px }
+buttoncontent > box { border-spacing: 6px }
+buttoncontent > box > label { font-weight: bold }
 toolbarview > .top-bar, toolbarview > .bottom-bar { background: @headerbar_bg }
 toolbarview > .top-bar.flat { background: transparent }
 avatar { border-radius: 100px; background: @accent; color: @accent_fg; font-weight: bold }

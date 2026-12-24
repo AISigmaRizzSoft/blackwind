@@ -555,7 +555,7 @@ void gtk_grid_layout_set_row_baseline_position(GtkGridLayout *l, int row, GtkBas
 /* ---- GtkGrid ---- */
 
 static GtkGridLayoutChild *cell(gpointer grid, GtkWidget *w) {
-    return GTK_GRID_LAYOUT_CHILD(gtk_layout_manager_get_layout_child(W(grid)->layout_manager, w));
+    return GTK_GRID_LAYOUT_CHILD(gtk_layout_manager_get_layout_child(kg_layout_manager(grid), w));
 }
 void gtk_grid__class_init(GtkGridClass *c) {
     gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(c), GTK_TYPE_GRID_LAYOUT);

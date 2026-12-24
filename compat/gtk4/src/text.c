@@ -2214,6 +2214,12 @@ static void buffer_dispose(GObject *o) {
     g_clear_handle_id(&B(b)->idle, g_source_remove);
     G_OBJECT_CLASS(g_type_class_peek_static(G_TYPE_OBJECT))->dispose(o);
 }
+/* Classes such as GtkSourceBuffer call these of their parent without a look. */
+static void nothing(GtkTextBuffer *b) {}
+static void no_mark_set(GtkTextBuffer *b, const GtkTextIter *i, GtkTextMark *m) {}
+static void no_mark_deleted(GtkTextBuffer *b, GtkTextMark *m) {}
+static void no_paste_done(GtkTextBuffer *b, GdkClipboard *c) {}
+
 void gtk_text_buffer__class_init(GtkTextBufferClass *c) {
     GObjectClass *g = G_OBJECT_CLASS(c);
     generated_get = g->get_property;
@@ -2228,6 +2234,10 @@ void gtk_text_buffer__class_init(GtkTextBufferClass *c) {
     c->undo = real_undo;
     c->redo = real_redo;
     c->changed = text_known;
+    c->modified_changed = c->begin_user_action = c->end_user_action = nothing;
+    c->mark_set = no_mark_set;
+    c->mark_deleted = no_mark_deleted;
+    c->paste_done = no_paste_done;
 }
 void gtk_text_buffer__init(GtkTextBuffer *b) {
     GtkTextBufferFields *f = B(b);

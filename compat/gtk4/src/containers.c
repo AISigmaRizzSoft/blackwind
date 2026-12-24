@@ -663,7 +663,16 @@ static void revealer_unmap(GtkWidget *w) {
         reveal_to(GTK_REVEALER(w), f->to);
     }
 }
+static void revealer_expand(GtkWidget *w, gboolean *h, gboolean *v) {
+    GtkWidget *c = gtk_revealer_get_child(GTK_REVEALER(w));
+    /* Not for what isn't there to be seen */
+    if (c && !W(c)->unshown) {
+        *h = gtk_widget_compute_expand(c, ACROSS);
+        *v = gtk_widget_compute_expand(c, DOWN);
+    }
+}
 void gtk_revealer__class_init(GtkWidgetClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = revealer_expand;
     c->measure = revealer_measure;
     c->size_allocate = revealer_allocate;
     c->unmap = revealer_unmap;
@@ -1852,6 +1861,7 @@ void gtk_notebook__init(GtkNotebook *n) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(N(n)->scroll), N(n)->tabs);
     gtk_widget_set_hexpand(N(n)->scroll, TRUE);
     gtk_box_append(GTK_BOX(N(n)->header), N(n)->scroll);
+    gtk_widget_set_vexpand(N(n)->header, FALSE);
     gtk_widget_add_css_class(N(n)->header, "top");
     N(n)->stack = gtk_stack_new();
     gtk_widget_set_hexpand(N(n)->stack, TRUE);

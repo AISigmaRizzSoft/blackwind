@@ -285,6 +285,11 @@ impl Reader<'_> {
                 list.push(Token::Function(name.to_ascii_lowercase(), arguments));
             }
             (None | Some(Token::Space), Token::Space) => {}
+            // Only inside of others, as in calc(2 * (1px + 1em)).
+            (_, Token::Char('(')) if depth > 0 && depth < MAX_DEPTH => {
+                let arguments = self.arguments(depth + 1);
+                list.push(Token::Function(String::new(), arguments));
+            }
             (_, t) => list.push(t),
         }
     }
