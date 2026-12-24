@@ -1,0 +1,8 @@
+# X11 apps hand over graphics memory (DRI3 and Present), and wait for each other
+# and for us (SYNC).
+session: ../sessions/gpu-x11.yaml
+steps:
+  - wait-focus: Checked
+  - expect-screen: shown
+  - key: 1
+  - wait-program: {name: driver, state: exited, code: 0}

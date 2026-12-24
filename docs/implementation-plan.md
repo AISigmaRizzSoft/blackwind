@@ -154,7 +154,6 @@ is not used, not even at first. X apps get a new server, written in Rust from th
 - No screen of its own: each top-level window becomes a BlackWind window. The layer is also the window
   manager that apps expect to find, so nothing else has to know the conventions for titles, icons and dialogs.
 - Only what current apps use: windows, properties, selections, basic drawing, and the extensions listed below.
-  Present and DRI3 follow once there are GPU buffers (M2c).
 - Dropped: server-side fonts beyond a built-in minimum, connections over the network, clients of the other
   byte order, drivers, other window managers and compositors.
 - *Proposal:* apps can't watch each other. In X any app can read every key and window. Here they see only
@@ -185,12 +184,23 @@ Notepad run and take input.
 - `bw-rogue-x11` sends random and nearly right requests, and `bw-rogue-x11 spy` tries to watch another app.
   One app can still slow down the others with requests that take long, such as drawing in enormous windows,
   as on any X server with one thread.
-- Extensions: BIG-REQUESTS, XC-MISC, MIT-SHM, RENDER, XFIXES, SHAPE, RANDR, XInput 1 and 2, XKB, GLX,
-  X-Resource and Generic Event. Every request of RANDR and XInput 1 gets a proper answer, since most apps quit at the first error.
+- Extensions: BIG-REQUESTS, XC-MISC, MIT-SHM, RENDER, XFIXES, SHAPE, RANDR, XInput 1 and 2, XKB, GLX, SYNC, DRI3,
+  Present, X-Resource and Generic Event. Every request of RANDR and XInput 1 gets a proper answer, since most
+  apps quit at the first error.
   `bw-compare-x11` also checks that we refuse what Xvfb refuses, and nothing else.
 - OpenGL: the app's own library (Mesa) draws, and the layer only says which kinds of surfaces there are. Apps
   that want the server to draw for them, as over a network, are refused. Steam's client needs this to start,
   and Wine to offer Direct3D.
+- Graphics cards (DRI3 1.2 and Present 1.2): OpenGL and Vulkan apps draw with the card through their own driver
+  and hand us the memory. We only take memory with the pixels line by line, so that the layer needs no graphics
+  driver. If the app's driver keeps the processor out of its memory, Mesa's `libgbm` has the card copy it for us.
+  The layer copies each finished picture into its window, at most 60 per second, until the compositor can take the
+  card's memory directly (M2c). `bw-x11 :N DEVICE` chooses the card, otherwise it is the computer's main one.
+  AMD cards from before GFX9 (Vega) and those of Nvidia can't make such memory or don't say so. With them, and
+  without any card, the processor draws as before. `x11: apps draw ...` in the log says which it is.
+  `bw-test-gpu-x11` plays the driver, with shared memory instead of a card's. By hand, both ways were tried with
+  Mesa in a virtual machine with a 3D card (QEMU's `virtio-gpu-gl-pci`). Vulkan on a real card is untested.
+- SYNC doesn't offer the counter for how long the user has been away, as that is not for every app to know.
 - Processes count as one app if they share a session (in the sense of Unix) or if one started the other and
   both programs are in the same folder. Steam's browser changes a window of Steam's, for example.
 - Apps may place their own windows. Games depend on it for full screen: `testing/apps/fullscreen.c` does it in
@@ -198,10 +208,9 @@ Notepad run and take input.
 
 Left out, as none of the apps above need it:
 
-- SYNC, COMPOSITE, DAMAGE, XTEST and MIT-SCREEN-SAVER. Without SYNC, apps draw while they are resized instead
-  of taking turns with us. Without XTEST, `xdotool` can't type.
-- DRI3 and Present, until there are GPU buffers (M2c). Until then the processor draws, also for OpenGL, and
-  Vulkan has no way to show anything.
+- COMPOSITE, DAMAGE, XTEST and MIT-SCREEN-SAVER, and taking turns with apps while they are resized
+  (`_NET_WM_SYNC_REQUEST`). Without XTEST, `xdotool` can't type.
+- DRI3 1.4, whose signals live in the graphics driver, and arrangements of memory other than line by line
 - Windows of one app embedded in another's (XEMBED), as old tray icons and plugins do
 - Animated pointers stay at their first picture
 - Several keyboards or pointers, and touch

@@ -6,7 +6,7 @@ programs:
     essential: true
   x11:
     run: bw-x11
-    args: [":42"]
+    args: [":42", /dev/null]
     after: [compositor]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts}

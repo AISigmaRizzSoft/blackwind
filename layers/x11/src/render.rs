@@ -587,6 +587,7 @@ impl Server {
             Source::Solid(color) => return Ok(Reader::Solid(*color)),
             Source::Gradient(g) => return Ok(Reader::Gradient(g.clone(), p.repeat, p.transform)),
             Source::Pixmap(s) => {
+                crate::gpu::pulled(s);
                 let (w, h) = (s.borrow().w, s.borrow().h);
                 (s.clone(), 0, 0, w, h)
             }
@@ -650,6 +651,7 @@ impl Server {
         if let Some(top) = t.top.filter(|_| !t.clip.is_empty()) {
             self.mark(top);
         }
+        t.surface.borrow().push();
     }
 
     fn check_op(op: PictOp) -> Res {

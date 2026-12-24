@@ -5,22 +5,26 @@ use crate::cursor::{Cursor, Pointer};
 use crate::drag::Drag;
 use crate::font::{self, Glyphs};
 use crate::glx::Glx;
+use crate::gpu::Presenting;
 use crate::input::Input;
 use crate::region::Region;
 use crate::render::{GlyphSet, Picture};
 use crate::selection::Selections;
 use crate::surface::{Shared, Surface};
+use crate::sync::{Alarm, Fence};
 use crate::window::Window;
 use crate::{color, draw::Gc, manage::Look};
 use bw_native::Display;
+use bwos::gpu::RenderDevice;
 use bwos::unix::SystemVMemory;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
+use std::os::fd::OwnedFd;
 use std::rc::Rc;
 use std::time::Instant;
-use x11rb_protocol::protocol::{bigreq, ge, res, xc_misc, xinput, xkb, xproto::*, Request};
-use x11rb_protocol::x11_utils::{ExtInfoProvider, ExtensionInformation, RequestHeader, Serialize};
+use x11rb_protocol::protocol::{bigreq, ge, res, sync, xc_misc, xinput, xkb, xproto::*, Request};
+use x11rb_protocol::x11_utils::{ExtInfoProvider, ExtensionInformation, RequestHeader, Serialize, TryParse};
 
 pub const ROOT: u32 = 0x100;
 /// Ours, for the things that window managers announce with a window.
@@ -85,8 +89,11 @@ pub const XINPUT: Extension = extension(xinput::X11_EXTENSION_NAME, 135, 70, 140
 pub const XKB: Extension = extension(xkb::X11_EXTENSION_NAME, 137, 90, 150);
 pub const GLX: Extension = extension("GLX", 138, 95, 158);
 const RES: Extension = extension(res::X11_EXTENSION_NAME, 139, 0, 0);
+pub const SYNC: Extension = extension("SYNC", 140, 112, 172);
+pub const DRI3: Extension = extension("DRI3", 141, 0, 0);
+pub const PRESENT: Extension = extension("Present", 142, 0, 0);
 const GET_GEOMETRY: u8 = 19;
-const EXTENSIONS: [Extension; 12] = [
+const EXTENSIONS: [Extension; 15] = [
     extension(bigreq::X11_EXTENSION_NAME, 128, 0, 0),
     extension(xc_misc::X11_EXTENSION_NAME, 129, 0, 0),
     SHM,
@@ -99,6 +106,9 @@ const EXTENSIONS: [Extension; 12] = [
     XKB,
     GLX,
     RES,
+    SYNC,
+    DRI3,
+    PRESENT,
 ];
 
 struct Extensions;
@@ -129,6 +139,9 @@ pub enum Thing {
     Region(Region),
     Memory(Rc<SystemVMemory>),
     Glx(Glx),
+    Fence(Fence),
+    Counter(i64),
+    Alarm(Box<Alarm>),
 }
 
 pub struct Server {
@@ -159,6 +172,9 @@ pub struct Server {
     pub lost: Option<io::Error>,
     /// Apps to disconnect.
     pub leaving: Vec<u32>,
+    /// The graphics card for apps.
+    pub device: Option<RenderDevice>,
+    pub presenting: Presenting,
 }
 
 /// The parser makes room for as many things as a request says it has, before it
@@ -187,8 +203,32 @@ fn honest(header: &RequestHeader, body: &[u8]) -> bool {
     count.is_some_and(|n| n as usize <= body.len() / size)
 }
 
+fn parse<'a>(header: RequestHeader, body: &'a [u8], handles: &mut Vec<OwnedFd>) -> Option<Request<'a>> {
+    // The library never gets to the end of these two if they have two entries.
+    match (header.major_opcode, header.minor_opcode) {
+        (major, sync::AWAIT_REQUEST) if major == SYNC.major => {
+            let wait_list = entries(body, 28)?.into();
+            Some(Request::SyncAwait(sync::AwaitRequest { wait_list }))
+        }
+        (major, sync::AWAIT_FENCE_REQUEST) if major == SYNC.major => {
+            let fence_list = entries(body, 4)?.into();
+            Some(Request::SyncAwaitFence(sync::AwaitFenceRequest { fence_list }))
+        }
+        _ => Request::parse(header, body, handles, &Extensions).ok(),
+    }
+}
+
+/// A list that has the whole request, whose entries have this many bytes.
+fn entries<T: TryParse>(body: &[u8], size: usize) -> Option<Vec<T>> {
+    let parts = body.chunks_exact(size);
+    if !parts.remainder().is_empty() {
+        return None;
+    }
+    parts.map(|p| T::try_parse(p).ok().map(|v| v.0)).collect()
+}
+
 impl Server {
-    pub fn new(display: Display, screen: (u32, u32), input: Input, look: Look) -> Server {
+    pub fn new(display: Display, screen: (u32, u32), input: Input, look: Look, device: Option<RenderDevice>) -> Server {
         let mut s = Server {
             clients: BTreeMap::new(),
             things: HashMap::from([(COLORMAP, Thing::Colormap)]),
@@ -210,6 +250,8 @@ impl Server {
             slots: HashMap::new(),
             lost: None,
             leaving: vec![],
+            device,
+            presenting: Presenting::default(),
         };
         // The first ones have fixed numbers, counting from one.
         for name in PREDEFINED.split(' ') {
@@ -328,6 +370,7 @@ impl Server {
         self.forget_drag(c);
         self.forget_pointer(c);
         self.screen_watchers.retain(|w| w.0 != c);
+        self.presenting.forget(c);
         self.drop_selections(|s| s.client == c, 2);
         for w in self.windows.values_mut() {
             w.masks.remove(&c);
@@ -451,6 +494,7 @@ impl Server {
             R::ImageText8(r) => r.drawable,
             R::ImageText16(r) => r.drawable,
             R::ShmPutImage(r) => r.drawable,
+            R::PresentPixmap(r) => r.window,
             R::RenderCreatePicture(r) => r.drawable,
             R::ShapeRectangles(r) => r.destination_window,
             R::ShapeMask(r) => r.destination_window,
@@ -476,8 +520,11 @@ impl Server {
             let result = self.glx(c, header.minor_opcode, body);
             return self.finish(c, &header, result);
         }
-        let parsed =
-            if honest(&header, body) { Request::parse(header, body, &mut vec![], &Extensions).ok() } else { None };
+        let mut handles = self.clients.get_mut(&c).map(|c| std::mem::take(&mut c.handles)).unwrap_or_default();
+        let parsed = if honest(&header, body) { parse(header, body, &mut handles) } else { None };
+        if let Some(client) = self.clients.get_mut(&c) {
+            client.handles = handles;
+        }
         let result = match parsed {
             // The parser doesn't know this one. We don't know what the keyboard
             // looks like, which is an answer of zeros.
@@ -495,8 +542,14 @@ impl Server {
         self.finish(c, &header, result);
     }
 
+    /// Without a graphics card, there is nothing to share its memory with.
+    fn extensions(&self) -> impl Iterator<Item = &'static Extension> {
+        let card = self.device.is_some();
+        EXTENSIONS.iter().filter(move |e| card || e.major != DRI3.major)
+    }
+
     /// Note something that may be why an app doesn't work.
-    fn say(&mut self, c: u32, what: String) {
+    pub fn say(&mut self, c: u32, what: String) {
         let Some(client) = self.clients.get(&c) else { return };
         let line = format!("{:?} {what}", client.name);
         // Some apps never stop making the same mistake, or new ones.
@@ -866,7 +919,7 @@ impl Server {
             }
 
             R::QueryExtension(r) => {
-                let found = EXTENSIONS.iter().find(|e| e.name.as_bytes() == &*r.name);
+                let found = self.extensions().find(|e| e.name.as_bytes() == &*r.name);
                 if found.is_none() {
                     let name = String::from_utf8_lossy(&r.name[..r.name.len().min(40)]).into_owned();
                     self.say(c, format!("looked for {name:?}, which we don't have"));
@@ -882,7 +935,7 @@ impl Server {
                 Ok(())
             }
             R::ListExtensions(_) => {
-                let names = EXTENSIONS.iter().map(|e| Str { name: e.name.into() }).collect();
+                let names = self.extensions().map(|e| Str { name: e.name.into() }).collect();
                 self.reply(c, ListExtensionsReply { sequence: 0, length: 0, names });
                 Ok(())
             }
@@ -919,7 +972,7 @@ impl Server {
             | R::SetAccessControl(_)
             | R::SetCloseDownMode(_)
             | R::NoOperation(_) => Ok(()),
-            other => self.extension(c, other),
+            other => self.sync_request(c, other),
         }
     }
 

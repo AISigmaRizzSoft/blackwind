@@ -8,14 +8,17 @@
 use std::error::Error;
 use std::thread::sleep;
 use std::time::Duration;
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, RequestConnection};
 use x11rb::errors::ReplyError;
 use x11rb::protocol::glx::ConnectionExt as _;
+use x11rb::protocol::present::{self, ConnectionExt as _};
 use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::render::{self, ConnectionExt as _, PictOp, Pictformat, Pointfix, Repeat};
 use x11rb::protocol::res::{self, ConnectionExt as _};
+use x11rb::protocol::sync::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
+use x11rb::protocol::ErrorKind;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -565,12 +568,30 @@ const TESTS: &[(u8, usize, Test)] = &[
 ];
 
 /// What a server says to a request: nothing, or the kind of error.
-fn answer<T>(result: Result<T, ReplyError>) -> Res<String> {
+fn answer<T>(c: &RustConnection, result: Result<T, ReplyError>) -> Res<String> {
     match result {
         Ok(_) => Ok("fine".into()),
-        Err(ReplyError::X11Error(e)) => Ok(format!("{:?}", e.error_kind)),
+        Err(ReplyError::X11Error(e)) => Ok(match e.error_kind {
+            // The numbers aren't the same on all servers.
+            ErrorKind::Unknown(n) => {
+                let first = |name| c.extension_information(name).ok().flatten().map(|i| (i.first_error, name));
+                let of = ["SYNC", "XFIXES"].into_iter().filter_map(first).filter(|f| f.0 <= n).max();
+                of.map_or(format!("error {n}"), |(first, name)| format!("{name} error {}", n - first))
+            }
+            kind => format!("{kind:?}"),
+        }),
         Err(e) => Err(e.into()),
     }
+}
+
+fn state(c: &RustConnection, alarm: u32) -> Res<String> {
+    Ok(match c.sync_query_alarm(alarm)?.reply() {
+        Ok(a) => {
+            let t = a.trigger;
+            format!("{:?} {:?} {:?} {:?} {}", t.wait_value, t.test_type, a.delta, a.state, a.events)
+        }
+        Err(_) => "there is none".into(),
+    })
 }
 
 /// Most apps end at the first request that is refused, so we may refuse none
@@ -580,7 +601,7 @@ fn answers(s: &Screen) -> Res<Vec<(String, String)>> {
     let mut all = vec![];
     macro_rules! ask {
         ($name:expr, $request:expr, $wait:ident) => {
-            all.push(($name.to_string(), answer($request?.$wait())?))
+            all.push(($name.to_string(), answer(c, $request?.$wait())?))
         };
     }
     c.randr_query_version(1, 5)?.reply()?;
@@ -689,6 +710,96 @@ fn answers(s: &Screen) -> Res<Vec<(String, String)>> {
     }
     for (n, d) in [("", old), (" again", old)] {
         ask!(format!("destroy GLX context{n}"), c.glx_destroy_context(d), check);
+    }
+
+    ask!("SYNC version", c.sync_initialize(3, 1), reply);
+    let wide = |v: i64| sync::Int64 { hi: (v >> 32) as i32, lo: v as u32 };
+    let (counter, alarm, fence) = (id()?, id()?, id()?);
+    ask!("counter", c.sync_create_counter(counter, wide(5)), check);
+    ask!("counter again", c.sync_create_counter(counter, wide(5)), check);
+    ask!("count", c.sync_change_counter(counter, wide(-12)), check);
+    ask!("count too far", c.sync_change_counter(counter, wide(i64::MIN)), check);
+    for (n, d) in [("", counter), (" of none", none)] {
+        ask!(format!("value{n}"), c.sync_query_counter(d), reply);
+        ask!(format!("set value{n}"), c.sync_set_counter(d, wide(3)), check);
+    }
+    let base = sync::CreateAlarmAux::new;
+    let kinds = [
+        ("plain", base()),
+        ("on a counter", base().counter(counter)),
+        ("on none", base().counter(none)),
+        ("later", base().counter(counter).value(wide(9))),
+        ("from there", base().counter(counter).value_type(sync::VALUETYPE::RELATIVE).value(wide(9))),
+        ("backwards", base().counter(counter).delta(wide(-1))),
+        ("downwards", base().counter(counter).test_type(sync::TESTTYPE::NEGATIVE_COMPARISON).delta(wide(-4))),
+        ("downwards by default", base().counter(counter).test_type(sync::TESTTYPE::NEGATIVE_TRANSITION)),
+        ("only once", base().counter(counter).delta(wide(0))),
+        ("only once when it changes", {
+            base().counter(counter).delta(wide(0)).test_type(sync::TESTTYPE::POSITIVE_TRANSITION)
+        }),
+        ("silent", base().counter(counter).events(0)),
+    ];
+    for (n, aux) in kinds {
+        let new = id()?;
+        ask!(format!("alarm {n}"), c.sync_create_alarm(new, &aux), check);
+        for value in [4, 9, 30, -7] {
+            ask!(format!("set {value} with alarm {n}"), c.sync_set_counter(counter, wide(value)), check);
+            all.push((format!("alarm {n} at {value}"), state(c, new)?));
+        }
+        ask!(format!("destroy alarm {n}"), c.sync_destroy_alarm(new), check);
+    }
+    ask!("last alarm", c.sync_create_alarm(alarm, &base().counter(counter).value(wide(99))), check);
+    ask!("change it", c.sync_change_alarm(alarm, &sync::ChangeAlarmAux::new().value(wide(50))), check);
+    all.push(("changed alarm".into(), state(c, alarm)?));
+    ask!("change alarm of none", c.sync_change_alarm(none, &Default::default()), check);
+    ask!("destroy alarm of none", c.sync_destroy_alarm(none), check);
+    ask!("wait for nothing", c.sync_await_(&[]), check);
+    for (n, d) in [("", counter), (" again", counter)] {
+        ask!(format!("destroy counter{n}"), c.sync_destroy_counter(d), check);
+    }
+    all.push(("alarm without its counter".into(), state(c, alarm)?));
+    ask!("fence", c.sync_create_fence(w, fence, false), check);
+    ask!("fence of none", c.sync_create_fence(none, id()?, false), check);
+    for (n, d) in [("", fence), (" of none", none)] {
+        ask!(format!("reset fence{n}"), c.sync_reset_fence(d), check);
+        ask!(format!("trigger fence{n}"), c.sync_trigger_fence(d), check);
+        ask!(format!("fence state{n}"), c.sync_query_fence(d), reply);
+        ask!(format!("wait for fence{n}"), c.sync_await_fence(&[d]), check);
+    }
+    ask!("wait for no fence", c.sync_await_fence(&[]), check);
+
+    // Not asking to tell windows, since that can crash X.org's.
+    ask!("Present version", c.present_query_version(1, 2), reply);
+    let select = |id: u32, window: u32, mask: u32| c.present_select_input(id, window, mask.into());
+    let (events, small) = (id()?, id()?);
+    c.create_pixmap(8, small, w, 9, 9)?.check()?;
+    ask!("no picture events", select(id()?, w, 0), check);
+    ask!("picture events", select(events, w, 7), check);
+    ask!("picture events again", select(events, w, 2), check);
+    ask!("picture events elsewhere", select(events, plain, 2), check);
+    ask!("picture events of none", select(id()?, none, 2), check);
+    ask!("odd picture events", select(id()?, w, 99), check);
+    ask!("tell the time", c.present_notify_msc(w, 1, 0, 0, 0), check);
+    ask!("tell the time of none", c.present_notify_msc(none, 1, 0, 0, 0), check);
+    ask!("tell an odd time", c.present_notify_msc(w, 1, 0, 3, 3), check);
+    let show = |window, pixmap, (update, wait, idle), options, (divisor, remainder), n: &[u32]| {
+        let n: Vec<_> = n.iter().map(|window| present::Notify { window: *window, serial: 1 }).collect();
+        c.present_pixmap(window, pixmap, 1, 0, update, 0, 0, 0, wait, idle, options, 0, divisor, remainder, &n)
+    };
+    ask!("present", show(plain, s.pixmap, (0, 0, 0), 0, (0, 0), &[]), check);
+    ask!("present with fence", show(plain, s.pixmap, (0, fence, fence), 1, (4, 1), &[]), check);
+    ask!("present on none", show(none, s.pixmap, (0, 0, 0), 0, (0, 0), &[]), check);
+    ask!("present none", show(plain, none, (0, 0, 0), 0, (0, 0), &[]), check);
+    ask!("present another depth", show(plain, small, (0, 0, 0), 0, (0, 0), &[]), check);
+    ask!("present part of none", show(plain, s.pixmap, (none, 0, 0), 0, (0, 0), &[]), check);
+    ask!("present after none", show(plain, s.pixmap, (0, none, 0), 0, (0, 0), &[]), check);
+    ask!("present before none", show(plain, s.pixmap, (0, 0, none), 0, (0, 0), &[]), check);
+    ask!("present in odd ways", show(plain, s.pixmap, (0, 0, 0), 1 << 9, (0, 0), &[]), check);
+    ask!("present at an odd time", show(plain, s.pixmap, (0, 0, 0), 0, (3, 3), &[]), check);
+    ask!("present at an unclear time", show(plain, s.pixmap, (0, 0, 0), 0, (0, 3), &[]), check);
+    ask!("present and tell none", show(plain, s.pixmap, (0, 0, 0), 0, (0, 0), &[none]), check);
+    for (n, d) in [("", fence), (" again", fence)] {
+        ask!(format!("destroy fence{n}"), c.sync_destroy_fence(d), check);
     }
     Ok(all)
 }

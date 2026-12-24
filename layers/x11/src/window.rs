@@ -532,6 +532,7 @@ impl Server {
             let e = DestroyNotifyEvent { response_type: DESTROY_NOTIFY_EVENT, sequence: 0, event, window: id };
             self.tell(event, mask, e);
         }
+        self.tell_drivers(id, true);
         self.windows.remove(&id);
         if let Some(p) = self.windows.get_mut(&parent) {
             p.children.retain(|c| *c != id);
@@ -712,6 +713,7 @@ impl Server {
         let parent = w.parent;
         self.tell(id, EventMask::STRUCTURE_NOTIFY, e);
         self.tell(parent, EventMask::SUBSTRUCTURE_NOTIFY, ConfigureNotifyEvent { event: parent, ..e });
+        self.tell_drivers(id, false);
     }
 
     // Properties.

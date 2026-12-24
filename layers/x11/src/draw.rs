@@ -277,6 +277,7 @@ impl Server {
             return Ok(Target { surface, x: 0, y: 0, clip: Region::default(), depth: w.depth, top: None });
         }
         let surface = self.pixmap(id).map_err(|_| Fail(BAD_DRAWABLE, id))?;
+        crate::gpu::pulled(&surface);
         let (clip, depth) = (surface.borrow().bounds().into(), surface.borrow().depth);
         Ok(Target { surface, x: 0, y: 0, clip, depth, top: None })
     }
@@ -295,6 +296,7 @@ impl Server {
         if let Some(top) = t.top.filter(|_| !t.clip.is_empty()) {
             self.mark(top);
         }
+        t.surface.borrow().push();
         Ok(())
     }
 

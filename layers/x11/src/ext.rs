@@ -48,7 +48,7 @@ fn rectangle(r: &Rect) -> Rectangle {
 }
 
 impl Server {
-    fn region(&self, id: u32) -> Res<&Region> {
+    pub fn region(&self, id: u32) -> Res<&Region> {
         match self.things.get(&id) {
             Some(Thing::Region(r)) => Ok(r),
             _ => Err(Fail(BAD_REGION, id)),

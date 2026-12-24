@@ -69,7 +69,7 @@ pub struct Wheel {
 
 impl Server {
     /// Send an event that may be longer than others.
-    fn long_event(&mut self, c: u32, event: impl Serialize) {
+    pub fn long_event(&mut self, c: u32, event: impl Serialize) {
         let Some(client) = self.clients.get_mut(&c) else { return };
         let mut bytes = Vec::new();
         event.serialize_into(&mut bytes);

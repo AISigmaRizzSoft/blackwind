@@ -2,8 +2,11 @@
 //! The connection of one app: bytes in and out.
 use crate::server::*;
 use crate::xkb::Reader;
+use bwos::gpu::{read_with_handles, write_with_handles};
 use bwos::unix::{program_of, session_of, starters_of, Watch};
-use std::io::{Error, ErrorKind, Read, Result, Write};
+use std::collections::VecDeque;
+use std::io::{Error, ErrorKind, Result};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use x11rb_protocol::protocol::xproto::*;
@@ -13,6 +16,7 @@ use x11rb_protocol::x11_utils::{RequestHeader, Serialize};
 const MAX_QUEUED: usize = 256 << 20;
 /// Stop taking requests while there is this much that it hasn't read.
 const ENOUGH: usize = 4 << 20;
+const MAX_HANDLES: usize = 256;
 
 pub struct Client {
     pub stream: Watch<UnixStream>,
@@ -25,6 +29,12 @@ pub struct Client {
     /// How much of the input was used already.
     used: usize,
     pub output: Vec<u8>,
+    /// Handles that came with the input and weren't used yet.
+    pub handles: Vec<OwnedFd>,
+    /// Handles to send, and before which byte of the output.
+    enclosed: VecDeque<(usize, Vec<OwnedFd>)>,
+    /// What has to happen before its next request.
+    pub waits_for: Option<crate::sync::Condition>,
     pub sequence: u32,
     pub process: u32,
     /// Never the same as another's if it is unknown.
@@ -70,6 +80,9 @@ impl Client {
             input,
             used: 0,
             output,
+            handles: vec![],
+            enclosed: VecDeque::new(),
+            waits_for: None,
             sequence: 0,
             process,
             session,
@@ -104,7 +117,7 @@ impl Client {
 
     /// Whether there is a request that was read but not handled.
     pub fn has_request(&self) -> bool {
-        self.open && matches!(self.frame(), Ok(Some(_)))
+        self.open && self.waits_for.is_none() && matches!(self.frame(), Ok(Some(_)))
     }
 
     /// Read what there is. False if the app has left.
@@ -114,12 +127,15 @@ impl Client {
         let mut part = [0; 65536];
         // Enough for a large image, but not so much that others have to wait.
         for _ in 0..64 {
-            match self.stream.0.read(&mut part) {
+            match read_with_handles(&self.stream.0, &mut part, &mut self.handles) {
                 Ok(0) => return Ok(false),
                 Ok(n) => self.input.extend(&part[..n]),
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e),
+            }
+            if self.handles.len() > MAX_HANDLES {
+                return Err(Error::other("sent handles that nothing uses"));
             }
         }
         Ok(true)
@@ -128,18 +144,33 @@ impl Client {
     pub fn write(&mut self) -> Result<()> {
         let mut done = 0;
         while done < self.output.len() {
-            match self.stream.0.write(&self.output[done..]) {
-                Ok(n) => done += n,
+            // Handles go along with the first byte of their message.
+            let due = self.enclosed.front().is_some_and(|e| e.0 == done);
+            let end = self.enclosed.get(due as usize).map_or(self.output.len(), |e| e.0);
+            let handles = if due { &self.enclosed[0].1[..] } else { &[] };
+            match write_with_handles(&self.stream.0, &self.output[done..end], handles) {
+                Ok(n) => {
+                    done += n;
+                    if due {
+                        self.enclosed.pop_front();
+                    }
+                }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e),
             }
         }
         self.output.drain(..done);
+        self.enclosed.iter_mut().for_each(|e| e.0 -= done);
         if self.output.len() > MAX_QUEUED {
             return Err(Error::other("doesn't read what it is sent"));
         }
         Ok(())
+    }
+
+    /// Send handles with the message that is queued next.
+    pub fn enclose(&mut self, handles: Vec<OwnedFd>) {
+        self.enclosed.push_back((self.output.len(), handles));
     }
 
     /// Answer the greeting, once it is there. Who may connect was checked
@@ -188,7 +219,7 @@ impl Client {
 
     /// The next complete request.
     pub fn request(&mut self) -> Result<Option<(RequestHeader, Vec<u8>)>> {
-        if !self.open {
+        if !self.open || self.waits_for.is_some() {
             return Ok(None);
         }
         let Some((header, body)) = self.frame()? else { return Ok(None) };

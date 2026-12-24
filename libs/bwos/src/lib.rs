@@ -14,8 +14,8 @@
 //! - `console`: the computer's own screen and input, if that feature is on.
 //!
 //! Nothing outside this crate may use platform APIs directly. Interface layers
-//! whose protocol is itself tied to a platform get what they need from a module
-//! named after it, such as `unix`. Nothing else may use those.
+//! whose protocol is itself tied to a platform get what they need from modules
+//! of their own, such as `unix` and `gpu`. Nothing else may use those.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -23,6 +23,8 @@ mod linux;
 pub use linux::*;
 #[cfg(all(target_os = "linux", feature = "console"))]
 pub mod console;
+#[cfg(target_os = "linux")]
+pub mod gpu;
 #[cfg(target_os = "linux")]
 pub mod unix;
 
@@ -100,6 +102,8 @@ mod tests {
         assert_eq!(opened.load(3), 77);
         assert!(matches!(b.recv().unwrap(), Received::Message(m, h) if m == b"two" && h.is_empty()));
         drop(a);
+        // Processes that other tests start may have a copy for a moment.
+        assert_eq!(wait(&[Wait::read(&b)], None).unwrap(), [true]);
         assert!(matches!(b.recv().unwrap(), Received::Closed));
     }
 

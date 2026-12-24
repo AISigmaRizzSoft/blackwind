@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: MIT
+//! DRI3 and Present: apps draw with the graphics card and hand over its memory.
+//!
+//! We ask for memory with the pixels line by line, which the processor can read,
+//! and copy each picture into its window when it is time.
+use crate::draw::Target;
+use crate::region::{Rect, Region};
+use crate::server::*;
+use crate::surface::{depth_mask, Shared, Surface};
+use crate::sync::Fence;
+use bwos::gpu::{clock, GraphicsMemory, Layout, SharedFence};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::os::fd::OwnedFd;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use x11rb_protocol::protocol::present::{
+    self, Capability, CompleteKind, CompleteMode, CompleteNotifyEvent, ConfigureNotifyEvent, IdleNotifyEvent, Notify,
+    PixmapRequest, QueryCapabilitiesReply, SelectInputRequest, COMPLETE_NOTIFY_EVENT, CONFIGURE_NOTIFY_EVENT,
+    IDLE_NOTIFY_EVENT,
+};
+use x11rb_protocol::protocol::xproto::GE_GENERIC_EVENT;
+use x11rb_protocol::protocol::{dri3, Request as R};
+
+/// The name for memory without any tricks.
+const LINEAR: u64 = 0;
+/// The arrangement is up to the driver, which is what old programs say.
+const UNSAID: u64 = 0x00ff_ffff_ffff_ffff;
+/// How often there is a new picture on screen. The compositor doesn't say, and
+/// this is also what RANDR answers.
+const RATE: u64 = 60;
+const SECOND: u64 = 1_000_000;
+/// More than this at once can't be meant seriously.
+const MAX_WAITING: usize = 1000;
+const MAX_WATCHERS: usize = 10_000;
+
+impl Surface {
+    /// Get what the graphics card has drawn. The pixels here are only a copy of
+    /// that, and showing it doesn't need them.
+    pub fn pull(&mut self) {
+        let Some(b) = self.buffer.clone() else { return };
+        let (w, mask) = (self.w as usize, depth_mask(self.depth));
+        // If that fails, there is nothing better than the pixels from before.
+        let _ = b.read(0, self.pixels.chunks_exact_mut(w).enumerate());
+        if mask != u32::MAX {
+            self.pixels.iter_mut().for_each(|p| *p &= mask);
+        }
+    }
+
+    /// Let the graphics card have what we have drawn.
+    pub fn push(&self) {
+        if let Some(b) = &self.buffer {
+            // If it is only for reading, the app gets what it wanted.
+            let _ = b.write(0, self.pixels.chunks_exact(self.w as usize).enumerate());
+        }
+    }
+}
+
+struct Picture {
+    surface: Shared,
+    pixmap: u32,
+    update: Option<Region>,
+    at: (i32, i32),
+    wait_fence: u32,
+    idle_fence: u32,
+    notifies: Vec<Notify>,
+}
+
+/// Something to do or say at some picture of the screen.
+struct Job {
+    client: u32,
+    window: u32,
+    serial: u32,
+    target: u64,
+    /// None if the app only wants to know.
+    picture: Option<Picture>,
+}
+
+struct Watcher {
+    id: u32,
+    client: u32,
+    window: u32,
+    mask: u32,
+}
+
+#[derive(Default)]
+pub struct Presenting {
+    jobs: Vec<Job>,
+    watchers: Vec<Watcher>,
+    /// When each window got its last picture.
+    shown: HashMap<u32, u64>,
+}
+
+impl Presenting {
+    pub fn forget(&mut self, client: u32) {
+        self.jobs.retain(|j| j.client != client);
+        self.watchers.retain(|w| w.client != client);
+    }
+}
+
+/// How many pictures the screen would have shown by now.
+fn count() -> u64 {
+    clock() * RATE / SECOND
+}
+
+/// Which one is meant by a request.
+fn target(asked: u64, now: u64, divisor: u64, remainder: u64, at_once: bool) -> u64 {
+    if asked > now {
+        return asked;
+    }
+    // This one has begun already.
+    let next = now + !at_once as u64;
+    if divisor == 0 {
+        return next;
+    }
+    let first = (now - now % divisor).saturating_add(remainder % divisor);
+    if first >= next {
+        first
+    } else {
+        first.saturating_add(divisor)
+    }
+}
+
+impl Server {
+    pub fn gpu_request(&mut self, c: u32, request: R) -> Res {
+        match request {
+            R::Dri3QueryVersion(_) => {
+                self.reply(c, dri3::QueryVersionReply { sequence: 0, length: 0, major_version: 1, minor_version: 2 });
+            }
+            R::Dri3Open(r) => {
+                self.drawable_depth(r.drawable)?;
+                let handle = self.device.as_ref().and_then(|d| d.handle().ok()).ok_or(Fail(BAD_ALLOC, 0))?;
+                self.reply_with(c, vec![handle], |length| {
+                    let mut b = vec![0; length];
+                    b[1] = 1;
+                    b
+                });
+            }
+            R::Dri3GetSupportedModifiers(r) => {
+                self.window(r.window)?;
+                let list = if matches!((r.depth, r.bpp), (24 | 32, 32)) { vec![LINEAR] } else { vec![] };
+                let r = dri3::GetSupportedModifiersReply {
+                    sequence: 0,
+                    length: 0,
+                    window_modifiers: list.clone(),
+                    screen_modifiers: list,
+                };
+                self.reply(c, r);
+            }
+            R::Dri3PixmapFromBuffer(r) => {
+                self.drawable_depth(r.drawable)?;
+                let size = (r.width, r.height, r.depth, r.bpp);
+                self.pixmap_from(c, r.pixmap, size, vec![r.pixmap_fd], r.stride as u32, 0)?;
+            }
+            R::Dri3PixmapFromBuffers(r) => {
+                self.window(r.window)?;
+                if ![LINEAR, UNSAID].contains(&r.modifier) {
+                    return Err(Fail(BAD_VALUE, r.modifier as u32));
+                }
+                let size = (r.width, r.height, r.depth, r.bpp);
+                self.pixmap_from(c, r.pixmap, size, r.buffers, r.stride0, r.offset0)?;
+            }
+            R::Dri3BufferFromPixmap(r) => {
+                let (surface, buffer) = self.buffer_of(r.pixmap)?;
+                let handle = buffer.handle().map_err(|_| Fail(BAD_ALLOC, r.pixmap))?;
+                let (w, h, depth) = (surface.borrow().w, surface.borrow().h, surface.borrow().depth);
+                // The older request has no room for all of these.
+                let stride = u16::try_from(buffer.layout().stride).map_err(|_| Fail(BAD_ALLOC, r.pixmap))?;
+                self.reply_with(c, vec![handle], |length| {
+                    let mut b = vec![0; length];
+                    b[1] = 1;
+                    b[8..12].copy_from_slice(&(buffer.size() as u32).to_le_bytes());
+                    b[12..14].copy_from_slice(&(w as u16).to_le_bytes());
+                    b[14..16].copy_from_slice(&(h as u16).to_le_bytes());
+                    b[16..18].copy_from_slice(&stride.to_le_bytes());
+                    (b[18], b[19]) = (depth, 32);
+                    b
+                });
+            }
+            R::Dri3BuffersFromPixmap(r) => {
+                let (surface, buffer) = self.buffer_of(r.pixmap)?;
+                let handle = buffer.handle().map_err(|_| Fail(BAD_ALLOC, r.pixmap))?;
+                let (w, h, depth) = (surface.borrow().w, surface.borrow().h, surface.borrow().depth);
+                self.reply_with(c, vec![handle], |length| {
+                    let mut b = vec![0; length];
+                    b[1] = 1;
+                    b[8..10].copy_from_slice(&(w as u16).to_le_bytes());
+                    b[10..12].copy_from_slice(&(h as u16).to_le_bytes());
+                    b[16..24].copy_from_slice(&LINEAR.to_le_bytes());
+                    (b[24], b[25]) = (depth, 32);
+                    b.extend((buffer.layout().stride as u32).to_le_bytes());
+                    b.extend((buffer.layout().offset as u32).to_le_bytes());
+                    b
+                });
+            }
+            R::Dri3FenceFromFD(r) => {
+                self.drawable_depth(r.drawable)?;
+                let fence = SharedFence::new(r.fence_fd).map_err(|_| Fail(BAD_VALUE, r.fence))?;
+                if r.initially_triggered {
+                    fence.give();
+                }
+                self.insert(c, r.fence, Thing::Fence(Fence::Shared(fence)))?;
+            }
+            R::Dri3FDFromFence(r) => {
+                self.drawable_depth(r.drawable)?;
+                let fail = |_| Fail(BAD_ALLOC, r.fence);
+                let fence = self.fence(c, r.fence)?;
+                if let Fence::Own(given) = fence {
+                    *fence = Fence::Shared(SharedFence::create(*given).map_err(fail)?);
+                }
+                let Fence::Shared(shared) = fence else { return Ok(()) };
+                let handle = shared.handle().map_err(fail)?;
+                self.reply_with(c, vec![handle], |length| {
+                    let mut b = vec![0; length];
+                    b[1] = 1;
+                    b
+                });
+            }
+
+            R::PresentQueryVersion(_) => {
+                let r = present::QueryVersionReply { sequence: 0, length: 0, major_version: 1, minor_version: 2 };
+                self.reply(c, r);
+            }
+            R::PresentQueryCapabilities(_) => {
+                let capabilities = u32::from(Capability::ASYNC) | u32::from(Capability::FENCE);
+                self.reply(c, QueryCapabilitiesReply { sequence: 0, length: 0, capabilities });
+            }
+            R::PresentSelectInput(r) => self.watch_pictures(c, r)?,
+            R::PresentPixmap(r) => self.present(c, r)?,
+            R::PresentNotifyMSC(r) => {
+                self.window(r.window)?;
+                if r.divisor != 0 && r.remainder >= r.divisor {
+                    return Err(Fail(BAD_VALUE, r.remainder as u32));
+                }
+                let target = target(r.target_msc, count(), r.divisor, r.remainder, r.divisor == 0);
+                self.add_job(Job { client: c, window: r.window, serial: r.serial, target, picture: None })?;
+            }
+            r => return self.extension(c, r),
+        }
+        Ok(())
+    }
+
+    /// An answer that comes with handles. The bytes start with a normal answer's
+    /// length, and may be longer.
+    fn reply_with(&mut self, c: u32, handles: Vec<OwnedFd>, bytes: impl FnOnce(usize) -> Vec<u8>) {
+        if let Some(client) = self.clients.get_mut(&c) {
+            client.enclose(handles);
+        }
+        let mut bytes = bytes(32);
+        (bytes[0], bytes[1]) = (1, 1);
+        self.reply_bytes(c, bytes);
+    }
+
+    fn pixmap_from(
+        &mut self,
+        c: u32,
+        id: u32,
+        (w, h, depth, bits): (u16, u16, u8, u8),
+        mut handles: Vec<OwnedFd>,
+        stride: u32,
+        offset: u32,
+    ) -> Res {
+        self.check_new(c, id)?;
+        if w == 0 || h == 0 || handles.len() != 1 {
+            return Err(Fail(BAD_VALUE, 0));
+        }
+        if !matches!((depth, bits), (24 | 32, 32)) {
+            return Err(Fail(BAD_MATCH, depth as u32));
+        }
+        let (offset, stride) = (offset as usize, stride as usize);
+        let layout = Layout { width: w as usize, height: h as usize, offset, stride };
+        let device = self.device.as_ref().ok_or(Fail(BAD_ALLOC, id))?;
+        let opened = device.open(handles.remove(0), layout);
+        let memory = opened.map_err(|e| {
+            self.say(c, format!("has graphics memory that we can't read: {e}"));
+            Fail(BAD_ALLOC, id)
+        })?;
+        self.new_pixmap(c, id, w, h, depth)?;
+        self.pixmap(id)?.borrow_mut().buffer = Some(Rc::new(memory));
+        Ok(())
+    }
+
+    /// A pixmap's graphics memory. If it has none yet, it gets some.
+    fn buffer_of(&mut self, id: u32) -> Res<(Shared, Rc<GraphicsMemory>)> {
+        let surface = self.pixmap(id)?;
+        let (w, h, depth) = (surface.borrow().w, surface.borrow().h, surface.borrow().depth);
+        if ![24, 32].contains(&depth) {
+            return Err(Fail(BAD_MATCH, id));
+        }
+        if let Some(b) = surface.borrow().buffer.clone() {
+            return Ok((surface.clone(), b));
+        }
+        let fail = |_| Fail(BAD_ALLOC, id);
+        let device = self.device.as_ref().ok_or(Fail(BAD_ALLOC, id))?;
+        let buffer = Rc::new(device.allocate(w as u32, h as u32, depth == 32).map_err(fail)?);
+        surface.borrow_mut().buffer = Some(buffer.clone());
+        surface.borrow().push();
+        Ok((surface, buffer))
+    }
+
+    // Present.
+
+    fn watch_pictures(&mut self, c: u32, r: SelectInputRequest) -> Res {
+        self.window(r.window)?;
+        let mask = u32::from(r.event_mask);
+        if mask & !15 != 0 {
+            return Err(Fail(BAD_VALUE, mask));
+        }
+        let list = &mut self.presenting.watchers;
+        if let Some(i) = list.iter().position(|w| w.id == r.eid) {
+            if list[i].client != c || list[i].window != r.window {
+                return Err(Fail(BAD_MATCH, r.eid));
+            }
+            if mask == 0 {
+                list.remove(i);
+            } else {
+                list[i].mask = mask;
+            }
+            return Ok(());
+        }
+        self.check_new(c, r.eid)?;
+        if !self.may_watch(c, r.window) {
+            return Err(Fail(BAD_ACCESS, r.window));
+        }
+        if mask != 0 {
+            if self.presenting.watchers.len() >= MAX_WATCHERS {
+                return Err(Fail(BAD_ALLOC, r.eid));
+            }
+            self.presenting.watchers.push(Watcher { id: r.eid, client: c, window: r.window, mask });
+        }
+        Ok(())
+    }
+
+    fn present(&mut self, c: u32, r: PixmapRequest) -> Res {
+        let depth = self.window(r.window)?.depth;
+        let surface = self.pixmap(r.pixmap)?;
+        if surface.borrow().depth != depth {
+            return Err(Fail(BAD_MATCH, r.pixmap));
+        }
+        // Drivers ask which options there are, but may set the others too.
+        if r.options & !31 != 0 {
+            return Err(Fail(BAD_VALUE, r.options));
+        }
+        if r.divisor == 0 && r.remainder != 0 || r.divisor != 0 && r.remainder >= r.divisor {
+            return Err(Fail(BAD_VALUE, r.remainder as u32));
+        }
+        for f in [r.wait_fence, r.idle_fence].into_iter().filter(|f| *f != 0) {
+            self.fence(c, f)?;
+        }
+        for n in &*r.notifies {
+            self.window(n.window)?;
+        }
+        if r.valid != 0 {
+            self.region(r.valid)?;
+        }
+        let update = if r.update == 0 { None } else { Some(self.region(r.update)?.clone()) };
+        let at_once = r.options & u32::from(present::Option::ASYNC) != 0;
+        let now = count();
+        let mut target = target(r.target_msc, now, r.divisor, r.remainder, at_once);
+        if target == now && self.presenting.shown.get(&r.window) == Some(&now) {
+            // Games without a limit bring more than anyone can see. They don't
+            // have to wait, but we don't copy those that are replaced till then.
+            target += 1;
+        }
+        // An earlier one for the same moment would never be seen.
+        let same = |j: &Job| j.window == r.window && j.target == target && j.picture.is_some();
+        if let Some(i) = self.presenting.jobs.iter().position(same) {
+            let old = self.presenting.jobs.remove(i);
+            self.finish_job(old, CompleteMode::SKIP);
+        }
+        let picture = Picture {
+            surface,
+            pixmap: r.pixmap,
+            update,
+            at: (r.x_off as i32, r.y_off as i32),
+            wait_fence: r.wait_fence,
+            idle_fence: r.idle_fence,
+            notifies: r.notifies.into_owned(),
+        };
+        self.add_job(Job { client: c, window: r.window, serial: r.serial, target, picture: Some(picture) })
+    }
+
+    fn add_job(&mut self, job: Job) -> Res {
+        if self.presenting.jobs.iter().filter(|j| j.client == job.client).count() >= MAX_WAITING {
+            return Err(Fail(BAD_ALLOC, 0));
+        }
+        self.presenting.jobs.push(job);
+        self.show_pictures();
+        Ok(())
+    }
+
+    /// Whether the graphics card has finished, and the app agrees.
+    fn is_ready(&self, p: &Picture) -> bool {
+        let told = match self.things.get(&p.wait_fence) {
+            Some(Thing::Fence(f)) => f.is_given(),
+            _ => true,
+        };
+        told && p.surface.borrow().buffer.as_ref().is_none_or(|b| b.is_finished())
+    }
+
+    /// Do what is due. Pictures for one window stay in order.
+    pub fn show_pictures(&mut self) {
+        let (now, mut late) = (count(), BTreeSet::new());
+        let mut i = 0;
+        while let Some(j) = self.presenting.jobs.get(i) {
+            let ready =
+                j.target <= now && !late.contains(&j.window) && j.picture.as_ref().is_none_or(|p| self.is_ready(p));
+            if !ready {
+                if j.target <= now {
+                    late.insert(j.window);
+                }
+                i += 1;
+                continue;
+            }
+            let job = self.presenting.jobs.remove(i);
+            if let Some(p) = &job.picture {
+                self.show(job.client, job.window, p);
+                self.presenting.shown.insert(job.window, now);
+            }
+            self.finish_job(job, CompleteMode::COPY);
+        }
+    }
+
+    fn show(&mut self, client: u32, window: u32, p: &Picture) {
+        let Ok(t) = self.target(window, false) else { return };
+        let (x, y) = (t.x + p.at.0, t.y + p.at.1);
+        let from = p.surface.borrow();
+        let mut clip = t.clip.within(&Rect::new(x, y, from.w, from.h));
+        if let Some(u) = &p.update {
+            clip = clip.meet(&u.moved(x, y));
+        }
+        let Some(b) = &from.buffer else {
+            crate::surface::copy(&mut t.surface.borrow_mut(), &clip, &from, x, y, crate::surface::Mode::COPY);
+            return self.shown(&t);
+        };
+        // Straight to where it is needed, since this happens for each picture.
+        let (mut to, mut failed) = (t.surface.borrow_mut(), None);
+        let (width, mask) = (to.w as usize, depth_mask(from.depth));
+        for r in clip.rects() {
+            let rows = to.pixels.chunks_exact_mut(width).enumerate().take(r.y1 as usize).skip(r.y0 as usize);
+            let lines = rows.map(|(line, row)| ((line as i32 - y) as usize, &mut row[r.x0 as usize..r.x1 as usize]));
+            if let Err(e) = b.read((r.x0 - x) as usize, lines) {
+                failed = Some(e);
+            }
+            if mask != u32::MAX {
+                let rows = to.pixels.chunks_exact_mut(width).take(r.y1 as usize).skip(r.y0 as usize);
+                rows.for_each(|row| row[r.x0 as usize..r.x1 as usize].iter_mut().for_each(|p| *p &= mask));
+            }
+        }
+        drop(to);
+        if let Some(e) = failed {
+            self.say(client, format!("showed something that we can't read: {e}"));
+        }
+        self.shown(&t);
+    }
+
+    fn shown(&mut self, t: &Target) {
+        if let Some(top) = t.top.filter(|_| !t.clip.is_empty()) {
+            self.mark(top);
+        }
+    }
+
+    /// Tell who wants to know, and give the memory back.
+    fn finish_job(&mut self, job: Job, mode: CompleteMode) {
+        let kind = if job.picture.is_some() { CompleteKind::PIXMAP } else { CompleteKind::NOTIFY_MSC };
+        let (ust, msc) = (clock(), count());
+        let mut all = vec![(job.window, job.serial)];
+        all.extend(job.picture.iter().flat_map(|p| &p.notifies).map(|n| (n.window, n.serial)));
+        for (window, serial) in all {
+            self.tell_watchers(window, present::EventMask::COMPLETE_NOTIFY, |event| CompleteNotifyEvent {
+                response_type: GE_GENERIC_EVENT,
+                extension: PRESENT.major,
+                sequence: 0,
+                length: 0,
+                event_type: COMPLETE_NOTIFY_EVENT,
+                kind,
+                mode,
+                event,
+                window,
+                serial,
+                ust,
+                msc,
+            });
+        }
+        let Some(p) = job.picture else { return };
+        if let Some(Thing::Fence(f)) = self.things.get_mut(&p.idle_fence) {
+            f.give();
+        }
+        self.tell_watchers(job.window, present::EventMask::IDLE_NOTIFY, |event| IdleNotifyEvent {
+            response_type: GE_GENERIC_EVENT,
+            extension: PRESENT.major,
+            sequence: 0,
+            length: 0,
+            event_type: IDLE_NOTIFY_EVENT,
+            event,
+            window: job.window,
+            serial: job.serial,
+            pixmap: p.pixmap,
+            idle_fence: p.idle_fence,
+        });
+    }
+
+    fn tell_watchers<E: x11rb_protocol::x11_utils::Serialize>(
+        &mut self,
+        window: u32,
+        mask: present::EventMask,
+        event: impl Fn(u32) -> E,
+    ) {
+        let wants = |w: &&Watcher| w.window == window && w.mask & u32::from(mask) != 0;
+        let to: Vec<(u32, u32)> = self.presenting.watchers.iter().filter(wants).map(|w| (w.client, w.id)).collect();
+        to.into_iter().for_each(|(c, id)| self.long_event(c, event(id)));
+    }
+
+    /// Drivers learn from this that they need memory of another size, or that
+    /// there is nothing to wait for any more.
+    pub fn tell_drivers(&mut self, id: u32, gone: bool) {
+        let p = &self.presenting;
+        if p.watchers.is_empty() && p.jobs.is_empty() && p.shown.is_empty() {
+            return;
+        }
+        let Some(w) = self.windows.get(&id) else { return };
+        let (x, y, width, height) = (w.x as i16, w.y as i16, w.w as u16, w.h as u16);
+        self.tell_watchers(id, present::EventMask::CONFIGURE_NOTIFY, |event| ConfigureNotifyEvent {
+            response_type: GE_GENERIC_EVENT,
+            extension: PRESENT.major,
+            sequence: 0,
+            length: 0,
+            event_type: CONFIGURE_NOTIFY_EVENT,
+            event,
+            window: id,
+            x,
+            y,
+            width,
+            height,
+            off_x: 0,
+            off_y: 0,
+            pixmap_width: width,
+            pixmap_height: height,
+            pixmap_flags: gone as u32,
+        });
+        if gone {
+            let (old, rest) = std::mem::take(&mut self.presenting.jobs).into_iter().partition(|j| j.window == id);
+            self.presenting.jobs = rest;
+            let old: Vec<Job> = old;
+            old.into_iter().for_each(|j| self.finish_job(j, CompleteMode::SKIP));
+            self.presenting.watchers.retain(|w| w.window != id);
+            self.presenting.shown.remove(&id);
+        }
+    }
+
+    /// Memory to wait for, and when to look again at the latest.
+    pub fn pictures_wait(&self) -> (Vec<Rc<GraphicsMemory>>, Option<Instant>) {
+        let (now, at) = (count(), Instant::now());
+        let (mut memory, mut next) = (vec![], None);
+        for j in &self.presenting.jobs {
+            let time = if j.target > now {
+                // When that one begins.
+                (j.target.saturating_mul(SECOND).div_ceil(RATE)).saturating_sub(clock()).clamp(1, 3600 * SECOND)
+            } else {
+                let p = j.picture.as_ref();
+                match p.and_then(|p| p.surface.borrow().buffer.clone()).filter(|b| !b.is_finished()) {
+                    Some(b) => {
+                        memory.push(b);
+                        continue;
+                    }
+                    // Waits for a signal, which nobody will tell us about.
+                    None => 2000,
+                }
+            };
+            let time = at + Duration::from_micros(time);
+            next = next.into_iter().chain([time]).min();
+        }
+        (memory, next)
+    }
+}
+
+/// A pixmap made from nothing but graphics memory needs its pixels sometimes.
+pub fn pulled(s: &Rc<RefCell<Surface>>) {
+    if s.borrow().buffer.is_some() {
+        s.borrow_mut().pull();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::target;
+
+    #[test]
+    fn targets() {
+        // In the future, now and at the next one.
+        assert_eq!(target(20, 10, 0, 0, false), 20);
+        assert_eq!(target(0, 10, 0, 0, true), 10);
+        assert_eq!(target(10, 10, 0, 0, false), 11);
+        // Every fourth, plus one.
+        assert_eq!(target(0, 10, 4, 1, false), 13);
+        assert_eq!(target(0, 9, 4, 1, true), 9);
+        assert_eq!(target(0, 9, 4, 1, false), 13);
+        assert_eq!(target(0, 9, 4, 3, false), 11);
+    }
+}

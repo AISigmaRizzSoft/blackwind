@@ -235,7 +235,7 @@ pub struct SharedMemory {
     access: Access,
 }
 
-const FIXED_SIZE: i32 = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+pub(crate) const FIXED_SIZE: i32 = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
 
 impl SharedMemory {
     /// `bytes` is rounded up to a whole word.

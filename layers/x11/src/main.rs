@@ -20,6 +20,7 @@ mod draw;
 mod ext;
 mod font;
 mod glx;
+mod gpu;
 mod input;
 mod keymap;
 mod manage;
@@ -28,6 +29,7 @@ mod render;
 mod selection;
 mod server;
 mod surface;
+mod sync;
 mod window;
 mod xinput;
 mod xinput1;
@@ -35,6 +37,7 @@ mod xkb;
 
 use bw_native::{Display, Event};
 use bwbus::{until_session_ends, Bus};
+use bwos::gpu::RenderDevice;
 use bwos::unix::{peer, user, Watch};
 use bwos::{wait, Wait};
 use client::Client;
@@ -204,7 +207,11 @@ fn listen(path: &Path) -> Result<UnixListener> {
 
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [name] = &args[..] else { return Err(Error::other("usage: bw-x11 :N")) };
+    let (name, device) = match &args[..] {
+        [name] => (name, None),
+        [name, device] => (name, Some(Path::new(device))),
+        _ => return Err(Error::other("usage: bw-x11 :N [/dev/dri/renderD128]")),
+    };
     let mut bus = Bus::connect()?;
     let mut display = Display::open(&mut bus)?;
     let screen = loop {
@@ -219,7 +226,12 @@ fn run() -> Result<()> {
         None => Fonts::installed(),
     };
     let look = Look::new(fonts.ok_or_else(|| Error::other("no fonts found"))?);
-    let mut server = Server::new(display, screen, Input::new()?, look);
+    let device = device.map_or_else(RenderDevice::find, RenderDevice::at);
+    match &device {
+        Ok(d) => eprintln!("x11: apps draw with {}", d.path().display()),
+        Err(e) => eprintln!("x11: apps draw without the graphics card: {e}"),
+    }
+    let mut server = Server::new(display, screen, Input::new()?, look, device.ok());
     let listener = Watch(listen(&socket_path(name)?)?);
     bus.ready()?;
 
@@ -237,6 +249,8 @@ fn run() -> Result<()> {
         server.ask_again();
         server.dismiss_popups();
         server.repeat_key();
+        server.wake_up();
+        server.show_pictures();
         for id in std::mem::take(&mut server.leaving) {
             server.end(id, None);
         }
@@ -262,8 +276,11 @@ fn run() -> Result<()> {
         }));
         let clients = 3..sources.len();
         sources.extend(server.selections.waits());
+        let (memory, pictures_at) = server.pictures_wait();
+        sources.extend(memory.iter().map(|m| Wait::read(&**m)));
         let now = Instant::now();
-        let next = server.input.repeat_at().into_iter().chain(server.ask_again_at()).min();
+        let next = server.input.repeat_at().into_iter().chain(server.ask_again_at());
+        let next = next.chain(server.wake_up_at()).chain(pictures_at).min();
         let until = next.map(|at| at.saturating_duration_since(now));
         let until =
             if ids.iter().any(|i| i.1) || !server.leaving.is_empty() { Some(Default::default()) } else { until };

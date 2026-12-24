@@ -215,6 +215,7 @@ fn nonsense(r: &mut Random, base: u32) -> Vec<u8> {
         5 => ([1, 8, 12, 53, 55, 56][r.below(6) as usize], r.next() as u8),
         6 => (128 + r.below(10) as u8, r.below(62) as u8),
         7 if r.below(8) == 0 => (139, r.below(7) as u8),
+        7 if r.below(4) == 0 => (140 + r.below(3) as u8, r.below(22) as u8),
         7 => (138, r.below(37) as u8),
         _ => (131, r.below(37) as u8),
     };
@@ -282,7 +283,10 @@ fn nearly(r: &mut Random, base: u32) -> Vec<u8> {
     let device = |r: &mut Random| [0, 1, 2, 3, 4, 5, 6, 0x100][r.below(8) as usize];
     let cursor = |r: &mut Random| [0, base + 22, base + 23][r.below(3) as usize];
     let (root, atom) = (0x100, 1 + r.below(200));
-    let (major, minor, body) = match r.below(44) {
+    // Things for SYNC, which no request above makes.
+    let new = |r: &mut Random| base + 32 + r.below(6);
+    let time = |r: &mut Random| [r.below(2).wrapping_neg(), [0, 5, 90, r.next()][r.below(4) as usize]];
+    let (major, minor, body) = match r.below(50) {
         0 => (2, 0, vec![window, 1 << 1, r.next() & 0xffffff]),
         1 => (12, 0, vec![window, 1 << r.below(5), odd(r)]),
         2 => (12, 0, vec![window, 1 << 6, r.below(5)]),
@@ -363,6 +367,39 @@ fn nearly(r: &mut Random, base: u32) -> Vec<u8> {
         // Selections, and dragging, with itself and with others.
         41 => (22, 0, vec![window, atom, 0]),
         42 => (24, 0, vec![window, atom, 1 + r.below(200), 1 + r.below(200), 0]),
+        44 | 45 => {
+            let (a, b) = (new(r), new(r));
+            let [hi, lo] = time(r);
+            match r.below(12) {
+                0 => (140, 2, vec![a, hi, lo]),
+                1 => (140, 3 + r.below(2), vec![a, hi, lo]),
+                2 => (140, 6, vec![a]),
+                3 => (140, 8 + r.below(2), vec![a, 63, b, r.below(2), hi, lo, r.below(5), hi, lo, 1]),
+                4 => (140, 11, vec![a]),
+                5 => (140, 14, vec![window, a, r.below(2)]),
+                6 => (140, 15 + r.below(3), vec![a]),
+                7 => (140, 18, vec![a]),
+                // Waiting for the time, but not for long.
+                8 => (140, 7, vec![0x120, 1, 0, r.below(9), 2, hi, lo]),
+                // The first is given at once.
+                9 => (140, 19, vec![b, a]),
+                _ => (140, 3, vec![a, hi, lo]),
+            }
+        }
+        46..50 => {
+            let (wait, idle) = ([0, 0, 0, new(r)][r.below(4) as usize], [0, new(r)][r.below(2) as usize]);
+            let update = [0, region][r.below(2) as usize];
+            let when = [0, r.below(5), 0, [0, 3, r.next()][r.below(3) as usize], 0, r.below(4), 0];
+            match r.below(6) {
+                0 => (142, 3, vec![new(r), window, r.below(16)]),
+                1 => (142, 2, [vec![window, 1, 0], when[1..].to_vec()].concat()),
+                2 => (141, [2, 3, 5, 6, 8][r.below(5) as usize], vec![drawable, window, 0x2018, 0]),
+                _ => {
+                    let what = vec![window, base, 1, 0, update, pair(r), 0, wait, idle, r.below(8)];
+                    (142, 1, [what, when.to_vec(), vec![window; 2 * r.below(2) as usize]].concat())
+                }
+            }
+        }
         43 => {
             // Messages, mostly to the window that stands for apps that don't use
             // X11. All tests have made the atoms for dragging by now.
