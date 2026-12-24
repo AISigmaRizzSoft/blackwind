@@ -214,13 +214,6 @@ GtkIconTheme *gtk_icon_theme_get_for_display(GdkDisplay *d) {
         GtkSettings *s = gtk_settings_get_default();
         if (s)
             g_object_bind_property(s, "gtk-icon-theme-name", t, "theme-name", G_BINDING_SYNC_CREATE);
-        GApplication *a = g_application_get_default();
-        const char *base = a ? g_application_get_resource_base_path(a) : NULL;
-        if (base) {
-            char *path = g_strconcat(base, "/icons/", NULL);
-            gtk_icon_theme_add_resource_path(t, path);
-            g_free(path);
-        }
     }
     return t;
 }

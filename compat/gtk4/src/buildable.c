@@ -371,12 +371,18 @@ static gboolean add_special(GtkBuildable *o, GObject *c, GtkWidget *w, const cha
         return gtk_fixed_put(GTK_FIXED(o), w, 0, 0), TRUE;
     if (GTK_IS_GRID(o))
         return gtk_grid_attach(GTK_GRID(o), w, 0, 0, 1, 1), TRUE;
+    if (GTK_IS_SHORTCUTS_WINDOW(o) && GTK_IS_SHORTCUTS_SECTION(w))
+        return gtk_shortcuts_window_add_section(GTK_SHORTCUTS_WINDOW(o), GTK_SHORTCUTS_SECTION(w)), TRUE;
+    if (GTK_IS_SHORTCUTS_SECTION(o) && GTK_IS_SHORTCUTS_GROUP(w))
+        return gtk_shortcuts_section_add_group(GTK_SHORTCUTS_SECTION(o), GTK_SHORTCUTS_GROUP(w)), TRUE;
     if (GTK_IS_BOX(o))
         return gtk_box_append(GTK_BOX(o), w), TRUE;
     if (GTK_IS_TEXT_VIEW(o))
         return gtk_text_view_add_overlay(GTK_TEXT_VIEW(o), w, 0, 0), TRUE;
     GParamSpec *p = g_object_class_find_property(G_OBJECT_GET_CLASS(o), "child");
-    if (p && p->flags & G_PARAM_WRITABLE && p->value_type == GTK_TYPE_WIDGET)
+    /* Other libraries have their own way, and use the usual one inside of theirs. */
+    if (p && p->flags & G_PARAM_WRITABLE && p->value_type == GTK_TYPE_WIDGET &&
+        g_str_has_prefix(g_type_name(p->owner_type), "Gtk"))
         return g_object_set(o, "child", w, NULL), TRUE;
     return FALSE;
 #undef TYPE

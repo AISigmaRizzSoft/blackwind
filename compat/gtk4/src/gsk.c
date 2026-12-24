@@ -1440,9 +1440,6 @@ void gtk_snapshot_render_layout(GtkSnapshot *s, GtkStyleContext *context, double
     gtk_snapshot_append_layout(s, l, &color);
     gtk_snapshot_restore(s);
 }
-void gtk_snapshot_render_background(GtkSnapshot *s, GtkStyleContext *c, double x, double y, double w, double h) {}
-void gtk_snapshot_render_frame(GtkSnapshot *s, GtkStyleContext *c, double x, double y, double w, double h) {}
-void gtk_snapshot_render_focus(GtkSnapshot *s, GtkStyleContext *c, double x, double y, double w, double h) {}
 
 GskRenderNode *gtk_snapshot_to_node(GtkSnapshot *s) {
     while (S(s)->states->len > 1)

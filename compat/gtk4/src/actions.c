@@ -317,18 +317,27 @@ void kg_actionable_activate(GtkWidget *w) {
     g_free(name);
 }
 
+/* Classes of other libraries do this themselves, and call these for their properties. */
+#define IFACE(a) GTK_ACTIONABLE_GET_IFACE(a)
 const char *gtk_actionable_get_action_name(GtkActionable *a) {
+    if (IFACE(a)->get_action_name)
+        return IFACE(a)->get_action_name(a);
     char *name = action_of(a);
     const char *out = g_intern_string(name);
     g_free(name);
     return out;
 }
 void gtk_actionable_set_action_name(GtkActionable *a, const char *name) {
-    g_object_set(a, "action-name", name, NULL);
+    if (IFACE(a)->set_action_name)
+        IFACE(a)->set_action_name(a, name);
+    else
+        g_object_set(a, "action-name", name, NULL);
     kg_watch_action(GTK_WIDGET(a));
 }
 GVariant *gtk_actionable_get_action_target_value(GtkActionable *a) {
     GVariant *v = NULL;
+    if (IFACE(a)->get_action_target_value)
+        return IFACE(a)->get_action_target_value(a);
     g_object_get(a, "action-target", &v, NULL);
     if (v)
         g_variant_unref(v);
@@ -337,7 +346,10 @@ GVariant *gtk_actionable_get_action_target_value(GtkActionable *a) {
 void gtk_actionable_set_action_target_value(GtkActionable *a, GVariant *v) {
     if (v)
         g_variant_ref_sink(v);
-    g_object_set(a, "action-target", v, NULL);
+    if (IFACE(a)->set_action_target_value)
+        IFACE(a)->set_action_target_value(a, v);
+    else
+        g_object_set(a, "action-target", v, NULL);
     if (v)
         g_variant_unref(v);
     kg_watch_action(GTK_WIDGET(a));

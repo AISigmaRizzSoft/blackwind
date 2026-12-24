@@ -1028,12 +1028,15 @@ static void startup(GApplication *g) {
     const char *base = g_application_get_resource_base_path(g);
     if (!base)
         return;
-    char *icons = g_strconcat(base, "/icons/", NULL);
+    char *under = g_strdup(base), *icons;
+    if (g_str_has_suffix(under, "/"))
+        under[strlen(under) - 1] = 0;
+    icons = g_strconcat(under, "/icons/", NULL);
     gtk_icon_theme_add_resource_path(gtk_icon_theme_get_for_display(kg_display()), icons);
     g_free(icons);
     static const char *const menus[] = {"/gtk/menus.ui", "/gtk/menus-common.ui"};
     for (guint i = 0; i < G_N_ELEMENTS(menus); i++) {
-        char *path = g_strconcat(base, menus[i], NULL);
+        char *path = g_strconcat(under, menus[i], NULL);
         if (g_resources_get_info(path, 0, NULL, NULL, NULL)) {
             if (!A(a)->menu_builder)
                 A(a)->menu_builder = gtk_builder_new();
@@ -1041,6 +1044,7 @@ static void startup(GApplication *g) {
         }
         g_free(path);
     }
+    g_free(under);
     GObject *bar = A(a)->menu_builder ? gtk_builder_get_object(A(a)->menu_builder, "menubar") : NULL;
     if (G_IS_MENU_MODEL(bar))
         gtk_application_set_menubar(a, G_MENU_MODEL(bar));

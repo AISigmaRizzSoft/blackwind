@@ -1666,6 +1666,9 @@ GtkLayoutManager *kg_layout_manager(GtkWidget *w) {
         gtk_widget_set_layout_manager(w, g_object_new(layout, NULL));
     return W(w)->layout_manager;
 }
+GtkLayoutManager *gtk_widget_get_layout_manager(GtkWidget *w) {
+    return kg_layout_manager(w);
+}
 static void constructed(GObject *o) {
     GtkWidget *w = (GtkWidget *) o;
     kg_layout_manager(w);
@@ -1682,6 +1685,12 @@ static void real_css_changed(GtkWidget *w, GtkCssStyleChange *c) {}
 static void real_system_changed(GtkWidget *w, GtkSystemSetting s) {
     for (GtkWidget *c = W(w)->first; c; c = W(c)->next)
         system_changed(c, s);
+}
+
+/* Classes call these of their parents without a look. */
+static void real_flags_changed(GtkWidget *w, GtkStateFlags old) {}
+static void real_direction_changed(GtkWidget *w, GtkTextDirection old) {
+    gtk_widget_queue_resize(w);
 }
 
 void gtk_widget__class_init(GtkWidgetClass *c) {
@@ -1710,6 +1719,8 @@ void gtk_widget__class_init(GtkWidgetClass *c) {
     c->system_setting_changed = real_system_changed;
     c->snapshot = real_snapshot;
     c->contains = real_contains;
+    c->state_flags_changed = real_flags_changed;
+    c->direction_changed = real_direction_changed;
     void kg_events_class(GtkWidgetClass *);
     kg_events_class(c);
     GtkWidgetClassPrivate *p = kg_class(c);

@@ -193,7 +193,7 @@ class Kind:
     def copy(self, v):
         if self.weak:
             return v
-        return {"string": f"g_strdup({v})", "object": f"({v} ? g_object_ref_sink({v}) : NULL)",
+        return {"string": f"g_strdup({v})", "object": f"({v} ? {'g_object_ref' if self.c == 'GObject *' else 'g_object_ref_sink'}({v}) : NULL)",
                 "boxed": f"({v} ? g_boxed_copy({self.gtype}, {v}) : NULL)",
                 "variant": f"({v} ? g_variant_ref_sink({v}) : NULL)",
                 "expression": f"({v} ? gtk_expression_ref({v}) : NULL)"}.get(self.how, v)

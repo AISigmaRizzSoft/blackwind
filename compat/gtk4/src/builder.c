@@ -912,6 +912,8 @@ static GObject *construct(GtkBuilder *b, const Tag *t, const Tag **rest, GError 
         if (G_IS_INITIALLY_UNOWNED(o))
             g_object_ref_sink(o);
     }
+    if (GTK_IS_BUILDER_LIST_ITEM_FACTORY(o) && !GTK_BUILDER_LIST_ITEM_FACTORY_P(o)->scope)
+        gtk_builder_list_item_factory__put_scope(GTK_BUILDER_LIST_ITEM_FACTORY(o), scope);
     B(b)->order = g_slist_prepend(B(b)->order, o);
     const char *id = attr(t, "id");
     if (id) {

@@ -168,3 +168,12 @@ typedef struct {
 #define GTK_DROP_TARGET_FIELDS GCancellable *stop; gboolean dropped;
 #define GTK_DROP_TARGET_ASYNC_FIELDS gboolean rejected;
 #define GTK_DRAG_ICON_FIELDS GtkWidget *focus;
+#define GTK_DRAWING_AREA_FIELDS GtkDrawingAreaDrawFunc draw; gpointer data; GDestroyNotify free;
+#define GTK_CALENDAR_FIELDS GtkWidget *title, *grid, *cells[42], *names[7], *weeks[6]; guint32 marks; int hidden_day;
+#define GTK_STATUSBAR_FIELDS GtkWidget *label; GPtrArray *names; GArray *stack; guint last;
+#define GTK_MEDIA_CONTROLS_FIELDS GtkWidget *play, *time, *bar, *volume; gboolean busy; gulong id;
+#define GTK_VIDEO_FIELDS GtkWidget *picture, *controls;
+#define GTK_SHORTCUTS_WINDOW_FIELDS GtkWidget *stack, *switcher;
+#define GTK_SHORTCUTS_SECTION_FIELDS GtkWidget *flow;
+#define GTK_SHORTCUTS_SHORTCUT_FIELDS GtkWidget *keys, *text, *more;
+#define GTK_SHORTCUTS_GROUP_FIELDS GtkWidget *label;
