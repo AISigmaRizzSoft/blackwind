@@ -15,6 +15,7 @@ static GPtrArray *hovered;     /* what the pointer is in, from the inside */
 static KgWindow *keys;         /* window with the keyboard */
 static GList *active;          /* gestures that go on */
 static GdkEvent *current;      /* the last event */
+static int edge;               /* of the window, where it can be resized */
 static GtkWidget *tip_for;
 static guint tip_timer;
 
@@ -573,6 +574,15 @@ static void crossing(GtkWidget *w, GdkEventType type, gboolean is_pointer) {
 }
 
 static void update_cursor(void) {
+    static const char *const edges[] = {
+        [KN_TOP] = "n-resize", [KN_BOTTOM] = "s-resize", [KN_LEFT] = "w-resize", [KN_RIGHT] = "e-resize",
+        [KN_TOP | KN_LEFT] = "nw-resize", [KN_TOP | KN_RIGHT] = "ne-resize",
+        [KN_BOTTOM | KN_LEFT] = "sw-resize", [KN_BOTTOM | KN_RIGHT] = "se-resize",
+    };
+    if (edge) {
+        kn_set_cursor(edges[edge]);
+        return;
+    }
     for (guint i = 0; hovered && i < hovered->len; i++) {
         GdkCursor *c = W(hovered->pdata[i])->cursor;
         for (; c && !gdk_cursor_get_name(c); c = gdk_cursor_get_fallback(c)) {}
@@ -750,7 +760,18 @@ static void route_pointer(KgWindow *w, const KnEvent *e) {
         py = e->y;
         if (e->kind == KN_BUTTON)
             hide_tip();
+        int now = grab ? 0 : kg_window_edge(w, px, py);
+        if (now != edge) {
+            edge = now;
+            update_cursor();
+        }
+        if (edge && type == GDK_BUTTON_PRESS && e->button == 1) {
+            kn_start_resize(w->number, edge);
+            return;
+        }
     }
+    if (kg_window_blocked(w))
+        return;
     if (!grab)
         hover(under_pointer());
     GtkWidget *target = grab ? grab : hovered && hovered->len ? hovered->pdata[0] : NULL;
@@ -787,8 +808,16 @@ static void route_key(KgWindow *w, const KnEvent *e) {
         target = focus;
     hide_tip();
     GdkEvent *event = kg_event_new(e->down ? GDK_KEY_PRESS : GDK_KEY_RELEASE, w, e);
-    if (gtk_widget_get_mapped(target))
-        propagate(target, event);
+    GtkWidget *top = GTK_IS_ROOT(root) ? g_object_ref(GTK_WIDGET(root)) : NULL;
+    if (gtk_widget_get_mapped(target) && !kg_window_blocked(w)) {
+        GdkEvent *old = current;
+        current = event;
+        gboolean done = top && kg_window_key(top, event, TRUE);
+        current = old;
+        if (!done && !propagate(target, event) && top)
+            kg_window_key(top, event, FALSE);
+    }
+    g_clear_object(&top);
     gdk_event_unref(event);
 }
 

@@ -45,6 +45,8 @@ KnNode kn_at(KnNode top, double x, double y, int (*skip)(KnNode, void *), void *
 typedef struct {
     float margin[4], border[4], padding[4]; /* top, right, bottom, left */
     float min_width, min_height;
+    float gap[2];    /* between the widgets in it, across and down */
+    float icon_size; /* 0 if nobody said */
     float font_size, line_height, opacity;
     uint32_t color, background; /* 0xAARRGGBB, not premultiplied */
     int weight, italic;

@@ -1664,6 +1664,8 @@ static void constructed(GObject *o) {
     GType layout = KG_CLASS_OF(w)->layout;
     if (layout && !W(w)->layout_manager)
         gtk_widget_set_layout_manager(w, g_object_new(layout, NULL));
+    void kg_layout_ready(GtkWidget *);
+    kg_layout_ready(w);
     G_OBJECT_CLASS(g_type_class_peek_static(G_TYPE_INITIALLY_UNOWNED))->constructed(o);
 }
 

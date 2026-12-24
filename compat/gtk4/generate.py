@@ -49,6 +49,10 @@ WEAK = {("GtkWidget", "parent"), ("GtkWidget", "root"), ("GtkWindow", "transient
         ("GdkClipboard", "display"), ("GdkCairoContext", "x"), ("GdkDrawContext", "display"),
         ("GdkDrawContext", "surface"), ("GtkStyleContext", "display"), ("GtkInscription", "x"),
         ("GtkLayoutChild", "layout-manager"), ("GtkLayoutChild", "child-widget")}
+# Properties for a widget that is directly in the one that has it.
+CHILDREN = {"child", "start-child", "end-child", "center-widget", "start-widget", "end-widget"}
+INDIRECT = {"GtkScrolledWindow", "GtkPopover", "GtkSearchBar", "GtkExpander", "GtkMenuButton", "GtkStackPage",
+            "GtkOverlayLayout"}
 # Not GObjects, so they are written by hand, or not in the headers.
 OWN_KIND = {"GskNglRenderer", "GskBroadwayRenderer", "GtkExpression", "GskRenderNode", "GdkEvent", "GtkParamSpecExpression"}
 
@@ -466,7 +470,7 @@ class Writer:
                         "".join(f"    {p.kind.free('f->' + p.field)};\n" for p in props if p.kind.free("x")) +
                         f"    (void) f;\n    G_OBJECT_CLASS({low}__parent)->finalize(o);\n}}\n")
         if props:
-            self.properties(low, name, big, props)
+            self.properties(e, low, name, big, props)
         # The class.
         self.out.append(f"static void {low}__describe({struct} *c) {{\n"
                         f"    {low}__parent = g_type_class_peek_parent(c);\n"
@@ -516,7 +520,7 @@ class Writer:
             self.head.append(f"#define {big}_VTABLE(o) G_TYPE_INSTANCE_GET_CLASS((o), {low}_get_type(), {struct})")
             self.calls(e, record, f"{big}_VTABLE")
 
-    def properties(self, low, name, big, props):
+    def properties(self, e, low, name, big, props):
         self.out.append(f"GParamSpec *{low}__props[{len(props) + 1}];")
         gets, sets = [], []
         for p in props:
@@ -538,7 +542,10 @@ class Writer:
             free = k.free("old")
             self.out.append(f"gboolean {low}__put_{p.field}({name} *self, {k.c} v) {{\n"
                             f"    {k.c} old = {f};\n    if ({k.same('old', 'v')}) return FALSE;\n"
-                            f"    {f} = {k.copy('v')};\n" + (f"    {free};\n" if free else "") +
+                            f"    {f} = {k.copy('v')};\n" +
+                            (f"    kg_child_changed((GtkWidget *) self, old, v);\n" if p.name in CHILDREN and
+                             name not in INDIRECT and k.c == "GtkWidget *" and is_a(e, self.space, "GtkWidget") else "") +
+                            (f"    {free};\n" if free else "") +
                             f"    if ({low}__changed) {low}__changed(self, {p.number});\n"
                             f"    g_object_notify_by_pspec(G_OBJECT(self), {low}__props[{p.number}]);\n"
                             "    return TRUE;\n}\n")

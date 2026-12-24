@@ -104,6 +104,8 @@ pub struct Style {
     pub font_weight: u16,
     pub italic: bool,
     pub line_height: f32,
+    /// For toolkits that draw icons themselves, or 0 if nobody said.
+    pub icon_size: f32,
     /// Custom properties, with nothing in them resolved yet.
     pub(crate) variables: Rc<BTreeMap<String, Vec<Token>>>,
 
@@ -118,6 +120,8 @@ pub struct Style {
     pub min_width: f32,
     pub max_width: f32,
     pub min_height: f32,
+    /// Between the widgets in one, across and down. For toolkits as well.
+    pub gap: [f32; 2],
     pub shadows: Rc<Vec<Shadow>>,
     pub outline: f32,
     pub outline_offset: f32,
@@ -135,6 +139,7 @@ impl Default for Style {
             font_weight: 400,
             italic: false,
             line_height: 1.3,
+            icon_size: 0.0,
             variables: Rc::default(),
             background: Color::TRANSPARENT,
             gradient: None,
@@ -146,6 +151,7 @@ impl Default for Style {
             min_width: 0.0,
             max_width: f32::INFINITY,
             min_height: 0.0,
+            gap: [0.0; 2],
             shadows: Rc::default(),
             outline: 0.0,
             outline_offset: 0.0,
@@ -167,6 +173,7 @@ impl Style {
             italic: self.italic,
             line_height: self.line_height,
             variables: self.variables.clone(),
+            icon_size: self.icon_size,
             ..Style::default()
         }
     }
@@ -444,6 +451,17 @@ impl Values<'_> {
                 _ => s.max_width = width(value)?,
             },
             "min-height" => s.min_height = width(value)?,
+            "icon-size" | "-gtk-icon-size" => s.icon_size = width(value)?,
+            // The first number of gap is for rows, the other way around than here.
+            "border-spacing" | "gap" => {
+                let v = words.iter().map(|w| width(w)).collect::<Option<Vec<_>>>()?;
+                s.gap = match v[..] {
+                    [both] => [both; 2],
+                    [a, b] if name == "gap" => [b, a],
+                    [a, b] => [a, b],
+                    _ => return None,
+                };
+            }
             "border-style" | "outline-style" => {
                 // Only solid lines exist, so this just turns them off.
                 match one()? {
@@ -536,6 +554,8 @@ fn copy(name: &str, from: &Style, to: &mut Style) -> Option<()> {
         "min-width" => to.min_width = from.min_width,
         "max-width" => to.max_width = from.max_width,
         "min-height" => to.min_height = from.min_height,
+        "icon-size" | "-gtk-icon-size" => to.icon_size = from.icon_size,
+        "border-spacing" | "gap" => to.gap = from.gap,
         "box-shadow" => to.shadows = from.shadows.clone(),
         "outline" => {
             (to.outline, to.outline_color, to.outline_offset) = (from.outline, from.outline_color, from.outline_offset);

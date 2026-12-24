@@ -56,7 +56,6 @@ void kg_draw_below(GtkWidget *);
 int kg_measure(GtkWidget *, GtkOrientation, int for_size, gboolean natural);
 void kg_state(GtkWidget *, GtkStateFlags, gboolean on);
 void kg_set_child(GtkWidget *self, GtkWidget **slot, GtkWidget *child);
-void kg_child_changed(GtkWidget *self, GtkWidget *old, GtkWidget *now);
 void kg_unparent_all(GtkWidget *);
 void kg_run_ticks(GtkWidget *root);
 gboolean kg_focus_children(GtkWidget *, GtkDirectionType);
@@ -64,6 +63,9 @@ void kg_bin_measure(GtkWidget *, GtkOrientation, int, int *, int *, int *, int *
 void kg_bin_allocate(GtkWidget *, int, int, int);
 void kg_put_at(GtkWidget *child, int x, int y, int w, int h);
 void kg_template_free(GtkWidget *, GType);
+
+/* layout.c */
+void kg_orientation_class(GtkWidget *);
 
 /* display.c */
 gboolean kg_open(void);
@@ -80,6 +82,14 @@ void kg_window_hidden(KgWindow *);
 GdkFrameClock *kg_clock(void);
 void kg_set_cursor(GtkWidget *);
 gint64 kg_now(void);
+
+/* window.c */
+gboolean kg_window_key(GtkWidget *root, GdkEvent *, gboolean before); /* accelerators, and what nobody wanted */
+int kg_window_edge(KgWindow *, double x, double y); /* sides to resize it by, as for kn_start_resize */
+gboolean kg_window_blocked(KgWindow *); /* there is a dialog in front of it */
+gboolean kg_run_wider_shortcuts(GtkWidget *root, GdkEvent *);
+void kg_window_controls(GtkWindow *); /* what they show may be something else */
+GtkWidget *kg_plain(const char *css_name); /* a widget that holds others in a layout */
 
 /* events.c */
 GdkEvent *kg_event_new(GdkEventType, KgWindow *, const KnEvent *);
@@ -115,9 +125,9 @@ KnPicture kg_picture(GskRenderNode *, int width, int height);
 void kg_node_draw(GskRenderNode *, cairo_t *);
 
 /* label.c */
-void kg_parse_markup(const char *markup, char **text, GArray **spans, GArray **links, PangoAttrList **attrs, GError **);
+void kg_parse_markup(const char *markup, char **text, GArray **links, PangoAttrList **attrs, GError **);
 char *kg_strip_mnemonic(const char *text, gunichar *key, int *at);
-GArray *kg_spans_of(PangoAttrList *);
+GArray *kg_spans_of(PangoAttrList *, float font_size);
 
 /* builder.c */
 void kg_template_init(GtkWidget *, GType);

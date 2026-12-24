@@ -12,6 +12,9 @@
 /* Signals that stop at the first handler that says it did something. */
 gboolean gtk_true_handled(GSignalInvocationHint *, GValue *, const GValue *, gpointer);
 
+/* For a class with a property for a widget in it. */
+void kg_child_changed(GtkWidget *self, GtkWidget *old, GtkWidget *now);
+
 #include "fields.h"
 #include "gdk-fields.h"
 #include "gsk-fields.h"

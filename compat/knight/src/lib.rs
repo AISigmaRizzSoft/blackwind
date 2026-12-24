@@ -241,6 +241,8 @@ struct CStyle {
     padding: [f32; 4],
     min_width: f32,
     min_height: f32,
+    gap: [f32; 2],
+    icon_size: f32,
     font_size: f32,
     line_height: f32,
     opacity: f32,
@@ -264,6 +266,7 @@ unsafe extern "C" fn kn_style(node: u64, to: *mut CStyle) {
         let s = l.ui.style(id);
         (to.margin, to.border, to.padding) = (s.margin.0, s.border.0, s.padding.0);
         (to.min_width, to.min_height) = (s.min_width, s.min_height);
+        (to.gap, to.icon_size) = (s.gap, s.icon_size);
         (to.font_size, to.line_height, to.opacity) = (s.font_size, s.line_height, s.opacity);
         (to.color, to.background) = (color(s.color), color(s.background));
         (to.weight, to.italic) = (s.font_weight as c_int, s.italic as c_int);

@@ -44,14 +44,14 @@ typedef struct {
 #define GTK_SHORTCUT_CONTROLLER_FIELDS GListModel *list;
 #define GTK_GESTURE_SWIPE_FIELDS double old_x, old_y, vx, vy; guint32 old_time;
 #define GTK_EVENT_CONTROLLER_SCROLL_FIELDS double left_x, left_y;
-#define GTK_APPLICATION_FIELDS GList *windows; GHashTable *accels; GHashTable *menus; guint next_id; GtkBuilder *menu_builder;
+#define GTK_APPLICATION_FIELDS GList *windows; GHashTable *accels; guint next_id; GtkBuilder *menu_builder; gulong muxed;
 #define GTK_APPLICATION_WINDOW_FIELDS GSimpleActionGroup *actions; guint number; GtkShortcutsWindow *help; GtkWidget *menubar;
 #define GTK_WINDOW_FIELDS \
-    int width, height, min_w, min_h; gboolean shown, sized, active; \
-    GtkWindowGroup *group; GtkWidget *frame; GtkWidget *last_focus;
+    int min_w, min_h, max_w, max_h, wait_state; gboolean shown, sized, keys, own_bar, gone; \
+    GtkWindowGroup *group; guint idle; GtkWidget *before; GList *children;
 #define GTK_WINDOW_GROUP_FIELDS GList *windows;
 #define GTK_POPOVER_FIELDS \
-    GtkWidget *contents; int dx, dy; gboolean pointing, up; int popup_w, popup_h; GtkWidget *old_focus;
+    GtkWidget *contents; int dx, dy; gboolean opening; int popup_w, popup_h; KnPlace place; GtkWidget *old_focus;
 #define GTK_LABEL_FIELDS \
     char *shown; GArray *spans; gunichar mnemonic; int sel_from, sel_to; PangoLayout *pango_layout; \
     GArray *links; gboolean pressed; PangoAttrList *markup_attrs;
@@ -63,3 +63,20 @@ typedef struct {
 #define GTK_BUILDER_FIELDS \
     GHashTable *objects; GSList *order; char *domain; GObject *template_object; GType template_type; void *later;
 #define GTK_BUILDER_C_SCOPE_FIELDS GHashTable *symbols;
+#define GTK_CUSTOM_LAYOUT_FIELDS GtkCustomRequestModeFunc mode; GtkCustomMeasureFunc measure; GtkCustomAllocateFunc allocate;
+#define GTK_CENTER_LAYOUT_FIELDS GtkWidget *start, *center, *end; GtkOrientation orientation; GtkBaselinePosition base;
+#define GTK_FIXED_LAYOUT_CHILD_FIELDS double x, y;
+#define GTK_STACK_FIELDS GPtrArray *list; GtkWidget *old; gint64 since; guint tick;
+#define GTK_REVEALER_FIELDS double at, from, to; gint64 since; guint tick;
+#define GTK_VIEWPORT_FIELDS gulong ids[2];
+#define GTK_SCROLLED_WINDOW_FIELDS GtkWidget *bars[2]; gboolean shown[2]; GtkWidget *view; gulong ids[2]; double vx, vy; guint tick; gint64 last;
+#define GTK_PANED_FIELDS GtkWidget *handle; int start; int space;
+#define GTK_ACTION_BAR_FIELDS GtkWidget *box, *start, *end, *revealer;
+#define GTK_WINDOW_CONTROLS_FIELDS GtkWidget *root;
+#define GTK_HEADER_BAR_FIELDS GtkWidget *handle, *center, *start, *end, *label, *controls[2];
+#define GTK_SNAPSHOT_FIELDS GArray *states; int split;
+#define GDK_TEXTURE_FIELDS cairo_surface_t *surface;
+#define GTK_ICON_THEME_FIELDS GPtrArray *paths, *resources, *chain; GHashTable *found;
+#define GTK_ICON_PAINTABLE_FIELDS char *resource; int size; cairo_surface_t *surface; gboolean tried;
+#define GTK_PICTURE_FIELDS gulong ids[2];
+#define GTK_IMAGE_FIELDS GdkPaintable *shown; gulong ids[2];
