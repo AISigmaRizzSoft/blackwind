@@ -1,0 +1,10 @@
+# An installed Linux app: found by the launcher, started from there, and
+# notifying the user through D-Bus. Needs foot and gdbus.
+session: ../sessions/linux-apps.yaml
+steps:
+  - wait-program: {name: linux-apps, state: exited, code: 0}
+  - key: 125
+  - wait-focus: Launcher
+  - key: 28
+  - wait-window: Notification
+  - wait-focus: got (uint32 1,)

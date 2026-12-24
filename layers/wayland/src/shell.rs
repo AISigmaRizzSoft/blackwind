@@ -4,7 +4,9 @@ use crate::positioner::Placement;
 use crate::surface::{Rect, Role};
 use crate::{Id, State};
 use bwos::SharedMemory;
-use bwwm::{Area, Popup, Record, FULLSCREEN, MAXIMIZED, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_WINDOWS, RESIZING};
+use bwwm::{
+    Area, Popup, Record, FULLSCREEN, MAXIMIZED, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_WINDOWS, MINIMIZED, RESIZING,
+};
 use std::sync::Mutex;
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
@@ -26,6 +28,7 @@ enum Kind {
     Toplevel {
         resource: XdgToplevel,
         title: String,
+        app: String,
         /// Maximized and full screen, as the app was last told or has asked.
         state: u32,
         /// The state to ask the compositor for, and whether it still has to
@@ -376,7 +379,7 @@ impl State {
         record.input =
             self.input_bounds(&parts).and_then(|r| r.overlap(&area)).map_or(Area::default(), |r| within(r, area));
         match &w.kind {
-            Kind::Toplevel { title, .. } => record.title = title.clone(),
+            Kind::Toplevel { title, app, .. } => (record.title, record.app) = (title.clone(), app.clone()),
             Kind::Popup { parent, rect, .. } => {
                 // `hide` takes popups down before their parent.
                 let Some(parent) = self.windows.get(parent).and_then(|p| p.slot) else { return };
@@ -513,6 +516,7 @@ impl Dispatch<XdgSurface, Id> for State {
                 let kind = Kind::Toplevel {
                     resource: toplevel,
                     title: String::new(),
+                    app: String::new(),
                     state: 0,
                     asked: false,
                     ask: false,
@@ -585,6 +589,12 @@ impl Dispatch<XdgToplevel, Id> for State {
         let Some(w) = state.windows.get_mut(id) else { return };
         let slot = w.slot.map(|s| s as usize);
         match request {
+            xdg_toplevel::Request::SetAppId { app_id } => {
+                if let Kind::Toplevel { app, .. } = &mut w.kind {
+                    w.changed |= slot.is_some() && *app != app_id;
+                    *app = app_id;
+                }
+            }
             xdg_toplevel::Request::SetTitle { title: new } => {
                 if let Kind::Toplevel { title, .. } = &mut w.kind {
                     w.changed |= slot.is_some() && *title != new;
@@ -610,7 +620,13 @@ impl Dispatch<XdgToplevel, Id> for State {
             xdg_toplevel::Request::UnsetMaximized => state.want_state(*id, MAXIMIZED, false),
             xdg_toplevel::Request::SetFullscreen { .. } => state.want_state(*id, FULLSCREEN, true),
             xdg_toplevel::Request::UnsetFullscreen => state.want_state(*id, FULLSCREEN, false),
-            // Parents, app ids, size limits and minimizing mean nothing here yet.
+            xdg_toplevel::Request::SetMinimized => {
+                if let Some(slot) = slot {
+                    let r = state.compositor.set_state(slot, MINIMIZED);
+                    state.sent(r);
+                }
+            }
+            // Parents and size limits mean nothing here yet.
             _ => {}
         }
     }

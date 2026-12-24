@@ -2,8 +2,22 @@
 //! Drawing. Everything is a rounded rectangle, a shadow of one, or a glyph.
 use crate::input::{cursor_x, text_left};
 use crate::style::{Color, Gradient, Shadow, Sides, Style};
-use crate::tree::{Id, Kind, Rect, Ui};
+use crate::tree::{Id, Image, Kind, Rect, Ui};
 use cosmic_text::{Buffer, Cursor};
+
+/// Draw an image so that it covers this area.
+pub(crate) fn draw_covering(pixels: &mut [u32], width: usize, area: Rect, image: &Image) {
+    let height = pixels.len() / width;
+    let mut canvas = Canvas { pixels, width: width as i32, height: height as i32, scale: 1.0 };
+    canvas.image(area, &Style::default(), image, true, area, 1.0);
+}
+
+/// Put one premultiplied color on another.
+fn over(top: u32, below: u32) -> u32 {
+    let left = 255 - (top >> 24);
+    let part = |shift: u32| ((below >> shift & 255) * left + 127) / 255 + (top >> shift & 255);
+    [0, 8, 16, 24].iter().map(|s| part(*s).min(255) << s).sum()
+}
 
 struct Canvas<'a> {
     pixels: &'a mut [u32],
@@ -61,7 +75,18 @@ impl Gradient {
         // Corners get exactly the first and last color.
         let length = (r.w * sin).abs() + (r.h * cos).abs();
         let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        move |x, y| self.at(((x - cx) * sin - (y - cy) * cos) / length.max(1.0) + 0.5)
+        // Looking colors up is much faster, but only worth it for large areas.
+        // Every half pixel is close enough even for hard edges.
+        let last = if length > 256.0 { (length * 2.0).min(8192.0) } else { 0.0 };
+        let table: Vec<Color> = (0..=last as usize).map(|i| self.at(i as f32 / last)).collect();
+        move |x, y| {
+            let t = ((x - cx) * sin - (y - cy) * cos) / length.max(1.0) + 0.5;
+            if last > 0.0 {
+                table[((t * last + 0.5) as usize).min(table.len() - 1)]
+            } else {
+                self.at(t)
+            }
+        }
     }
 }
 
@@ -236,8 +261,63 @@ impl Canvas<'_> {
         }
     }
 
-    fn text(&mut self, fonts: &mut crate::Fonts, lines: &Buffer, (x, y): (f32, f32), color: Color, clip: Rect) {
+    /// An image at its own size.
+    fn copy(&mut self, at: Rect, part: Rect, image: &Image) {
+        let edge = |v: f32, most: i32| (v.round() as i32).clamp(0, most) as usize;
+        let width = self.width as usize;
+        let (x0, x1) = (edge(part.x, self.width), edge(part.x + part.w, self.width));
+        for y in edge(part.y, self.height)..edge(part.y + part.h, self.height) {
+            let row = (y as f32 - at.y) as usize * image.width;
+            for x in x0..x1 {
+                let p = image.pixels[row + (x as f32 - at.x) as usize];
+                let to = &mut self.pixels[y * width + x];
+                *to = if p >> 24 == 255 { p } else { over(p, *to) };
+            }
+        }
+    }
+
+    fn image(&mut self, area: Rect, style: &Style, image: &Image, cover: bool, clip: Rect, fade: f32) {
+        let area = self.scaled(area);
+        let (iw, ih) = (image.width as f32, image.height() as f32);
+        let (across, down) = (area.w / iw, area.h / ih);
+        let scale = if cover { across.max(down) } else { across.min(down) };
+        if scale <= 0.0 {
+            return;
+        }
+        let (w, h) = ((iw * scale).round().max(1.0), (ih * scale).round().max(1.0));
+        let r = Rect { x: (area.x + (area.w - w) / 2.0).round(), y: (area.y + (area.h - h) / 2.0).round(), w, h };
+        let radius = fit(style.radius.0.map(|v| v * self.scale), &r);
+        let round = radius.iter().any(|v| *v > 0.0);
+        if scale == 1.0 && !round && fade == 1.0 {
+            return self.copy(r, r.overlap(&area).overlap(&clip), image);
+        }
+        // Average over what a pixel covers, or blend neighbors when enlarging.
+        let step = 1.0 / scale;
+        let samples = (step.ceil() as usize).clamp(if scale == 1.0 { 1 } else { 2 }, 8);
+        let count = (samples * samples) as f32 * 255.0;
+        self.each(r.overlap(&area), clip, |x, y| {
+            let mut sum = [0.0; 4];
+            for j in 0..samples {
+                for i in 0..samples {
+                    let at = |v: f32, n: usize| v + (n as f32 + 0.5) / samples as f32 - 0.5;
+                    let sx = ((at(x, i) - r.x) * step).clamp(0.0, iw - 1.0) as usize;
+                    let sy = ((at(y, j) - r.y) * step).clamp(0.0, ih - 1.0) as usize;
+                    let p = image.pixels[sy * image.width + sx];
+                    [16, 8, 0, 24].iter().zip(&mut sum).for_each(|(s, v)| *v += (p >> s & 255) as f32);
+                }
+            }
+            let a = sum[3] / count;
+            if a == 0.0 {
+                return (Color::TRANSPARENT, 0.0);
+            }
+            let color = Color([sum[0] / count / a, sum[1] / count / a, sum[2] / count / a, a].map(|v| v.min(1.0)));
+            (color.fade(fade), if round { coverage(distance(&r, &radius, x, y)) } else { 1.0 })
+        });
+    }
+
+    fn text(&mut self, fonts: &crate::Fonts, lines: &Buffer, (x, y): (f32, f32), color: Color, clip: Rect) {
         let base = cosmic_text::Color::rgb(0, 0, 0);
+        let fonts = &mut *fonts.get();
         for run in lines.layout_runs() {
             for g in run.glyphs {
                 let at = (x * self.scale, ((y + run.line_y) * self.scale).round());
@@ -292,14 +372,18 @@ impl Ui {
         }
         let (style, area, focused) = (n.style.clone(), n.content(), self.focus == Some(id));
         canvas.decorate(n.rect, &style, clip, fade);
+        if let Some(image) = &n.backdrop {
+            canvas.image(n.rect, &style, image, true, clip, fade);
+        }
         let (mut inner_clip, mut bar) = (clip, None);
         match &n.kind {
             Kind::Label { .. } => {
                 if let Some((_, lines)) = &n.lines {
                     let (at, lines) = ((text_left(area, lines), area.y), lines.clone());
-                    canvas.text(&mut self.fonts, &lines, at, style.color.fade(fade), clip);
+                    canvas.text(&self.fonts, &lines, at, style.color.fade(fade), clip);
                 }
             }
+            Kind::Image { image, .. } => canvas.image(area, &style, image, false, clip, fade),
             Kind::Switch { on } => {
                 let part = n.part("slider");
                 let x = if *on { area.x + area.w / 2.0 } else { area.x };
@@ -345,11 +429,11 @@ impl Ui {
                     canvas.fill(caret, [0.0; 4], clip, |_, _| color);
                 }
                 if shown.is_empty() && !hint.is_empty() {
-                    let hint = self.fonts.layout(&hint, &placeholder, None);
+                    let hint = self.fonts.get().layout(&hint, &placeholder, None);
                     let color = placeholder.color.fade(fade * placeholder.opacity);
-                    canvas.text(&mut self.fonts, &hint, (text_left(area, &hint), area.y), color, clip);
+                    canvas.text(&self.fonts, &hint, (text_left(area, &hint), area.y), color, clip);
                 } else {
-                    canvas.text(&mut self.fonts, &lines, (left, area.y), style.color.fade(fade), clip);
+                    canvas.text(&self.fonts, &lines, (left, area.y), style.color.fade(fade), clip);
                 }
             }
             Kind::Scroll { offset, content } => {
@@ -369,5 +453,35 @@ impl Ui {
             let look = Style { background: style.color.fade(0.3), radius: Sides([2.0; 4]), ..Style::default() };
             canvas.decorate(bar, &look, inner_clip, fade);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images() {
+        let red = 0xffff0000;
+        let image = Image::new(2, 1, vec![red, 0x80000080]).unwrap();
+        assert!(Image::new(2, 2, vec![0; 3]).is_none() && Image::new(0, 0, vec![]).is_none());
+        // Twice as large, and what is too wide is cut off on both sides.
+        let c = image.covering(2, 2);
+        assert_eq!((c.width, c.height()), (2, 2));
+        let c = image.covering(4, 2);
+        assert_eq!((c.pixels[0], c.pixels[4]), (red, red));
+        // Half see-through blue on white.
+        assert_eq!(over(0x80000080, 0xffffffff), 0xff7f7fff);
+        assert_eq!(over(0, 0x12345678), 0x12345678);
+        // At its own size, partly outside of the canvas.
+        let mut pixels = vec![0xffffffff; 4];
+        let mut canvas = Canvas { pixels: &mut pixels, width: 2, height: 2, scale: 1.0 };
+        let all = Rect { x: -9.0, y: -9.0, w: 99.0, h: 99.0 };
+        canvas.copy(
+            Rect { x: -1.0, y: 1.0, w: 2.0, h: 1.0 },
+            Rect { x: -1.0, y: 1.0, w: 2.0, h: 1.0 }.overlap(&all),
+            &image,
+        );
+        assert_eq!(pixels, [0xffffffff, 0xffffffff, 0xff7f7fff, 0xffffffff]);
     }
 }

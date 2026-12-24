@@ -7,6 +7,9 @@ use crate::tree::{Align, Id, Kind, Rect, Ui};
 /// How wide an entry or slider would like to be.
 const FIELD_WIDTH: f32 = 180.0;
 
+/// The least that is left of a text that may be cut off.
+const CUT_WIDTH: f32 = 40.0;
+
 /// The least a widget can do with, and what it would like.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 struct Want {
@@ -71,22 +74,33 @@ impl Ui {
         let largest = |f: fn(&Want) -> f32| wants.iter().map(f).fold(0.0, f32::max);
         let n = self.node(id);
         let inner = match &n.kind {
-            Kind::Label { text, wrap } => {
-                let wrap = *wrap;
+            Kind::Label { text, wrap, cut } => {
+                let shrinks = *wrap || *cut;
+                let cut = *cut;
                 let (min, natural) = match n.widths {
                     Some(w) => w,
                     None => {
                         let (text, style) = (text.clone(), n.style.clone());
-                        self.fonts.widths(&text, &style)
+                        self.fonts.get().widths(&text, &style)
                     }
                 };
                 self.node_mut(id).widths = Some((min, natural));
-                Want { min: if wrap { min } else { natural }, natural }
+                Want {
+                    min: if cut {
+                        natural.min(CUT_WIDTH)
+                    } else if shrinks {
+                        min
+                    } else {
+                        natural
+                    },
+                    natural,
+                }
             }
             Kind::Switch { .. } => {
                 let s = n.part("slider");
                 Want::fixed((s.min_width + s.margin.width()) * 2.0)
             }
+            Kind::Image { size, .. } => Want::fixed(size.0),
             Kind::Slider { .. } | Kind::Entry(_) => Want { min: 40.0, natural: FIELD_WIDTH },
             _ if self.is_row(id) => {
                 let gaps = self.spacing(id, wants.len());
@@ -98,7 +112,9 @@ impl Ui {
             _ => Want { min: largest(|w| w.min), natural: largest(|w| w.natural) },
         };
         let s = &self.node(id).style;
-        inner.within(s.margin.width(), s.border.width() + s.padding.width(), s.min_width)
+        let want = inner.within(s.margin.width(), s.border.width() + s.padding.width(), s.min_width);
+        let most = s.max_width.min(self.node(id).max_width) + s.margin.width();
+        Want { min: want.min.min(most), natural: want.natural.min(most) }
     }
 
     /// Height including margins, when it gets this width including margins.
@@ -123,6 +139,7 @@ impl Ui {
                 let n = self.node(id);
                 Want::fixed(n.part("slider").min_height.max(n.part("trough").min_height))
             }
+            Kind::Image { size, .. } => Want::fixed(size.1),
             Kind::Entry(_) => Want::fixed((s.font_size * s.line_height).round()),
             _ if self.is_row(id) => {
                 let widths = self.row_widths(id, inside, &children);
@@ -153,14 +170,18 @@ impl Ui {
     /// Lay out a label's text if that wasn't done for this width yet.
     fn lay_out_text(&mut self, id: Id, width: f32) {
         let n = self.node(id);
-        let Kind::Label { text, wrap } = &n.kind else { return };
+        let Kind::Label { text, wrap, cut } = &n.kind else { return };
+        let cut = cut.then_some(width);
         // Rounding must not break a line that just fits.
-        let width = wrap.then_some(width.ceil());
+        let width = (*wrap || cut.is_some()).then_some(width.ceil());
         if n.lines.as_ref().is_some_and(|(w, _)| *w == width) {
             return;
         }
         let (text, style) = (text.clone(), n.style.clone());
-        let lines = self.fonts.layout(&text, &style, width);
+        let lines = match cut {
+            Some(w) => self.fonts.get().layout_cut(&text, &style, w),
+            None => self.fonts.get().layout(&text, &style, width),
+        };
         self.node_mut(id).lines = Some((width, lines));
     }
 
@@ -227,6 +248,12 @@ impl Ui {
         self.redraw = true;
         self.place(self.root(), Rect { x: 0.0, y: 0.0, w: width, h: height });
         self.show_cursor();
+    }
+
+    /// The height that shows everything at this width.
+    pub fn height_for(&mut self, width: f32) -> f32 {
+        self.update_styles();
+        self.want_height(self.root(), width).natural.ceil()
     }
 
     /// The smallest size that shows everything, and the one that looks best.

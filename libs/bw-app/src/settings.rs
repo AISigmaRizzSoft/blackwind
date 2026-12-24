@@ -16,6 +16,10 @@ pub struct Settings {
     pub text_size: i64,
     /// Type Japanese kana with Latin letters.
     pub kana: bool,
+    /// PNG file to show behind everything. Empty for the theme's background.
+    pub wallpaper: String,
+    /// Ids of the apps with an icon on the desktop.
+    pub desktop: Vec<String>,
 }
 
 /// Names and colors to choose from.
@@ -33,7 +37,14 @@ const LIGHT: &str = "
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { dark: true, accent: "violet".into(), text_size: 15, kana: false }
+        Settings {
+            dark: true,
+            accent: "violet".into(),
+            text_size: 15,
+            kana: false,
+            wallpaper: String::new(),
+            desktop: vec![],
+        }
     }
 }
 
@@ -49,13 +60,22 @@ impl Settings {
         if let Some(a) = y["accent"].as_str().filter(|a| ACCENTS.iter().any(|(n, _)| n == a)) {
             s.accent = a.into();
         }
+        s.wallpaper = y["wallpaper"].as_str().unwrap_or_default().into();
+        let apps = y["desktop"].as_vec().map(Vec::as_slice).unwrap_or_default();
+        s.desktop = apps.iter().filter_map(|a| Some(a.as_str()?.to_string())).collect();
         s.text_size = y["text-size"].as_i64().filter(|t| TEXT_SIZES.contains(t)).unwrap_or(s.text_size);
         s
     }
 
     fn write(&self) -> String {
-        let Settings { dark, accent, text_size, kana } = self;
-        format!("dark: {dark}\naccent: {accent}\ntext-size: {text_size}\nkana: {kana}\n")
+        let Settings { dark, accent, text_size, kana, wallpaper, desktop } = self;
+        let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
+        format!(
+            "dark: {dark}\naccent: {accent}\ntext-size: {text_size}\nkana: {kana}\n\
+             wallpaper: {}\ndesktop: [{}]\n",
+            quote(wallpaper),
+            desktop.join(", ")
+        )
     }
 
     pub fn load() -> Settings {
@@ -83,6 +103,19 @@ impl Settings {
     }
 }
 
+/// Text as YAML, whatever is in it.
+fn quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_control() => out += &format!("\\u{:04x}", c as u32),
+            c => out.push(c),
+        }
+    }
+    out + "\""
+}
+
 fn folder() -> Option<PathBuf> {
     let var = |n| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
     Some(var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))?.join("blackwind"))
@@ -99,7 +132,8 @@ mod tests {
 
     #[test]
     fn files() {
-        let s = Settings { dark: false, accent: "green".into(), text_size: 20, kana: true };
+        let s = Settings { dark: false, accent: "green".into(), text_size: 20, kana: true, ..Default::default() };
+        let s = Settings { wallpaper: "/a \"b\"\\: é\n#".into(), desktop: vec!["x y".into(), "yes".into()], ..s };
         assert_eq!(Settings::parse(&s.write()), s);
         assert_eq!(Settings::parse("text-size: 999\naccent: [1]\nfuture: 1"), Settings::default());
         for broken in ["", ": : :", "- 1", "\"", "dark: maybe"] {

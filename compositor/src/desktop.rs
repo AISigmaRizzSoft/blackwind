@@ -6,15 +6,17 @@
 //!
 //! | Shortcut | Action |
 //! |---|---|
-//! | Alt+Tab | Go through windows, most recent first |
+//! | Alt+Tab, Alt+Shift+Tab | Go through windows, most recent first |
 //! | Super+Q | Close |
 //! | Super+M | Maximize or restore |
+//! | Super+H | Minimize |
+//! | Super alone | Open the launcher, if a shell is running |
 //! | Super+left drag | Move |
 //! | Super+right drag | Resize by the nearest corner |
 use crate::screen::{Picture, Rect, Screen};
 use bwos::{Handle, SharedMemory, Source};
 use bwwm::{Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_SIZE, MAX_WINDOWS};
-use bwwm::{BOTTOM, FULLSCREEN, LEFT, MAXIMIZED, RESIZING, RIGHT, TOP};
+use bwwm::{Level, BOTTOM, FULLSCREEN, LEFT, MAXIMIZED, MINIMIZED, RESIZING, RIGHT, TOP};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -25,7 +27,10 @@ const MIN_SIZE: i32 = 40;
 const RESIZE_TIME: Duration = Duration::from_millis(200);
 
 mod key {
+    pub const ESCAPE: u32 = 1;
     pub const TAB: u32 = 15;
+    pub const H: u32 = 35;
+    pub const SHIFT: [u32; 2] = [42, 54];
     pub const Q: u32 = 16;
     pub const M: u32 = 50;
     pub const ALT: [u32; 2] = [56, 100];
@@ -36,6 +41,8 @@ mod key {
 
 struct Layer {
     name: String,
+    /// Part of the desktop shell: may place its windows and see all others.
+    shell: bool,
     server: Server,
     buffers: BTreeMap<u32, Rc<SharedMemory>>,
 }
@@ -45,6 +52,9 @@ type Key = (u32, u32);
 
 pub struct Window {
     key: Key,
+    /// Never used again for another window.
+    pub id: u32,
+    pub minimized: bool,
     /// The geometry, on screen.
     pub rect: Rect,
     pub record: Record,
@@ -77,6 +87,15 @@ pub struct Desktop {
     /// Back to front. Popups are always above their parent.
     windows: Vec<Window>,
     placed: i32,
+    last_id: u32,
+    /// Size of the screen, and the part of it not taken by panels.
+    screen: (i32, i32),
+    work: Option<Rect>,
+    /// The shell should look at the windows again, and whether it was told.
+    changed: bool,
+    told: bool,
+    /// Super went down, and nothing else has happened since.
+    tapped: bool,
     focus: Option<Key>,
     pointer: (i32, i32),
     /// Where the pointer was when the button went down.
@@ -101,6 +120,11 @@ impl Window {
         self.record.popup.is_some()
     }
 
+    /// Whether this is an app's own window, not a popup or part of the shell.
+    pub fn is_ordinary(&self) -> bool {
+        self.record.popup.is_none() && self.record.shell.is_none()
+    }
+
     /// Where all its pixels go, shadows included.
     fn pixels(&self) -> Rect {
         let (r, g) = (self.rect, self.record.geometry);
@@ -114,12 +138,15 @@ impl Window {
 }
 
 impl Desktop {
-    pub fn add_layer(&mut self, name: &str, screen: &Screen) -> std::io::Result<Vec<Handle>> {
+    pub fn add_layer(&mut self, name: &str, shell: bool, screen: &Screen) -> std::io::Result<Vec<Handle>> {
         let (mut server, handles) = Server::new()?;
         // The ring is new, so there is room.
         let _ = server.push(Event::Screen { width: screen.w as u32, height: screen.h as u32 });
         self.next_layer += 1;
-        self.layers.insert(self.next_layer, Layer { name: name.into(), server, buffers: BTreeMap::new() });
+        self.layers.insert(self.next_layer, Layer { name: name.into(), shell, server, buffers: BTreeMap::new() });
+        self.screen = (screen.w, screen.h);
+        self.changed |= shell;
+        self.told &= !shell;
         Ok(handles)
     }
 
@@ -155,13 +182,13 @@ impl Desktop {
     }
 
     /// Handle what a layer sent, dropping the layer if it breaks the rules.
-    pub fn read_layer(&mut self, id: u32, screen: &Screen) {
+    pub fn read_layer(&mut self, id: u32) {
         // A limited number, so a busy layer can't starve the others.
         for _ in 0..64 {
             let Some(layer) = self.layers.get_mut(&id) else { return };
             let result = match layer.server.next_request() {
                 Ok(None) => return,
-                Ok(Some(request)) => self.serve(id, request, screen),
+                Ok(Some(request)) => self.serve(id, request),
                 Err(e) => Err(e.to_string()),
             };
             if let Err(why) = result {
@@ -170,10 +197,10 @@ impl Desktop {
         }
     }
 
-    fn serve(&mut self, id: u32, request: Request, screen: &Screen) -> Result<(), String> {
+    fn serve(&mut self, id: u32, request: Request) -> Result<(), String> {
         let layer = self.layers.get_mut(&id).unwrap();
         match request {
-            Request::Commit { window } if window < MAX_WINDOWS as u32 => return self.update((id, window), screen),
+            Request::Commit { window } if window < MAX_WINDOWS as u32 => return self.update((id, window)),
             Request::Commit { .. } => return Err("window number out of range".into()),
             Request::Remove { window } => {
                 self.remove(|w| w.key == (id, window));
@@ -200,7 +227,8 @@ impl Desktop {
                     self.start_resize((id, window), edges);
                 }
             }
-            Request::SetState { window, state } => self.set_state((id, window), state, screen),
+            Request::SetState { window, state } if state & MINIMIZED != 0 => self.minimize((id, window)),
+            Request::SetState { window, state } => self.set_state((id, window), state),
         }
         Ok(())
     }
@@ -210,7 +238,7 @@ impl Desktop {
         self.grab.is_some_and(|g| self.root(g) == key)
     }
 
-    fn update(&mut self, key: Key, screen: &Screen) -> Result<(), String> {
+    fn update(&mut self, key: Key) -> Result<(), String> {
         let layer = &self.layers[&key.0];
         let record = match layer.server.read(key.1 as usize) {
             // Another commit or a remove is on its way.
@@ -236,6 +264,15 @@ impl Desktop {
         if old.is_some_and(|w| w.record.popup.map(|p| p.parent) != record.popup.map(|p| p.parent)) {
             return Err("window changed its parent".into());
         }
+        if record.shell.is_some() && (!layer.shell || record.popup.is_some()) {
+            return Err("only the shell may place windows".into());
+        }
+        if old.is_some_and(|w| w.record.shell.is_some() != record.shell.is_some()) {
+            return Err("window joined or left the shell".into());
+        }
+        let shell = record.shell;
+        let ordinary = shell.is_none() && record.popup.is_none();
+        let news = ordinary && old.is_none_or(|w| w.record.title != record.title || w.record.app != record.app);
         let (gw, gh) = (record.geometry.w as i32, record.geometry.h as i32);
         let parent = match record.popup {
             Some(p) => match self.find((key.0, p.parent)) {
@@ -246,19 +283,25 @@ impl Desktop {
             None => None,
         };
         let new = old.is_none();
+        self.changed |= news;
         self.dirty = true;
         if new {
             let rect = match parent {
                 Some(_) => Rect { x: 0, y: 0, w: gw, h: gh },
+                None if shell.is_some() => Rect { x: 0, y: 0, w: gw, h: gh },
                 None => {
+                    let work = self.work();
                     let step = self.placed % 8 * CASCADE;
                     self.placed += 1;
                     let start = |room: i32, size: i32| ((room - size) / 2 + step).min(room - size).max(0);
-                    Rect { x: start(screen.w, gw), y: start(screen.h, gh), w: gw, h: gh }
+                    Rect { x: work.x + start(work.w, gw), y: work.y + start(work.h, gh), w: gw, h: gh }
                 }
             };
+            self.last_id += 1;
             self.windows.push(Window {
                 key,
+                id: self.last_id,
+                minimized: false,
                 rect,
                 record,
                 buffer,
@@ -271,7 +314,7 @@ impl Desktop {
                 told: None,
                 want: None,
             });
-            if parent.is_none() {
+            if parent.is_none() && shell.is_none_or(|s| s.keyboard) {
                 self.set_focus(Some(key));
             }
             self.raise(self.root(key));
@@ -294,6 +337,12 @@ impl Desktop {
                 self.move_to(key, to.0, to.1);
             }
             self.ask(key);
+        }
+        if let Some(s) = shell {
+            // Saturating later sums would be a nuisance, so limit it here.
+            let limit = 4 * MAX_SIZE as i32;
+            self.move_to(key, s.x.clamp(-limit, limit), s.y.clamp(-limit, limit));
+            self.restack();
         }
         self.place_popups(key);
         Ok(())
@@ -343,33 +392,168 @@ impl Desktop {
         }
     }
 
-    fn set_state(&mut self, key: Key, state: u32, screen: &Screen) {
+    /// Where ordinary windows go: the screen without the panels.
+    fn work(&self) -> Rect {
+        let (sw, sh) = self.screen;
+        let mut work = Rect { x: 0, y: 0, w: sw, h: sh };
+        for w in &self.windows {
+            let r = w.rect;
+            if w.record.shell.is_none_or(|s| s.level != Level::Panel) || r.x > 0 || r.x + r.w < sw || r.h >= sh / 2 {
+                continue;
+            }
+            let end = work.y + work.h;
+            if r.y <= 0 && r.y + r.h > work.y {
+                work = Rect { y: r.y + r.h, h: end - r.y - r.h, ..work };
+            } else if r.y + r.h >= sh && r.y < end {
+                work.h = r.y - work.y;
+            }
+        }
+        // Panels at both ends could leave nothing.
+        work.h = work.h.max(MIN_SIZE);
+        work
+    }
+
+    /// Fit maximized windows again after a panel came, went or changed.
+    fn check_work(&mut self) {
+        let work = self.work();
+        if self.work.replace(work).is_none_or(|old| old == work) {
+            return;
+        }
+        for i in 0..self.windows.len() {
+            let w = &mut self.windows[i];
+            if w.state == MAXIMIZED {
+                w.want = Some((work.w, work.h));
+                w.place = Some((work.x, work.y));
+                w.asked = None;
+                let key = w.key;
+                self.ask(key);
+            }
+        }
+    }
+
+    fn minimize(&mut self, key: Key) {
+        let Some(w) = self.find_mut(key).filter(|w| w.is_ordinary() && !w.minimized) else { return };
+        w.minimized = true;
+        self.changed = true;
+        self.dirty = true;
+        // To the back, so that Alt+Tab offers it last.
+        let mine = |d: &Desktop, w: &Window| d.root(w.key) == key;
+        let flags: Vec<bool> = self.windows.iter().map(|w| mine(self, w)).collect();
+        let mut flags = flags.into_iter();
+        let (mut list, rest): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.windows).into_iter().partition(|_| flags.next().unwrap());
+        list.extend(rest);
+        self.windows = list;
+        self.restack();
+        if self.grab.is_some_and(|g| self.root(g) == key) {
+            self.grab = None;
+        }
+        if matches!(self.drag, Some(Drag::Move { window, .. } | Drag::Resize { window, .. }) if window == key) {
+            self.end_drag();
+        }
+        if self.focus == Some(key) {
+            self.set_focus(self.top());
+        }
+    }
+
+    /// Show a window in front and give it the keyboard.
+    fn activate(&mut self, key: Key) {
+        let Some(w) = self.find_mut(key).filter(|w| w.is_ordinary()) else { return };
+        let was = std::mem::take(&mut w.minimized);
+        self.changed |= was;
+        self.raise(key);
+        self.set_focus(Some(key));
+    }
+
+    /// The ordinary window in front.
+    fn top(&self) -> Option<Key> {
+        self.windows.iter().rfind(|w| w.is_ordinary() && !w.minimized).map(|w| w.key)
+    }
+
+    /// The app a window belongs to. For BlackWind's own programs, which are
+    /// layers of their own, that is their name in the session.
+    pub fn app<'a>(&'a self, w: &'a Window) -> &'a str {
+        match self.layers.get(&w.key.0) {
+            Some(l) if w.record.app.is_empty() => &l.name,
+            _ => &w.record.app,
+        }
+    }
+
+    /// What the shell can do to a window.
+    pub fn control(&mut self, id: u32, action: &str) -> Result<(), String> {
+        let w = self.windows.iter().find(|w| w.id == id && w.is_ordinary()).ok_or("no such window")?;
+        let (key, state) = (w.key, w.state);
+        match action {
+            "activate" => {
+                // Clicked in the Alt+Tab menu, for example.
+                self.end_cycle(false);
+                self.activate(key);
+            }
+            "minimize" => self.minimize(key),
+            "maximize" => self.set_state(key, if state == 0 { MAXIMIZED } else { 0 }),
+            "close" => self.send(key, Event::Close { window: key.1 }),
+            _ => return Err(format!("unknown action {action}")),
+        }
+        Ok(())
+    }
+
+    /// A smaller picture of a window, at most this large.
+    pub fn thumbnail(&self, id: u32, width: u32, height: u32) -> Result<(u32, u32, Vec<u32>), String> {
+        let w = self.windows.iter().find(|w| w.id == id && w.is_ordinary()).ok_or("no such window")?;
+        let g = w.record.geometry;
+        let scale = (width as f64 / g.w as f64).min(height as f64 / g.h as f64).min(1.0);
+        let side = |v: u32| ((v as f64 * scale) as u32).max(1);
+        let (tw, th) = (side(g.w), side(g.h));
+        // A few samples for each pixel are enough.
+        const SAMPLES: u32 = 4;
+        let mut sums = vec![[0u32; 4]; (tw * th) as usize];
+        let mut line = vec![0; g.w as usize];
+        for sy in 0..th * SAMPLES {
+            let y = g.y + (sy as u64 * g.h as u64 / (th * SAMPLES) as u64) as u32;
+            w.buffer.copy_out((y * w.record.width + g.x) as usize, &mut line);
+            for sx in 0..tw * SAMPLES {
+                let p = line[(sx as u64 * g.w as u64 / (tw * SAMPLES) as u64) as usize];
+                let p = if w.record.alpha { p } else { p | 0xff000000 };
+                let sum = &mut sums[(sy / SAMPLES * tw + sx / SAMPLES) as usize];
+                (0..4).for_each(|i| sum[i] += p >> (i * 8) & 255);
+            }
+        }
+        let count = SAMPLES * SAMPLES;
+        let pixel = |s: &[u32; 4]| (0..4).fold(0, |p, i| p | ((s[i] + count / 2) / count) << (i * 8));
+        Ok((tw, th, sums.iter().map(pixel).collect()))
+    }
+
+    fn set_state(&mut self, key: Key, state: u32) {
+        let (work, screen) = (self.work(), self.screen);
         let state = state & (MAXIMIZED | FULLSCREEN);
-        let Some(w) = self.find_mut(key).filter(|w| !w.is_popup()) else { return };
+        self.changed = true;
+        let Some(w) = self.find_mut(key).filter(|w| w.is_ordinary()) else { return };
         let was = std::mem::replace(&mut w.state, state);
         w.anchor = None;
         if state != 0 {
             if was == 0 {
                 w.restore = Some(w.rect);
             }
-            w.want = Some((screen.w, screen.h));
-            w.place = Some((0, 0));
+            let full = state & FULLSCREEN != 0;
+            w.want = Some(if full { screen } else { (work.w, work.h) });
+            w.place = Some(if full { (0, 0) } else { (work.x, work.y) });
         } else {
             let r = w.restore.take().unwrap_or(w.rect);
             // It was this large from the start, so let the app choose.
-            let full = (r.w, r.h) == (screen.w, screen.h);
+            let full = (r.w, r.h) == screen || r == work;
             w.want = Some(if full { (0, 0) } else { (r.w, r.h) });
             w.place = Some((r.x, r.y));
         }
         // Answer even if a request is outstanding; the states changed.
         w.asked = None;
         self.ask(key);
+        self.restack();
     }
 
     fn start_move(&mut self, key: Key) {
         // Apps ask a little after the press. Catch up with what they missed.
         let ((x, y), (now_x, now_y)) = (self.pressed_at, self.pointer);
-        let Some(w) = self.find_mut(key).filter(|w| w.state == 0) else { return };
+        let Some(w) = self.find_mut(key).filter(|w| w.state == 0 && w.is_ordinary()) else { return };
         w.anchor = None;
         let to = (w.rect.x + now_x - x, w.rect.y + now_y - y);
         self.drag = Some(Drag::Move { window: key, dx: x - w.rect.x, dy: y - w.rect.y });
@@ -379,7 +563,7 @@ impl Desktop {
 
     fn start_resize(&mut self, key: Key, edges: u32) {
         let from = self.pressed_at;
-        let Some(w) = self.find_mut(key).filter(|w| w.state == 0) else { return };
+        let Some(w) = self.find_mut(key).filter(|w| w.state == 0 && w.is_ordinary()) else { return };
         let rect = w.rect;
         w.anchor = Some((edges, rect));
         self.drag = Some(Drag::Resize { window: key, edges, from, rect });
@@ -407,6 +591,7 @@ impl Desktop {
         // Popups go with their parent.
         let keep: Vec<bool> =
             self.windows.iter().map(|w| !self.ancestors(w.key).iter().any(|k| gone.contains(k))).collect();
+        self.changed |= self.windows.iter().any(|w| gone.contains(&w.key) && w.is_ordinary());
         let mut keep = keep.into_iter();
         self.windows.retain(|_| keep.next().unwrap());
         self.dirty = true;
@@ -420,7 +605,7 @@ impl Desktop {
         }
         if !self.focus.as_ref().is_some_and(exists) {
             self.focus = None;
-            self.set_focus(self.windows.iter().rfind(|w| !w.is_popup()).map(|w| w.key));
+            self.set_focus(self.top());
         }
     }
 
@@ -445,6 +630,8 @@ impl Desktop {
             return;
         }
         let from = std::mem::replace(&mut self.focus, to);
+        self.changed = true;
+        self.restack();
         if let Some(k) = from {
             self.send(k, Event::Focus { window: k.1, focused: false });
         }
@@ -467,13 +654,36 @@ impl Desktop {
         }
         back.append(&mut front);
         self.windows = back;
+        self.restack();
+    }
+
+    /// Keep the parts of the shell where they belong. Otherwise the order stays.
+    fn restack(&mut self) {
+        let height = |key: Key| {
+            let Some(w) = self.find(key) else { return 0 };
+            match w.record.shell.map(|s| s.level) {
+                Some(Level::Desktop) => 0,
+                None if w.state & FULLSCREEN != 0 && self.focus == Some(key) => 3,
+                None => 1,
+                Some(Level::Panel) => 2,
+                Some(Level::Overlay) => 4,
+            }
+        };
+        let heights: Vec<i32> = self.windows.iter().map(|w| height(self.root(w.key))).collect();
+        let mut list: Vec<_> = heights.into_iter().zip(std::mem::take(&mut self.windows)).collect();
+        list.sort_by_key(|(h, _)| *h);
+        self.windows = list.into_iter().map(|(_, w)| w).collect();
         self.dirty = true;
+    }
+
+    fn is_minimized(&self, w: &Window) -> bool {
+        self.find(self.root(w.key)).is_some_and(|w| w.minimized)
     }
 
     /// The window under the pointer, or the one holding on to it.
     fn target(&self) -> Option<Key> {
         let (x, y) = self.pointer;
-        self.grab.or_else(|| self.windows.iter().rev().find(|w| w.takes(x, y)).map(|w| w.key))
+        self.grab.or_else(|| self.windows.iter().rev().find(|w| w.takes(x, y) && !self.is_minimized(w)).map(|w| w.key))
     }
 
     /// Pointer position within a window's pixels.
@@ -544,6 +754,7 @@ impl Desktop {
             return self.update_pointer(false);
         }
         self.buttons |= bit;
+        self.tapped = false;
         if self.drag.is_some() {
             return;
         }
@@ -558,9 +769,13 @@ impl Desktop {
             let root = self.root(k);
             self.grab = Some(k);
             self.pressed_at = self.pointer;
-            self.raise(root);
-            self.set_focus(Some(root));
-            if key::SUPER.iter().any(|s| self.keys.contains(s)) && (button == 1 || button == 3) {
+            // Using a panel doesn't take the keyboard away from the app.
+            let shell = self.find(root).and_then(|w| w.record.shell);
+            if shell.is_none_or(|s| s.keyboard) {
+                self.raise(root);
+                self.set_focus(Some(root));
+            }
+            if shell.is_none() && key::SUPER.iter().any(|s| self.keys.contains(s)) && (button == 1 || button == 3) {
                 if button == 1 {
                     self.start_move(root);
                 } else {
@@ -584,18 +799,22 @@ impl Desktop {
         }
     }
 
-    pub fn press_key(&mut self, code: u32, pressed: bool, screen: &Screen) {
+    pub fn press_key(&mut self, code: u32, pressed: bool) {
         let held = |set: &BTreeSet<u32>, keys: [u32; 2]| keys.iter().any(|k| set.contains(k));
         if pressed {
+            self.tapped = key::SUPER.contains(&code) && self.keys.is_empty() && self.buttons == 0;
             self.keys.insert(code);
-            if self.shortcut(code, held(&self.keys, key::SUPER), held(&self.keys, key::ALT), screen) {
+            if self.shortcut(code, held(&self.keys, key::SUPER), held(&self.keys, key::ALT)) {
                 self.swallowed.insert(code);
                 return;
             }
         } else {
             self.keys.remove(&code);
             if !held(&self.keys, key::ALT) {
-                self.cycle = None;
+                self.end_cycle(true);
+            }
+            if std::mem::take(&mut self.tapped) {
+                self.tell_shell(Event::Launcher);
             }
             if self.swallowed.remove(&code) {
                 return;
@@ -606,22 +825,56 @@ impl Desktop {
         }
     }
 
-    fn shortcut(&mut self, code: u32, sup: bool, alt: bool, screen: &Screen) -> bool {
+    /// Alt was let go, or Escape pressed.
+    fn end_cycle(&mut self, accept: bool) {
+        let Some((order, at)) = self.cycle.take() else { return };
+        if self.has_shell() {
+            let chosen = order.get(at).filter(|_| accept).copied();
+            self.tell_shell(Event::Switch { id: 0, done: true });
+            if let Some(k) = chosen {
+                self.activate(k);
+            }
+        }
+    }
+
+    fn has_shell(&self) -> bool {
+        self.layers.values().any(|l| l.shell)
+    }
+
+    fn tell_shell(&mut self, event: Event) {
+        let ids: Vec<u32> = self.layers.iter().filter(|(_, l)| l.shell).map(|(id, _)| *id).collect();
+        ids.into_iter().for_each(|id| self.send((id, 0), event));
+    }
+
+    /// The shell has looked at the windows.
+    pub fn list_seen(&mut self) {
+        self.told = false;
+    }
+
+    fn shortcut(&mut self, code: u32, sup: bool, alt: bool) -> bool {
         match code {
             key::TAB if alt => {
+                let back = key::SHIFT.iter().any(|k| self.keys.contains(k));
                 let (order, at) = self.cycle.get_or_insert_with(|| {
-                    (self.windows.iter().rev().filter(|w| !w.is_popup()).map(|w| w.key).collect(), 0)
+                    (self.windows.iter().rev().filter(|w| w.is_ordinary()).map(|w| w.key).collect(), 0)
                 });
+                // Some may have closed since.
+                let exists = |k: &Key| self.windows.iter().any(|w| w.key == *k);
+                *at = order.iter().take(*at).filter(|k| exists(k)).count();
+                order.retain(exists);
                 if !order.is_empty() {
-                    *at = (*at + 1) % order.len();
+                    *at = (*at + if back { order.len() - 1 } else { 1 }) % order.len();
                     let next = order[*at];
-                    // It may have closed since.
-                    if self.find(next).is_some() {
-                        self.raise(next);
-                        self.set_focus(Some(next));
+                    let id = self.find(next).map_or(0, |w| w.id);
+                    if self.has_shell() {
+                        // It shows a menu, and the switch happens at the end.
+                        self.tell_shell(Event::Switch { id, done: false });
+                    } else {
+                        self.activate(next);
                     }
                 }
             }
+            key::ESCAPE if self.cycle.is_some() => self.end_cycle(false),
             key::Q if sup => {
                 if let Some(k) = self.focus {
                     self.send(k, Event::Close { window: k.1 });
@@ -629,7 +882,12 @@ impl Desktop {
             }
             key::M if sup => {
                 if let Some(w) = self.focus.and_then(|k| self.find(k)) {
-                    self.set_state(w.key, if w.state == 0 { MAXIMIZED } else { 0 }, screen);
+                    self.set_state(w.key, if w.state == 0 { MAXIMIZED } else { 0 });
+                }
+            }
+            key::H if sup => {
+                if let Some(k) = self.focus {
+                    self.minimize(k);
                 }
             }
             _ => return false,
@@ -654,12 +912,14 @@ impl Desktop {
         // Windows may have moved under the pointer.
         self.update_pointer(false);
         let picture = |w: &Window| (w.pixels(), w.buffer.clone(), w.record.alpha);
-        let list: Vec<_> = self.windows.iter().map(picture).collect();
+        let shown: Vec<bool> = self.windows.iter().map(|w| !self.is_minimized(w)).collect();
+        let list: Vec<_> = self.windows.iter().zip(&shown).filter(|(_, s)| **s).map(|(w, _)| picture(w)).collect();
         let list: Vec<_> =
             list.iter().map(|(rect, b, alpha)| Picture { rect: *rect, pixels: b, alpha: *alpha }).collect();
         screen.draw(&list);
         let mut news = Vec::new();
-        for w in &mut self.windows {
+        // Hidden apps wait with drawing until they are back.
+        for (w, _) in self.windows.iter_mut().zip(shown).filter(|(_, s)| *s) {
             if w.presented.replace(w.record.serial) != Some(w.record.serial) {
                 news.push((w.key, Event::Presented { window: w.key.1, serial: w.record.serial }));
             }
@@ -675,6 +935,12 @@ impl Desktop {
 
     /// Wake layers that have news.
     pub fn flush(&mut self) {
+        self.check_work();
+        // Once per look at the list, so a busy app can't flood the shell.
+        if self.changed && !self.told && self.has_shell() {
+            (self.changed, self.told) = (false, true);
+            self.tell_shell(Event::WindowsChanged);
+        }
         self.layers.values_mut().for_each(|l| l.server.flush());
     }
 }

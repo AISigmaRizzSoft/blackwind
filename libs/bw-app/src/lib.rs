@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! Apps with a libknight window: connects the engine to the compositor, the
+//! Programs with libknight windows: connects the engine to the compositor, the
 //! keyboard, input methods and the user's settings.
+//!
+//! [`App`] is for programs with one window. [`Session`] can have any number, and
+//! is what the shell uses.
 //!
 //! | Variable | Meaning |
 //! |---|---|
@@ -11,13 +14,15 @@ mod keyboard;
 pub mod settings;
 
 use bw_native::{Display, Event as Input, MAXIMIZED};
+pub use bw_native::{Event as SystemEvent, Level, Shell};
 use bwbus::Bus;
+pub use bwbus::{map, Call, Value};
 use kana::Kana;
 use keyboard::Keyboard;
-pub use knight::{Action, Align, Id, Press, Ui};
-use knight::{Event, Fonts, Key, Origin};
+pub use knight::{Action, Align, Id, Image, Key, Press, Ui};
+use knight::{Event, Fonts, Origin};
 pub use settings::Settings;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, Result};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -27,35 +32,56 @@ const REPEAT_EVERY: Duration = Duration::from_millis(33);
 /// How far one notch of the wheel goes, in pixels.
 const NOTCH: f32 = 48.0;
 /// Largest window side, as the compositor has it.
-const MAX_SIDE: u32 = 16384;
+const MAX_SIDE: u32 = bw_native::MAX_SIZE;
 
-pub struct App {
-    pub ui: Ui,
-    bus: Bus,
-    display: Display,
-    window: Option<u32>,
-    title: String,
-    /// The app's own style sheet.
-    css: String,
-    settings: Settings,
-    keyboard: Keyboard,
-    /// The input method, if it is on.
-    kana: Option<Kana>,
-    clipboard: String,
+struct Window {
+    ui: Ui,
     size: (u32, u32),
     /// Before it was maximized or resized.
     first_size: (u32, u32),
     pixels: Vec<u32>,
-    /// The key being held, and when it repeats next.
-    held: Option<(u32, Instant)>,
     stale: bool,
-    actions: VecDeque<Action>,
 }
 
-impl App {
-    /// Connect to the session. The window opens on the first call to
-    /// [`App::next_action`], so fill it before that.
-    pub fn new(title: &str, css: &str, width: u32, height: u32) -> Result<App> {
+/// What a program may want to react to. The number is the window's.
+pub enum News {
+    Action(u32, Action),
+    /// A key that no widget had a use for.
+    Key(u32, Key),
+    /// A mouse button went down somewhere in the window.
+    Press(u32),
+    Focus(u32, bool),
+    /// The user wants it closed.
+    Close(u32),
+    /// Something that isn't about one of our windows.
+    System(SystemEvent),
+    /// Another program calls. Answer with [`Session::reply`].
+    Call(Call),
+    /// The time given to [`Session::next`] has come.
+    Time,
+}
+
+pub struct Session {
+    bus: Bus,
+    display: Display,
+    fonts: Fonts,
+    /// The program's own style sheet.
+    css: String,
+    settings: Settings,
+    windows: BTreeMap<u32, Window>,
+    /// The window with the keyboard.
+    focus: Option<u32>,
+    keyboard: Keyboard,
+    /// The input method, if it is on.
+    kana: Option<Kana>,
+    clipboard: String,
+    /// The key being held, and when it repeats next.
+    held: Option<(u32, Instant)>,
+    news: VecDeque<News>,
+}
+
+impl Session {
+    pub fn new(css: &str) -> Result<Session> {
         let mut bus = Bus::connect()?;
         let display = Display::open(&mut bus)?;
         let fonts = match std::env::var_os("KNIGHT_FONTS") {
@@ -63,71 +89,133 @@ impl App {
             None => Fonts::installed(),
         }
         .ok_or_else(|| Error::other("no fonts found"))?;
-        let mut ui = Ui::new(fonts, title);
+        let settings = Settings::load();
+        Ok(Session {
+            bus,
+            display,
+            fonts,
+            css: css.into(),
+            kana: settings.kana.then(Kana::default),
+            settings,
+            windows: BTreeMap::new(),
+            focus: None,
+            keyboard: Keyboard::new()?,
+            clipboard: String::new(),
+            held: None,
+            news: VecDeque::new(),
+        })
+    }
+
+    /// Tell systemb that this program is up.
+    pub fn ready(&mut self) -> Result<()> {
+        self.bus.ready()
+    }
+
+    /// Call another program.
+    pub fn call(&mut self, to: &str, member: &str, body: Value) -> Result<(Value, Vec<bwos::Handle>)> {
+        self.bus.call(to, member, body, &[])
+    }
+
+    pub fn reply(&self, call: &Call, result: std::result::Result<Value, String>) -> Result<()> {
+        self.bus.reply(call, result.map(|v| (v, vec![])))
+    }
+
+    // Windows.
+
+    /// Create a window. It appears once [`Session::next`] waits.
+    pub fn open(&mut self, title: &str, width: u32, height: u32) -> Result<u32> {
+        let mut ui = Ui::new(self.fonts.clone(), title);
+        style(&mut ui, &self.settings, &self.css);
         for p in ui.set_css(Origin::Theme, &settings::theme()) {
             eprintln!("theme.css: {p}");
         }
-        let mut app = App {
-            ui,
-            bus,
-            display,
-            window: None,
-            title: title.into(),
-            css: css.into(),
-            settings: Settings::default(),
-            keyboard: Keyboard::new()?,
-            kana: None,
-            clipboard: String::new(),
-            size: (width, height),
-            first_size: (width, height),
-            pixels: vec![],
-            held: None,
-            stale: true,
-            actions: VecDeque::new(),
-        };
-        app.apply(Settings::load());
-        Ok(app)
+        let id = self.display.create(title, width, height)?;
+        self.display.set_transparent(id)?;
+        let size = (width, height);
+        self.windows.insert(id, Window { ui, size, first_size: size, pixels: vec![], stale: true });
+        Ok(id)
     }
+
+    /// Does nothing if it is closed already.
+    pub fn close(&mut self, window: u32) -> Result<()> {
+        if self.windows.remove(&window).is_some() {
+            if self.focus == Some(window) {
+                self.focus = None;
+                self.held = None;
+            }
+            self.news.retain(|n| {
+                !matches!(n, News::Action(w, _) | News::Key(w, _) | News::Press(w) | News::Focus(w, _) | News::Close(w) if *w == window)
+            });
+            self.display.destroy(window)?;
+        }
+        Ok(())
+    }
+
+    /// Panics if the window is closed.
+    pub fn ui(&mut self, window: u32) -> &mut Ui {
+        &mut self.windows.get_mut(&window).expect("window is closed").ui
+    }
+
+    pub fn size(&self, window: u32) -> (u32, u32) {
+        self.windows[&window].size
+    }
+
+    pub fn resize(&mut self, window: u32, width: u32, height: u32) -> Result<()> {
+        let size = (width.clamp(1, MAX_SIDE), height.clamp(1, MAX_SIDE));
+        self.display.resize(window, size.0, size.1)?;
+        let Some(w) = self.windows.get_mut(&window) else { return Ok(()) };
+        w.stale |= w.size != size;
+        w.size = size;
+        Ok(())
+    }
+
+    /// Make a window part of the desktop shell, or move it.
+    pub fn place(&mut self, window: u32, place: Shell) -> Result<()> {
+        self.windows.get_mut(&window).expect("window is closed").stale = true;
+        self.display.place(window, place)
+    }
+
+    /// Bring the positions of widgets up to date.
+    pub fn layout(&mut self, window: u32) {
+        if let Some(w) = self.windows.get_mut(&window) {
+            w.ui.layout(w.size.0 as f32, w.size.1 as f32);
+        }
+    }
+
+    // Settings.
 
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
 
-    /// Use these settings in this window. Doesn't save them.
-    pub fn apply(&mut self, settings: Settings) {
-        for p in self.ui.set_css(Origin::App, &format!("{}{}", settings.css(), self.css)) {
-            eprintln!("{}: style sheet: {p}", self.title);
+    /// Use these settings from now on. Doesn't save them.
+    pub fn apply(&mut self, settings: Settings) -> Result<()> {
+        for w in self.windows.values_mut() {
+            style(&mut w.ui, &settings, &self.css);
         }
         if settings.kana != self.kana.is_some() {
-            self.finish_typing();
+            self.finish_typing()?;
             self.kana = settings.kana.then(Kana::default);
         }
         self.settings = settings;
+        Ok(())
     }
 
-    /// Wait until the user does something. None if they closed the window.
-    pub fn next_action(&mut self) -> Result<Option<Action>> {
-        let window = match self.window {
-            Some(w) => w,
-            None => self.open()?,
-        };
+    // Events.
+
+    /// Wait until something happens, or until this time.
+    pub fn next(&mut self, until: Option<Instant>) -> Result<News> {
         loop {
-            // The last action may have changed anything.
-            if let Some(a) = self.actions.pop_front() {
-                return Ok(Some(a));
+            // Whoever gets the news may change anything, so one at a time.
+            if let Some(n) = self.news.pop_front() {
+                return Ok(n);
             }
-            while let Some(input) = self.display.next_event()? {
-                if !self.input(window, input)? {
-                    self.display.destroy(window)?;
-                    self.window = None;
-                    return Ok(None);
-                }
-                if let Some(a) = self.actions.pop_front() {
-                    return Ok(Some(a));
-                }
+            if let Some(input) = self.display.next_event()? {
+                self.input(input)?;
+                continue;
             }
-            while let Some(call) = self.bus.next_call()? {
-                self.bus.reply(&call, Err("no methods here".into()))?;
+            if let Some(call) = self.bus.next_call()? {
+                return Ok(News::Call(call));
             }
             let now = Instant::now();
             if let Some((code, at)) = self.held.filter(|(_, at)| *at <= now) {
@@ -135,59 +223,72 @@ impl App {
                 self.stroke(code, true)?;
                 continue;
             }
-            self.draw(window)?;
-            self.display.wait_for(&self.bus, self.held.map(|(_, at)| at - now))?;
+            if until.is_some_and(|u| u <= now) {
+                return Ok(News::Time);
+            }
+            self.draw()?;
+            let next = self.held.map(|(_, at)| at).into_iter().chain(until).min();
+            self.display.wait_for(&self.bus, next.map(|at| at.saturating_duration_since(now)))?;
         }
     }
 
-    fn open(&mut self) -> Result<u32> {
-        let window = self.display.create(&self.title, self.size.0, self.size.1)?;
-        self.display.set_transparent(window)?;
-        self.window = Some(window);
-        self.layout();
-        self.bus.ready()?;
-        Ok(window)
-    }
-
-    fn layout(&mut self) {
-        self.ui.layout(self.size.0 as f32, self.size.1 as f32);
-    }
-
-    fn draw(&mut self, window: u32) -> Result<()> {
-        self.layout();
-        self.stale |= self.ui.needs_paint();
-        if !self.stale {
-            return Ok(());
+    fn draw(&mut self) -> Result<()> {
+        for (id, w) in &mut self.windows {
+            w.ui.layout(w.size.0 as f32, w.size.1 as f32);
+            let length = (w.size.0 * w.size.1) as usize;
+            if w.ui.needs_paint() || w.pixels.len() != length {
+                w.pixels.resize(length, 0);
+                w.ui.paint(&mut w.pixels, w.size.0 as usize, 1.0);
+                w.stale = true;
+            }
+            for p in w.ui.take_css_problems() {
+                eprintln!("style sheet: {p}");
+            }
+            if w.stale {
+                w.stale = !self.display.draw(*id, &w.pixels)?;
+            }
         }
-        if self.ui.needs_paint() || self.pixels.len() != (self.size.0 * self.size.1) as usize {
-            self.pixels.resize((self.size.0 * self.size.1) as usize, 0);
-            self.ui.paint(&mut self.pixels, self.size.0 as usize, 1.0);
-        }
-        for p in self.ui.take_css_problems() {
-            eprintln!("{}: style sheet: {p}", self.title);
-        }
-        self.stale = !self.display.draw(window, &self.pixels)?;
         Ok(())
     }
 
-    /// Returns false if the window should close.
-    fn input(&mut self, window: u32, input: Input) -> Result<bool> {
+    fn input(&mut self, input: Input) -> Result<()> {
+        let window = match input {
+            Input::PointerMove { window, .. }
+            | Input::PointerLeave { window }
+            | Input::Button { window, .. }
+            | Input::Scroll { window, .. }
+            | Input::Key { window, .. }
+            | Input::Held { window, .. }
+            | Input::Focus { window, .. }
+            | Input::Configure { window, .. }
+            | Input::Close { window } => window,
+            Input::Presented { .. } | Input::Moved { .. } | Input::Removed { .. } => return Ok(()),
+            other => {
+                self.news.push_back(News::System(other));
+                return Ok(());
+            }
+        };
+        // Late events about a window we closed. Keys must still go up.
+        if !self.windows.contains_key(&window) {
+            return Ok(());
+        }
         match input {
             Input::PointerMove { x, y, .. } => {
-                self.send(Event::PointerMove { x: x as f32, y: y as f32 })?;
+                self.send(window, Event::PointerMove { x: x as f32, y: y as f32 })?;
             }
             Input::PointerLeave { .. } => {
-                self.send(Event::PointerLeave)?;
+                self.send(window, Event::PointerLeave)?;
             }
             Input::Button { button, pressed, x, y, .. } => {
                 if pressed {
-                    self.finish_typing();
+                    self.finish_typing()?;
+                    self.news.push_back(News::Press(window));
                 }
                 // To the middle of the pixel.
-                self.send(Event::Button { button, pressed, x: x as f32 + 0.5, y: y as f32 + 0.5 })?;
+                self.send(window, Event::Button { button, pressed, x: x as f32 + 0.5, y: y as f32 + 0.5 })?;
             }
             Input::Scroll { y, .. } => {
-                self.send(Event::Scroll { y: y as f32 / 120.0 * NOTCH })?;
+                self.send(window, Event::Scroll { y: y as f32 / 120.0 * NOTCH })?;
             }
             Input::Key { code, pressed: true, .. } => {
                 // A modifier affects the keys after it, not itself.
@@ -202,43 +303,46 @@ impl App {
             Input::Held { code, .. } => self.keyboard.update(code, true),
             Input::Focus { focused, .. } => {
                 self.held = None;
+                self.finish_typing()?;
                 self.keyboard.reset();
-                self.finish_typing();
-                self.send(Event::WindowFocus(focused))?;
+                self.focus = focused.then_some(window);
+                self.send(window, Event::WindowFocus(focused))?;
+                self.news.push_back(News::Focus(window, focused));
             }
             Input::Configure { width, height, state, .. } => {
-                let (least, _) = self.ui.wanted_size();
+                let w = self.windows.get_mut(&window).unwrap();
+                let (least, _) = w.ui.wanted_size();
                 let side = |asked: u32, first: u32, least: f32| match asked {
                     0 => first,
-                    a => a.max(least as u32).min(MAX_SIDE),
+                    a => a.max(least as u32),
                 };
-                let size = (side(width, self.first_size.0, least.0), side(height, self.first_size.1, least.1));
-                self.ui.set_class(self.ui.root(), "maximized", state & MAXIMIZED != 0);
-                self.size = size;
-                self.display.resize(window, size.0, size.1)?;
+                let size = (side(width, w.first_size.0, least.0), side(height, w.first_size.1, least.1));
+                w.ui.set_class(w.ui.root(), "maximized", state & MAXIMIZED != 0);
                 // It waits for an answer even if nothing changed.
-                self.stale = true;
+                w.stale = true;
+                self.resize(window, size.0, size.1)?;
             }
-            Input::Close { .. } => return Ok(false),
+            Input::Close { .. } => self.news.push_back(News::Close(window)),
             _ => {}
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Pass an event to the engine and do what only we can.
-    fn send(&mut self, event: Event) -> Result<bool> {
+    fn send(&mut self, window: u32, event: Event) -> Result<bool> {
         // Events are about what the last one led to, even if it wasn't drawn.
-        self.layout();
-        let used = self.ui.event(event);
-        for a in self.ui.take_actions() {
+        self.layout(window);
+        let ui = self.ui(window);
+        let used = ui.event(event);
+        for a in ui.take_actions() {
             match a {
                 Action::Copy(text) => self.clipboard = text,
                 Action::Paste => {
                     let text = self.clipboard.clone();
-                    self.send(Event::Text(text))?;
+                    self.send(window, Event::Text(text))?;
                 }
-                Action::MoveWindow => self.window.map_or(Ok(()), |w| self.display.start_move(w))?,
-                a => self.actions.push_back(a),
+                Action::MoveWindow => self.display.start_move(window)?,
+                a => self.news.push_back(News::Action(window, a)),
             }
         }
         Ok(used)
@@ -246,8 +350,9 @@ impl App {
 
     fn stroke(&mut self, code: u32, repeat: bool) -> Result<()> {
         let s = self.keyboard.stroke(code);
+        let Some(window) = self.focus else { return Ok(()) };
         if s.key == Some(Key::Space) && s.modifiers.ctrl {
-            self.finish_typing();
+            self.finish_typing()?;
             self.kana = if self.kana.is_some() { None } else { Some(Kana::default()) };
             return Ok(());
         }
@@ -255,30 +360,73 @@ impl App {
             return Ok(());
         }
         let shortcut = s.modifiers.ctrl || s.modifiers.alt;
-        if self.ui.text_input().is_some() {
+        if self.ui(window).text_input().is_some() {
             if let Some(e) = self.kana.as_mut().filter(|_| !shortcut).and_then(|k| k.key(s.key, &s.text)) {
-                self.send(e)?;
+                self.send(window, e)?;
                 return Ok(());
             }
             // Anything else ends the word first.
-            self.finish_typing();
+            self.finish_typing()?;
         }
         if let Some(key) = s.key {
-            if self.send(Event::Key { key, modifiers: s.modifiers, repeat })? {
+            if self.send(window, Event::Key { key, modifiers: s.modifiers, repeat })? {
                 return Ok(());
             }
         }
-        if !s.text.is_empty() {
-            self.send(Event::Text(s.text))?;
+        let typed = !s.text.is_empty() && self.send(window, Event::Text(s.text))?;
+        if let Some(key) = s.key.filter(|_| !typed && !shortcut) {
+            self.news.push_back(News::Key(window, key));
         }
         Ok(())
     }
 
     /// Have the input method hand over what it has.
-    fn finish_typing(&mut self) {
-        if let Some(e) = self.kana.as_mut().and_then(Kana::finish) {
-            // Text never fails or asks for anything.
-            let _ = self.send(e);
+    fn finish_typing(&mut self) -> Result<()> {
+        if let (Some(e), Some(window)) = (self.kana.as_mut().and_then(Kana::finish), self.focus) {
+            self.send(window, e)?;
+        }
+        Ok(())
+    }
+}
+
+fn style(ui: &mut Ui, settings: &Settings, css: &str) {
+    for p in ui.set_css(Origin::App, &format!("{}{css}", settings.css())) {
+        eprintln!("style sheet: {p}");
+    }
+}
+
+/// A program with one window.
+pub struct App {
+    pub session: Session,
+    window: u32,
+    ready: bool,
+}
+
+impl App {
+    /// Connect to the session. The window opens on the first call to
+    /// [`App::next_action`], so fill it before that.
+    pub fn new(title: &str, css: &str, width: u32, height: u32) -> Result<App> {
+        let mut session = Session::new(css)?;
+        let window = session.open(title, width, height)?;
+        Ok(App { session, window, ready: false })
+    }
+
+    pub fn ui(&mut self) -> &mut Ui {
+        self.session.ui(self.window)
+    }
+
+    /// Wait until the user does something. None if they closed the window.
+    pub fn next_action(&mut self) -> Result<Option<Action>> {
+        if !std::mem::replace(&mut self.ready, true) {
+            self.session.ready()?;
+        }
+        loop {
+            match self.session.next(None)? {
+                News::Action(_, a) => return Ok(Some(a)),
+                News::Close(_) => return Ok(None),
+                News::Call(call) => self.session.reply(&call, Err("no methods here".into()))?,
+                _ => {}
+            }
         }
     }
 }

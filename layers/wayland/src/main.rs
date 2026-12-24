@@ -77,6 +77,7 @@ impl State {
     fn event(&mut self, event: Event) {
         let slot = match event {
             Event::Screen { width, height } => return self.resize_screen(width, height),
+            Event::WindowsChanged | Event::Switch { .. } | Event::Launcher => return,
             Event::Removed { window } => {
                 self.slots.remove(&window);
                 return;
@@ -114,7 +115,7 @@ impl State {
                     w.at = (x, y);
                 }
             }
-            Event::Screen { .. } | Event::Removed { .. } => {}
+            _ => {}
         }
     }
 }

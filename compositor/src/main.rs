@@ -6,15 +6,19 @@
 //!
 //! Apps never connect here, only interface layers. Bus methods:
 //!
-//! - `connect-layer` (needs `layer`): returns the handles for `bwwm::Client`.
-//! - `windows`, `screenshot`, `pointer`, `button`, `scroll`, `key`, `close` (need
+//! - `connect-layer` (needs `layer`): returns the handles for `bwwm::Client`. With
+//!   the `shell` grant too, the layer may place panels and hears about windows.
+//! - `windows`, `thumbnail {id, width, height}`, `control {id, action}` (need
+//!   `shell` or `debug`): list windows from back to front, look at one, and
+//!   `activate`, `minimize`, `maximize` or `close` it.
+//! - `screenshot`, `pointer`, `button`, `scroll`, `key`, `close` (need
 //!   `debug`): inspect and drive the desktop. Input takes the same path that
 //!   real devices will.
 mod desktop;
 mod screen;
 
 use bwbus::{map, until_session_ends, Bus, Call, Value};
-use bwos::{wait, Handle, Wait};
+use bwos::{wait, Handle, SharedMemory, Wait};
 use desktop::Desktop;
 use screen::Screen;
 use std::time::{Duration, Instant};
@@ -33,9 +37,11 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
     };
     if call.member == "connect-layer" {
         need("layer")?;
-        return Ok((map([]), desktop.add_layer(&call.from, screen).map_err(|e| e.to_string())?));
+        return Ok((map([]), desktop.add_layer(&call.from, call.granted("shell"), screen).map_err(|e| e.to_string())?));
     }
-    need("debug")?;
+    if !matches!(call.member.as_str(), "windows" | "thumbnail" | "control") || !call.granted("shell") {
+        need("debug")?;
+    }
     let int = |key: &str| {
         let v = call.body.get(key).and_then(Value::int).and_then(|v| i32::try_from(v).ok());
         v.ok_or(format!("{key} must be a number"))
@@ -44,8 +50,15 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
     let pressed = || call.body.get("pressed").and_then(Value::bool).ok_or("pressed must be true or false");
     match call.member.as_str() {
         "windows" => {
+            if call.granted("shell") {
+                desktop.list_seen();
+            }
             let list = desktop.windows().map(|(w, focused)| {
                 map([
+                    ("id", (w.id as i64).into()),
+                    ("app", desktop.app(w).into()),
+                    ("ordinary", w.is_ordinary().into()),
+                    ("minimized", w.minimized.into()),
                     ("title", w.record.title.as_str().into()),
                     ("x", (w.rect.x as i64).into()),
                     ("y", (w.rect.y as i64).into()),
@@ -69,13 +82,25 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen) -> Answer {
                 vec![handle],
             ));
         }
+        "thumbnail" => {
+            let side = |key| unsigned(key).map(|v| v.clamp(1, 1024));
+            let (w, h, pixels) = desktop.thumbnail(unsigned("id")?, side("width")?, side("height")?)?;
+            let memory = SharedMemory::create(pixels.len() * 4).map_err(|e| e.to_string())?;
+            memory.copy_in(0, &pixels);
+            let handle = memory.handle().map_err(|e| e.to_string())?;
+            return Ok((map([("width", (w as i64).into()), ("height", (h as i64).into())]), vec![handle]));
+        }
+        "control" => {
+            let action = call.body.get("action").and_then(Value::str).ok_or("action must be text")?;
+            desktop.control(unsigned("id")?, action)?;
+        }
         "pointer" => desktop.move_pointer(int("x")?, int("y")?, screen),
         "button" => match unsigned("button")? {
             b @ 1..=3 => desktop.press_button(b, pressed()?),
             _ => return Err("button must be 1, 2 or 3".into()),
         },
         "scroll" => desktop.scroll(int("x")?, int("y")?),
-        "key" => desktop.press_key(unsigned("code")?, pressed()?, screen),
+        "key" => desktop.press_key(unsigned("code")?, pressed()?),
         "close" => {
             let title = call.body.get("title").and_then(Value::str).ok_or("title must be text")?;
             if desktop.close(title) == 0 {
@@ -116,7 +141,7 @@ fn run(w: i32, h: i32) -> std::io::Result<()> {
         waits.push(Wait::read(bus.source()));
         let ready = wait(&waits, timeout)?;
         for (id, _) in ids.into_iter().zip(ready).filter(|(_, r)| *r) {
-            desktop.read_layer(id, &screen);
+            desktop.read_layer(id);
         }
     }
 }

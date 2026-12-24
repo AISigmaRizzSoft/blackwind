@@ -116,6 +116,7 @@ pub struct Style {
     pub border_color: Sides<Option<Color>>,
     pub radius: Sides<f32>,
     pub min_width: f32,
+    pub max_width: f32,
     pub min_height: f32,
     pub shadows: Rc<Vec<Shadow>>,
     pub outline: f32,
@@ -143,6 +144,7 @@ impl Default for Style {
             border_color: Sides::default(),
             radius: Sides::default(),
             min_width: 0.0,
+            max_width: f32::INFINITY,
             min_height: 0.0,
             shadows: Rc::default(),
             outline: 0.0,
@@ -437,6 +439,10 @@ impl Values<'_> {
             "border-bottom-right-radius" => s.radius.0[2] = width(value)?,
             "border-bottom-left-radius" => s.radius.0[3] = width(value)?,
             "min-width" => s.min_width = width(value)?,
+            "max-width" => match value {
+                [Token::Ident(n)] if n == "none" => s.max_width = f32::INFINITY,
+                _ => s.max_width = width(value)?,
+            },
             "min-height" => s.min_height = width(value)?,
             "border-style" | "outline-style" => {
                 // Only solid lines exist, so this just turns them off.
@@ -528,6 +534,7 @@ fn copy(name: &str, from: &Style, to: &mut Style) -> Option<()> {
         "border-color" => to.border_color = from.border_color,
         "border-radius" => to.radius = from.radius,
         "min-width" => to.min_width = from.min_width,
+        "max-width" => to.max_width = from.max_width,
         "min-height" => to.min_height = from.min_height,
         "box-shadow" => to.shadows = from.shadows.clone(),
         "outline" => {

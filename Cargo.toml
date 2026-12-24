@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["libs/*", "systemb", "compositor", "layers/*", "shell/*", "testing"]
+members = ["libs/*", "systemb", "compositor", "layers/*", "shell/*", "compat/*", "testing"]
 exclude = ["experiments"]
 
 [workspace.package]

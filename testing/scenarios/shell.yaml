@@ -1,0 +1,120 @@
+# The desktop itself: panel, launcher, menus, Alt+Tab, notifications, icons.
+session: ../sessions/shell.yaml
+steps:
+  - wait-program: {name: shell, state: ready}
+  - wait-window: A window with a long title
+  - wait-focus: A window with a long title
+  - expect-screen: opened
+
+  # Window buttons.
+  - move: [270, 580]
+  - click: left
+  - wait-focus: One
+  - expect-screen: minimized
+  - click: left
+  - wait-focus: A window with a long title
+  - expect-screen: back
+  - move: [120, 580]
+  - click: left
+  - wait-focus: One
+  - click: right
+  - wait-window: Menu
+  - expect-screen: window-menu
+  # Pressing anything else closes the menu.
+  - move: [500, 200]
+  - click: left
+  - wait-no-window: Menu
+  - wait-focus: One
+
+  # Alt+Tab.
+  - key-down: 56
+  - key: 15
+  - wait-window: Switcher
+  - expect-screen: switcher
+  - key-up: 56
+  - wait-no-window: Switcher
+  - wait-focus: A window with a long title
+  - key-down: 56
+  - key: 15
+  - wait-window: Switcher
+  - key: 1
+  - wait-no-window: Switcher
+  - key-up: 56
+  - wait-focus: A window with a long title
+
+  # Launcher. Super opens and closes it.
+  - key: 125
+  - wait-focus: Launcher
+  - expect-screen: launcher
+  - key: 125
+  - wait-no-window: Launcher
+  - wait-focus: A window with a long title
+  # So does the button.
+  - move: [38, 580]
+  - click: left
+  - wait-focus: Launcher
+  - click: left
+  - wait-no-window: Launcher
+  - click: left
+  - wait-focus: Launcher
+  # "wi" finds the second word of "Test window".
+  - key: 17
+  - key: 23
+  - expect-screen: searched
+  - key: 28
+  - wait-no-window: Launcher
+  - wait-focus: From the launcher
+  - expect-screen: launched
+  # An app that can't be started.
+  - key: 125
+  - wait-focus: Launcher
+  - key: 28
+  - wait-window: Notification
+  - expect-screen: broken
+  - move: [769, 34]
+  - click: left
+  - wait-no-window: Notification
+
+  # Put an app on the desktop, and open it from there.
+  - key: 125
+  - wait-focus: Launcher
+  - move: [100, 236]
+  - click: right
+  - wait-window: Menu
+  - expect-screen: app-menu
+  - key: 108
+  - key: 28
+  - wait-no-window: Menu
+  - move: [50, 50]
+  - expect-screen: pinned
+  - click: left
+  - click: left
+  - wait-focus: Settings
+  - expect-screen: settings
+  # Light mode, for the shell as well.
+  - move: [693, 241]
+  - click: left
+  - expect-screen: light
+  # Maximized from the menu of its window button, up to the panel.
+  - move: [560, 580]
+  - click: right
+  - wait-window: Menu
+  - key: 108
+  - key: 28
+  - wait-no-window: Menu
+  - expect-screen: maximized
+  - close: Settings
+  - wait-no-window: Settings
+
+  # Notifications go away by themselves.
+  - call: {program: shell, member: notify, title: One, text: "A longer text that needs more than one line to fit in here.", seconds: 1}
+  - call: {program: shell, member: notify, title: Two, seconds: 1}
+  - expect-screen: notifications
+  - wait-no-window: Notification
+  - expect-screen: notifications-gone
+
+  # The session menu.
+  - move: [778, 580]
+  - click: left
+  - wait-window: Menu
+  - expect-screen: session-menu

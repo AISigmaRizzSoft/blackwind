@@ -34,6 +34,23 @@ pub fn private_dir(path: &Path) -> Result<()> {
     std::fs::DirBuilder::new().mode(0o700).create(path)
 }
 
+/// The user this program runs as.
+pub fn user() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+/// Whose process is at the other end of a socket: user and process number.
+pub fn peer(socket: &impl AsFd) -> Result<(u32, u32)> {
+    let mut c = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut size = size_of_val(&c) as libc::socklen_t;
+    let fd = socket.as_fd().as_raw_fd();
+    let to = (&raw mut c).cast();
+    if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, to, &mut size) } < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok((c.uid, c.pid as u32))
+}
+
 /// A read-only file that holds these bytes, to hand to apps.
 pub fn sealed_file(bytes: &[u8]) -> Result<OwnedFd> {
     let fd = unsafe { libc::memfd_create(c"blackwind".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };

@@ -6,9 +6,10 @@
 //! Ordinary apps go through the Wayland, X11 and win32 layers instead.
 use bwbus::{map, Bus};
 use bwos::{wait, SharedMemory, Wait};
-pub use bwwm::Event;
 pub use bwwm::MAXIMIZED;
-use bwwm::{Client, Record, MAX_SIZE, MAX_WINDOWS};
+pub use bwwm::MAX_SIZE;
+use bwwm::{Client, Record, MAX_WINDOWS};
+pub use bwwm::{Event, Level, Shell};
 use std::collections::BTreeSet;
 use std::io::{Error, Result};
 use std::time::Duration;
@@ -66,6 +67,13 @@ impl Display {
             self.windows[slot] = window;
         }
         Ok(slot as u32)
+    }
+
+    /// Make this a part of the desktop shell, or move it. Shows with the next
+    /// [`Display::draw`]. Needs the `shell` grant.
+    pub fn place(&mut self, window: u32, place: Shell) -> Result<()> {
+        self.get(window)?.record.shell = Some(place);
+        Ok(())
     }
 
     /// Pixels have transparency from now on: 0xAARRGGBB, premultiplied.

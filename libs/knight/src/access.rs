@@ -35,6 +35,7 @@ impl Ui {
                 _ if id == self.root() => Role::Window,
                 Kind::Box { .. } => Role::GenericContainer,
                 Kind::Label { .. } => Role::Label,
+                Kind::Image { .. } => Role::Image,
                 Kind::Button { press: Press::Radio, .. } => Role::RadioButton,
                 Kind::Button { .. } => Role::Button,
                 Kind::Switch { .. } => Role::Switch,
@@ -79,7 +80,7 @@ impl Ui {
                         out.set_placeholder(f.placeholder.as_str());
                     }
                 }
-                Kind::Box { .. } | Kind::Scroll { .. } => {
+                Kind::Box { .. } | Kind::Scroll { .. } | Kind::Image { .. } => {
                     if let Some(l) = &n.label {
                         out.set_label(l.as_str());
                     }

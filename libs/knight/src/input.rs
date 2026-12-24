@@ -71,6 +71,8 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Clicked(Id),
+    /// Clicked with the right button.
+    Menu(Id),
     /// A switch or toggle, turned on or off by the user.
     Toggled(Id, bool),
     /// Another slider value or entry text.
@@ -148,6 +150,12 @@ impl Ui {
                     self.press(x, y);
                 } else {
                     self.release(x, y);
+                }
+            }
+            Event::Button { button: 3, pressed: true, x, y } => {
+                self.pointer_at(Some((x, y)));
+                if let Some(id) = self.control_at(x, y).filter(|id| self.can_use(*id)) {
+                    self.actions.push(Action::Menu(id));
                 }
             }
             Event::Button { .. } => {}
@@ -359,7 +367,11 @@ impl Ui {
     fn focus_from_keyboard(&mut self, id: Id) {
         self.show_focus = true;
         self.focus(Some(id));
-        // Scroll it into view.
+        self.reveal(id);
+    }
+
+    /// Scroll so that a widget can be seen.
+    pub fn reveal(&mut self, id: Id) {
         let r = self.node(id).rect;
         for a in self.ancestors(id) {
             if let Kind::Scroll { .. } = self.node(a).kind {
@@ -485,7 +497,7 @@ impl Ui {
         let n = self.node(id);
         if let (Kind::Entry(f), None) = (&n.kind, &n.lines) {
             let (text, style) = (f.shown().0, n.style.clone());
-            let lines = self.fonts.layout(&text, &style, None);
+            let lines = self.fonts.get().layout(&text, &style, None);
             self.node_mut(id).lines = Some((None, lines));
         }
     }
@@ -558,7 +570,7 @@ impl Ui {
         let from = Cursor::new(0, self.field(id).cursor);
         // Taken out, since the fonts are needed too.
         let mut lines = self.node_mut(id).lines.take().unwrap();
-        let to = lines.1.cursor_motion(&mut self.fonts.system, from, None, motion);
+        let to = lines.1.cursor_motion(&mut self.fonts.get().system, from, None, motion);
         self.node_mut(id).lines = Some(lines);
         to.map_or(from.index, |(c, _)| c.index).min(self.field(id).text.len())
     }

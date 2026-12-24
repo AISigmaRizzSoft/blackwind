@@ -86,8 +86,9 @@ Notes:
 - Start, order, supervise and restart session programs; report readiness; shut down cleanly
 - Message bus: names, calls, signals, handle passing, versioned schemas, per-program capabilities
 - Session environment, autostart entries, crash-loop limits
-- **D-Bus coexistence.** Linux apps expect a D-Bus session bus for notifications, tray icons, media
-  keys and portals. Run a normal one as a child and bridge what BlackWind needs.
+- The list of apps that can be started. Some are in the session file; the rest are offered by programs with
+  the `apps` grant, which know about apps from elsewhere.
+- **systemb is the bus; D-Bus is emulated on top of it** (decided 2026-12-24, see 4.11).
 
 **Registry quirks (the design's open question).** These break the 1:1 mapping:
 
@@ -262,6 +263,20 @@ COSMIC provides these and the design doesn't mention them:
   and panel controls for sound, network, Bluetooth and battery
 - **Can be borrowed at first:** file manager, terminal, text editor, app store, screenshot tool
 
+### 4.11 Linux compatibility, optional
+
+**Decided 2026-12-24:** BlackWind is a platform of its own. Its core and its own programs know nothing of how
+Linux desktops do things. Support for that comes as separate programs that speak systemb's bus on one side
+and the Linux convention on the other. A session without them works, and just can't run Linux apps.
+
+| Program | Linux convention | On BlackWind's side |
+|---|---|---|
+| `bw-wayland`, done | Wayland | An interface layer |
+| `bw-linux-apps`, done | `.desktop` files, icon themes | Offers apps to systemb |
+| `bw-dbus`, notifications done | D-Bus session bus | Calls on systemb's bus. It is the D-Bus daemon itself, so no other is needed. |
+| Later, on `bw-dbus` | Portals, tray icons, media keys, screen readers (AT-SPI), IBus and Fcitx | Shell, settings, libknight |
+| Later | X11, through Xwayland at first | An interface layer |
+
 ## 5. Build order
 
 ```mermaid
@@ -284,7 +299,8 @@ flowchart LR
 | **M2a, done** | Wayland layer, basic window management, still on a screen in memory | A terminal, GTK 4 and Qt 6 apps and a browser run, take input and open menus |
 | **M2b, needs a machine to test on** | Real displays and input, cursors, GPU buffers | A terminal and a browser are usable on real hardware |
 | **M3, done** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
-| **M4** | Shell, greeter/locker, Xwayland, D-Bus bridge, portals, section 4.10 | A COSMIC user works on it for a week without switching back |
+| **M4a, done** | Shell: background, icons, panel, menus, launcher, Alt+Tab, notifications. Linux apps in the launcher, D-Bus emulation with notifications. Still on a screen in memory. | A Linux app is found in the launcher, started from it, shown on the panel, and notifies the user through D-Bus |
+| **M4b** | Greeter/locker, Xwayland, portals, the rest of 4.10 and 4.11 | A COSMIC user works on it for a week without switching back |
 | **M5** | GTK4/libadwaita and Qt6 in parallel, growing the tested app list | First target: GNOME Console and qpwgraph run unmodified |
 | **M6** | Lazy drawing for libknight windows, tasklets for the busiest messages | Lazy drawing beats the ordinary path in a benchmark, a server can change its ring format without breaking a running app, and turning either off breaks nothing |
 | **M7** | Custom OS port, Wine driver | Changes stay inside `libbwos` and the new layer |
@@ -305,23 +321,34 @@ M5 never blocks having a working desktop.
   high resolutions.
 - Drag and drop, fractional scale, input methods, pasting by middle click, touch, and window decorations
   for apps that don't draw their own
-- Dialogs staying on top of their parent, minimizing, and tiling
+- Dialogs staying on top of their parent, and tiling
 
 **Left out of M3:**
 
-- Images, animation, drag and drop, menus and other popups, lists with many rows, text over several lines
+- Animation, drag and drop, menus and other popups inside an app, lists with many rows, text over several lines
   that can be edited, and undo
 - The versioned layout format, which nothing reads before lazy drawing in M6
 - A connection to screen readers. The engine describes its windows in AccessKit's terms and carries out
-  requests, but nothing passes them to AT-SPI yet. That needs the D-Bus session from M4.
+  requests, but nothing passes them to AT-SPI yet. That belongs on top of `bw-dbus`.
 - Real input methods. The engine supports unfinished text and says where the cursor is, but the only input
-  method is a small built-in one for kana. IBus and Fcitx also need D-Bus.
+  method is a small built-in one for kana. IBus and Fcitx also belong on top of `bw-dbus`.
 - A clipboard shared between programs. Copying works inside a libknight window, and between Wayland apps,
   but not from one to the other.
 - Mirroring the layout for right-to-left languages. The text itself is handled.
 - Fading a widget fades each part by itself, so overlapping parts show through. The CSS is a subset:
   no `calc()`, animations, `+` or `~`, attributes, or nested rules.
 - Windows are drawn at scale 1, though the engine can draw at any scale
+
+**Left out of M4a:**
+
+- Files on the desktop, only apps can be there. There is no file manager yet either.
+- Vector icons. Many Linux apps have nothing else, and show a letter instead.
+- Buttons, icons and a history for notifications. `bw-dbus` reports one as closed only if the app closed it.
+- Controls for sound, network, Bluetooth and battery on the panel, which need hardware to test
+- Moving panels or having several, and more than one screen
+- A setting for the wallpaper in the settings window. It is in the settings file (`wallpaper`).
+- D-Bus services that start when called, and passing file descriptors, which portals need
+- Windows of the shell appear and disappear without animation
 
 ## 6. First experiments
 
@@ -344,7 +371,7 @@ The design leaves this blank. Suggested for the first version:
 - Qt Quick/QML, Qt5 and GTK3 impersonation (these apps still run with their real toolkits)
 - Replacing the window manager on Windows
 - Injecting code into a process that did not ask for it
-- Being a general init system or a D-Bus replacement for other software
+- Being a general init system, or a D-Bus for other desktops
 
 ## 8. Proposed repository layout
 
@@ -359,7 +386,8 @@ libs/knight      engine, plus gtk4/, adwaita/ and qt6/ interfaces
 systemb/         session broker
 compositor/
 layers/          native (a library), wayland, x11, win32
-shell/
+shell/           desktop, settings
+compat/          optional programs for Linux apps: dbus, linux-apps
 greeter/
 testing/         test framework and scenarios
 tools/           developer utilities

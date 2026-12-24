@@ -15,7 +15,13 @@ fn ungranted(bus: &mut Bus) -> Res {
         ("compositor", "screenshot"),
         ("compositor", "windows"),
         ("compositor", "key"),
+        ("compositor", "thumbnail"),
+        ("compositor", "control"),
         ("systemb", "programs"),
+        ("systemb", "apps"),
+        ("systemb", "start-app"),
+        ("systemb", "offer-apps"),
+        ("systemb", "end-session"),
     ] {
         match bus.call(to, member, map([]), &[]) {
             Err(e) if e.to_string().contains("grant") => {}
@@ -76,8 +82,21 @@ fn records(bus: &mut Bus) -> Res {
         }
         // A 64x64 window on a 64x64 buffer, then one word changed.
         let good = [2, 1, 64, 64, 1, 1, 0, 0, 0, 0, 0, 0, 64, 64, 0, 0, 64, 64];
-        let faults =
-            [(2, 70), (3, 65), (2, 0), (3, 0), (2, 65536), (3, 8193), (4, 2), (10, 1), (13, 65), (15, 1), (12, 0)];
+        // The first of these is a shell window, for which the grant is missing.
+        let faults = [
+            (1, 1 | 8),
+            (2, 70),
+            (3, 65),
+            (2, 0),
+            (3, 0),
+            (2, 65536),
+            (3, 8193),
+            (4, 2),
+            (10, 1),
+            (13, 65),
+            (15, 1),
+            (12, 0),
+        ];
         let (at, value) = faults[round % faults.len()];
         for (i, v) in good.into_iter().enumerate() {
             memory.store(8 + i, if i == at { value } else { v });

@@ -33,7 +33,7 @@ pub use css::Problem;
 pub use input::{Action, Event, Key, Modifiers, TextInput};
 pub use style::Origin;
 pub use text::Fonts;
-pub use tree::{Align, Id, Press, Rect, Ui};
+pub use tree::{Align, Id, Image, Press, Rect, Ui};
 
 /// The look that comes with the engine.
 pub const BASE_THEME: &str = include_str!("base.css");

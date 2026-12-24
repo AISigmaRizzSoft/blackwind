@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: MIT
+ * Each part of the shell is a window with its own class. */
+window.desktop {
+    border: none; border-radius: 0;
+    background: linear-gradient(160deg, mix(@window_bg, @accent, 0.34), @window_bg 60%, mix(@window_bg, black, 0.16));
+}
+window.desktop.wallpaper { background: black }
+window.desktop button { background: transparent; border-radius: 10px; padding: 8px 4px 6px; max-width: 92px; min-width: 84px }
+window.desktop button:hover { background: alpha(@window_fg, 0.12) }
+window.desktop button:active { background: alpha(@window_fg, 0.2) }
+
+window.panel { border: none; border-top: 1px solid @line; border-radius: 0; background: @headerbar_bg; padding: 5px 8px }
+window.panel button { background: transparent; padding: 5px 10px; min-height: 26px }
+window.panel button:hover { background: @control }
+window.panel button.task { max-width: 190px; border-bottom: 2px solid transparent; border-radius: 7px }
+window.panel button.task.focused { background: alpha(@window_fg, 0.15); border-bottom-color: @accent }
+window.panel button.task.minimized { opacity: 0.55 }
+window.panel button.start { background: @accent; color: @accent_fg; font-weight: bold }
+window.panel button.start:hover { background: lighter(@accent) }
+.clock { padding: 0 8px }
+
+window.launcher { padding: 10px }
+window.launcher entry { margin: 1px }
+window.launcher button { background: transparent; padding: 6px 10px }
+window.launcher button:hover { background: @control }
+window.launcher button.chosen { background: alpha(@accent, 0.38) }
+
+window.menu { padding: 5px; border-radius: 10px }
+window.menu button { background: transparent; padding: 6px 12px; outline-offset: -2px }
+window.menu button:hover, window.menu button:focus { background: @control }
+
+window.switcher { padding: 12px }
+window.switcher button { background: transparent; padding: 8px; border-radius: 10px }
+window.switcher button.chosen { background: alpha(@accent, 0.38); outline: 2px solid @accent; outline-offset: -2px }
+window.switcher image { border-radius: 5px }
+
+window.toast { padding: 12px 14px; background: @view_bg }
+window.toast .heading { font-weight: bold }
+
+/* For apps without an icon. */
+.letter { color: white; font-weight: bold }
+.size20 { min-width: 20px; min-height: 20px; border-radius: 5px; font-size: 12px }
+.size32 { min-width: 32px; min-height: 32px; border-radius: 8px; font-size: 17px }
+.size48 { min-width: 48px; min-height: 48px; border-radius: 12px; font-size: 25px }
+.tint0 { background: #7c5cff } .tint1 { background: #2f7de1 } .tint2 { background: #1f9d6a }
+.tint3 { background: #d9660a } .tint4 { background: #c93f7f } .tint5 { background: #5b6b8c }

@@ -51,6 +51,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bw-dbus"
+version = "0.1.0"
+dependencies = [
+ "bwbus",
+ "bwos",
+]
+
+[[package]]
+name = "bw-linux-apps"
+version = "0.1.0"
+dependencies = [
+ "bwbus",
+]
+
+[[package]]
 name = "bw-native"
 version = "0.1.0"
 dependencies = [
@@ -65,6 +80,16 @@ version = "0.1.0"
 dependencies = [
  "bw-app",
  "bwbus",
+]
+
+[[package]]
+name = "bw-shell"
+version = "0.1.0"
+dependencies = [
+ "bw-app",
+ "bwbus",
+ "bwos",
+ "png",
 ]
 
 [[package]]

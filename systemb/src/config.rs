@@ -8,7 +8,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// Name used by the tool holding the debug channel.
 pub const DEBUGGER: &str = "debugger";
-const GRANTS: [&str; 2] = ["layer", "debug"];
+const GRANTS: [&str; 4] = ["layer", "shell", "apps", "debug"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
@@ -23,6 +23,8 @@ pub struct Program {
     pub essential: bool,
     /// Start again if it fails.
     pub restart: bool,
+    /// Not started with the session, but from the launcher under this name.
+    pub launcher: Option<String>,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -50,6 +52,11 @@ pub fn parse(text: &str) -> Result<BTreeMap<String, Program>> {
             Some(Value::Str(s)) if !s.is_empty() => s,
             _ => return Err(format!("{name}: run must name a program")),
         };
+        let launcher = match m.remove("launcher") {
+            None => None,
+            Some(Value::Str(s)) if !s.is_empty() => Some(s),
+            _ => return Err(format!("{name}: launcher must be the name to show")),
+        };
         let mut env = BTreeMap::new();
         for (k, v) in m.remove("env").map_or(Ok(BTreeMap::new()), |v| entries(v, &format!("{name}: env")))? {
             let Value::Str(v) = v else { return Err(format!("{name}: env: {k} must be text; quote numbers")) };
@@ -74,7 +81,7 @@ pub fn parse(text: &str) -> Result<BTreeMap<String, Program>> {
         if let Some(g) = grants.iter().find(|g| !GRANTS.contains(&g.as_str())) {
             return Err(format!("{name}: unknown grant {g}"));
         }
-        programs.insert(name, Program { run, args, env, after, grants, essential, restart });
+        programs.insert(name, Program { run, args, env, after, grants, essential, restart, launcher });
     }
     check_order(&programs)?;
     Ok(programs)
@@ -84,6 +91,9 @@ fn check_order(programs: &BTreeMap<String, Program>) -> Result<()> {
     for (name, p) in programs {
         if let Some(a) = p.after.iter().find(|a| !programs.contains_key(*a)) {
             return Err(format!("{name}: waits for unknown program {a}"));
+        }
+        if let Some(a) = p.after.iter().find(|a| programs[*a].launcher.is_some()) {
+            return Err(format!("{name}: waits for {a}, which only starts from the launcher"));
         }
     }
     let mut started = BTreeSet::new();
@@ -178,6 +188,8 @@ mod tests {
         assert!(error("  a: {run: x, grants: [root]}").contains("unknown grant root"));
         assert!(error("  a: {run: x, after: [b]}").contains("unknown program b"));
         assert!(error("  a: {run: x, after: [b]}\n  b: {run: x, after: [a]}").contains("wait for each other: a, b"));
+        assert!(error("  a: {run: x, launcher: ''}").contains("name to show"));
+        assert!(error("  a: {run: x, after: [b]}\n  b: {run: x, launcher: B}").contains("only starts from"));
         assert!(error("  systemb: {run: x}").contains("reserved"));
         assert!(error("  A: {run: x}").contains("names use"));
         assert!(parse("version: 2\nprograms: {}").is_err());

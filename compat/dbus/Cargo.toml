@@ -1,0 +1,10 @@
+[package]
+name = "bw-dbus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bwbus.workspace = true
+bwos.workspace = true

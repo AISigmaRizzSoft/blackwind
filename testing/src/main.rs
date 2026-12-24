@@ -198,6 +198,17 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
             let notches = m.into_iter().map(|(k, v)| (k, (v.int().unwrap_or(0) * 120).into())).collect();
             s.compositor("scroll", Value::Map(notches)).map(drop)
         }
+        "call" => {
+            // Any method of any program, e.g. {program: shell, member: notify, title: Hi}
+            let mut body = map([]);
+            for (k, v) in arg.as_hash().into_iter().flatten() {
+                let (Value::Map(m), Some(k)) = (&mut body, k.as_str()) else { return Err("names must be text".into()) };
+                let v = v.as_str().map(Value::from).or(v.as_i64().map(Value::from)).or(v.as_bool().map(Value::from));
+                m.insert(k.into(), v.ok_or(format!("{k} must be text, a number or true/false"))?);
+            }
+            let (program, member) = (text(arg, "program")?, text(arg, "member")?);
+            s.bus.call(program, member, body, &[]).map(drop).map_err(|e| format!("{program}: {e}"))
+        }
         "close" => s.compositor("close", map([("title", one()?.into())])).map(drop),
         "expect-screen" => {
             let file = format!("{stem}-{}.png", one()?);

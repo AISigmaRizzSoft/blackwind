@@ -302,6 +302,20 @@ impl Process {
         }
         // Runs in the child only; fcntl is safe between fork and exec.
         unsafe { command.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)).map(|_| ())) };
+        Process::start(command)
+    }
+
+    /// Start an app that has nothing to do with us, in the user's home.
+    pub fn spawn_app(program: &str, args: &[String], env: &[(&str, &str)]) -> Result<Process> {
+        let mut command = Command::new(program);
+        command.args(args).envs(env.iter().copied()).env_remove(CHANNEL_VAR).stdin(Stdio::null());
+        if let Some(home) = std::env::var_os("HOME").filter(|h| Path::new(h).is_dir()) {
+            command.current_dir(home);
+        }
+        Process::start(command)
+    }
+
+    fn start(mut command: Command) -> Result<Process> {
         let mut child = command.spawn()?;
         let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) } as RawFd;
         match check(pidfd) {
@@ -324,5 +338,32 @@ impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// A moment in the user's time zone. Months and weekdays count from 0, weekdays
+/// from Sunday.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    pub month: usize,
+    pub day: u32,
+    pub weekday: usize,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+pub fn local_time() -> LocalTime {
+    let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs()) as libc::time_t;
+    // All zeros is a valid value, and the call fills it in.
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&now, &mut t) };
+    LocalTime {
+        month: t.tm_mon as usize % 12,
+        day: t.tm_mday as u32,
+        weekday: t.tm_wday as usize % 7,
+        hour: t.tm_hour as u32,
+        minute: t.tm_min as u32,
+        second: t.tm_sec as u32,
     }
 }

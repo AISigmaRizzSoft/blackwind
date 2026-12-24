@@ -7,6 +7,22 @@
 //! With `--debug-channel`, whoever started systemb is on the bus as `debugger`
 //! with the `debug` grant, which can see and control everything. The session
 //! ends when that channel closes.
+//!
+//! systemb also keeps the list of apps a user can start. Some are programs in
+//! the session file with a `launcher` name. The rest come from programs with the
+//! `apps` grant, which know about apps from elsewhere:
+//!
+//! - `offer-apps {apps, more}`: replace the caller's list, or with `more` add to
+//!   it. Each app has an `id`, a `name`, a `command` and maybe an `icon`, the
+//!   path of a PNG file. Such apps aren't on the bus. They get the environment
+//!   that the session file gives the caller.
+//!
+//! Methods for programs with the `shell` grant:
+//!
+//! - `apps {from}`: up to 100 apps starting with that one, and how many there
+//!   are in total.
+//! - `start-app {id}`
+//! - `end-session`
 mod config;
 
 use bwbus::{map, Kind, Message, Value, SYSTEMB};
@@ -19,6 +35,8 @@ use std::time::{Duration, Instant};
 
 /// A peer this far behind is stuck; dropping it protects everyone else.
 const MAX_QUEUE: usize = 1024;
+const MAX_APPS: usize = 256;
+const MAX_OFFERS: usize = 10_000;
 const RESTART_LIMIT: usize = 5;
 const RESTART_WINDOW: Duration = Duration::from_secs(10);
 const SHUTDOWN_TIME: Duration = Duration::from_secs(2);
@@ -39,10 +57,22 @@ struct Runtime {
     starts: Vec<Instant>,
 }
 
+/// Something to start that isn't in the session file.
+struct App {
+    id: String,
+    name: String,
+    icon: String,
+    command: Vec<String>,
+}
+
 struct Broker {
     programs: BTreeMap<String, Program>,
     runtime: BTreeMap<String, Runtime>,
     peers: BTreeMap<String, Peer>,
+    /// Apps by who offered them.
+    offers: BTreeMap<String, Vec<App>>,
+    /// Those that were started.
+    running: Vec<Process>,
     /// Unanswered calls: caller, serial, callee.
     pending: Vec<(String, u32, String)>,
     /// Set when the session should end.
@@ -60,7 +90,10 @@ impl Broker {
             .iter()
             .filter(|(n, p)| {
                 let r = &self.runtime[*n];
-                r.process.is_none() && r.exit.is_none() && p.after.iter().all(|a| self.runtime[a].ready)
+                p.launcher.is_none()
+                    && r.process.is_none()
+                    && r.exit.is_none()
+                    && p.after.iter().all(|a| self.runtime[a].ready)
             })
             .map(|(n, _)| n.clone())
             .collect();
@@ -74,6 +107,7 @@ impl Broker {
         let runtime = self.runtime.get_mut(name).unwrap();
         runtime.starts.retain(|t| t.elapsed() < RESTART_WINDOW);
         runtime.starts.push(Instant::now());
+        runtime.exit = None;
         let started = Channel::pair().and_then(|(ours, theirs)| {
             let mut env: Vec<(&str, &str)> = program.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             env.push(("BW_NAME", name));
@@ -205,7 +239,7 @@ impl Broker {
             return;
         }
         if to == SYSTEMB {
-            let result = self.serve(from, &m.member);
+            let result = self.serve(from, &m.member, &m.body);
             return self.answer(from, m.serial, result);
         }
         if self.peers.get(&to).is_none_or(|p| p.channel.is_none()) {
@@ -225,7 +259,65 @@ impl Broker {
         self.send_bytes(&to, bytes, handles);
     }
 
-    fn serve(&mut self, from: &str, member: &str) -> std::result::Result<Value, String> {
+    fn has_grant(&self, name: &str, grant: &str) -> bool {
+        self.peers.get(name).is_some_and(|p| p.grants.iter().any(|g| g == grant))
+    }
+
+    fn offer_apps(&mut self, from: &str, body: &Value) -> std::result::Result<Value, String> {
+        let mut new = vec![];
+        for a in body.get("apps").and_then(Value::list).ok_or("apps is missing")? {
+            let text = |k| a.get(k).and_then(Value::str).unwrap_or_default().to_string();
+            let words = a.get("command").and_then(Value::list).unwrap_or_default();
+            let command: Vec<String> = words.iter().filter_map(|w| Some(w.str()?.to_string())).collect();
+            let app = App { id: text("id"), name: text("name"), icon: text("icon"), command };
+            if app.id.is_empty() || app.name.is_empty() || app.command.is_empty() {
+                return Err("an app needs an id, a name and a command".into());
+            }
+            // So that a page of them always fits in a message.
+            if app.id.len() + app.name.len() + app.icon.len() > 500 {
+                return Err(format!("{}: texts are too long", app.id));
+            }
+            new.push(app);
+        }
+        let list = self.offers.entry(from.to_string()).or_default();
+        if body.get("more").and_then(Value::bool) != Some(true) {
+            list.clear();
+        }
+        if list.len() + new.len() > MAX_OFFERS {
+            return Err("too many apps".into());
+        }
+        list.extend(new);
+        Ok(map([]))
+    }
+
+    fn start_app(&mut self, id: &str) -> std::result::Result<Value, String> {
+        if let Some(program) = self.programs.get(id).filter(|p| p.launcher.is_some()) {
+            if let Some(a) = program.after.iter().find(|a| !self.runtime[*a].ready) {
+                return Err(format!("{a} is not running"));
+            }
+            if self.runtime[id].process.is_none() {
+                self.start(id);
+            }
+            // Otherwise it is running already, which is fine.
+            return match self.runtime[id].exit {
+                Some(_) => Err(format!("{} was not found or can't be run", self.programs[id].run)),
+                None => Ok(map([])),
+            };
+        }
+        let found = self.offers.iter().find_map(|(from, l)| Some((from, l.iter().find(|a| a.id == id)?)));
+        let (from, app) = found.ok_or("there is no such app")?;
+        if self.running.len() >= MAX_APPS {
+            return Err("too many apps are running".into());
+        }
+        let env = self.programs.get(from).map(|p| p.env.clone()).unwrap_or_default();
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let (program, args) = app.command.split_first().unwrap();
+        self.running.push(Process::spawn_app(program, args, &env).map_err(|e| format!("{program}: {e}"))?);
+        log(format_args!("started app {id}"));
+        Ok(map([]))
+    }
+
+    fn serve(&mut self, from: &str, member: &str, body: &Value) -> std::result::Result<Value, String> {
         match member {
             "ready" => {
                 if let Some(r) = self.runtime.get_mut(from) {
@@ -253,6 +345,29 @@ impl Broker {
                     .collect(),
             )),
             "programs" => Err("needs the debug grant".into()),
+            "offer-apps" if self.has_grant(from, "apps") => self.offer_apps(from, body),
+            "offer-apps" => Err("needs the apps grant".into()),
+            "apps" | "start-app" | "end-session" if !self.has_grant(from, "shell") => {
+                Err("needs the shell grant".into())
+            }
+            "apps" => {
+                let own =
+                    self.programs.iter().filter_map(|(n, p)| Some((n.as_str(), p.launcher.as_deref()?, "", true)));
+                let offered =
+                    self.offers.values().flatten().map(|a| (a.id.as_str(), a.name.as_str(), a.icon.as_str(), false));
+                let all: Vec<_> = own.chain(offered).collect();
+                let start = body.get("from").and_then(Value::int).unwrap_or(0).clamp(0, all.len() as i64) as usize;
+                let list = all[start..].iter().take(100).map(|(id, name, icon, single)| {
+                    let text = |t: &str| Value::from(t);
+                    map([("id", text(id)), ("name", text(name)), ("icon", text(icon)), ("single", (*single).into())])
+                });
+                Ok(map([("total", (all.len() as i64).into()), ("apps", Value::List(list.collect()))]))
+            }
+            "start-app" => self.start_app(body.get("id").and_then(Value::str).unwrap_or_default()),
+            "end-session" => {
+                self.result = Some(0);
+                Ok(map([]))
+            }
             _ => Err(format!("systemb has no method {member}")),
         }
     }
@@ -266,6 +381,7 @@ impl Broker {
             .iter()
             .map(|n| (&self.peers[n]).into())
             .chain(running.iter().map(|n| Wait::read(self.runtime[n].process.as_ref().unwrap())))
+            .chain(self.running.iter().map(|a| Wait::read(a)))
             .collect();
         let ready = wait(&waits, None)?;
         for (name, _) in peers.iter().zip(&ready).filter(|(_, r)| **r) {
@@ -281,6 +397,8 @@ impl Broker {
                 self.exited(name, code);
             }
         }
+        // Forget apps that have exited.
+        self.running.retain_mut(|a| matches!(a.exit_code(), Ok(None)));
         Ok(())
     }
 
@@ -295,6 +413,10 @@ impl Broker {
                 log(format_args!("killing {name}: it ignored the end of the session"));
             }
             r.process = None; // kills it if still running
+        }
+        // Apps exit when the layer they were connected to is gone.
+        for app in std::mem::take(&mut self.running) {
+            wait(&[Wait::read(&app)], Some(deadline.saturating_duration_since(Instant::now())))?;
         }
         Ok(())
     }
@@ -325,7 +447,15 @@ fn run() -> std::result::Result<i32, String> {
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
     let programs = config::parse(&text).map_err(|e| format!("{file}: {e}"))?;
     let runtime = programs.keys().map(|n| (n.clone(), Runtime::default())).collect();
-    let mut b = Broker { programs, runtime, peers: BTreeMap::new(), pending: vec![], result: None };
+    let mut b = Broker {
+        programs,
+        runtime,
+        peers: BTreeMap::new(),
+        pending: vec![],
+        offers: BTreeMap::new(),
+        running: vec![],
+        result: None,
+    };
     if debug {
         let channel = Channel::inherited().map_err(|e| format!("--debug-channel: {e}"))?;
         log(format_args!("debugging is on: this session can be watched and controlled"));

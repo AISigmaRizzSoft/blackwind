@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! `bw-settings`: how BlackWind's own windows look, and how to type in them.
 use bw_app::settings::{ACCENTS, TEXT_SIZES};
-use bw_app::{Action, Align, App, Id, Press, Settings, Ui};
+use bw_app::{map, Action, Align, App, Id, Press, Settings, Ui};
 
 const CSS: &str = "
 .page { padding: 14px 20px 20px }
@@ -135,14 +135,18 @@ fn main() -> std::io::Result<()> {
 
 fn run() -> std::io::Result<()> {
     let mut app = App::new("Settings", CSS, 520, 440)?;
-    let w = build(&mut app.ui);
-    let settings = app.settings().clone();
-    show(&mut app.ui, &w, &settings);
+    let w = build(app.ui());
+    let settings = app.session.settings().clone();
+    show(app.ui(), &w, &settings);
     while let Some(action) = app.next_action()? {
-        let mut s = app.settings().clone();
+        // Other programs may have changed something since.
+        let old = Settings::load();
+        let mut s = old.clone();
         match action {
             Action::Clicked(id) if id == w.close => break,
-            Action::Clicked(id) if id == w.reset => s = Settings::default(),
+            Action::Clicked(id) if id == w.reset => {
+                s = Settings { desktop: s.desktop, wallpaper: s.wallpaper, ..Default::default() }
+            }
             Action::Toggled(id, on) if id == w.dark => s.dark = on,
             Action::Toggled(id, on) if id == w.kana => s.kana = on,
             Action::Toggled(id, _) => {
@@ -150,17 +154,19 @@ fn run() -> std::io::Result<()> {
                     s.accent = ACCENTS[i].0.into();
                 }
             }
-            Action::Changed(id) if id == w.size => s.text_size = app.ui.value(id) as i64,
+            Action::Changed(id) if id == w.size => s.text_size = app.ui().value(id) as i64,
             _ => {}
         }
-        if s != *app.settings() {
+        if s != old {
             let saved = s.save();
-            app.ui.set_visible(w.status, saved.is_err());
-            if let Err(e) = saved {
-                app.ui.set_text(w.status, &format!("Can't save the settings: {e}"));
+            app.ui().set_visible(w.status, saved.is_err());
+            match saved {
+                // There may be no shell to tell.
+                Ok(()) => drop(app.session.call("shell", "settings-changed", map([]))),
+                Err(e) => app.ui().set_text(w.status, &format!("Can't save the settings: {e}")),
             }
-            show(&mut app.ui, &w, &s);
-            app.apply(s);
+            show(app.ui(), &w, &s);
+            app.session.apply(s)?;
         }
     }
     Ok(())

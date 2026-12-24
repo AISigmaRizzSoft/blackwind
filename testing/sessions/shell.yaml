@@ -1,0 +1,39 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  one:
+    run: bw-test-window
+    args: [One]
+    after: [shell]
+    grants: [layer]
+  two:
+    run: bw-test-window
+    args: [A window with a long title, 27483a]
+    after: [one]
+    grants: [layer]
+  settings:
+    run: bw-settings
+    launcher: Settings
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  # Can't be started, to see what happens then.
+  broken:
+    run: no-such-program
+    launcher: Broken app
+  test-window:
+    run: bw-test-window
+    args: [From the launcher, "602038"]
+    launcher: Test window
+    after: [compositor]
+    grants: [layer]

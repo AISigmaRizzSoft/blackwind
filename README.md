@@ -3,16 +3,16 @@
 A full-stack, system-portable desktop environment, built mainly to flex and troll,
 that a COSMIC user should still be able to daily drive.
 
-Status: **M3, libknight engine**. BlackWind has its own UI engine, and a settings window made with it.
-Terminals, GTK 4 and Qt 6 apps and Chromium run too. All of it is still on a screen in memory, so there is
-nothing to log into yet.
+Status: **M4a, desktop shell**. There is a desktop with a panel, launcher, Alt+Tab and notifications, and a
+settings window, all on BlackWind's own UI engine. Terminals, GTK 4 and Qt 6 apps and Chromium run too. All
+of it is still on a screen in memory, so there is nothing to log into yet.
 
-![The settings window](testing/scenarios/settings-opened.png)
+![Switching windows with Alt+Tab](testing/scenarios/shell-switcher.png)
 
 ## Try it
 
-Needs Rust on Linux 5.4 or later, and libxkbcommon (`libxkbcommon-dev` on Debian and Ubuntu). With `foot` and
-`wl-clipboard` installed, it also tests those.
+Needs Rust on Linux 5.4 or later, and libxkbcommon (`libxkbcommon-dev` on Debian and Ubuntu). With `foot`,
+`wl-clipboard` and `gdbus` installed, it also tests those.
 
 ```bash
 ./check.sh
@@ -29,12 +29,17 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
              |
           systemb ---------------- starts programs, routes calls between them
           /     \
- bw-compositor   components        shell, greeter, tests
+ bw-compositor   components        shell, settings, tests
           \     /
      shared memory, one per layer  windows, pixels, input
 
-     Wayland apps -- bw-wayland    is such a component, and a layer for all of them
+     Linux apps -- bw-wayland      a layer for all of their windows
+                   bw-dbus         D-Bus, turned into calls on systemb's bus
+                   bw-linux-apps   puts them in the launcher
 ```
+
+BlackWind is a platform of its own. The three programs for Linux apps are optional: nothing else knows about
+Wayland, D-Bus or `.desktop` files, and a session works without them.
 
 | Directory | What it is |
 |---|---|
@@ -47,18 +52,30 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
 | `compositor` | Windows, focus, input, drawing |
 | `layers/native` | Library for BlackWind's own windows |
 | `layers/wayland` | `bw-wayland`, which Wayland apps connect to |
+| `shell/desktop` | `bw-shell`: background, icons, panel, launcher, menus, Alt+Tab, notifications |
 | `shell/settings` | The settings window |
+| `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb |
+| `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps |
 | `testing` | `bwtest`, its scenarios, and programs for it to run |
 
 | Shortcut | Action |
 |---|---|
-| Alt+Tab | Next window |
+| Super | Launcher. Type to search, Enter to start, right click to put an app on the desktop. |
+| Alt+Tab, Alt+Shift+Tab | Next or previous window. Escape cancels. |
 | Super+Q | Close |
 | Super+M | Maximize or restore |
+| Super+H | Minimize |
 | Super+left drag, Super+right drag | Move, resize |
 
-A program can only do what its session file grants: `layer` to open windows, `debug` to watch and control
-the session. systemb stamps every call with its sender and grants, so programs can't claim others.
+A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop,
+`apps` to offer apps for the launcher, `debug` to watch and control the session. A program with a `launcher`
+name isn't started with the session but from the launcher. [`linux-apps.yaml`](testing/sessions/linux-apps.yaml)
+is a complete session. systemb stamps every call with its sender and grants, so programs can't claim others.
+
+## Settings
+
+`~/.config/blackwind/settings.yaml` holds what the settings window saves, plus `wallpaper`, the path of a PNG
+file, and `desktop`, the apps with an icon there.
 
 ## Making a window
 

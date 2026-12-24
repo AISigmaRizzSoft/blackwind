@@ -15,7 +15,7 @@
 use bwos::{Access, Channel, Handle, Received, SharedMemory, Source};
 use std::io::{Error, ErrorKind, Result};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const MAX_WINDOWS: usize = 256;
 /// Most buffers a layer may have attached, and their total size.
 pub const MAX_BUFFERS: usize = 1024;
@@ -23,8 +23,11 @@ pub const MAX_BUFFER_WORDS: usize = 512 << 20; // 2 GiB
 pub const MAX_SIZE: u32 = 8192;
 const MAGIC: u32 = 0x4d57_5742;
 const HEADER: usize = 8;
-const RECORD: usize = 40;
+const RECORD: usize = 56;
 const TITLE_AT: usize = 18;
+const APP_AT: usize = TITLE_AT + TITLE_BYTES / 4;
+/// Length of the app name, then level and position of shell windows.
+const MORE_AT: usize = APP_AT + TITLE_BYTES / 4;
 const TITLE_BYTES: usize = 64;
 /// Room for everything a layer can cause by itself: a few events for each of
 /// its windows, if it waits for the answers.
@@ -36,12 +39,16 @@ const EVENT: usize = 8;
 const USED: u32 = 1;
 const ALPHA: u32 = 2;
 const POPUP: u32 = 4;
+const SHELL: u32 = 8;
+const KEYBOARD: u32 = 16;
 
 /// Window states, combined with `|`.
 pub const MAXIMIZED: u32 = 1;
 pub const FULLSCREEN: u32 = 2;
 /// The user is dragging an edge.
 pub const RESIZING: u32 = 4;
+/// Only in requests: hide the window until the user wants it back.
+pub const MINIMIZED: u32 = 8;
 
 /// Edges, combined with `|`.
 pub const TOP: u32 = 1;
@@ -68,6 +75,27 @@ pub struct Popup {
     pub y: i32,
 }
 
+/// Where a part of the shell goes, from back to front. Ordinary windows are
+/// above the desktop, and full screen ones above panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Desktop,
+    /// One as wide as the screen, at its top or bottom, keeps that space free.
+    Panel,
+    Overlay,
+}
+
+/// A window of the desktop shell. Its layer needs the `shell` grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shell {
+    pub level: Level,
+    /// Position of its geometry on screen.
+    pub x: i32,
+    pub y: i32,
+    /// Takes the keyboard when it opens. Others never get it.
+    pub keyboard: bool,
+}
+
 /// State of one window, as its layer wants it.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Record {
@@ -85,6 +113,9 @@ pub struct Record {
     /// The part that takes the pointer.
     pub input: Area,
     pub popup: Option<Popup>,
+    pub shell: Option<Shell>,
+    /// Which app it belongs to: the id the app goes by in the launcher.
+    pub app: String,
     /// At most 64 bytes are kept.
     pub title: String,
 }
@@ -173,6 +204,16 @@ pub enum Event {
         width: u32,
         height: u32,
     },
+    /// For the shell: the list of windows is different now.
+    WindowsChanged,
+    /// For the shell: the user holds Alt+Tab with this window chosen, or has
+    /// let go. Windows go by the number the compositor gave them.
+    Switch {
+        id: u32,
+        done: bool,
+    },
+    /// For the shell: the Super key was tapped.
+    Launcher,
 }
 
 impl Event {
@@ -191,6 +232,9 @@ impl Event {
             Event::Moved { window, x, y } => [11, window, x as u32, y as u32, 0, 0],
             Event::Screen { width, height } => [12, 0, width, height, 0, 0],
             Event::Removed { window } => [13, window, 0, 0, 0, 0],
+            Event::WindowsChanged => [14, 0, 0, 0, 0, 0],
+            Event::Switch { id, done } => [15, 0, id, done as u32, 0, 0],
+            Event::Launcher => [16, 0, 0, 0, 0, 0],
         }
     }
 
@@ -209,6 +253,9 @@ impl Event {
             11 => Event::Moved { window, x: a as i32, y: b as i32 },
             12 => Event::Screen { width: a, height: b },
             13 => Event::Removed { window },
+            14 => Event::WindowsChanged,
+            15 => Event::Switch { id: a, done: b != 0 },
+            16 => Event::Launcher,
             _ => return None,
         })
     }
@@ -341,8 +388,17 @@ impl Server {
             if copy[1] & USED == 0 {
                 return Slot::Unused;
             }
-            let title: Vec<u8> = copy[TITLE_AT..][..TITLE_BYTES / 4].iter().flat_map(|w| w.to_le_bytes()).collect();
-            let title = &title[..(copy[6] as usize).min(TITLE_BYTES)];
+            let text = |at: usize, length: u32| {
+                let bytes: Vec<u8> = copy[at..][..TITLE_BYTES / 4].iter().flat_map(|w| w.to_le_bytes()).collect();
+                String::from_utf8_lossy(&bytes[..(length as usize).min(TITLE_BYTES)]).into_owned()
+            };
+            let [length, level, x, y] = std::array::from_fn(|i| copy[MORE_AT + i]);
+            let shell = Shell {
+                level: [Level::Desktop, Level::Panel, Level::Overlay][level.min(2) as usize],
+                x: x as i32,
+                y: y as i32,
+                keyboard: copy[1] & KEYBOARD != 0,
+            };
             let area = |i: usize| Area { x: copy[i], y: copy[i + 1], w: copy[i + 2], h: copy[i + 3] };
             let popup = Popup { parent: copy[7], x: copy[8] as i32, y: copy[9] as i32 };
             return Slot::Used(Record {
@@ -354,7 +410,9 @@ impl Server {
                 geometry: area(10),
                 input: area(14),
                 popup: (copy[1] & POPUP != 0).then_some(popup),
-                title: String::from_utf8_lossy(title).into_owned(),
+                shell: (copy[1] & SHELL != 0).then_some(shell),
+                app: text(APP_AT, length),
+                title: text(TITLE_AT, copy[6]),
             });
         }
         Slot::Busy
@@ -432,24 +490,33 @@ impl Client {
         let at = HEADER + window * RECORD;
         let seq = self.records.load(at);
         self.records.store(at, seq.wrapping_add(1) | 1);
-        let flags = record.map_or(0, |r| USED | (r.alpha as u32 * ALPHA) | (r.popup.is_some() as u32 * POPUP));
+        let flags = record.map_or(0, |r| {
+            let shell = r.shell.map_or(0, |s| SHELL | (s.keyboard as u32 * KEYBOARD));
+            USED | (r.alpha as u32 * ALPHA) | (r.popup.is_some() as u32 * POPUP) | shell
+        });
         self.records.store(at + 1, flags);
         if let Some(r) = record {
-            // Cut at a character boundary.
-            let mut n = r.title.len().min(TITLE_BYTES);
-            while !r.title.is_char_boundary(n) {
-                n -= 1;
-            }
-            let mut title = [0; TITLE_BYTES];
-            title[..n].copy_from_slice(&r.title.as_bytes()[..n]);
+            let write_text = |to: usize, text: &str| {
+                // Cut at a character boundary.
+                let mut n = text.len().min(TITLE_BYTES);
+                while !text.is_char_boundary(n) {
+                    n -= 1;
+                }
+                let mut bytes = [0; TITLE_BYTES];
+                bytes[..n].copy_from_slice(&text.as_bytes()[..n]);
+                words(&bytes).into_iter().enumerate().for_each(|(i, w)| self.records.store(at + to + i, w));
+                n as u32
+            };
+            let (title, app) = (write_text(TITLE_AT, &r.title), write_text(APP_AT, &r.app));
             let p = r.popup.unwrap_or(Popup { parent: 0, x: 0, y: 0 });
-            let head = [r.width, r.height, r.buffer, r.serial, n as u32, p.parent, p.x as u32, p.y as u32];
+            let head = [r.width, r.height, r.buffer, r.serial, title, p.parent, p.x as u32, p.y as u32];
             let areas = [r.geometry, r.input].into_iter().flat_map(|a| [a.x, a.y, a.w, a.h]);
             for (i, w) in head.into_iter().chain(areas).enumerate() {
                 self.records.store(at + 2 + i, w);
             }
-            for (i, w) in words(&title).into_iter().enumerate() {
-                self.records.store(at + TITLE_AT + i, w);
+            let s = r.shell.unwrap_or(Shell { level: Level::Desktop, x: 0, y: 0, keyboard: false });
+            for (i, w) in [app, s.level as u32, s.x as u32, s.y as u32].into_iter().enumerate() {
+                self.records.store(at + MORE_AT + i, w);
             }
         }
         self.records.store(at, (seq.wrapping_add(1) | 1).wrapping_add(1));
@@ -531,6 +598,8 @@ mod tests {
             geometry: area(10),
             input: area(20),
             popup,
+            shell: Some(Shell { level: Level::Overlay, x: -3, y: 4, keyboard: true }),
+            app: "a.b".into(),
             title,
         };
         c.write(5, &r);

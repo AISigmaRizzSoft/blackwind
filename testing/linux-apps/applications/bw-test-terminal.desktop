@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+[Desktop Entry]
+Type=Application
+Name=Linux Terminal
+Name[de]=Linux-Konsole
+Icon=bw-test-terminal
+TryExec=foot
+# Sends a notification, and shows what it got back in its title.
+Exec=env -u DBUS_SESSION_BUS_ADDRESS foot --app-id bw-test-terminal -T Linux sh -c "printf '\\\\033]2;%%s\\\\007' \\"got \\$(gdbus call --session -d org.freedesktop.Notifications -o /org/freedesktop/Notifications -m org.freedesktop.Notifications.Notify app 0 '' 'From Linux' '<b>Through</b> D-Bus &amp; systemb' '[]' '{}' 60000)\\"; read a" %U

@@ -74,14 +74,69 @@ pub(crate) struct Field {
     pub scroll: f32,
 }
 
+/// Pixels from the top left, 0xAARRGGBB with colors premultiplied. Copies share
+/// them.
+#[derive(Clone, PartialEq)]
+pub struct Image {
+    pub(crate) width: usize,
+    pub(crate) pixels: Rc<Vec<u32>>,
+}
+
+impl Image {
+    /// None if the number of pixels doesn't fit.
+    pub fn new(width: usize, height: usize, pixels: Vec<u32>) -> Option<Image> {
+        let good = width > 0 && height > 0 && width.checked_mul(height) == Some(pixels.len());
+        good.then(|| Image { width, pixels: Rc::new(pixels) })
+    }
+
+    pub(crate) fn height(&self) -> usize {
+        self.pixels.len() / self.width
+    }
+
+    /// The same, enlarged or shrunk to cover this many pixels exactly. Drawing
+    /// one that has the right size already is much faster.
+    pub fn covering(&self, width: usize, height: usize) -> Image {
+        let (width, height) = (width.max(1), height.max(1));
+        let mut pixels = vec![0; width * height];
+        let area = Rect { x: 0.0, y: 0.0, w: width as f32, h: height as f32 };
+        crate::paint::draw_covering(&mut pixels, width, area, self);
+        Image { width, pixels: Rc::new(pixels) }
+    }
+}
+
 pub(crate) enum Kind {
-    Box { vertical: bool, spacing: f32 },
-    Label { text: String, wrap: bool },
-    Button { press: Press, on: bool },
-    Switch { on: bool },
-    Slider { min: f64, max: f64, step: f64, value: f64 },
+    Box {
+        vertical: bool,
+        spacing: f32,
+    },
+    /// `cut` puts an ellipsis where there is no room.
+    Label {
+        text: String,
+        wrap: bool,
+        cut: bool,
+    },
+    Image {
+        image: Image,
+        size: (f32, f32),
+    },
+    Button {
+        press: Press,
+        on: bool,
+    },
+    Switch {
+        on: bool,
+    },
+    Slider {
+        min: f64,
+        max: f64,
+        step: f64,
+        value: f64,
+    },
     Entry(Field),
-    Scroll { offset: f32, content: f32 },
+    Scroll {
+        offset: f32,
+        content: f32,
+    },
 }
 
 pub(crate) struct Node {
@@ -90,6 +145,8 @@ pub(crate) struct Node {
     pub kind: Kind,
     pub name: String,
     pub css_id: String,
+    pub backdrop: Option<Image>,
+    pub max_width: f32,
     pub classes: Vec<String>,
     pub states: States,
     pub visible: bool,
@@ -189,6 +246,8 @@ impl Ui {
             kind,
             name: name.into(),
             css_id: String::new(),
+            backdrop: None,
+            max_width: f32::INFINITY,
             classes: vec![],
             states: States::default(),
             visible: true,
@@ -238,12 +297,22 @@ impl Ui {
 
     /// Text that stays on one line.
     pub fn text(&mut self, text: &str) -> Id {
-        self.create("label", Kind::Label { text: text.into(), wrap: false })
+        self.create("label", Kind::Label { text: text.into(), wrap: false, cut: false })
     }
 
     /// Text that may take several lines.
     pub fn paragraph(&mut self, text: &str) -> Id {
-        self.create("label", Kind::Label { text: text.into(), wrap: true })
+        self.create("label", Kind::Label { text: text.into(), wrap: true, cut: false })
+    }
+
+    /// Text on one line that ends in an ellipsis if there is too little room.
+    pub fn short_text(&mut self, text: &str) -> Id {
+        self.create("label", Kind::Label { text: text.into(), wrap: false, cut: true })
+    }
+
+    /// A picture that takes this much space. It keeps its shape and is centered.
+    pub fn image(&mut self, image: Image, width: f32, height: f32) -> Id {
+        self.create("image", Kind::Image { image, size: (width, height) })
     }
 
     /// A button with nothing in it.
@@ -314,6 +383,11 @@ impl Ui {
         self.restyle = true;
     }
 
+    /// Remove everything in a widget.
+    pub fn clear(&mut self, id: Id) {
+        self.node(id).children.clone().into_iter().for_each(|c| self.remove(c));
+    }
+
     /// The widget itself, its parent, and so on up to the root.
     pub(crate) fn ancestors(&self, id: Id) -> Vec<Id> {
         std::iter::successors(Some(id), |id| self.node(*id).parent).collect()
@@ -335,6 +409,18 @@ impl Ui {
             }
             self.restyle = true;
         }
+    }
+
+    /// A picture behind a widget's content, large enough to cover all of it.
+    pub fn set_backdrop(&mut self, id: Id, image: Option<Image>) {
+        self.node_mut(id).backdrop = image;
+        self.redraw = true;
+    }
+
+    /// Never ask for more than this, on top of what the style says.
+    pub fn set_max_width(&mut self, id: Id, width: f32) {
+        self.node_mut(id).max_width = width;
+        self.relayout = true;
     }
 
     pub fn set_expand(&mut self, id: Id, horizontal: bool, vertical: bool) {

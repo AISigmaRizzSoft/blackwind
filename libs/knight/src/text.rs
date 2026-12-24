@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: MIT
 //! Fonts, and turning text into lines of glyphs.
 use crate::style::Style;
-use cosmic_text::{fontdb, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
+use cosmic_text::{
+    fontdb, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
+    Wrap,
+};
+use std::cell::{RefCell, RefMut};
 use std::path::Path;
+use std::rc::Rc;
 
-pub struct Fonts {
-    pub(crate) system: FontSystem,
-    pub(crate) glyphs: SwashCache,
+/// Copies share the same fonts, so that a program's windows don't each load
+/// them.
+#[derive(Clone)]
+pub struct Fonts(Rc<RefCell<Loaded>>);
+
+pub(crate) struct Loaded {
+    pub system: FontSystem,
+    pub glyphs: SwashCache,
 }
 
 impl Fonts {
@@ -17,7 +27,7 @@ impl Fonts {
     }
 
     fn from_system(system: FontSystem) -> Option<Fonts> {
-        (!system.db().is_empty()).then(|| Fonts { system, glyphs: SwashCache::new() })
+        (!system.db().is_empty()).then(|| Fonts(Rc::new(RefCell::new(Loaded { system, glyphs: SwashCache::new() }))))
     }
 
     /// Only the fonts in a folder. The result looks the same everywhere.
@@ -27,6 +37,12 @@ impl Fonts {
         Fonts::from_system(FontSystem::new_with_locale_and_db("en-US".into(), db))
     }
 
+    pub(crate) fn get(&self) -> RefMut<'_, Loaded> {
+        self.0.borrow_mut()
+    }
+}
+
+impl Loaded {
     /// The first family that exists.
     fn family<'a>(&self, wanted: &'a [String]) -> Family<'a> {
         let exists =
@@ -60,6 +76,17 @@ impl Fonts {
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.system, false);
         buffer
+    }
+
+    /// One line, with an ellipsis if it is too long.
+    pub(crate) fn layout_cut(&mut self, text: &str, style: &Style, width: f32) -> Buffer {
+        let mut b = self.layout(text, style, None);
+        if size(&b).0 > width {
+            b.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
+            b.set_size(Some(width), None);
+            b.shape_until_scroll(&mut self.system, false);
+        }
+        b
     }
 
     /// Width of the longest word, and of the text without line breaks added.
