@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! `bw-settings`: how BlackWind's own windows look, and how to type in them.
+//! `bw-settings`: how BlackWind looks, and how to type in its windows.
 use bw_app::settings::{ACCENTS, TEXT_SIZES};
-use bw_app::{map, Action, Align, App, Id, Press, Settings, Ui};
+use bw_app::{map, themes, Action, Align, App, Id, Press, Settings, Ui};
 
 const CSS: &str = "
 .page { padding: 14px 20px 20px }
@@ -14,6 +14,9 @@ const CSS: &str = "
 .green, .green:hover, .green:checked { background: #22a06b }
 .orange, .orange:hover, .orange:checked { background: #e8710a }
 .number { min-width: 3em }
+.themes { padding: 9px 0 }
+.themes button.chosen { background: @accent; color: @accent_fg }
+.status { margin: 0 2px }
 ";
 
 struct Window {
@@ -23,8 +26,13 @@ struct Window {
     size: Id,
     size_text: Id,
     kana: Id,
+    /// Holds a button for each theme.
+    list: Id,
+    themes: Vec<(Id, String)>,
+    name: Id,
+    save: Id,
     reset: Id,
-    /// Says if something went wrong.
+    /// Says what went wrong, or where something was saved.
     status: Id,
 }
 
@@ -109,13 +117,44 @@ fn build(ui: &mut Ui) -> Window {
     let try_it = ui.entry("", "Type something");
     line(ui, typing, "Try it", "", try_it);
 
+    let theme = card(ui, page, "Theme");
+    let list = ui.column(6.0);
+    ui.set_class(list, "themes", true);
+    ui.add(theme, list);
+    let saving = ui.row(6.0);
+    ui.set_align(saving, Align::Fill, Align::Center);
+    let name = ui.entry("", "Name");
+    let save = ui.button("Save");
+    ui.add(saving, name);
+    ui.add(saving, save);
+    line(ui, theme, "Save the current look", "Colors, panels, wallpaper and style sheet", saving);
+    ui.set_label(name, "Name of the theme");
+
     let status = ui.paragraph("");
+    ui.set_class(status, "status", true);
     ui.set_visible(status, false);
     ui.add(page, status);
     let reset = ui.button("Reset to defaults");
     ui.set_align(reset, Align::End, Align::Fill);
     ui.add(page, reset);
-    Window { close, dark, accents, size, size_text, kana, reset, status }
+    Window { close, dark, accents, size, size_text, kana, list, themes: vec![], name, save, reset, status }
+}
+
+/// Show the themes there are, in rows.
+fn list_themes(ui: &mut Ui, w: &mut Window) {
+    ui.clear(w.list);
+    w.themes.clear();
+    for names in themes::list().chunks(3) {
+        let row = ui.row(6.0);
+        for name in names {
+            let button = ui.empty_button(Press::Click);
+            let label = ui.short_text(name);
+            ui.add(button, label);
+            ui.add(row, button);
+            w.themes.push((button, name.clone()));
+        }
+        ui.add(w.list, row);
+    }
 }
 
 /// Make the controls match the settings.
@@ -124,6 +163,9 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     ui.set_on(w.kana, s.kana);
     ui.set_value(w.size, s.text_size as f64);
     ui.set_text(w.size_text, &format!("{} px", s.text_size));
+    for (button, name) in &w.themes {
+        ui.set_class(*button, "chosen", *name == s.theme);
+    }
     if let Some(i) = ACCENTS.iter().position(|(n, _)| *n == s.accent) {
         ui.set_on(w.accents[i], true);
     }
@@ -135,17 +177,20 @@ fn main() -> std::io::Result<()> {
 
 fn run() -> std::io::Result<()> {
     let mut app = App::new("Settings", CSS, 520, 440)?;
-    let w = build(app.ui());
+    let mut w = build(app.ui());
+    list_themes(app.ui(), &mut w);
     let settings = app.session.settings().clone();
     show(app.ui(), &w, &settings);
     while let Some(action) = app.next_action()? {
         // Other programs may have changed something since.
         let old = Settings::load();
         let mut s = old.clone();
+        let mut status = None;
         match action {
             Action::Clicked(id) if id == w.close => break,
             Action::Clicked(id) if id == w.reset => {
-                s = Settings { desktop: s.desktop, wallpaper: s.wallpaper, ..Default::default() }
+                let Settings { desktop, wallpaper, panels, .. } = s;
+                s = Settings { desktop, wallpaper, panels, ..Default::default() }
             }
             Action::Toggled(id, on) if id == w.dark => s.dark = on,
             Action::Toggled(id, on) if id == w.kana => s.kana = on,
@@ -154,19 +199,43 @@ fn run() -> std::io::Result<()> {
                     s.accent = ACCENTS[i].0.into();
                 }
             }
+            Action::Clicked(id) if id == w.save => {
+                let name = app.ui().text_of(w.name).trim().to_string();
+                match themes::save(&name, &old) {
+                    Ok(_) => {
+                        status = Some(format!(
+                            "Saved. To share it, hand on the folder blackwind/themes/{name} in your configuration folder."
+                        ));
+                        s.theme = name;
+                        app.ui().set_text(w.name, "");
+                        list_themes(app.ui(), &mut w);
+                    }
+                    Err(e) => status = Some(format!("Can't save the theme: {e}")),
+                }
+            }
+            Action::Clicked(id) => {
+                let Some((_, name)) = w.themes.iter().find(|t| t.0 == id) else { continue };
+                match themes::apply(name, &old) {
+                    Ok(new) => s = new,
+                    Err(e) => status = Some(format!("Can't use {name}: {e}")),
+                }
+            }
             Action::Changed(id) if id == w.size => s.text_size = app.ui().value(id) as i64,
             _ => {}
         }
         if s != old {
-            let saved = s.save();
-            app.ui().set_visible(w.status, saved.is_err());
-            match saved {
+            match s.save() {
                 // There may be no shell to tell.
                 Ok(()) => drop(app.session.call("shell", "settings-changed", map([]))),
-                Err(e) => app.ui().set_text(w.status, &format!("Can't save the settings: {e}")),
+                Err(e) => status = Some(format!("Can't save the settings: {e}")),
             }
             show(app.ui(), &w, &s);
             app.session.apply(s)?;
+        }
+        app.ui().set_visible(w.status, status.is_some());
+        if let Some(status) = status {
+            app.ui().set_text(w.status, &status);
+            app.reveal(w.status);
         }
     }
     Ok(())

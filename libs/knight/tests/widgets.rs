@@ -345,6 +345,8 @@ fn random_input_does_no_harm() {
             6 => drop(ui.event(Event::Preedit(texts[random(texts.len())].into(), random(5)))),
             7 if random(20) == 0 => ui.set_enabled(all[random(all.len())], random(3) > 0),
             7 if random(20) == 0 => ui.set_visible(all[random(all.len())], random(3) > 0),
+            7 if random(20) == 0 => ui.set_draggable(all[random(all.len())], random(3) == 0),
+            7 if random(20) == 0 => ui.stop_drag(),
             7 if random(20) == 0 => ui.set_text(all[3], texts[random(texts.len())]),
             _ => {
                 let held = ["", "S", "C", "CS"][random(4)];
@@ -363,4 +365,39 @@ fn random_input_does_no_harm() {
         }
         ui.take_actions();
     }
+}
+
+#[test]
+fn dragging() {
+    let mut ui = ui();
+    let button = ui.button("Move me");
+    ui.add(ui.root(), button);
+    ui.set_draggable(button, true);
+    ui.layout(200.0, 40.0);
+    let mut go = |events: &[Event]| {
+        for e in events {
+            ui.event(e.clone());
+        }
+        ui.take_actions()
+    };
+    let at = |x, y| Event::PointerMove { x, y };
+    let button_at = |pressed, x, y| Event::Button { button: 1, pressed, x, y };
+    // Hardly moved.
+    assert_eq!(
+        go(&[button_at(true, 20.0, 20.0), at(22.0, 21.0), button_at(false, 22.0, 21.0)]),
+        [Action::Clicked(button)]
+    );
+    // Out of the window.
+    let actions = go(&[button_at(true, 20.0, 20.0), at(-50.0, 90.0), button_at(false, -50.0, 90.0)]);
+    assert_eq!(actions.first(), Some(&Action::Drag(button, -50.0, 90.0)));
+    assert_eq!(actions.last(), Some(&Action::Drop(button, -50.0, 90.0)));
+    ui.event(button_at(true, 20.0, 20.0));
+    ui.event(at(60.0, 20.0));
+    ui.stop_drag();
+    ui.take_actions();
+    ui.event(button_at(false, 60.0, 20.0));
+    assert!(ui.take_actions().is_empty());
+    // Beside every control, the menu is that of the window.
+    ui.event(Event::Button { button: 3, pressed: true, x: 199.0, y: 300.0 });
+    assert_eq!(ui.take_actions(), [Action::Menu(ui.root())]);
 }

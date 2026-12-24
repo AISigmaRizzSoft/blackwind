@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The desktop: background and icons, panel, launcher, menus, Alt+Tab, and
-//! notifications.
+//! The desktop: background and icons, panels and an editor for them, launcher,
+//! menus, Alt+Tab, and notifications.
 //!
 //!     bw-shell [--clock TEXT]
 //!
@@ -15,10 +15,16 @@
 //!   with the same `id`.
 //! - `close-notification {id}`
 //! - `settings-changed`: read the settings file again.
+//! - `apps-changed`: ask systemb for the apps again.
+mod editor;
 mod icons;
+mod panels;
 
-use bw_app::{map, Action, Align, Call, Id, Image, Key, Level, News, Session, Settings, Shell, SystemEvent, Value};
+use bw_app::panels::Part;
+use bw_app::{map, Action, Align, Call, Id, Image, Key, Level, News, Session, Settings, Shell, SystemEvent, Ui, Value};
+use editor::Editor;
 use icons::Icons;
+use panels::{Area, Panel, Spot};
 use std::io::{ErrorKind, Result};
 use std::time::{Duration, Instant};
 
@@ -57,29 +63,20 @@ enum Do {
     Start(String),
     /// Show this app on the desktop, or don't.
     Pin(String, bool),
+    /// Put this app on a panel.
+    Place(String),
+    /// Take a part off a panel.
+    Unplace(usize, usize),
+    Edit,
     AskToLogOut,
     LogOut,
     Nothing,
 }
 
-struct Task {
-    window: u32,
-    button: Id,
-    label: Id,
-}
-
-struct Panel {
-    window: u32,
-    start: Id,
-    row: Id,
-    tasks: Vec<Task>,
-    clock: Id,
-    more: Id,
-    height: u32,
-}
-
 struct Launcher {
     window: u32,
+    x: i32,
+    y: i32,
     entry: Id,
     list: Id,
     /// What is shown, and its place in the list of apps.
@@ -117,9 +114,16 @@ struct Desktop {
     pins: Vec<(Id, String)>,
     /// The last one clicked, for double clicks.
     clicked: Option<(Id, Instant)>,
-    panel: Panel,
+    /// The user's own picture, in the size of the screen.
+    wallpaper: (String, Option<Image>),
+    panels: Vec<Panel>,
+    /// What they leave free.
+    work: Area,
+    editor: Option<Editor>,
     launcher: Option<Launcher>,
     menu: Option<Menu>,
+    /// Where the last one opened.
+    spot: Spot,
     switcher: Option<Switcher>,
     toasts: Vec<Toast>,
 }
@@ -152,25 +156,6 @@ impl Desktop {
     fn new(mut s: Session, screen: (u32, u32), fixed_clock: Option<String>) -> Result<Desktop> {
         let background = s.open("Desktop", screen.0, screen.1)?;
         s.place(background, Shell { level: Level::Desktop, x: 0, y: 0, keyboard: false })?;
-        let window = s.open("Panel", screen.0, 1)?;
-        let ui = s.ui(window);
-        ui.set_class(ui.root(), "panel", true);
-        let bar = ui.row(6.0);
-        ui.set_expand(bar, true, true);
-        ui.add(ui.root(), bar);
-        let start = ui.button("Apps");
-        ui.set_class(start, "start", true);
-        let row = ui.row(4.0);
-        ui.set_expand(row, true, false);
-        let clock = ui.text("");
-        ui.set_class(clock, "clock", true);
-        ui.set_align(clock, Align::Fill, Align::Center);
-        let more = ui.button("⋮");
-        ui.set_label(more, "Session menu");
-        for w in [start, row, clock, more] {
-            ui.add(bar, w);
-        }
-        let panel = Panel { window, start, row, tasks: vec![], clock, more, height: 0 };
         let mut d = Desktop {
             s,
             screen,
@@ -181,16 +166,19 @@ impl Desktop {
             background,
             pins: vec![],
             clicked: None,
-            panel,
+            wallpaper: Default::default(),
+            panels: vec![],
+            work: Area { x: 0, y: 0, w: screen.0 as i32, h: screen.1 as i32 },
+            editor: None,
             launcher: None,
             menu: None,
+            spot: Spot::Above(0, 0),
             switcher: None,
             toasts: vec![],
         };
         d.read_apps()?;
         d.show_background();
-        d.show_time();
-        d.fit()?;
+        d.build_panels()?;
         Ok(d)
     }
 
@@ -246,26 +234,44 @@ impl Desktop {
     // The background.
 
     fn show_background(&mut self) {
-        let settings = self.s.settings().clone();
-        let wallpaper = Some(&settings.wallpaper).filter(|w| !w.is_empty()).and_then(|w| {
-            let image = icons::read_png(w);
-            if image.is_none() {
-                eprintln!("shell: can't read the wallpaper {w}");
+        let path = self.s.settings().wallpaper.clone();
+        if self.wallpaper.0 != path {
+            let image = icons::read_png(&path);
+            if image.is_none() && !path.is_empty() {
+                eprintln!("shell: can't read the wallpaper {path}");
             }
             // Once here, rather than each time something on top of it changes.
-            image.map(|i| i.covering(self.screen.0 as usize, self.screen.1 as usize))
-        });
+            let image = image.map(|i| i.covering(self.screen.0 as usize, self.screen.1 as usize));
+            self.wallpaper = (path, image);
+        }
+        let ui = self.s.ui(self.background);
+        let root = ui.root();
+        ui.set_class(root, "desktop", true);
+        ui.set_class(root, "wallpaper", self.wallpaper.1.is_some());
+        ui.set_backdrop(root, self.wallpaper.1.clone());
+        self.show_icons();
+    }
+
+    fn show_icons(&mut self) {
+        let settings = self.s.settings().clone();
         let ui = self.s.ui(self.background);
         let root = ui.root();
         ui.clear(root);
-        ui.set_class(root, "desktop", true);
         self.pins.clear();
-        ui.set_class(root, "wallpaper", wallpaper.is_some());
-        ui.set_backdrop(root, wallpaper);
-        // Columns from the top left, as many as it takes.
-        let rows = (self.screen.1.saturating_sub(80) / 110).max(1) as usize;
+        // Clear of the panels.
+        let room = |ui: &mut Ui, w: i32, h: i32| ui.image(Image::new(1, 1, vec![0]).unwrap(), w as f32, h as f32);
+        if self.work.y > 0 {
+            let above = room(ui, 1, self.work.y);
+            ui.add(root, above);
+        }
         let columns = ui.row(4.0);
+        if self.work.x > 0 {
+            let beside = room(ui, self.work.x, 1);
+            ui.add(columns, beside);
+        }
         ui.add(root, columns);
+        // Columns from the top left, as many as it takes.
+        let rows = ((self.work.h - 40).max(0) / 110).max(1) as usize;
         let pinned: Vec<&App> =
             settings.desktop.iter().filter_map(|id| self.apps.iter().find(|a| a.id == *id)).collect();
         for some in pinned.chunks(rows) {
@@ -287,111 +293,27 @@ impl Desktop {
         }
     }
 
-    // The panel.
-
-    /// Give everything the size it needs on this screen.
-    fn fit(&mut self) -> Result<()> {
-        let (w, h) = self.screen;
-        self.s.resize(self.background, w, h)?;
-        let (_, (_, wanted)) = self.s.ui(self.panel.window).wanted_size();
-        self.panel.height = (wanted as u32).clamp(1, h);
-        self.s.resize(self.panel.window, w, self.panel.height)?;
-        let y = (h - self.panel.height) as i32;
-        self.s.place(self.panel.window, Shell { level: Level::Panel, x: 0, y, keyboard: false })?;
-        self.fit_tasks();
-        self.place_toasts()
-    }
-
-    fn show_time(&mut self) {
-        const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        let now = self.fixed_clock.clone().unwrap_or_else(|| {
-            let t = bwos::local_time();
-            format!("{} {} {}  {:02}:{:02}", DAYS[t.weekday], t.day, MONTHS[t.month], t.hour, t.minute)
-        });
-        let ui = self.s.ui(self.panel.window);
-        if ui.text_of(self.panel.clock) != now {
-            ui.set_text(self.panel.clock, &now);
-        }
-    }
-
-    /// Bring the window buttons up to date. Existing ones stay, so that one can
-    /// change while the user is pressing it.
-    fn show_tasks(&mut self) {
-        let mut sorted = self.windows.clone();
-        // In the order they were opened.
-        sorted.sort_by_key(|w| w.id);
-        let ui = self.s.ui(self.panel.window);
-        self.panel.tasks.retain(|t| {
-            let keep = sorted.iter().any(|w| w.id == t.window);
-            if !keep {
-                ui.remove(t.button);
-            }
-            keep
-        });
-        for w in &sorted {
-            let (name, icon) = self.app_of(w);
-            let title = if w.title.is_empty() { name.clone() } else { w.title.clone() };
-            let ui = self.s.ui(self.panel.window);
-            let (button, label) = match self.panel.tasks.iter().find(|t| t.window == w.id) {
-                Some(t) => (t.button, t.label),
-                None => {
-                    let button = ui.empty_button(bw_app::Press::Click);
-                    ui.set_class(button, "task", true);
-                    let inside = ui.row(7.0);
-                    ui.set_expand(inside, true, false);
-                    let icon = self.icons.widget(ui, &name, &icon, 20);
-                    let label = ui.short_text(&title);
-                    ui.set_align(label, Align::Fill, Align::Center);
-                    ui.add(inside, icon);
-                    ui.add(inside, label);
-                    ui.add(button, inside);
-                    ui.add(self.panel.row, button);
-                    self.panel.tasks.push(Task { window: w.id, button, label });
-                    (button, label)
-                }
-            };
-            if ui.text_of(label) != title {
-                ui.set_text(label, &title);
-            }
-            ui.set_label(button, &title);
-            ui.set_class(button, "focused", w.focused);
-            ui.set_class(button, "minimized", w.minimized);
-        }
-        self.fit_tasks();
-    }
-
-    /// With too many windows for their titles, show only icons. Those that
-    /// don't fit even so can still be reached with Alt+Tab.
-    fn fit_tasks(&mut self) {
-        const WITH_TITLE: f32 = 88.0;
-        const ICON_ONLY: f32 = 44.0;
-        self.s.layout(self.panel.window);
-        let ui = self.s.ui(self.panel.window);
-        let others: f32 = [self.panel.start, self.panel.clock, self.panel.more].iter().map(|w| ui.rect(*w).w).sum();
-        let each = (self.screen.0 as f32 - others - 40.0) / self.panel.tasks.len().max(1) as f32;
-        let room = (each * self.panel.tasks.len() as f32 / ICON_ONLY) as usize;
-        for (i, t) in self.panel.tasks.iter().enumerate() {
-            ui.set_visible(t.label, each >= WITH_TITLE);
-            ui.set_visible(t.button, i < room);
-        }
-    }
-
-    /// Top of the panel, where things above it end.
-    fn floor(&self) -> i32 {
-        (self.screen.1 - self.panel.height) as i32
-    }
-
     // The launcher.
 
-    fn open_launcher(&mut self) -> Result<()> {
+    /// By its button on a panel, if there is one.
+    fn open_launcher(&mut self, by: Option<Spot>) -> Result<()> {
         self.close_menu()?;
         self.read_apps()?;
-        let height = 440.min((self.floor() - 2 * GAP).max(100) as u32);
+        let height = 440.min((self.work.h - 2 * GAP).max(100) as u32);
         let width = 380.min(self.screen.0);
+        let button = self
+            .panels
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| Some((i, p.views.iter().find(|v| v.part == Part::Launcher)?.id)));
+        let by = by.or_else(|| button.map(|(i, id)| self.beside(i, id)));
+        let (w, h) = (width as i32, height as i32);
+        let (x, y) = match by {
+            Some(spot) => self.corner(spot, (w, h)),
+            None => (self.work.x + (self.work.w - w) / 2, self.work.y + (self.work.h - h) / 2),
+        };
         let window = self.s.open("Launcher", width, height)?;
-        let y = self.floor() - GAP - height as i32;
-        self.s.place(window, Shell { level: Level::Overlay, x: GAP, y, keyboard: true })?;
+        self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true })?;
         let ui = self.s.ui(window);
         let root = ui.root();
         ui.set_class(root, "launcher", true);
@@ -407,7 +329,7 @@ impl Desktop {
         ui.add(page, scroll);
         ui.add(root, page);
         ui.focus(Some(entry));
-        self.launcher = Some(Launcher { window, entry, list, rows: vec![], chosen: 0 });
+        self.launcher = Some(Launcher { window, x, y, entry, list, rows: vec![], chosen: 0 });
         self.search();
         Ok(())
     }
@@ -495,8 +417,7 @@ impl Desktop {
 
     // Menus.
 
-    /// Open a menu with its bottom left corner here, or as near as it fits.
-    fn open_menu(&mut self, x: i32, y: i32, entries: Vec<(&str, Do)>) -> Result<()> {
+    fn open_menu(&mut self, spot: Spot, entries: Vec<(&str, Do)>) -> Result<()> {
         self.close_menu()?;
         let window = self.s.open("Menu", 1, 1)?;
         let ui = self.s.ui(window);
@@ -513,10 +434,10 @@ impl Desktop {
         ui.focus(list.first().map(|e| e.0));
         let w = w.max(150.0);
         self.s.resize(window, w as u32, h as u32)?;
-        let x = x.min(self.screen.0 as i32 - w as i32 - GAP).max(0);
-        let y = (y - h as i32).clamp(0, (self.floor() - h as i32).max(0));
+        let (x, y) = self.corner(spot, (w as i32, h as i32));
         self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true })?;
         self.menu = Some(Menu { window, entries: list });
+        self.spot = spot;
         Ok(())
     }
 
@@ -524,36 +445,47 @@ impl Desktop {
         self.menu.take().map_or(Ok(()), |m| self.s.close(m.window))
     }
 
-    /// Left edge of a widget on the panel.
-    fn panel_x(&mut self, id: Id) -> i32 {
-        self.s.layout(self.panel.window);
-        self.s.ui(self.panel.window).rect(id).x as i32
-    }
-
     fn carry_out(&mut self, what: Do) -> Result<()> {
         match what {
             Do::Control(id, action) => self.control(id, action),
             Do::Start(id) => self.start(&id),
-            Do::Pin(id, on) => {
-                // The settings window may have changed something since.
-                let mut settings = Settings::load();
-                settings.desktop.retain(|a| *a != id);
+            Do::Pin(id, on) => self.save_settings(|s| {
+                s.desktop.retain(|a| *a != id);
                 if on {
-                    settings.desktop.push(id);
+                    s.desktop.push(id);
                 }
-                if let Err(e) = settings.save() {
-                    self.notify(None, "Can't save the settings", &e.to_string(), 10)?;
+            }),
+            Do::Place(id) => self.save_settings(|s| {
+                // After the launcher's button, where it was found.
+                let place = |p: &bw_app::panels::Panel| p.parts.iter().position(|x| *x == Part::Launcher);
+                let at = s.panels.iter().enumerate().find_map(|(i, p)| Some((i, place(p)? + 1))).unwrap_or((0, 0));
+                if let Some(p) = s.panels.get_mut(at.0).filter(|p| p.has_room()) {
+                    p.parts.insert(at.1, Part::App(id));
                 }
-                self.use_settings(settings)
-            }
+            }),
+            Do::Unplace(panel, at) => self.save_settings(|s| {
+                if let Some(p) = s.panels.get_mut(panel).filter(|p| matches!(p.parts.get(at), Some(Part::App(_)))) {
+                    p.parts.remove(at);
+                }
+            }),
+            Do::Edit => self.open_editor(),
             Do::AskToLogOut => {
-                let x = self.panel_x(self.panel.more);
                 let entries = vec![("Stay", Do::Nothing), ("Close everything and log out", Do::LogOut)];
-                self.open_menu(x, self.floor() - GAP, entries)
+                self.open_menu(self.spot, entries)
             }
             Do::LogOut => soft(self.s.call("systemb", "end-session", map([]))).map(drop),
             Do::Nothing => Ok(()),
         }
+    }
+
+    fn save_settings(&mut self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        // The settings window may have changed something since.
+        let mut settings = Settings::load();
+        change(&mut settings);
+        if let Err(e) = settings.save() {
+            self.notify(None, "Can't save the settings", &e.to_string(), 10)?;
+        }
+        self.use_settings(settings)
     }
 
     fn control(&mut self, id: u32, action: &str) -> Result<()> {
@@ -605,8 +537,8 @@ impl Desktop {
     /// Show the page with this window.
     fn open_switcher(&mut self, id: u32) -> Result<()> {
         let window = self.s.open("Switcher", 1, 1)?;
-        let columns = ((self.screen.0 as usize).saturating_sub(60) / (THUMBNAIL.0 as usize + 24)).max(1);
-        let rows = (self.floor() as usize / (THUMBNAIL.1 as usize + 60)).max(1);
+        let columns = ((self.work.w as usize).saturating_sub(60) / (THUMBNAIL.0 as usize + 24)).max(1);
+        let rows = (self.work.h as usize / (THUMBNAIL.1 as usize + 60)).max(1);
         // In front first, like Alt+Tab goes through them.
         let mut list: Vec<Info> = self.windows.iter().rev().cloned().collect();
         let at = list.iter().position(|w| w.id == id).unwrap_or(0);
@@ -644,7 +576,7 @@ impl Desktop {
         }
         let (_, (w, h)) = self.s.ui(window).wanted_size();
         self.s.resize(window, w as u32, h as u32)?;
-        let (x, y) = ((self.screen.0 as i32 - w as i32) / 2, (self.floor() - h as i32) / 2);
+        let (x, y) = (self.work.x + (self.work.w - w as i32) / 2, self.work.y + (self.work.h - h as i32) / 2);
         self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: false })?;
         self.switcher = Some(Switcher { window, tiles });
         Ok(())
@@ -693,10 +625,10 @@ impl Desktop {
     }
 
     fn place_toasts(&mut self) -> Result<()> {
-        let mut y = GAP;
+        let mut y = self.work.y + GAP;
         for t in &self.toasts {
             let (w, h) = self.s.size(t.window);
-            let x = self.screen.0 as i32 - w as i32 - GAP;
+            let x = self.work.right() - w as i32 - GAP;
             self.s.place(t.window, Shell { level: Level::Overlay, x, y, keyboard: false })?;
             y += h as i32 + GAP;
         }
@@ -717,16 +649,19 @@ impl Desktop {
     // What happens.
 
     fn use_settings(&mut self, settings: Settings) -> Result<()> {
+        // It may be about something that is gone now.
+        self.stop_dragging()?;
         self.s.apply(settings)?;
         self.show_background();
-        self.fit()
+        self.build_panels()?;
+        self.show_editor()
     }
 
     fn call(&mut self, call: Call) -> Result<()> {
         // Answer first: nobody should wait for us to draw.
         let answer = match call.member.as_str() {
             "notify" if text(&call.body, "title").is_empty() => Err("title must be text".into()),
-            "notify" | "close-notification" | "settings-changed" => Ok(map([])),
+            "notify" | "close-notification" | "settings-changed" | "apps-changed" => Ok(map([])),
             m => Err(format!("shell has no method {m}")),
         };
         let good = answer.is_ok();
@@ -739,6 +674,13 @@ impl Desktop {
             }
             "close-notification" => self.drop_toasts(|t| key.is_some() && t.key == key),
             "settings-changed" => self.use_settings(Settings::load()),
+            "apps-changed" => {
+                self.stop_dragging()?;
+                self.read_apps()?;
+                self.show_icons();
+                self.build_panels()?;
+                self.show_editor()
+            }
             _ => Ok(()),
         }
     }
@@ -747,17 +689,21 @@ impl Desktop {
         match event {
             SystemEvent::WindowsChanged => {
                 self.read_windows()?;
-                self.show_tasks();
+                self.show_tasks()?;
             }
             SystemEvent::Switch { id, done } => self.switch(id, done)?,
             SystemEvent::Launcher if self.launcher.is_some() => self.close_launcher()?,
-            SystemEvent::Launcher => self.open_launcher()?,
+            SystemEvent::Launcher => self.open_launcher(None)?,
             SystemEvent::Screen { width, height } if (width, height) != self.screen => {
                 self.screen = (width, height);
                 self.close_menu()?;
                 self.close_launcher()?;
+                self.stop_dragging()?;
+                self.s.resize(self.background, width, height)?;
+                self.wallpaper = Default::default();
                 self.show_background();
-                self.fit()?;
+                self.arrange()?;
+                self.show_editor()?;
             }
             _ => {}
         }
@@ -765,14 +711,22 @@ impl Desktop {
     }
 
     fn action(&mut self, window: u32, action: Action) -> Result<()> {
-        if window == self.panel.window {
-            return self.panel_action(action);
+        if self.editor.as_ref().is_some_and(|e| e.window == window) {
+            return self.editor_action(action);
+        }
+        if let Some(panel) = self.panel_of(window) {
+            return match self.editor {
+                Some(_) => self.edit_panel(panel, action),
+                None => self.panel_action(panel, action),
+            };
         }
         if window == self.background {
             return self.background_action(action);
         }
         if let Some(l) = self.launcher.as_ref().filter(|l| l.window == window) {
             let app = |row: Option<&(Id, usize)>| row.map(|(_, i)| self.apps[*i].id.clone());
+            let (left, top) = (l.x, l.y);
+            let spot = |y: i32| Spot::Above(left + 60, top + y + 90);
             let of = |id: Id| app(l.rows.iter().find(|r| r.0 == id));
             match action {
                 Action::Changed(_) => self.search(),
@@ -791,9 +745,11 @@ impl Desktop {
                         let pinned = self.s.settings().desktop.contains(&app);
                         let name = if pinned { "Remove from desktop" } else { "Add to desktop" };
                         let y = self.s.ui(window).rect(id).y as i32;
-                        let top = self.floor() - GAP - self.s.size(window).1 as i32;
-                        let entries = vec![("Open", Do::Start(app.clone())), (name, Do::Pin(app, !pinned))];
-                        self.open_menu(GAP + 60, top + y + 90, entries)?;
+                        let mut entries = vec![("Open", Do::Start(app.clone())), (name, Do::Pin(app.clone(), !pinned))];
+                        if !self.panels.is_empty() {
+                            entries.push(("Add to panel", Do::Place(app)));
+                        }
+                        self.open_menu(spot(y), entries)?;
                     }
                 }
                 _ => {}
@@ -817,49 +773,6 @@ impl Desktop {
         Ok(())
     }
 
-    fn panel_action(&mut self, action: Action) -> Result<()> {
-        let find = |d: &Desktop, id: Id| {
-            let task = d.panel.tasks.iter().find(|t| t.button == id)?;
-            d.windows.iter().find(|w| w.id == task.window).cloned()
-        };
-        match action {
-            Action::Clicked(id) if id == self.panel.start => {
-                if self.launcher.is_some() {
-                    self.close_launcher()
-                } else {
-                    self.open_launcher()
-                }
-            }
-            Action::Clicked(id) if id == self.panel.more => {
-                let x = self.panel_x(id);
-                let mut entries = vec![];
-                if self.apps.iter().any(|a| a.id == "settings") {
-                    entries.push(("Settings", Do::Start("settings".into())));
-                }
-                entries.push(("Log out…", Do::AskToLogOut));
-                self.open_menu(x, self.floor() - GAP, entries)
-            }
-            Action::Clicked(id) => match find(self, id) {
-                Some(w) if w.focused => self.control(w.id, "minimize"),
-                Some(w) => self.control(w.id, "activate"),
-                None => Ok(()),
-            },
-            Action::Menu(id) => {
-                let Some(w) = find(self, id) else { return Ok(()) };
-                let x = self.panel_x(id);
-                let front = if w.minimized {
-                    ("Show", Do::Control(w.id, "activate"))
-                } else {
-                    ("Minimize", Do::Control(w.id, "minimize"))
-                };
-                let size = if w.maximized { "Restore size" } else { "Maximize" };
-                let entries = vec![front, (size, Do::Control(w.id, "maximize")), ("Close", Do::Control(w.id, "close"))];
-                self.open_menu(x, self.floor() - GAP, entries)
-            }
-            _ => Ok(()),
-        }
-    }
-
     fn background_action(&mut self, action: Action) -> Result<()> {
         let app = |d: &Desktop, id: Id| d.pins.iter().find(|p| p.0 == id).map(|p| p.1.clone());
         match action {
@@ -873,10 +786,16 @@ impl Desktop {
                 Ok(())
             }
             Action::Menu(id) => {
-                let Some(app) = app(self, id) else { return Ok(()) };
+                let Some(app) = app(self, id) else {
+                    let (x, y) = self.s.ui(self.background).pointer();
+                    // Below the pointer, like everywhere else.
+                    let at = Area { x: x as i32, y: y as i32 - GAP, w: 0, h: 0 };
+                    let entries = self.session_entries();
+                    return self.open_menu(Spot::Beside(bw_app::panels::Edge::Top, at), entries);
+                };
                 let r = self.s.ui(self.background).rect(id);
                 let entries = vec![("Open", Do::Start(app.clone())), ("Remove from desktop", Do::Pin(app, false))];
-                self.open_menu((r.x + r.w) as i32, (r.y + r.h) as i32, entries)
+                self.open_menu(Spot::Above((r.x + r.w) as i32, (r.y + r.h) as i32), entries)
             }
             _ => Ok(()),
         }
@@ -902,6 +821,8 @@ impl Desktop {
                 Key::Up => ui.focus(Some(m.entries[(at + n - 1) % n].0)),
                 _ => {}
             }
+        } else if self.editor.as_ref().is_some_and(|e| e.window == window) {
+            self.editor_key(key)?;
         }
         Ok(())
     }
@@ -909,7 +830,8 @@ impl Desktop {
     /// Menus and the launcher close when the user turns to something else.
     fn left(&mut self, pressed_on: Option<u32>) -> Result<()> {
         // The button that opens the launcher also closes it.
-        let of_launcher = [Some(self.panel.window), self.menu.as_ref().map(|m| m.window)].contains(&pressed_on);
+        let of_launcher = pressed_on.is_some_and(|w| self.panel_of(w).is_some())
+            || pressed_on.is_some() && pressed_on == self.menu.as_ref().map(|m| m.window);
         if !of_launcher && self.launcher.as_ref().is_some_and(|l| Some(l.window) != pressed_on) {
             self.close_launcher()?;
         }
@@ -944,6 +866,8 @@ impl Desktop {
                         self.close_launcher()?;
                     } else if self.menu.as_ref().is_some_and(|m| m.window == w) {
                         self.close_menu()?;
+                    } else if self.editor.as_ref().is_some_and(|e| e.window == w) {
+                        self.close_editor()?;
                     }
                 }
                 News::System(e) => self.system(e)?,

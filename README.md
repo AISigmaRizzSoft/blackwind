@@ -3,8 +3,8 @@
 A full-stack, system-portable desktop environment, built mainly to flex and troll,
 that a COSMIC user should still be able to daily drive.
 
-Status: **M8, Windows programs**. There is a desktop with a panel, launcher, Alt+Tab and notifications, and a
-settings window, all on BlackWind's own UI engine. Terminals, GTK and Qt programs and Chromium run too,
+Status: **M4c, customizable desktop**. There is a desktop with panels to arrange as you like, launcher, Alt+Tab
+and notifications, a settings window, and themes, all on BlackWind's own UI engine. Terminals, GTK and Qt programs and Chromium run too,
 through Wayland or our own X server, and share the clipboard and drag and drop. Windows programs run in Wine
 with a driver of our own, and need neither. It runs in a window on the desktop you
 have, or as a session of its own with cage's help.
@@ -103,7 +103,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `layers/x11` | `bw-x11`, our own X server and window manager, which X11 apps connect to |
 | `layers/win32` | `bw-win32`, windows as win32 programs know them: owners, styles, frames of their own |
 | `libs/bw32` | How win32 programs talk to `bw-win32`, for Rust and C |
-| `shell/desktop` | `bw-shell`: background, icons, panel, launcher, menus, Alt+Tab, notifications |
+| `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications |
 | `shell/settings` | The settings window |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps |
@@ -115,7 +115,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 
 | Shortcut | Action |
 |---|---|
-| Super | Launcher. Type to search, Enter to start, right click to put an app on the desktop. |
+| Super | Launcher. Type to search, Enter to start, right click to put an app on the desktop or a panel. |
 | Alt+Tab, Alt+Shift+Tab | Next or previous window. Escape cancels. |
 | Super+Q | Close |
 | Super+M | Maximize or restore |
@@ -130,7 +130,29 @@ is a complete session. systemb stamps every call with its sender and grants, so 
 ## Settings
 
 `~/.config/blackwind/settings.yaml` holds what the settings window saves, plus `wallpaper`, the path of a PNG
-file, and `desktop`, the apps with an icon there.
+file, `desktop`, the apps with an icon there, and `panels`.
+
+## Panels
+
+![Dragging a clock onto the panel](testing/scenarios/panels-adding.png)
+
+Right click the desktop, or open the ⋮ menu, and choose *Edit panels*. Drag parts onto a panel, between panels,
+or off them. Drag a panel to another edge. Every change can be undone. There can be up to 8 panels, along a
+whole edge or only as long as they need. The same as text, where `app` takes an app's id:
+
+```yaml
+panels:
+  - {edge: top, length: full, parts: [session, space, clock, space]}
+  - {edge: bottom, length: fit, parts: [launcher, {app: foot}, windows]}
+```
+
+## Themes
+
+The settings window has three layouts to begin with, and saves the current look under a name. That makes a folder
+in `~/.config/blackwind/themes`. To share the theme, hand on the folder; to use someone else's, put it there. It
+holds `theme.yaml` (colors and panels), and maybe `theme.css` and `wallpaper.png`. Nothing in it is ever run.
+
+This format is provisional: a specification for themes is being designed, and will replace it.
 
 ## Making a window
 

@@ -150,6 +150,7 @@ pub(crate) struct Node {
     pub classes: Vec<String>,
     pub states: States,
     pub visible: bool,
+    pub draggable: bool,
     pub expand: (bool, bool),
     pub align: (Align, Align),
     /// Name for assistive technology, if the content doesn't provide one.
@@ -190,6 +191,10 @@ pub struct Ui {
     pub(crate) hover: Option<Id>,
     /// The widget the mouse button went down on.
     pub(crate) grab: Option<Id>,
+    /// Where it went down on a draggable widget, and whether that is being
+    /// dragged by now.
+    pub(crate) drag: Option<(f32, f32, bool)>,
+    pub(crate) pointer: (f32, f32),
     /// Show where the focus is, because the keyboard was used last.
     pub(crate) show_focus: bool,
     pub(crate) actions: Vec<Action>,
@@ -221,6 +226,8 @@ impl Ui {
             focus: None,
             hover: None,
             grab: None,
+            drag: None,
+            pointer: (0.0, 0.0),
             show_focus: false,
             actions: vec![],
             size: (0.0, 0.0),
@@ -251,6 +258,7 @@ impl Ui {
             classes: vec![],
             states: States::default(),
             visible: true,
+            draggable: false,
             expand: (false, false),
             align: Default::default(),
             label: None,
@@ -357,9 +365,15 @@ impl Ui {
     // Changing the tree.
 
     pub fn add(&mut self, parent: Id, child: Id) {
+        self.add_at(parent, child, usize::MAX);
+    }
+
+    /// Like `add`, but before the widget that is at this place now.
+    pub fn add_at(&mut self, parent: Id, child: Id, at: usize) {
         assert!(self.node(child).parent.is_none(), "widget already has a parent");
         assert!(!self.ancestors(parent).contains(&child), "widget can't contain itself");
-        self.node_mut(parent).children.push(child);
+        let children = &mut self.node_mut(parent).children;
+        children.insert(at.min(children.len()), child);
         self.node_mut(child).parent = Some(parent);
         self.restyle = true;
     }
@@ -439,6 +453,13 @@ impl Ui {
         if !on {
             self.forget_hidden();
         }
+    }
+
+    /// Let the user drag a widget. It reports [`Action::Drag`] and then
+    /// [`Action::Drop`], or [`Action::Clicked`] if it wasn't moved. Controls in
+    /// it can't be used meanwhile.
+    pub fn set_draggable(&mut self, id: Id, on: bool) {
+        self.node_mut(id).draggable = on;
     }
 
     pub fn set_enabled(&mut self, id: Id, on: bool) {

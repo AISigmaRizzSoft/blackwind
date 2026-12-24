@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Title bars for apps that don't draw their own, for interface layers.
-use crate::settings::{self, Settings};
+use crate::settings::Settings;
 use knight::{Action, Align, Event, Fonts, Id, Origin, Ui};
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,8 @@ window.maximized .headerbar { border-radius: 0 }
 
 impl Look {
     pub fn new(fonts: Fonts) -> Look {
-        Look { fonts, css: Settings::load().css() + CSS, theme: settings::theme() }
+        let settings = Settings::load();
+        Look { fonts, css: settings.css() + CSS, theme: settings.theme_css() }
     }
 }
 

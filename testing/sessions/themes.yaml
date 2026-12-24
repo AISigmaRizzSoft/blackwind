@@ -1,0 +1,20 @@
+# For themes.yaml. Someone else's theme is there already.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  settings:
+    run: sh
+    args: [-c, 'mkdir -p "$XDG_CONFIG_HOME/blackwind" && cp -r testing/themes "$XDG_CONFIG_HOME/blackwind/" && exec bw-settings']
+    after: [shell]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}

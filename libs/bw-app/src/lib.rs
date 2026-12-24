@@ -11,7 +11,9 @@
 //! | `XKB_DEFAULT_LAYOUT` and so on | Keyboard layout |
 mod kana;
 mod keyboard;
+pub mod panels;
 pub mod settings;
+pub mod themes;
 pub mod titlebar;
 
 use bw_native::{Display, Event as Input, Incoming, Kind, Outgoing, Shape, MAXIMIZED};
@@ -150,9 +152,6 @@ impl Session {
     pub fn open(&mut self, title: &str, width: u32, height: u32) -> Result<u32> {
         let mut ui = Ui::new(self.fonts.clone(), title);
         style(&mut ui, &self.settings, &self.css);
-        for p in ui.set_css(Origin::Theme, &settings::theme()) {
-            eprintln!("theme.css: {p}");
-        }
         let id = self.display.create(title, width, height)?;
         self.display.set_transparent(id)?;
         let size = (width, height);
@@ -474,6 +473,9 @@ fn style(ui: &mut Ui, settings: &Settings, css: &str) {
     for p in ui.set_css(Origin::App, &format!("{}{css}", settings.css())) {
         eprintln!("style sheet: {p}");
     }
+    for p in ui.set_css(Origin::Theme, &settings.theme_css()) {
+        eprintln!("theme.css: {p}");
+    }
 }
 
 /// A program with one window.
@@ -494,6 +496,12 @@ impl App {
 
     pub fn ui(&mut self) -> &mut Ui {
         self.session.ui(self.window)
+    }
+
+    /// Scroll so that a widget can be seen.
+    pub fn reveal(&mut self, id: Id) {
+        self.session.layout(self.window);
+        self.ui().reveal(id);
     }
 
     /// Wait until the user does something. None if they closed the window.

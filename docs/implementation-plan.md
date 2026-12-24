@@ -398,7 +398,7 @@ flowchart LR
 | **M3, done** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4a, done** | Shell: background, icons, panel, menus, launcher, Alt+Tab, notifications. Linux apps in the launcher, D-Bus emulation with notifications. Still on a screen in memory. | A Linux app is found in the launcher, started from it, shown on the panel, and notifies the user through D-Bus |
 | **M4b, done** | X11 layer with our own server | xterm, a GTK 3 app, a Qt app on its X11 backend and a Wine program run, take input, and share the clipboard with Wayland apps |
-| **M4c** | Customizable desktop | A user moves, adds and removes panels and their parts with the mouse, and hands the result to someone else as a theme |
+| **M4c, done** | Customizable desktop: panels, an editor for them, themes | A user moves, adds and removes panels and their parts with the mouse, and hands the result to someone else as a theme |
 | **M4d** | Greeter/locker, portals, the rest of 4.10 and 4.11 | A COSMIC user works on it for a week without switching back |
 | **M5** | GTK4/libadwaita and Qt6 in parallel, growing the tested app list | First target: GNOME Console and qpwgraph run unmodified |
 | **M6** | Lazy drawing for libknight windows, tasklets for the busiest messages | Lazy drawing beats the ordinary path in a benchmark, a server can change its ring format without breaking a running app, and turning either off breaks nothing |
@@ -442,10 +442,22 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
 - Vector icons. Many Linux apps have nothing else, and show a letter instead.
 - Buttons, icons and a history for notifications. `bw-dbus` reports one as closed only if the app closed it.
 - Controls for sound, network, Bluetooth and battery on the panel, which need hardware to test
-- Moving panels or having several (M4c), and more than one screen
+- More than one screen
 - A setting for the wallpaper in the settings window. It is in the settings file (`wallpaper`).
 - D-Bus services that start when called, and passing file descriptors, which portals need
 - Windows of the shell appear and disappear without animation
+
+**Left out of M4c:**
+
+- The real theme format. Its specification is being designed separately. Until then `libs/bw-app/src/themes.rs` has a
+  small provisional one, which shouldn't grow and needn't stay compatible.
+- Parts made by others, as separate programs that send widgets over the bus
+- Desktop widgets, and icons that can be dragged. Those on the desktop are in the order they were added.
+- Settings for shortcuts, window placement and corners of the screen. Panels and wallpaper per screen need more
+  than one screen first.
+- Changing the panels with the keyboard alone, other than in the settings file. The editor's own buttons work,
+  but selecting a part takes the mouse.
+- Title bars of Linux and Windows apps keep the theme they started with until the next session
 
 ## 6. First experiments
 

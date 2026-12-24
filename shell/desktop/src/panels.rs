@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: MIT
+//! The panels: what is on them, how large they are, and where they go.
+use crate::{Desktop, Do, GAP};
+use bw_app::panels::{Edge, Part};
+use bw_app::{Action, Align, Id, Level, Press, Shell};
+use std::io::Result;
+
+/// A part of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Area {
+    pub fn right(&self) -> i32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(&self) -> i32 {
+        self.y + self.h
+    }
+
+    pub fn has(&self, x: i32, y: i32, around: i32) -> bool {
+        x >= self.x - around && x < self.right() + around && y >= self.y - around && y < self.bottom() + around
+    }
+}
+
+/// The button of a window.
+pub struct Task {
+    window: u32,
+    button: Id,
+    label: Id,
+}
+
+pub enum Kind {
+    Plain,
+    Windows(Vec<Task>),
+}
+
+/// A part, as it is on screen.
+pub struct View {
+    /// Its place in the settings. Some there can't be shown, like an app that
+    /// isn't installed.
+    pub at: usize,
+    pub part: Part,
+    pub id: Id,
+    kind: Kind,
+}
+
+pub struct Panel {
+    pub window: u32,
+    pub edge: Edge,
+    full: bool,
+    pub area: Area,
+    /// Holds the parts.
+    pub bar: Id,
+    pub views: Vec<View>,
+}
+
+/// Where something opens.
+#[derive(Clone, Copy)]
+pub enum Spot {
+    /// With its bottom left corner here.
+    Above(i32, i32),
+    /// Next to a panel, in line with this part of it.
+    Beside(Edge, Area),
+}
+
+impl Desktop {
+    /// Fill the panels as the settings say.
+    pub fn build_panels(&mut self) -> Result<()> {
+        let wanted = self.s.settings().panels.clone();
+        let editing = self.editor.is_some();
+        while self.panels.len() > wanted.len() {
+            let gone = self.panels.pop().unwrap();
+            self.s.close(gone.window)?;
+        }
+        for (i, panel) in wanted.iter().enumerate() {
+            if i == self.panels.len() {
+                let window = self.s.open("Panel", 1, 1)?;
+                let bar = self.s.ui(window).root();
+                let (edge, area) = (panel.edge, Area::default());
+                self.panels.push(Panel { window, edge, full: true, area, bar, views: vec![] });
+            }
+            let window = self.panels[i].window;
+            let vertical = panel.edge.is_vertical();
+            let ui = self.s.ui(window);
+            let root = ui.root();
+            ui.clear(root);
+            ui.set_draggable(root, editing);
+            for edge in Edge::ALL {
+                ui.set_class(root, edge.name(), edge == panel.edge);
+            }
+            for (class, on) in [
+                ("panel", true),
+                ("vertical", vertical),
+                ("fit", !panel.full),
+                ("editing", editing),
+                ("selected", false),
+            ] {
+                ui.set_class(root, class, on);
+            }
+            let bar = if vertical { ui.column(6.0) } else { ui.row(6.0) };
+            ui.set_expand(bar, true, true);
+            ui.add(root, bar);
+            let parts = panel.parts.iter().cloned().enumerate();
+            let views = parts.filter_map(|(at, part)| self.view(window, bar, at, part, vertical, panel.full)).collect();
+            self.panels[i] = Panel { bar, views, edge: panel.edge, full: panel.full, ..self.panels[i] };
+        }
+        self.show_time();
+        self.show_tasks()?;
+        self.arrange()
+    }
+
+    fn view(&mut self, window: u32, bar: Id, at: usize, part: Part, vertical: bool, full: bool) -> Option<View> {
+        let editing = self.editor.is_some();
+        let ui = self.s.ui(window);
+        let mut kind = Kind::Plain;
+        let id = match &part {
+            Part::Launcher => {
+                let start = ui.button("Apps");
+                ui.set_class(start, "start", true);
+                start
+            }
+            Part::Windows => {
+                let row = if vertical { ui.column(4.0) } else { ui.row(4.0) };
+                ui.set_class(row, "windows", true);
+                ui.set_expand(row, !vertical && full, vertical && full);
+                kind = Kind::Windows(vec![]);
+                row
+            }
+            Part::Clock => {
+                let clock = ui.text("");
+                ui.set_class(clock, "clock", true);
+                let across = if vertical { (Align::Center, Align::Fill) } else { (Align::Fill, Align::Center) };
+                ui.set_align(clock, across.0, across.1);
+                clock
+            }
+            Part::Session => {
+                let more = ui.button("⋮");
+                ui.set_label(more, "Session menu");
+                more
+            }
+            Part::Space => {
+                let space = ui.row(0.0);
+                ui.set_class(space, "space", true);
+                ui.set_expand(space, !vertical && full, vertical && full);
+                space
+            }
+            Part::App(id) => {
+                let app = self.apps.iter().find(|a| a.id == *id);
+                if app.is_none() && !editing {
+                    return None;
+                }
+                let (name, icon) = app.map_or((id.as_str(), ""), |a| (&a.name, &a.icon));
+                let button = ui.empty_button(Press::Click);
+                ui.set_class(button, "app", true);
+                ui.set_label(button, name);
+                let icon = self.icons.widget(ui, name, icon, 20);
+                ui.set_expand(icon, true, false);
+                ui.add(button, icon);
+                button
+            }
+        };
+        ui.set_class(id, "part", true);
+        ui.set_draggable(id, editing);
+        ui.add(bar, id);
+        Some(View { at, part, id, kind })
+    }
+
+    /// Give every panel its size and place. The first ones get the corners, and
+    /// short ones never cut anything off the long ones.
+    pub fn arrange(&mut self) -> Result<()> {
+        let (sw, sh) = (self.screen.0 as i32, self.screen.1 as i32);
+        let mut free = Area { x: 0, y: 0, w: sw, h: sh };
+        let (long, short): (Vec<usize>, Vec<usize>) = (0..self.panels.len()).partition(|i| self.panels[*i].full);
+        for i in long.into_iter().chain(short) {
+            let Panel { window, edge, full, .. } = self.panels[i];
+            let vertical = edge.is_vertical();
+            self.fit_tasks(i, if vertical { free.h } else { free.w });
+            let (_, (w, h)) = self.s.ui(window).wanted_size();
+            let size = |wanted: f32, room: i32, all: bool| if all { room } else { (wanted as i32).min(room) }.max(1);
+            // It must never cover everything.
+            let w = size(w, if vertical { sw / 3 } else { free.w }, !vertical && full);
+            let h = size(h, if vertical { free.h } else { sh / 3 }, vertical && full);
+            let (mut x, mut y) = (free.x + (free.w - w) / 2, free.y + (free.h - h) / 2);
+            match edge {
+                Edge::Top => {
+                    y = free.y;
+                    (free.y, free.h) = (free.y + h, free.h - h);
+                }
+                Edge::Bottom => {
+                    y = free.bottom() - h;
+                    free.h -= h;
+                }
+                Edge::Left => {
+                    x = free.x;
+                    (free.x, free.w) = (free.x + w, free.w - w);
+                }
+                Edge::Right => {
+                    x = free.right() - w;
+                    free.w -= w;
+                }
+            }
+            (free.w, free.h) = (free.w.max(1), free.h.max(1));
+            let area = Area { x, y, w, h };
+            if std::mem::replace(&mut self.panels[i].area, area) != area {
+                self.s.resize(window, w as u32, h as u32)?;
+                self.s.place(window, Shell { level: Level::Panel, x, y, keyboard: false })?;
+            }
+        }
+        if std::mem::replace(&mut self.work, free) != free {
+            self.show_icons();
+            self.place_toasts()?;
+        }
+        Ok(())
+    }
+
+    pub fn show_time(&mut self) {
+        const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let now = self.fixed_clock.clone().unwrap_or_else(|| {
+            let t = bwos::local_time();
+            format!("{} {} {}  {:02}:{:02}", DAYS[t.weekday], t.day, MONTHS[t.month], t.hour, t.minute)
+        });
+        for p in &self.panels {
+            // There is no room for the date at the side.
+            let text = if p.edge.is_vertical() { now.rsplit("  ").next().unwrap_or(&now) } else { &now };
+            let ui = self.s.ui(p.window);
+            for v in p.views.iter().filter(|v| v.part == Part::Clock) {
+                if ui.text_of(v.id) != text {
+                    ui.set_text(v.id, text);
+                }
+            }
+        }
+    }
+
+    /// Bring the window buttons up to date. Existing ones stay, so that one can
+    /// change while the user is pressing it.
+    pub fn show_tasks(&mut self) -> Result<()> {
+        let mut sorted = self.windows.clone();
+        // In the order they were opened.
+        sorted.sort_by_key(|w| w.id);
+        let apps: Vec<_> = sorted.iter().map(|w| self.app_of(w)).collect();
+        for p in &mut self.panels {
+            let ui = self.s.ui(p.window);
+            for v in &mut p.views {
+                let Kind::Windows(tasks) = &mut v.kind else { continue };
+                tasks.retain(|t| {
+                    let keep = sorted.iter().any(|w| w.id == t.window);
+                    if !keep {
+                        ui.remove(t.button);
+                    }
+                    keep
+                });
+                for (w, (name, icon)) in sorted.iter().zip(&apps) {
+                    let title = if w.title.is_empty() { name } else { &w.title };
+                    let (button, label) = match tasks.iter().find(|t| t.window == w.id) {
+                        Some(t) => (t.button, t.label),
+                        None => {
+                            let button = ui.empty_button(Press::Click);
+                            ui.set_class(button, "task", true);
+                            let inside = ui.row(7.0);
+                            ui.set_expand(inside, true, false);
+                            let icon = self.icons.widget(ui, name, icon, 20);
+                            ui.set_expand(icon, p.edge.is_vertical(), false);
+                            let label = ui.short_text(title);
+                            ui.set_align(label, Align::Fill, Align::Center);
+                            ui.add(inside, icon);
+                            ui.add(inside, label);
+                            ui.add(button, inside);
+                            ui.add(v.id, button);
+                            tasks.push(Task { window: w.id, button, label });
+                            (button, label)
+                        }
+                    };
+                    if ui.text_of(label) != title {
+                        ui.set_text(label, title);
+                    }
+                    ui.set_label(button, title);
+                    ui.set_class(button, "focused", w.focused);
+                    ui.set_class(button, "minimized", w.minimized);
+                }
+            }
+        }
+        self.arrange()
+    }
+
+    /// With too many windows for their titles, show only icons. Those that
+    /// don't fit even so can still be reached with Alt+Tab.
+    fn fit_tasks(&mut self, panel: usize, length: i32) {
+        const WITH_TITLE: f32 = 88.0;
+        const ICON_ONLY: f32 = 44.0;
+        let p = &self.panels[panel];
+        let vertical = p.edge.is_vertical();
+        self.s.layout(p.window);
+        let ui = self.s.ui(p.window);
+        let (mut others, mut lists) = (0.0, 0.0);
+        for v in &p.views {
+            let r = ui.rect(v.id);
+            match v.part {
+                Part::Windows => lists += 1.0,
+                Part::Space => others += 16.0,
+                _ => others += if vertical { r.h } else { r.w },
+            }
+        }
+        let gaps = 22.0 + 6.0 * p.views.len().saturating_sub(1) as f32;
+        for v in &p.views {
+            let Kind::Windows(tasks) = &v.kind else { continue };
+            let space = (length as f32 - others - gaps) / lists;
+            let each = space / tasks.len().max(1) as f32;
+            let room = (each * tasks.len() as f32 / ICON_ONLY) as usize;
+            for (i, t) in tasks.iter().enumerate() {
+                ui.set_visible(t.label, each >= WITH_TITLE && !vertical);
+                ui.set_visible(t.button, i < room);
+            }
+        }
+    }
+
+    pub fn panel_of(&self, window: u32) -> Option<usize> {
+        self.panels.iter().position(|p| p.window == window)
+    }
+
+    /// Where a widget of a panel is on screen.
+    pub fn area_of(&mut self, panel: usize, id: Id) -> Area {
+        let Panel { window, area, .. } = self.panels[panel];
+        self.s.layout(window);
+        let r = self.s.ui(window).rect(id);
+        Area { x: area.x + r.x as i32, y: area.y + r.y as i32, w: r.w as i32, h: r.h as i32 }
+    }
+
+    pub fn beside(&mut self, panel: usize, id: Id) -> Spot {
+        let along = self.area_of(panel, id);
+        let Panel { edge, area, .. } = self.panels[panel];
+        // In line with the widget, and clear of the whole panel.
+        Spot::Beside(
+            edge,
+            if edge.is_vertical() {
+                Area { y: along.y, h: along.h, ..area }
+            } else {
+                Area { x: along.x, w: along.w, ..area }
+            },
+        )
+    }
+
+    /// The top left corner for something of this size, as near as it fits.
+    pub fn corner(&self, spot: Spot, (w, h): (i32, i32)) -> (i32, i32) {
+        let work = self.work;
+        let (x, y) = match spot {
+            Spot::Above(x, y) => (x, y - h),
+            Spot::Beside(Edge::Bottom, a) => (a.x, a.y - GAP - h),
+            Spot::Beside(Edge::Top, a) => (a.x, a.bottom() + GAP),
+            Spot::Beside(Edge::Left, a) => (a.right() + GAP, a.y),
+            Spot::Beside(Edge::Right, a) => (a.x - GAP - w, a.y),
+        };
+        (x.min(work.right() - w - GAP).max(work.x), y.min(work.bottom() - h).max(work.y))
+    }
+
+    pub fn panel_action(&mut self, panel: usize, action: Action) -> Result<()> {
+        let (Action::Clicked(id) | Action::Menu(id)) = action else { return Ok(()) };
+        let menu = matches!(action, Action::Menu(_));
+        let root = self.s.ui(self.panels[panel].window).root();
+        if menu && id == root {
+            let (x, y) = self.s.ui(self.panels[panel].window).pointer();
+            let Panel { area, edge, .. } = self.panels[panel];
+            let at = Area { x: area.x + x as i32, y: area.y + y as i32, w: 0, h: 0 };
+            let at = if edge.is_vertical() { Area { y: at.y, h: 0, ..area } } else { Area { x: at.x, w: 0, ..area } };
+            return self.open_menu(Spot::Beside(edge, at), vec![("Edit panels…", Do::Edit)]);
+        }
+        for v in &self.panels[panel].views {
+            if let Kind::Windows(tasks) = &v.kind {
+                let Some(t) = tasks.iter().find(|t| t.button == id) else { continue };
+                let Some(w) = self.windows.iter().find(|w| w.id == t.window).cloned() else { return Ok(()) };
+                if !menu {
+                    return self.control(w.id, if w.focused { "minimize" } else { "activate" });
+                }
+                let front = if w.minimized {
+                    ("Show", Do::Control(w.id, "activate"))
+                } else {
+                    ("Minimize", Do::Control(w.id, "minimize"))
+                };
+                let size = if w.maximized { "Restore size" } else { "Maximize" };
+                let entries = vec![front, (size, Do::Control(w.id, "maximize")), ("Close", Do::Control(w.id, "close"))];
+                let spot = self.beside(panel, id);
+                return self.open_menu(spot, entries);
+            }
+        }
+        let Some(v) = self.panels[panel].views.iter().find(|v| v.id == id) else { return Ok(()) };
+        let (at, part) = (v.at, v.part.clone());
+        let spot = self.beside(panel, id);
+        match part {
+            Part::Launcher if !menu && self.launcher.is_some() => self.close_launcher(),
+            Part::Launcher if !menu => self.open_launcher(Some(spot)),
+            Part::Session if !menu => {
+                let entries = self.session_entries();
+                self.open_menu(spot, entries)
+            }
+            Part::App(app) if !menu => self.start(&app),
+            Part::App(app) => {
+                let entries = vec![("Open", Do::Start(app)), ("Remove from panel", Do::Unplace(panel, at))];
+                self.open_menu(spot, entries)
+            }
+            _ => self.open_menu(spot, vec![("Edit panels…", Do::Edit)]),
+        }
+    }
+
+    pub fn session_entries(&self) -> Vec<(&'static str, Do)> {
+        let mut entries = vec![];
+        if self.apps.iter().any(|a| a.id == "settings") {
+            entries.push(("Settings", Do::Start("settings".into())));
+        }
+        entries.push(("Edit panels…", Do::Edit));
+        entries.push(("Log out…", Do::AskToLogOut));
+        entries
+    }
+}

@@ -208,6 +208,8 @@ fn run() -> std::io::Result<()> {
             }
         }
     }
+    // Some may be on the desktop. There may be no shell.
+    let _ = bus.call("shell", "apps-changed", map([]), &[]);
     bus.ready()
 }
 

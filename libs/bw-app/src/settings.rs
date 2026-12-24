@@ -2,10 +2,13 @@
 //! What the user chose for all of BlackWind's own windows.
 //!
 //! Kept in `blackwind/settings.yaml` in the configuration folder. A file
-//! `theme.css` next to it can change anything else about the look.
+//! `theme.css` next to it can change anything else about the look, on top of
+//! the theme that was chosen.
+use crate::panels::{self, Panel};
+use crate::themes;
 use std::io::{Error, Result};
 use std::path::{Path, PathBuf};
-use yaml_rust2::YamlLoader;
+use yaml_rust2::{Yaml, YamlLoader};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -20,6 +23,9 @@ pub struct Settings {
     pub wallpaper: String,
     /// Ids of the apps with an icon on the desktop.
     pub desktop: Vec<String>,
+    pub panels: Vec<Panel>,
+    /// The theme that was chosen last. Empty for none.
+    pub theme: String,
 }
 
 /// Names and colors to choose from.
@@ -44,6 +50,8 @@ impl Default for Settings {
             kana: false,
             wallpaper: String::new(),
             desktop: vec![],
+            panels: panels::standard(),
+            theme: String::new(),
         }
     }
 }
@@ -55,26 +63,37 @@ impl Settings {
         let mut s = Settings::default();
         let docs = YamlLoader::load_from_str(text).unwrap_or_default();
         let Some(y) = docs.first() else { return s };
-        s.dark = y["dark"].as_bool().unwrap_or(s.dark);
+        s.read_look(y);
         s.kana = y["kana"].as_bool().unwrap_or(s.kana);
-        if let Some(a) = y["accent"].as_str().filter(|a| ACCENTS.iter().any(|(n, _)| n == a)) {
-            s.accent = a.into();
-        }
         s.wallpaper = y["wallpaper"].as_str().unwrap_or_default().into();
         let apps = y["desktop"].as_vec().map(Vec::as_slice).unwrap_or_default();
         s.desktop = apps.iter().filter_map(|a| Some(a.as_str()?.to_string())).collect();
         s.text_size = y["text-size"].as_i64().filter(|t| TEXT_SIZES.contains(t)).unwrap_or(s.text_size);
+        s.theme = y["theme"].as_str().unwrap_or_default().into();
         s
     }
 
+    /// The part that themes have too.
+    pub(crate) fn read_look(&mut self, y: &Yaml) {
+        self.dark = y["dark"].as_bool().unwrap_or(self.dark);
+        if let Some(a) = y["accent"].as_str().filter(|a| ACCENTS.iter().any(|(n, _)| n == a)) {
+            self.accent = a.into();
+        }
+        if let Some(p) = panels::parse(&y["panels"]) {
+            self.panels = p;
+        }
+    }
+
     fn write(&self) -> String {
-        let Settings { dark, accent, text_size, kana, wallpaper, desktop } = self;
+        let Settings { dark, accent, text_size, kana, wallpaper, desktop, panels, theme } = self;
         let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
         format!(
             "dark: {dark}\naccent: {accent}\ntext-size: {text_size}\nkana: {kana}\n\
-             wallpaper: {}\ndesktop: [{}]\n",
+             wallpaper: {}\ndesktop: [{}]\ntheme: {}\n{}",
             quote(wallpaper),
-            desktop.join(", ")
+            desktop.join(", "),
+            quote(theme),
+            panels::write(panels)
         )
     }
 
@@ -95,7 +114,17 @@ impl Settings {
         std::fs::rename(&new, folder.join("settings.yaml"))
     }
 
-    /// As a style sheet.
+    /// Style sheets of the theme and of the user.
+    pub fn theme_css(&self) -> String {
+        let own = folder().and_then(|f| std::fs::read_to_string(f.join("theme.css")).ok()).unwrap_or_default();
+        let theme = themes::css(&self.theme);
+        if theme.is_empty() || own.is_empty() {
+            return theme + &own;
+        }
+        format!("{theme}\n{own}")
+    }
+
+    /// Colors and text size as a style sheet.
     pub fn css(&self) -> String {
         let accent = ACCENTS.iter().find(|(n, _)| *n == self.accent).unwrap_or(&ACCENTS[0]).1;
         let colors = if self.dark { "" } else { LIGHT };
@@ -104,7 +133,7 @@ impl Settings {
 }
 
 /// Text as YAML, whatever is in it.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -116,29 +145,34 @@ fn quote(text: &str) -> String {
     out + "\""
 }
 
-fn folder() -> Option<PathBuf> {
+pub(crate) fn folder() -> Option<PathBuf> {
     let var = |n| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
     Some(var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))?.join("blackwind"))
-}
-
-/// The user's own theme, if there is one.
-pub fn theme() -> String {
-    folder().and_then(|f| std::fs::read_to_string(f.join("theme.css")).ok()).unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panels::{Edge, Part};
 
     #[test]
     fn files() {
         let s = Settings { dark: false, accent: "green".into(), text_size: 20, kana: true, ..Default::default() };
         let s = Settings { wallpaper: "/a \"b\"\\: é\n#".into(), desktop: vec!["x y".into(), "yes".into()], ..s };
+        let parts = vec![Part::Space, Part::App("a: \"b\"".into()), Part::Session];
+        let panels =
+            vec![Panel { edge: Edge::Left, full: false, parts }, Panel { edge: Edge::Top, full: true, parts: vec![] }];
+        let s = Settings { theme: "My: own".into(), panels, ..s };
         assert_eq!(Settings::parse(&s.write()), s);
         assert_eq!(Settings::parse("text-size: 999\naccent: [1]\nfuture: 1"), Settings::default());
         for broken in ["", ": : :", "- 1", "\"", "dark: maybe"] {
             assert_eq!(Settings::parse(broken), Settings::default(), "{broken}");
         }
+        let none = Settings { panels: vec![], ..Default::default() };
+        assert_eq!(Settings::parse(&none.write()), none);
+        let some = "panels: [5, {edge: up}, {edge: top, parts: [clock, future, {app: 1}, {app: x}]}]";
+        let parts = vec![Part::Clock, Part::App("x".into())];
+        assert_eq!(Settings::parse(some).panels, [Panel { edge: Edge::Top, full: true, parts }]);
         let dir = std::env::temp_dir().join(format!("bw-settings-{}", std::process::id()));
         s.save_in(&dir).unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);

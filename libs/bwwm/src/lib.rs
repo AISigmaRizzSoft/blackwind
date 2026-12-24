@@ -184,7 +184,8 @@ pub const MAX_CURSOR: u32 = 128;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Desktop,
-    /// One as wide as the screen, at its top or bottom, keeps that space free.
+    /// Ordinary windows stay clear of the edge of the screen that its long side
+    /// is on, or of the panel that is there already.
     Panel,
     Overlay,
 }

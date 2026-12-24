@@ -1,0 +1,108 @@
+# Changing the panels with the mouse.
+session: ../sessions/shell.yaml
+steps:
+  - wait-focus: A window with a long title
+  - move: [600, 100]
+  - click: right
+  - wait-focus: Menu
+  - expect-screen: desktop-menu
+  - key: 108
+  - key: 28
+  - wait-focus: Edit panels
+  - expect-screen: editor
+  # A second clock, between the button and the windows.
+  - move: [406, 228]
+  - press: left
+  - move: [300, 500]
+  - wait-window: Dragged
+  - move: [74, 580]
+  - expect-screen: adding
+  - release: left
+  - wait-no-window: Dragged
+  - expect-screen: added
+  # Off the panel is gone.
+  - move: [778, 580]
+  - press: left
+  - move: [700, 400]
+  - expect-screen: removing
+  - release: left
+  - move: [700, 300]
+  - expect-screen: removed
+  # Escape while dragging changes nothing.
+  - move: [38, 580]
+  - press: left
+  - move: [400, 580]
+  - wait-window: Dragged
+  - key: 1
+  - wait-no-window: Dragged
+  - release: left
+  - move: [700, 300]
+  - expect-screen: removed
+  # The panel to the left edge, by the space beside its parts.
+  - move: [3, 580]
+  - press: left
+  - move: [30, 300]
+  - expect-screen: moving-panel
+  - release: left
+  - expect-screen: left
+  # Undo everything, one after the other.
+  - move: [331, 442]
+  - click: left
+  - move: [276, 434]
+  - expect-screen: undone
+  - click: left
+  - click: left
+  - expect-screen: undone-all
+  # A panel at the top, with parts from the other one.
+  - move: [190, 434]
+  - click: left
+  - expect-screen: second
+  - move: [778, 580]
+  - press: left
+  - move: [400, 15]
+  - release: left
+  - move: [700, 300]
+  - expect-screen: two
+  # Only as long as it needs, in the middle.
+  - move: [469, 352]
+  - click: left
+  - move: [700, 300]
+  - expect-screen: fit
+  - key: 1
+  - wait-no-window: Edit panels
+  # Its menu opens below it, and a maximized window ends there.
+  - move: [400, 20]
+  - click: left
+  - wait-window: Menu
+  - expect-screen: menu-below
+  - key: 28
+  - wait-focus: Settings
+  - key-down: 125
+  - key: 50
+  - key-up: 125
+  - expect-screen: maximized
+  - close: Settings
+  - wait-no-window: Settings
+  - wait-focus: A window with a long title
+  # An app on the panel, and off it again.
+  - key: 125
+  - wait-focus: Launcher
+  - move: [100, 280]
+  - click: right
+  - wait-focus: Menu
+  - key: 108
+  - key: 108
+  - key: 28
+  - wait-no-window: Menu
+  - move: [700, 300]
+  - expect-screen: app
+  - move: [95, 580]
+  - click: left
+  - wait-window: From the launcher
+  - click: right
+  - wait-focus: Menu
+  - key: 108
+  - key: 28
+  - wait-no-window: Menu
+  - move: [700, 300]
+  - expect-screen: app-gone

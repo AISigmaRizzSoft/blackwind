@@ -9,15 +9,45 @@ window.desktop button { background: transparent; border-radius: 10px; padding: 8
 window.desktop button:hover { background: alpha(@window_fg, 0.12) }
 window.desktop button:active { background: alpha(@window_fg, 0.2) }
 
-window.panel { border: none; border-top: 1px solid @line; border-radius: 0; background: @headerbar_bg; padding: 5px 8px }
+window.panel { border: none; border-radius: 0; background: @headerbar_bg; padding: 5px 8px; min-height: 36px }
+window.panel.bottom { border-top: 1px solid @line }
+window.panel.top { border-bottom: 1px solid @line }
+window.panel.left { border-right: 1px solid @line }
+window.panel.right { border-left: 1px solid @line }
+window.panel.vertical { padding: 8px 5px; min-width: 44px; min-height: 0 }
+/* The corners away from the edge. */
+window.panel.fit.bottom { border: 1px solid @line; border-bottom: none; border-radius: 14px 14px 0 0 }
+window.panel.fit.top { border: 1px solid @line; border-top: none; border-radius: 0 0 14px 14px }
+window.panel.fit.left { border: 1px solid @line; border-left: none; border-radius: 0 14px 14px 0 }
+window.panel.fit.right { border: 1px solid @line; border-right: none; border-radius: 14px 0 0 14px }
 window.panel button { background: transparent; padding: 5px 10px; min-height: 26px }
 window.panel button:hover { background: @control }
-window.panel button.task { max-width: 190px; border-bottom: 2px solid transparent; border-radius: 7px }
+window.panel button.task { padding: 4px 10px; max-width: 190px; border-bottom: 2px solid transparent; border-radius: 7px }
 window.panel button.task.focused { background: alpha(@window_fg, 0.15); border-bottom-color: @accent }
 window.panel button.task.minimized { opacity: 0.55 }
 window.panel button.start { background: @accent; color: @accent_fg; font-weight: bold }
 window.panel button.start:hover { background: lighter(@accent) }
 .clock { padding: 0 8px }
+.vertical .clock { padding: 6px 0 }
+.space { min-width: 8px; min-height: 8px }
+
+/* While editing. Everything has to be large enough to take hold of. */
+window.panel.editing { outline: 2px solid alpha(@accent, 0.55); outline-offset: -2px }
+window.panel.editing.selected { outline: 3px solid @accent; outline-offset: -3px }
+.editing .part { outline: 1px solid alpha(@window_fg, 0.35); outline-offset: -1px; border-radius: 7px }
+.editing .part:hover { background: alpha(@accent, 0.3) }
+.editing .part.selected { outline: 2px solid @accent; outline-offset: -2px }
+.editing .part.dragged { opacity: 0.35 }
+.editing .space, .editing .windows { min-width: 44px; min-height: 26px; background: alpha(@window_fg, 0.06) }
+.marker { background: @accent; border-radius: 2px; min-width: 4px; min-height: 4px }
+
+window.editor { padding: 18px 20px }
+window.editor .title { margin: 0 }
+window.editor .card { padding: 2px 12px }
+window.editor .name { font-weight: bold }
+window.editor button { padding: 5px 11px }
+window.editor button:checked { background: @accent; color: @accent_fg }
+window.ghost { background: @accent; color: @accent_fg; border: none; border-radius: 8px; padding: 6px 12px; font-weight: bold }
 
 window.launcher { padding: 10px }
 window.launcher entry { margin: 1px }

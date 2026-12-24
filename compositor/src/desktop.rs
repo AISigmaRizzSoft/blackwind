@@ -675,25 +675,35 @@ impl Desktop {
         }
     }
 
-    /// Where ordinary windows go: the screen without the panels.
+    /// Where ordinary windows go: the screen without the panels. A panel keeps
+    /// the edge free that its long side is on.
     fn work(&self) -> Rect {
         let (sw, sh) = self.screen;
-        let mut work = Rect { x: 0, y: 0, w: sw, h: sh };
-        for w in &self.windows {
-            let r = w.rect;
-            if w.record.shell.is_none_or(|s| s.level != Level::Panel) || r.x > 0 || r.x + r.w < sw || r.h >= sh / 2 {
-                continue;
-            }
-            let end = work.y + work.h;
-            if r.y <= 0 && r.y + r.h > work.y {
-                work = Rect { y: r.y + r.h, h: end - r.y - r.h, ..work };
-            } else if r.y + r.h >= sh && r.y < end {
-                work.h = r.y - work.y;
+        let is_panel = |w: &&Window| w.record.shell.is_some_and(|s| s.level == Level::Panel);
+        let mut panels: Vec<Rect> = self.windows.iter().filter(is_panel).map(|w| w.rect).collect();
+        // One this thick isn't a panel.
+        panels.retain(|r| if r.w >= r.h { r.h < sh / 2 } else { r.w < sw / 2 });
+        let (mut left, mut top, mut right, mut bottom) = (0, 0, sw, sh);
+        // One can be on another one, so begin with those at the edge itself.
+        loop {
+            let count = panels.len();
+            panels.retain(|r| {
+                let (x2, y2) = (r.x + r.w, r.y + r.h);
+                match r.w >= r.h {
+                    true if r.y <= top && y2 >= top => top = y2,
+                    true if y2 >= bottom && r.y <= bottom => bottom = r.y,
+                    false if r.x <= left && x2 >= left => left = x2,
+                    false if x2 >= right && r.x <= right => right = r.x,
+                    _ => return true,
+                }
+                false
+            });
+            if panels.len() == count {
+                break;
             }
         }
         // Panels at both ends could leave nothing.
-        work.h = work.h.max(MIN_SIZE);
-        work
+        Rect { x: left, y: top, w: (right - left).max(MIN_SIZE), h: (bottom - top).max(MIN_SIZE) }
     }
 
     /// Fit maximized windows again after a panel came, went or changed.

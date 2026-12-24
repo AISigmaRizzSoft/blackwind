@@ -1,0 +1,8 @@
+# A theme from someone else, for themes.yaml. The app isn't installed here.
+dark: false
+accent: orange
+wallpaper: /etc/passwd
+panels:
+  - {edge: right, length: fit, parts: [launcher, {app: not-installed}, windows, session]}
+  - {edge: top, parts: [space, clock]}
+  - {edge: nowhere, parts: [clock]}

@@ -71,8 +71,14 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Clicked(Id),
-    /// Clicked with the right button.
+    /// Clicked with the right button. The window itself if it wasn't on a
+    /// control. [`Ui::pointer`] says where.
     Menu(Id),
+    /// A draggable widget is held over this point, which may be outside the
+    /// window.
+    Drag(Id, f32, f32),
+    /// It was let go there.
+    Drop(Id, f32, f32),
     /// A switch or toggle, turned on or off by the user.
     Toggled(Id, bool),
     /// Another slider value or entry text.
@@ -103,6 +109,9 @@ pub(crate) fn one_line(text: &str) -> String {
     let bad = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     text.chars().filter(|c| !bad(*c) || c.is_whitespace()).map(|c| if bad(c) { ' ' } else { c }).collect()
 }
+
+/// How far the pointer has to move to drag something, in pixels.
+const DRAG_FROM: f32 = 5.0;
 
 /// Longest text an entry takes, in bytes.
 const MAX_TEXT: usize = 64 * 1024;
@@ -154,7 +163,8 @@ impl Ui {
             }
             Event::Button { button: 3, pressed: true, x, y } => {
                 self.pointer_at(Some((x, y)));
-                if let Some(id) = self.control_at(x, y).filter(|id| self.can_use(*id)) {
+                let id = self.control_at(x, y).unwrap_or(self.root());
+                if self.can_use(id) {
                     self.actions.push(Action::Menu(id));
                 }
             }
@@ -224,13 +234,13 @@ impl Ui {
         }
     }
 
-    /// The control at a point, even if it is disabled.
     /// The button, entry or other thing to use at a point.
     pub fn control_at(&self, x: f32, y: f32) -> Option<Id> {
         self.ancestors(self.find(x, y)?).into_iter().find(|id| self.is_control(*id))
     }
 
     fn pointer_at(&mut self, at: Option<(f32, f32)>) {
+        self.pointer = at.unwrap_or(self.pointer);
         let new = at.and_then(|(x, y)| self.find(x, y));
         if new != self.hover {
             let old = std::mem::replace(&mut self.hover, new);
@@ -240,7 +250,15 @@ impl Ui {
                 }
             }
         }
-        let (Some(grab), Some((x, _))) = (self.grab, at) else { return };
+        let (Some(grab), Some((x, y))) = (self.grab, at) else { return };
+        if let Some((from_x, from_y, moving)) = &mut self.drag {
+            // A click is never quite still.
+            *moving |= (x - *from_x).hypot(y - *from_y) >= DRAG_FROM;
+            if *moving {
+                self.actions.push(Action::Drag(grab, x, y));
+            }
+            return;
+        }
         match self.node(grab).kind {
             Kind::Slider { .. } => self.drag_slider(grab, x),
             Kind::Entry(_) => {
@@ -253,6 +271,14 @@ impl Ui {
 
     fn press(&mut self, x: f32, y: f32) {
         self.show_focus = false;
+        self.drag = None;
+        let over = self.find(x, y).map(|id| self.ancestors(id)).unwrap_or_default();
+        if let Some(id) = over.into_iter().find(|a| self.node(*a).draggable && self.can_use(*a)) {
+            self.focus(Some(id));
+            self.grab = Some(id);
+            self.drag = Some((x, y, false));
+            return self.set_state(id, States::ACTIVE, true);
+        }
         let Some(id) = self.control_at(x, y) else {
             let above = self.find(x, y).map(|id| self.ancestors(id)).unwrap_or_default();
             if above.iter().any(|a| self.node(*a).classes.iter().any(|c| c == "headerbar")) {
@@ -279,6 +305,9 @@ impl Ui {
     fn release(&mut self, x: f32, y: f32) {
         let Some(id) = self.grab.take() else { return };
         self.set_state(id, States::ACTIVE, false);
+        if let Some((_, _, moved)) = self.drag.take() {
+            return self.actions.push(if moved { Action::Drop(id, x, y) } else { Action::Clicked(id) });
+        }
         if self.control_at(x, y) == Some(id) {
             self.activate(id);
         }
@@ -296,6 +325,20 @@ impl Ui {
             }
             _ => {}
         }
+    }
+
+    /// Forget about what is being dragged.
+    pub fn stop_drag(&mut self) {
+        if self.drag.take().is_some() {
+            if let Some(id) = self.grab.take() {
+                self.set_state(id, States::ACTIVE, false);
+            }
+        }
+    }
+
+    /// Where the pointer was last.
+    pub fn pointer(&self) -> (f32, f32) {
+        self.pointer
     }
 
     fn drag_slider(&mut self, id: Id, x: f32) {
