@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo dpkg --add-architecture i386
-      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libxkbcommon-dev libinput-dev libseat-dev libudev-dev foot wl-clipboard libglib2.0-bin fonts-dejavu-core xterm xclip xvfb gtk-3-examples qt6-base-examples python3-gi gir1.2-gtk-3.0 zenity wine wine64 wine64-tools libwine-dev gcc-mingw-w64-x86-64 wine32:i386 libwine-dev:i386 gcc-mingw-w64-i686 gcc-multilib
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libxkbcommon-dev libinput-dev libseat-dev libudev-dev foot wl-clipboard libglib2.0-bin fonts-dejavu-core xterm xclip xvfb libgl-dev libx11-dev libgl1-mesa-dri gtk-3-examples qt6-base-examples python3-gi gir1.2-gtk-3.0 zenity wine wine64 wine64-tools libwine-dev gcc-mingw-w64-x86-64 wine32:i386 libwine-dev:i386 gcc-mingw-w64-i686 gcc-multilib
       - run: rustup toolchain install # the version in rust-toolchain.toml
       - run: rustup target add i686-unknown-linux-gnu # for 32-bit Windows programs
       - run: ./check.sh

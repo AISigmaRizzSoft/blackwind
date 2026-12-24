@@ -45,6 +45,8 @@ pub struct Target {
     pub x: i32,
     pub y: i32,
     pub clip: Region,
+    /// The drawable's own, which may be another one than that of the window around it.
+    pub depth: u8,
     /// The window that shows it.
     pub top: Option<u32>,
 }
@@ -268,15 +270,15 @@ impl Server {
             let top = self.top_of(id).filter(|_| id != ROOT && self.is_visible(id));
             if let Some((top, canvas)) = top.and_then(|t| Some((t, self.windows[&t].top.as_ref()?.canvas.clone()))) {
                 let ((x, y), clip) = (self.origin(id), (*self.visible(id, inferiors)).clone());
-                return Ok(Target { surface: canvas, x, y, clip, top: Some(top) });
+                return Ok(Target { surface: canvas, x, y, clip, depth: w.depth, top: Some(top) });
             }
             // Drawing on what can't be seen has no effect.
             let surface = Rc::new(RefCell::new(Surface::new(0, 0, w.depth)));
-            return Ok(Target { surface, x: 0, y: 0, clip: Region::default(), top: None });
+            return Ok(Target { surface, x: 0, y: 0, clip: Region::default(), depth: w.depth, top: None });
         }
         let surface = self.pixmap(id).map_err(|_| Fail(BAD_DRAWABLE, id))?;
-        let clip = surface.borrow().bounds().into();
-        Ok(Target { surface, x: 0, y: 0, clip, top: None })
+        let (clip, depth) = (surface.borrow().bounds().into(), surface.borrow().depth);
+        Ok(Target { surface, x: 0, y: 0, clip, depth, top: None })
     }
 
     /// The same with what a graphics context says.
@@ -344,7 +346,8 @@ impl Server {
         }
         let t = self.target(id, inferiors)?;
         let there = t.clip.within(&area.moved(t.x, t.y)).moved(-t.x - area.x0, -t.y - area.y0);
-        let part = t.surface.borrow().part(there.bounds().moved(t.x + area.x0, t.y + area.y0));
+        let mut part = t.surface.borrow().part(there.bounds().moved(t.x + area.x0, t.y + area.y0));
+        part.depth = t.depth;
         Ok((part, there))
     }
 
@@ -358,7 +361,7 @@ impl Server {
         let (t, g) = self.target_for(r.dst_drawable, r.gc)?;
         let area = Rect::new(r.src_x as i32, r.src_y as i32, r.width as i32, r.height as i32);
         let (mut part, there) = self.source(c, r.src_drawable, area, g.inferiors)?;
-        change(&g, &mut part, t.surface.borrow().depth)?;
+        change(&g, &mut part, t.depth)?;
         let (x, y) = (t.x + r.dst_x as i32, t.y + r.dst_y as i32);
         let corner = there.bounds();
         let clip = t.clip.meet(&there.moved(x, y));
@@ -613,7 +616,7 @@ impl Server {
     /// Put an image that was read already.
     pub fn draw_image(&mut self, drawable: u32, gc: u32, mut image: Surface, x: i32, y: i32, bitmap: bool) -> Res {
         let (t, g) = self.target_for(drawable, gc)?;
-        let depth = t.surface.borrow().depth;
+        let depth = t.depth;
         if bitmap {
             let color = |p: u32| if p != 0 { g.foreground } else { g.background };
             image.pixels.iter_mut().for_each(|p| *p = color(*p) & depth_mask(depth));

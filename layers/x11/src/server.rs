@@ -4,6 +4,7 @@ use crate::client::Client;
 use crate::cursor::{Cursor, Pointer};
 use crate::drag::Drag;
 use crate::font::{self, Glyphs};
+use crate::glx::Glx;
 use crate::input::Input;
 use crate::region::Region;
 use crate::render::{GlyphSet, Picture};
@@ -30,6 +31,10 @@ pub const BRIDGE: u32 = 0x102;
 pub const COLORMAP: u32 = 0x20;
 pub const VISUAL: u32 = 0x21;
 pub const VISUAL_ALPHA: u32 = 0x22;
+/// The same as the first one, for OpenGL without a second buffer.
+pub const VISUAL_SINGLE: u32 = 0x23;
+/// All of them, with their depths.
+pub const VISUALS: [(u8, u32); 3] = [(24, VISUAL), (32, VISUAL_ALPHA), (24, VISUAL_SINGLE)];
 /// Each app gets this many numbers for its windows and other things.
 pub const ID_BITS: u32 = 21;
 /// In units of four bytes. The largest image of a window has to fit.
@@ -78,8 +83,9 @@ pub const SHAPE: Extension = extension("SHAPE", 133, 64, 0);
 pub const RANDR: Extension = extension("RANDR", 134, 68, 136);
 pub const XINPUT: Extension = extension(xinput::X11_EXTENSION_NAME, 135, 70, 140);
 pub const XKB: Extension = extension(xkb::X11_EXTENSION_NAME, 137, 90, 150);
+pub const GLX: Extension = extension("GLX", 138, 95, 158);
 const GET_GEOMETRY: u8 = 19;
-const EXTENSIONS: [Extension; 10] = [
+const EXTENSIONS: [Extension; 11] = [
     extension(bigreq::X11_EXTENSION_NAME, 128, 0, 0),
     extension(xc_misc::X11_EXTENSION_NAME, 129, 0, 0),
     SHM,
@@ -90,6 +96,7 @@ const EXTENSIONS: [Extension; 10] = [
     extension(ge::X11_EXTENSION_NAME, 136, 0, 0),
     XINPUT,
     XKB,
+    GLX,
 ];
 
 struct Extensions;
@@ -119,6 +126,7 @@ pub enum Thing {
     GlyphSet(Rc<RefCell<GlyphSet>>),
     Region(Region),
     Memory(Rc<SystemVMemory>),
+    Glx(Glx),
 }
 
 pub struct Server {
@@ -276,17 +284,21 @@ impl Server {
 
     fn create_pixmap(&mut self, c: u32, r: CreatePixmapRequest) -> Res {
         self.drawable_depth(r.drawable)?;
-        if r.width == 0 || r.height == 0 || ![1, 4, 8, 16, 24, 32].contains(&r.depth) {
-            return Err(Fail(BAD_VALUE, r.depth as u32));
+        self.new_pixmap(c, r.pid, r.width, r.height, r.depth)
+    }
+
+    pub fn new_pixmap(&mut self, c: u32, id: u32, width: u16, height: u16, depth: u8) -> Res {
+        if width == 0 || height == 0 || ![1, 4, 8, 16, 24, 32].contains(&depth) {
+            return Err(Fail(BAD_VALUE, depth as u32));
         }
-        let size = r.width as usize * r.height as usize;
+        let size = width as usize * height as usize;
         let mine = self.things.iter().filter(|(id, _)| Self::owner(**id) == c);
         let used: usize = mine.map(|(_, t)| if let Thing::Pixmap(p) = t { p.borrow().pixels.len() } else { 0 }).sum();
         if used + size > MAX_PIXELS {
             return Err(Fail(BAD_ALLOC, 0));
         }
-        let surface = Surface::new(r.width as i32, r.height as i32, r.depth);
-        self.insert(c, r.pid, Thing::Pixmap(Rc::new(RefCell::new(surface))))
+        let surface = Surface::new(width as i32, height as i32, depth);
+        self.insert(c, id, Thing::Pixmap(Rc::new(RefCell::new(surface))))
     }
 
     /// Free something, if it is what the request is for.
@@ -382,7 +394,7 @@ impl Server {
 
     /// Whether an app may move a window, draw on it and so on: its own ones and
     /// what others have put into them.
-    fn may_change(&self, client: u32, window: u32) -> bool {
+    pub fn may_change(&self, client: u32, window: u32) -> bool {
         let may = |w: u32| Self::owner(w) != 0 && self.may_watch(client, w);
         window == ROOT || may(window) || self.up(window).into_iter().any(may)
     }
@@ -453,6 +465,10 @@ impl Server {
 
     /// Handle one request of an app. Errors are sent to it.
     pub fn request(&mut self, c: u32, header: RequestHeader, body: &[u8]) {
+        if header.major_opcode == GLX.major {
+            let result = self.glx(c, header.minor_opcode, body);
+            return self.finish(c, &header, result);
+        }
         let parsed =
             if honest(&header, body) { Request::parse(header, body, &mut vec![], &Extensions).ok() } else { None };
         let result = match parsed {
@@ -469,6 +485,11 @@ impl Server {
             },
             None => Err(Fail(BAD_LENGTH, 0)),
         };
+        self.finish(c, &header, result);
+    }
+
+    /// Tell an app what was wrong with a request.
+    fn finish(&mut self, c: u32, header: &RequestHeader, result: Res) {
         if let Err(Fail(code, value)) = result {
             // Core requests have other things where the minor number would be.
             let minor = if header.major_opcode >= 128 { header.minor_opcode as u16 } else { 0 };
@@ -751,7 +772,7 @@ impl Server {
 
             R::CreateColormap(r) => {
                 self.window(r.window)?;
-                if ![VISUAL, VISUAL_ALPHA].contains(&r.visual) {
+                if !VISUALS.iter().any(|v| v.1 == r.visual) {
                     return Err(Fail(BAD_MATCH, r.visual));
                 }
                 self.insert(c, r.mid, Thing::Colormap)

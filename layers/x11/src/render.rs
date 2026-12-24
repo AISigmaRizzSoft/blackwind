@@ -636,7 +636,7 @@ impl Server {
             Source::Drawable(d) => self.target(*d, p.inferiors)?,
             Source::Pixmap(s) => {
                 let clip = s.borrow().bounds().into();
-                Target { surface: s.clone(), x: 0, y: 0, clip, top: None }
+                Target { surface: s.clone(), x: 0, y: 0, clip, depth: s.borrow().depth, top: None }
             }
             _ => return Err(Fail(BAD_DRAWABLE, id)),
         };
@@ -1118,23 +1118,23 @@ fn formats() -> QueryPictFormatsReply {
         format(A4, 4, 0, (0, 15)),
         format(A1, 1, 0, (0, 1)),
     ];
-    let depth = |depth: u8, visual: Option<(u32, u32)>| Pictdepth {
+    let depth = |depth: u8, visuals: &[(u32, u32)]| Pictdepth {
         depth,
-        visuals: visual.map(|(visual, format)| Pictvisual { visual, format }).into_iter().collect(),
+        visuals: visuals.iter().map(|(visual, format)| Pictvisual { visual: *visual, format: *format }).collect(),
     };
     let depths = vec![
-        depth(24, Some((VISUAL, RGB))),
-        depth(1, None),
-        depth(4, None),
-        depth(8, None),
-        depth(16, None),
-        depth(32, Some((VISUAL_ALPHA, ARGB))),
+        depth(24, &[(VISUAL, RGB), (VISUAL_SINGLE, RGB)]),
+        depth(1, &[]),
+        depth(4, &[]),
+        depth(8, &[]),
+        depth(16, &[]),
+        depth(32, &[(VISUAL_ALPHA, ARGB)]),
     ];
     QueryPictFormatsReply {
         sequence: 0,
         length: 0,
         num_depths: depths.len() as u32,
-        num_visuals: 2,
+        num_visuals: 3,
         formats,
         screens: vec![Pictscreen { fallback: RGB, depths }],
         subpixels: vec![SubPixel::UNKNOWN],

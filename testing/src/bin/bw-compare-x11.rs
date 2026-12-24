@@ -10,6 +10,7 @@ use std::thread::sleep;
 use std::time::Duration;
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
+use x11rb::protocol::glx::ConnectionExt as _;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::render::{self, ConnectionExt as _, PictOp, Pictformat, Pointfix, Repeat};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
@@ -619,6 +620,63 @@ fn answers(s: &Screen) -> Res<Vec<(String, String)>> {
         let events = c.xinput_allow_device_events(0u32, xinput::DeviceInputMode::ASYNC_ALL, d);
         ask!(format!("allow events of {d}"), events, check);
         ask!(format!("close {d}"), c.xinput_close_device(d), check);
+    }
+
+    let (root, visual) = (&c.setup().roots[0], c.setup().roots[0].root_visual);
+    ask!("GLX version", c.glx_query_version(1, 4), reply);
+    for (n, screen) in [("", 0), (" of no screen", 9)] {
+        ask!(format!("GLX visuals{n}"), c.glx_get_visual_configs(screen), reply);
+        ask!(format!("GLX configs{n}"), c.glx_get_fb_configs(screen), reply);
+        ask!(format!("GLX name{n}"), c.glx_query_server_string(screen, 1), reply);
+    }
+    // The first kind of surface with the visual that all windows have.
+    let list = c.glx_get_fb_configs(0)?.reply()?;
+    let length = list.num_properties as usize * 2;
+    let value = |v: &[u32], key: u32| v.chunks_exact(2).find(|p| p[0] == key).map(|p| p[1]);
+    let config = list.property_list.chunks_exact(length).find(|v| value(v, 0x800b) == Some(visual));
+    let config = config.and_then(|v| value(v, 0x8013)).ok_or("no GLX config for windows")?;
+    let id = || c.generate_id();
+    let (old, new, newest) = (id()?, id()?, id()?);
+    ask!("GLX context", c.glx_create_context(old, visual, 0, 0, true), check);
+    ask!("GLX context of no visual", c.glx_create_context(id()?, none, 0, 0, true), check);
+    ask!("GLX context that shares with none", c.glx_create_context(id()?, visual, 0, none, true), check);
+    ask!("GLX context again", c.glx_create_context(old, visual, 0, 0, true), check);
+    ask!("new GLX context", c.glx_create_new_context(new, config, 0, 0x8014, old, true), check);
+    ask!("new GLX context of no config", c.glx_create_new_context(id()?, none, 0, 0x8014, 0, true), check);
+    let version = |major, minor| [0x2091, major, 0x2092, minor];
+    ask!("GLX context 2.1", c.glx_create_context_attribs_arb(newest, config, 0, 0, true, &version(2, 1)), check);
+    for (major, minor) in [(1, 6), (2, 2), (3, 4), (9, 0)] {
+        let context = c.glx_create_context_attribs_arb(id()?, config, 0, 0, true, &version(major, minor));
+        ask!(format!("GLX context {major}.{minor}"), context, check);
+    }
+    let profile = c.glx_create_context_attribs_arb(id()?, config, 0, 0, true, &[0x9126, 64]);
+    ask!("GLX context of no profile", profile, check);
+    for (n, context) in [("", old), (" of none", none)] {
+        ask!(format!("GLX context direct{n}"), c.glx_is_direct(context), reply);
+        ask!(format!("GLX context asked{n}"), c.glx_query_context(context), reply);
+    }
+    let (window, pixmap, buffer) = (id()?, id()?, id()?);
+    let plain = id()?;
+    c.create_window(0, plain, root.root, 0, 0, 9, 9, 0, WindowClass::INPUT_OUTPUT, visual, &Default::default())?;
+    ask!("GLX window", c.glx_create_window(0, config, plain, window, &[]), check);
+    ask!("GLX window of none", c.glx_create_window(0, config, none, id()?, &[]), check);
+    ask!("GLX pixmap", c.glx_create_pixmap(0, config, s.pixmap, pixmap, &[]), check);
+    ask!("GLX pixmap of none", c.glx_create_pixmap(0, config, none, id()?, &[]), check);
+    ask!("GLX buffer", c.glx_create_pbuffer(0, config, buffer, &[0x8041, 9, 0x8040, 9]), check);
+    for (n, d) in [("window", window), ("pixmap", pixmap), ("buffer", buffer), ("nothing", none)] {
+        ask!(format!("size of GLX {n}"), c.glx_get_drawable_attributes(d), reply);
+    }
+    for (n, d) in [("", window), (" again", window)] {
+        ask!(format!("destroy GLX window{n}"), c.glx_delete_window(d), check);
+    }
+    for (n, d) in [("", pixmap), (" again", pixmap)] {
+        ask!(format!("destroy GLX pixmap{n}"), c.glx_destroy_pixmap(d), check);
+    }
+    for (n, d) in [("", buffer), (" again", buffer)] {
+        ask!(format!("destroy GLX buffer{n}"), c.glx_destroy_pbuffer(d), check);
+    }
+    for (n, d) in [("", old), (" again", old)] {
+        ask!(format!("destroy GLX context{n}"), c.glx_destroy_context(d), check);
     }
     Ok(all)
 }

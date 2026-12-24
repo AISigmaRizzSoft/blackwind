@@ -286,13 +286,15 @@ fn scenario(path: &Path, log: File, update: bool) -> Res<usize> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let steps = doc["steps"].as_vec().ok_or("steps is missing")?;
     let mut s = Session::start(&session, log)?;
-    for (i, y) in steps.iter().enumerate() {
+    let result = steps.iter().enumerate().try_for_each(|(i, y)| {
         let entry = y.as_hash().filter(|h| h.len() == 1).and_then(|h| h.iter().next());
         let (name, arg) = entry.ok_or(format!("step {}: expected one action", i + 1))?;
         let name = name.as_str().unwrap_or_default();
-        step(&mut s, name, arg, &dir, &stem, update).map_err(|e| format!("step {} ({name}): {e}", i + 1))?;
-    }
-    s.finish()?;
+        step(&mut s, name, arg, &dir, &stem, update).map_err(|e| format!("step {} ({name}): {e}", i + 1))
+    });
+    // Also after a failure, or programs that don't know our bus would stay.
+    let end = s.finish();
+    result.and(end)?;
     Ok(steps.len())
 }
 

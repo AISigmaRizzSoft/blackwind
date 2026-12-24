@@ -36,6 +36,9 @@ pub struct Client {
     /// they all work together, and Wine relies on it: one of its processes keeps
     /// the clipboard, for example.
     wine: Option<PathBuf>,
+    /// Where its program is, if that is a folder of its own and not one for all
+    /// kinds of programs.
+    folder: Option<PathBuf>,
     /// The process that started it, the one before, and so on.
     starters: Vec<u32>,
 }
@@ -53,6 +56,10 @@ impl Client {
         // Higher than any process number.
         let (session, session_is_ours) = session_of(process).unwrap_or((process | 1 << 31, false));
         let (input, output) = (vec![], vec![]);
+        let program = program_of(process);
+        let common = ["bin", "sbin", "libexec", "games", "lib"];
+        let own = |f: &&Path| f.file_name().is_some_and(|n| !common.iter().any(|c| n == *c));
+        let folder = program.as_deref().and_then(Path::parent).filter(own).map(PathBuf::from);
         Client {
             stream: Watch(stream),
             open: false,
@@ -65,7 +72,8 @@ impl Client {
             process,
             session,
             session_is_ours,
-            wine: program_of(process).filter(|p| is_wine(p)).and_then(|p| Some(p.parent()?.into())),
+            folder,
+            wine: program.filter(|p| is_wine(p)).and_then(|p| Some(p.parent()?.into())),
             starters: starters_of(process),
         }
     }
@@ -80,9 +88,11 @@ impl Client {
     pub fn is_same_app(&self, other: &Client) -> bool {
         let session = self.session == other.session;
         let wine = self.wine.is_some() && self.wine == other.wine;
-        self.process == other.process
-            || wine
-            || session && (!self.session_is_ours || self.is_from(other) || other.is_from(self))
+        let related = self.is_from(other) || other.is_from(self);
+        // Such as Steam and its browser. Without looking at the folder, all that
+        // was started from a terminal would count as part of it.
+        let together = self.folder.is_some() && self.folder == other.folder;
+        self.process == other.process || wine || session && !self.session_is_ours || related && (session || together)
     }
 
     pub fn listens(&self) -> bool {
@@ -196,8 +206,13 @@ fn setup(id: u32, (width, height): (u32, u32), root_mask: u32) -> Setup {
         blue_mask: 0xff,
     };
     let depth = |depth, visuals| Depth { depth, visuals };
-    let depths =
-        vec![depth(24, vec![visual(VISUAL)]), depth(1, vec![]), depth(4, vec![]), depth(8, vec![]), depth(16, vec![])];
+    let depths = vec![
+        depth(24, vec![visual(VISUAL), visual(VISUAL_SINGLE)]),
+        depth(1, vec![]),
+        depth(4, vec![]),
+        depth(8, vec![]),
+        depth(16, vec![]),
+    ];
     let format =
         |depth: u8| Format { depth, bits_per_pixel: crate::surface::bits_per_pixel(depth) as u8, scanline_pad: 32 };
     // As if there were 96 pixels to an inch, which is what apps expect.

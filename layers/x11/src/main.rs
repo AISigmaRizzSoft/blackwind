@@ -19,6 +19,7 @@ mod drag;
 mod draw;
 mod ext;
 mod font;
+mod glx;
 mod input;
 mod keymap;
 mod manage;

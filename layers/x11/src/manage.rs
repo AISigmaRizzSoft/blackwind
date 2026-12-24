@@ -755,12 +755,14 @@ impl Server {
             && self.numbers(id, "WM_TRANSIENT_FOR").is_none()
             && !self.focus_hints(id).0;
         let active = self.input.active == Some(id);
+        let solid = self.opaque_parts(id);
         let w = self.windows.get_mut(&id).unwrap();
         let top = w.top.as_mut().unwrap();
         let (left, above, more_w, more_h) = top.added();
         let full = Rect::new(0, 0, w.w + 2 * w.border, w.h + 2 * w.border);
         let (width, height) = ((full.w() + more_w) as usize, (full.h() + more_h) as usize);
         let mut pixels = vec![0u32; width * height];
+        let solid = solid.iter().flat_map(|s| s.rects()).copied();
         if above > 0 {
             let f = top.frame.as_mut().unwrap();
             let bar = f.draw(w.w, active);
@@ -780,6 +782,12 @@ impl Server {
             }
         }
         drop(canvas);
+        for r in solid.flat_map(|r| shape.within(&r).rects().to_vec()) {
+            for y in r.y0..r.y1 {
+                let start = (y + above) as usize * width + (left + r.x0) as usize;
+                pixels[start..][..r.w() as usize].iter_mut().for_each(|p| *p |= 0xff00_0000);
+            }
+        }
         let geometry = top.geometry(full.w(), full.h());
         let input = match &w.input_shape {
             _ if carried => Rect::default(),

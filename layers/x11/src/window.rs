@@ -194,6 +194,16 @@ impl Server {
         r
     }
 
+    /// The parts of a transparent window that show others in it which aren't.
+    pub fn opaque_parts(&self, top: u32) -> Vec<Rc<Region>> {
+        let mut all = vec![];
+        if self.windows[&top].depth == 32 {
+            self.below(top, &mut all);
+        }
+        all.retain(|w| self.windows[w].depth != 32 && !self.windows[w].input_only && self.is_visible(*w));
+        all.into_iter().map(|w| self.visible(w, false)).collect()
+    }
+
     fn below(&self, id: u32, out: &mut Vec<u32>) {
         out.push(id);
         self.windows[&id].children.iter().for_each(|c| self.below(*c, out));
@@ -317,7 +327,7 @@ impl Server {
         }
         let depth = if r.depth == 0 && !input_only { parent.depth } else { r.depth };
         let visual = if r.visual == 0 { parent.visual } else { r.visual };
-        if !input_only && ![(24, VISUAL), (32, VISUAL_ALPHA)].contains(&(depth, visual)) {
+        if !input_only && !VISUALS.contains(&(depth, visual)) {
             return Err(Fail(BAD_MATCH, visual));
         }
         let colormap = parent.colormap;

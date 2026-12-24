@@ -1,0 +1,9 @@
+# X11 apps draw with OpenGL: in a window, in one inside a transparent one, and
+# where it isn't shown.
+session: ../sessions/opengl.yaml
+steps:
+  - wait-window: OpenGL
+  - wait-focus: Glass
+  - expect-screen: windows
+  - key: 1
+  - wait-program: {name: opengl, state: exited, code: 0}
