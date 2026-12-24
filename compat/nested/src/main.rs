@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Shows a BlackWind session in a window on another desktop, for trying it out.
 //!
-//!     bw-nested [wayland|x11]
+//!     bw-nested [wayland|x11] [/dev/dri/renderD128]
 //!
 //! Without an argument it uses Wayland if there is a `WAYLAND_DISPLAY`, and else
 //! X11. The compositor knows nothing of either, see [`bwwm::output`]. This ends
 //! when the window is closed, and so does the session if it is `essential` there.
+//!
+//! The graphics card puts the windows together if it can: the computer's main one,
+//! if not said otherwise. With `/dev/null` it never does.
 //!
 //! The other desktop keeps its shortcuts, such as Alt+Tab. Pressing and letting
 //! go of Ctrl+Shift sends all keys here, as far as it allows that, and doing so
@@ -14,9 +17,12 @@ mod wayland;
 mod x11;
 
 use bwbus::{map, until_session_ends, Bus};
-use bwos::{wait, Channel, Handle, Source, Wait};
-use bwwm::output::{encode, next, Input, Show};
+use bwos::gpu::RenderDevice;
+use bwos::{wait, Channel, Source, Wait};
+use bwwm::output::{encode, next_whole, Input, Show, Whole};
+use bwwm::scene::Card;
 use std::io::{Error, Result};
+use std::path::Path;
 
 /// The compositor's end.
 pub struct Desktop {
@@ -48,8 +54,8 @@ impl Desktop {
         self.bus.ready()
     }
 
-    pub fn next(&self) -> Result<Option<(Show, Option<Handle>)>> {
-        next(&self.channel)
+    pub fn next(&self) -> Result<Option<Whole<Show>>> {
+        next_whole(&self.channel)
     }
 
     pub fn send(&self, input: Input) -> Result<()> {
@@ -107,6 +113,13 @@ impl Desktop {
     }
 }
 
+/// The graphics card, if it can draw. The log says why not.
+pub fn open_card(device: Option<&Path>) -> Option<Card> {
+    let device = device.map_or_else(RenderDevice::find, RenderDevice::at);
+    let card = device.and_then(|d| Card::new(d, false));
+    card.inspect_err(|e| eprintln!("nested: draws without the graphics card: {e}")).ok()
+}
+
 pub fn title(all_keys: bool) -> &'static str {
     match all_keys {
         true => "BlackWind (has all keys, Ctrl+Shift to stop)",
@@ -115,7 +128,9 @@ pub fn title(all_keys: bool) -> &'static str {
 }
 
 fn run() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let device = args.pop_if(|a| a.starts_with('/'));
+    let device = device.as_deref().map(Path::new);
     let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let on_wayland = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] if set("WAYLAND_DISPLAY") => true,
@@ -123,13 +138,13 @@ fn run() -> Result<()> {
         [] => return Err(Error::other("there is no desktop to open a window on: no WAYLAND_DISPLAY or DISPLAY")),
         ["wayland"] => true,
         ["x11"] => false,
-        _ => return Err(Error::other("usage: bw-nested [wayland|x11]")),
+        _ => return Err(Error::other("usage: bw-nested [wayland|x11] [/dev/dri/renderD128]")),
     };
     let desktop = Desktop::open()?;
     if on_wayland {
-        wayland::run(desktop)
+        wayland::run(desktop, device)
     } else {
-        x11::run(desktop)
+        x11::run(desktop, device)
     }
 }
 

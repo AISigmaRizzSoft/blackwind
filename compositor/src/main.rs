@@ -28,6 +28,7 @@ use output::Output;
 use screen::Screen;
 use std::time::{Duration, Instant};
 
+/// Without a program that shows the screen.
 const FRAME: Duration = Duration::from_micros(16_667);
 
 type Answer = Result<(Value, Vec<Handle>), String>;
@@ -87,9 +88,11 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             return Ok((Value::List(list.collect()), vec![]));
         }
         "screenshot" => {
-            if desktop.needs_drawing() {
-                desktop.present(screen);
-                output.iter_mut().for_each(|o| o.old = true);
+            if output.as_ref().is_some_and(|o| o.takes_scenes()) {
+                // Nobody else draws here, and this doesn't count as shown.
+                screen.draw(&desktop.parts());
+            } else if desktop.needs_drawing() {
+                present(desktop, screen, output);
             }
             let pointer = call.body.get("pointer").and_then(Value::bool) == Some(true);
             let pointer = pointer.then(|| desktop.pointer());
@@ -135,6 +138,14 @@ fn size(arg: Option<String>) -> Result<(i32, i32), String> {
     text.split_once('x').and_then(|(w, h)| Some((parse(w)?, parse(h)?))).ok_or(format!("bad screen size {text}"))
 }
 
+/// Draw the screen in memory.
+fn present(desktop: &mut Desktop, screen: &mut Screen, output: &mut Option<Output>) {
+    let parts = desktop.scene();
+    screen.draw(&parts);
+    desktop.shown(&parts.iter().map(|p| p.drawn()).collect::<Vec<_>>());
+    output.iter_mut().for_each(|o| o.old = true);
+}
+
 /// The screen is only in memory again.
 fn lose(output: &mut Option<Output>, desktop: &mut Desktop, why: std::io::Error) {
     if why.kind() != std::io::ErrorKind::BrokenPipe {
@@ -142,6 +153,8 @@ fn lose(output: &mut Option<Output>, desktop: &mut Desktop, why: std::io::Error)
     }
     *output = None;
     desktop.release_all();
+    // Scenes that it still had to show won't be, so that apps would wait.
+    desktop.redraw();
 }
 
 fn run(w: i32, h: i32) -> std::io::Result<()> {
@@ -157,22 +170,33 @@ fn run(w: i32, h: i32) -> std::io::Result<()> {
             bus.reply(&call, answer)?;
         }
         // Pace drawing like a real display would.
-        let due = shown + FRAME;
-        let is_due = |d: &Desktop, o: &Option<Output>| d.needs_drawing() || o.as_ref().is_some_and(|o| o.is_due(d));
-        if is_due(&desktop, &output) && Instant::now() >= due {
-            if desktop.needs_drawing() {
-                desktop.present(&mut screen);
-                output.iter_mut().for_each(|o| o.old = true);
+        let pace = |o: &Option<Output>| o.as_ref().map_or(FRAME, Output::pace);
+        let is_due = |d: &Desktop, o: &Option<Output>| match o {
+            Some(o) if o.takes_scenes() => o.is_due(d),
+            Some(o) => d.needs_drawing() || o.is_due(d),
+            None => d.needs_drawing(),
+        };
+        if let Some(o) = &mut output {
+            o.go_on(&mut desktop);
+        }
+        if is_due(&desktop, &output) && Instant::now() >= shown + pace(&output) {
+            let scenes = output.as_ref().is_some_and(Output::takes_scenes);
+            if !scenes && desktop.needs_drawing() {
+                present(&mut desktop, &mut screen, &mut output);
             }
-            let shows = output.as_mut().filter(|o| o.is_due(&desktop)).map(|o| o.show(&desktop, &mut screen));
+            let shows = output.as_mut().filter(|o| o.is_due(&desktop)).map(|o| match scenes {
+                true => o.show_scene(&mut desktop, &mut screen),
+                false => o.show(&desktop, &mut screen),
+            });
             if let Some(Err(e)) = shows {
                 lose(&mut output, &mut desktop, e);
             }
             shown = Instant::now();
         }
         desktop.flush();
-        let timeout =
-            is_due(&desktop, &output).then(|| due.max(shown + FRAME).saturating_duration_since(Instant::now()));
+        let next = is_due(&desktop, &output).then(|| shown + pace(&output));
+        let next = next.into_iter().chain(output.as_ref().and_then(Output::patience)).min();
+        let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));
         let (ids, mut waits): (Vec<u32>, Vec<Wait>) = desktop.sources().map(|(id, s)| (id, Wait::read(s))).unzip();
         waits.push(Wait::read(bus.source()));
         waits.extend(output.as_ref().map(|o| Wait::read(&o.channel)));

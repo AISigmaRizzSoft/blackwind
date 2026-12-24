@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: MIT
 //! A program that shows the screen somewhere and sends input. See
 //! [`bwwm::output`]. Without one, the screen is only in memory.
-use crate::desktop::{Desktop, Look};
-use crate::screen::Screen;
+use crate::desktop::{Desktop, Drawn, Look};
+use crate::screen::{Rect, Screen};
 use bwos::{Channel, Handle, SharedMemory};
-use bwwm::output::{encode, next, possible, Input, Show, FRAMES};
+use bwwm::output::{encode, encode_scene, next, possible, Input, Picture, Show, FRAMES, MAX_PICTURES};
 use std::io::{Error, ErrorKind, Result};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Messages to read before it is the turn of others.
 const TURN: usize = 1000;
+/// Between frames, which nothing else paces.
+const FRAME: Duration = Duration::from_micros(16_667);
+/// The program knows how fast the monitor is, so this is only to be safe.
+const SCENE: Duration = Duration::from_millis(2);
+/// If nobody looks, because the monitor is off for example, apps go on slowly.
+const UNSEEN: Duration = Duration::from_secs(1);
 
 pub struct Output {
     pub channel: Channel,
@@ -22,6 +30,27 @@ pub struct Output {
     drawn: Option<((i32, i32), Look)>,
     /// The last frame isn't what is on the screen now.
     pub old: bool,
+    /// While the program puts windows together itself.
+    scenes: Option<Scenes>,
+}
+
+#[derive(Default)]
+struct Scenes {
+    last: u32,
+    /// Memory that the program has, by number.
+    buffers: Vec<(u32, Rc<SharedMemory>)>,
+    last_buffer: u32,
+    /// The scene that nobody has seen yet, and since when.
+    waiting: Option<(u32, Vec<Drawn>, Instant)>,
+    pointer: Option<Pointer>,
+}
+
+/// The pointer as memory.
+struct Pointer {
+    look: Look,
+    memory: Rc<SharedMemory>,
+    size: (u32, u32),
+    hot: (u32, u32),
 }
 
 fn memory(screen: &Screen) -> Result<SharedMemory> {
@@ -41,6 +70,7 @@ impl Output {
             pointer: false,
             drawn: None,
             old: true,
+            scenes: None,
         };
         o.introduce()?;
         Ok((o, theirs.into_handle()))
@@ -88,6 +118,12 @@ impl Output {
                 Input::Scroll { x, y } => desktop.scroll(x, y),
                 Input::Key { code, pressed } => desktop.press_key(code, pressed),
                 Input::KeysAway => desktop.release_keys(),
+                Input::Compose { scenes } => {
+                    self.seen(desktop, None);
+                    self.scenes = scenes.then(Scenes::default);
+                    self.old = true;
+                }
+                Input::Shown { scene } => self.seen(desktop, Some(scene)),
             }
         }
         if let Some((w, h)) = size {
@@ -103,9 +139,123 @@ impl Output {
         Ok(())
     }
 
+    /// The program has shown this scene, or won't show any more.
+    fn seen(&mut self, desktop: &mut Desktop, scene: Option<u32>) {
+        let Some(s) = &mut self.scenes else { return };
+        if let Some((_, drawn, _)) = s.waiting.take_if(|w| scene.is_none_or(|n| n == w.0)) {
+            desktop.shown(&drawn);
+        }
+    }
+
+    pub fn takes_scenes(&self) -> bool {
+        self.scenes.is_some()
+    }
+
+    /// The least time from one picture to the next.
+    pub fn pace(&self) -> Duration {
+        if self.takes_scenes() {
+            SCENE
+        } else {
+            FRAME
+        }
+    }
+
+    /// When to stop waiting for the program to show something.
+    pub fn patience(&self) -> Option<Instant> {
+        self.scenes.as_ref()?.waiting.as_ref().map(|w| w.2 + UNSEEN)
+    }
+
+    /// Let apps go on that nobody sees.
+    pub fn go_on(&mut self, desktop: &mut Desktop) {
+        let waiting = self.scenes.as_mut().and_then(|s| s.waiting.as_mut());
+        if let Some((_, drawn, since)) = waiting.filter(|w| w.2.elapsed() >= UNSEEN) {
+            (*drawn, *since) = (vec![], Instant::now());
+            desktop.shown(&desktop.parts().iter().map(|p| p.drawn()).collect::<Vec<_>>());
+        }
+    }
+
     /// Whether there is something new to see and a frame to put it in.
     pub fn is_due(&self, desktop: &Desktop) -> bool {
-        !self.free.is_empty() && (self.old || self.drawn != self.pointer.then(|| desktop.pointer()))
+        let can = match &self.scenes {
+            Some(s) => s.waiting.is_none(),
+            None => !self.free.is_empty(),
+        };
+        let new = self.old || self.takes_scenes() && desktop.needs_drawing();
+        can && (new || self.drawn != self.pointer.then(|| desktop.pointer()))
+    }
+
+    /// Say what goes where, and let the program do the rest.
+    pub fn show_scene(&mut self, desktop: &mut Desktop, screen: &mut Screen) -> Result<()> {
+        let parts = desktop.scene();
+        self.drawn = self.pointer.then(|| desktop.pointer());
+        self.old = false;
+        let s = self.scenes.as_mut().unwrap();
+        let mut messages: Vec<(Vec<u8>, Option<Handle>)> = vec![];
+
+        // Only we have it, so the layer has given it up.
+        s.buffers.retain(|(number, memory)| {
+            let used = Rc::strong_count(memory) > 1;
+            if !used {
+                messages.push((encode(&Show::Forget { number: *number }), None));
+            }
+            used
+        });
+        let mut number_of = |memory: &Rc<SharedMemory>| -> Result<u32> {
+            if let Some((n, _)) = s.buffers.iter().find(|(_, m)| Rc::ptr_eq(m, memory)) {
+                return Ok(*n);
+            }
+            s.last_buffer = s.last_buffer.wrapping_add(1);
+            messages.push((encode(&Show::Buffer { number: s.last_buffer }), Some(memory.handle()?)));
+            s.buffers.push((s.last_buffer, memory.clone()));
+            Ok(s.last_buffer)
+        };
+
+        let all = Rect { x: 0, y: 0, w: screen.w, h: screen.h };
+        let is_seen = |i: usize| {
+            let r = parts[i].rect;
+            let beside = r.x >= all.w || r.y >= all.h || r.x + r.w <= 0 || r.y + r.h <= 0;
+            !beside && !parts[i + 1..].iter().any(|above| !above.alpha && above.rect.covers(&r))
+        };
+        let mut pictures = vec![];
+        for p in (0..parts.len()).filter(|i| is_seen(*i)).map(|i| &parts[i]) {
+            pictures.push(Picture {
+                buffer: number_of(&p.pixels)?,
+                version: p.version(),
+                x: p.rect.x,
+                y: p.rect.y,
+                width: p.rect.w as u32,
+                height: p.rect.h as u32,
+                alpha: p.alpha,
+            });
+        }
+        if let Some(((x, y), look)) = &self.drawn {
+            if s.pointer.as_ref().is_none_or(|p| p.look != *look) {
+                let (size, hot, pixels) = screen.image(look);
+                let memory = SharedMemory::create(pixels.len() * 4)?;
+                memory.copy_in(0, pixels);
+                s.pointer = Some(Pointer { look: look.clone(), memory: Rc::new(memory), size: *size, hot: *hot });
+            }
+            let Pointer { memory, size, hot, .. } = s.pointer.as_ref().unwrap();
+            pictures.push(Picture {
+                buffer: number_of(memory)?,
+                version: 0,
+                x: x - hot.0 as i32,
+                y: y - hot.1 as i32,
+                width: size.0,
+                height: size.1,
+                alpha: true,
+            });
+        }
+        let first = pictures.len().saturating_sub(MAX_PICTURES);
+        s.last = s.last.wrapping_add(1);
+        s.waiting = Some((s.last, parts.iter().map(|p| p.drawn()).collect(), Instant::now()));
+        messages.push((encode_scene(s.last, &pictures[first..]), None));
+        for (bytes, handle) in messages {
+            if !self.channel.try_send(&bytes, &handle.iter().collect::<Vec<_>>())? {
+                return Err(Error::new(ErrorKind::TimedOut, "it stopped reading"));
+            }
+        }
+        Ok(())
     }
 
     pub fn show(&mut self, desktop: &Desktop, screen: &mut Screen) -> Result<()> {

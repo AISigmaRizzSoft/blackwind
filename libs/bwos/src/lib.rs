@@ -26,6 +26,8 @@ pub mod console;
 #[cfg(target_os = "linux")]
 pub mod gpu;
 #[cfg(target_os = "linux")]
+pub mod paint;
+#[cfg(target_os = "linux")]
 pub mod unix;
 
 #[cfg(not(target_os = "linux"))]

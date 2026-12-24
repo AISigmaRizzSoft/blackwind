@@ -439,7 +439,7 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
 
 **Left out of M2a:**
 
-- Buffers in GPU memory (M2c). Until then apps draw in software.
+- Buffers in GPU memory (M2c). Until then every picture of an app is copied once by the processor.
 - Damage tracking. Any change redraws the whole window and the whole screen, which is simple but slow at
   high resolutions.
 - Fractional scale, input methods, touch, and window decorations for apps that don't draw their own
@@ -447,7 +447,11 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
 
 **Left out of M2b:**
 
-- Anything by the graphics card. Every frame is copied to it whole, and the pointer is part of the frame.
+- Several things by the graphics card, which M2c began: the compositor says which window goes where, and `bw-screen`
+  or `bw-nested` puts them together with OpenGL ES (`bwos::paint`, `bwwm::scene`), so that the compositor itself
+  needs no driver. If a card can't do it, or fails later, the compositor draws as before, and the windows stay.
+  `scenes.yaml` compares both ways of drawing. Still to do: windows straight from the app's graphics memory, the
+  pointer as a layer of its own, only drawing what changed, and memory that isn't arranged line by line.
 - More than 60 frames a second, and showing frames exactly in step with the monitor
 - Several monitors at once, choosing a resolution, scaling, rotation, and turning the monitor off when idle
 - Settings for mice and touchpads. Touchpads tap to click and scroll naturally.

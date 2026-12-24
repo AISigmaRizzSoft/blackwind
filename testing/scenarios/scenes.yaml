@@ -1,0 +1,31 @@
+# OpenGL puts the windows together like bw-screen and bw-nested do with a graphics
+# card. "screen" compares that with what the compositor draws by itself.
+session: ../sessions/scenes.yaml
+steps:
+  - wait-window: First
+  - wait-window: Second
+  - wait-focus: Hello
+  - wait-line: {file: target/scenes, line: "4 pictures, the top one at 252, 172"}
+  - expect-screen: opened
+  - move: [324, 249]
+  - click: left
+  - wait-line: {file: target/scenes, line: "5 pictures, the top one at 284, 274"}
+  - expect-screen: menu
+  - move: [10, 10]
+  - click: left
+  # Partly beside the screen.
+  - move: [364, 184]
+  - press: left
+  - wait-drag: Hello
+  - move: [30, 380]
+  - release: left
+  - wait-line: {file: target/scenes, line: "4 pictures, the top one at -82, 368"}
+  - expect-screen: moved
+  - close: Hello
+  - wait-no-window: Hello
+  - close: Second
+  - wait-no-window: Second
+  - wait-line: {file: target/scenes, line: "2 pictures, the top one at 200, 130"}
+  - expect-screen: one
+  - close: First
+  - wait-program: {name: screen, state: exited, code: 0}

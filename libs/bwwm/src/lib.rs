@@ -20,6 +20,8 @@
 //! everything a layer writes as hostile: it copies a record once, then checks
 //! the copy.
 pub mod output;
+#[cfg(target_os = "linux")]
+pub mod scene;
 
 use bwos::{Access, Channel, Handle, Received, SharedMemory, Source};
 use std::collections::VecDeque;

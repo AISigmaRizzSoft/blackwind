@@ -289,6 +289,11 @@ impl SharedMemory {
         unsafe { std::slice::from_raw_parts(self.at, self.words) }
     }
 
+    /// Where it begins, for a driver that copies from it.
+    pub(crate) fn address(&self) -> *const u32 {
+        self.at.cast()
+    }
+
     fn writable(&self) -> &[AtomicU32] {
         assert!(self.access == Access::ReadWrite, "memory is read-only");
         self.atoms()

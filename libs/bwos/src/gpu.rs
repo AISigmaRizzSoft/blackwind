@@ -87,6 +87,13 @@ impl RenderDevice {
         Ok(RenderDevice { path: path.into(), driver: OnceCell::new() })
     }
 
+    /// This one, unless it is known to cause trouble.
+    pub(crate) fn usable(path: &Path) -> Result<RenderDevice> {
+        let problem = |e: String| Error::other(format!("{}: {e}", path.display()));
+        open(path).map_err(|e| e.to_string()).and_then(|fd| usable(&fd)).map_err(problem)?;
+        RenderDevice::at(path)
+    }
+
     /// The computer's main one. The error says why there is none.
     pub fn find() -> Result<RenderDevice> {
         let mut all: Vec<PathBuf> = std::fs::read_dir("/dev/dri")?.flatten().map(|e| e.path()).collect();
@@ -98,9 +105,9 @@ impl RenderDevice {
         all.sort_by_key(|p| (!main(p), p.clone()));
         let mut why = "there is none".to_string();
         for path in all {
-            match open(&path).map_err(|e| e.to_string()).and_then(|fd| usable(&fd)) {
-                Ok(()) => return Ok(RenderDevice { path, driver: OnceCell::new() }),
-                Err(e) => why = format!("{}: {e}", path.display()),
+            match RenderDevice::usable(&path) {
+                Ok(device) => return Ok(device),
+                Err(e) => why = e.to_string(),
             }
         }
         Err(Error::new(ErrorKind::NotFound, why))
@@ -121,7 +128,7 @@ impl RenderDevice {
     }
 
     /// Loaded when it is needed, which may be never.
-    fn driver(&self) -> Result<Rc<Driver>> {
+    pub(crate) fn driver(&self) -> Result<Rc<Driver>> {
         let load = || Driver::load(self).inspect_err(|e| eprintln!("gpu: {e}")).ok().map(Rc::new);
         self.driver.get_or_init(load).clone().ok_or(ErrorKind::Unsupported.into())
     }
@@ -142,12 +149,20 @@ impl RenderDevice {
 
     /// Memory for a picture. Apps usually bring their own.
     pub fn allocate(&self, width: u32, height: u32, alpha: bool) -> Result<GraphicsMemory> {
+        self.make(width, height, if alpha { WITH_ALPHA } else { WITHOUT_ALPHA }, RENDERING | LINEAR)
+    }
+
+    /// Memory to draw on ourselves.
+    pub(crate) fn canvas(&self, width: u32, height: u32, for_monitor: bool) -> Result<GraphicsMemory> {
+        self.make(width, height, WITHOUT_ALPHA, RENDERING | LINEAR | if for_monitor { SCANOUT } else { 0 })
+    }
+
+    fn make(&self, width: u32, height: u32, format: u32, usage: u32) -> Result<GraphicsMemory> {
         let driver = self.driver()?;
-        let format = if alpha { WITH_ALPHA } else { WITHOUT_ALPHA };
         let (fd, stride) = unsafe {
-            let memory = (driver.create)(driver.device, width, height, format, RENDERING | LINEAR);
+            let memory = (driver.create)(driver.device, width, height, format, usage);
             if memory.is_null() {
-                return Err(ErrorKind::OutOfMemory.into());
+                return Err(Error::other("it has no memory for a picture"));
             }
             let (fd, stride) = ((driver.handle)(memory), (driver.stride)(memory));
             (driver.destroy)(memory);
@@ -217,12 +232,13 @@ const WITH_ALPHA: u32 = u32::from_le_bytes(*b"AR24");
 const WITHOUT_ALPHA: u32 = u32::from_le_bytes(*b"XR24");
 const RENDERING: u32 = 1 << 2;
 const LINEAR: u32 = 1 << 4;
+const SCANOUT: u32 = 1 << 0;
 
 /// Mesa's library for graphics memory. Loaded when it is needed, which is rare,
 /// so that nothing depends on it. The names and types are from gbm.h, which
 /// doesn't change them.
-struct Driver {
-    device: *mut c_void,
+pub(crate) struct Driver {
+    pub(crate) device: *mut c_void,
     create: Create,
     create_as: CreateAs,
     import: ImportMemory,
@@ -370,6 +386,10 @@ impl GraphicsMemory {
 
     pub fn layout(&self) -> Layout {
         self.layout
+    }
+
+    pub(crate) fn raw_handle(&self) -> &File {
+        &self.file
     }
 
     /// All bytes, also those that aren't part of the picture.

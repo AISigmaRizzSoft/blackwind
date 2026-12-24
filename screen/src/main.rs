@@ -2,18 +2,22 @@
 //! Shows a BlackWind session on the computer's own screen, and gives it the
 //! keyboard and mouse.
 //!
-//!     bw-screen [MONITOR]
+//!     bw-screen [MONITOR] [/dev/dri/renderD128]
 //!
 //! MONITOR is a name such as `HDMI-A-1`, for when there are several. Only one is
-//! used. The compositor knows nothing of all this, see [`bwwm::output`]. If this
+//! used. The graphics card that it is connected to puts the windows together if it
+//! can, or another one if said so. With `/dev/null` none does. The compositor knows nothing of all this, see [`bwwm::output`]. If this
 //! crashes and starts again, all windows are still there.
 //!
 //! Ctrl+Alt+F1 to F12 go to other sessions and text consoles.
 use bwbus::{map, until_session_ends, Bus};
 use bwos::console::{Console, Event};
+use bwos::gpu::RenderDevice;
 use bwos::{wait, Access, Channel, SharedMemory, Wait};
-use bwwm::output::{encode, next, possible, Input, Show, FRAMES};
+use bwwm::output::{encode, next_whole, possible, Input, Show, FRAMES};
+use bwwm::scene::Card;
 use std::io::{Error, Result};
+use std::path::Path;
 
 const CTRL: [u32; 2] = [29, 97];
 const ALT: [u32; 2] = [56, 100];
@@ -142,7 +146,9 @@ struct Memory {
 
 fn run() -> Result<()> {
     let mut bus = Bus::connect()?;
-    let mut console = Console::open(std::env::args().nth(1))?;
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let device = args.pop_if(|a| a.starts_with('/'));
+    let mut console = Console::open(args.pop())?;
     let (_, handles) = bus.call("compositor", "connect-screen", map([]), &[])?;
     let handle = handles.into_iter().next().ok_or_else(|| Error::other("the compositor sent no channel"))?;
     let channel = Channel::from_handle(handle);
@@ -158,8 +164,28 @@ fn run() -> Result<()> {
         _ => Ok(()),
     };
     fit(&console, None)?;
+
+    let device = device.map_or_else(|| console.render_device(), |d| RenderDevice::at(Path::new(&d)));
+    let mut card = match device.and_then(|d| Card::new(d, true)) {
+        Ok(c) => {
+            eprintln!("screen: draws with the graphics card: {}", c.name());
+            send(Input::Compose { scenes: true })?;
+            Some(c)
+        }
+        Err(e) => {
+            eprintln!("screen: draws without the graphics card: {e}");
+            None
+        }
+    };
+    let lose = |card: &mut Option<Card>, why: Error| {
+        eprintln!("screen: draws without the graphics card from now on: {why}");
+        *card = None;
+        send(Input::Compose { scenes: false })
+    };
+    // The canvas on the monitor, and the one that is about to be.
+    let (mut front, mut coming): (Option<usize>, Option<usize>) = (None, None);
     loop {
-        while let Some((message, handle)) = next::<Show>(&channel)? {
+        while let Some((message, handle, pictures)) = next_whole::<Show>(&channel)? {
             match message {
                 Show::Memory { number, width, height } => {
                     let handle = handle.ok_or_else(|| Error::other("the compositor sent no memory"))?;
@@ -169,8 +195,54 @@ fn run() -> Result<()> {
                     }
                     memory = Some(Memory { number, size: (width, height), pixels });
                     send(devices.resize((width, height)))?;
+                    if let Some(c) = &mut card {
+                        // Nobody will see this one, but the desktop waits for it.
+                        if let Some(scene) = c.drawn.take() {
+                            send(Input::Shown { scene })?;
+                        }
+                        (front, coming) = (None, None);
+                        if let Err(e) = c.resize((width, height)) {
+                            lose(&mut card, e)?;
+                        }
+                    }
                 }
+                // From before it knew that the card draws.
+                Show::Frame { memory, frame } if card.is_some() => send(Input::Done { memory, frame })?,
                 Show::Frame { memory, frame } => waiting.push((memory, frame)),
+                Show::Scene { number, .. } => card.iter_mut().for_each(|c| c.scene = Some((number, pictures.clone()))),
+                _ => {
+                    if let Some(c) = &mut card {
+                        c.buffer(message, handle)?;
+                    }
+                }
+            }
+        }
+        if let Some(c) = card.as_mut().filter(|_| console.can_show()) {
+            if let Some(scene) = c.drawn.take() {
+                send(Input::Shown { scene })?;
+                if let Some(old) = std::mem::replace(&mut front, coming.take()) {
+                    c.busy[old] = false;
+                }
+            }
+            let (has, needs) = (memory.as_ref().map(|m| m.size), console.size());
+            let result = if has == needs {
+                c.draw().and_then(|canvas| {
+                    let Some(i) = canvas else { return Ok(()) };
+                    coming = Some(i);
+                    console.show_drawn(c.canvases[i].memory().ok_or(std::io::ErrorKind::Unsupported)?)?;
+                    if !std::mem::replace(&mut is_ready, true) {
+                        bus.ready()?;
+                    }
+                    Ok(())
+                })
+            } else if needs.is_some_and(|(w, h)| possible(w, h) != (w, h)) {
+                Err(Error::other("the monitor is too large"))
+            } else {
+                // There will be one with the right size.
+                c.scene.take().map_or(Ok(()), |(scene, _)| send(Input::Shown { scene }))
+            };
+            if let Err(e) = result {
+                lose(&mut card, e)?;
             }
         }
         // Only the last one matters. Without a screen it waits, and the

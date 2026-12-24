@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT
 //! The window on X11.
-use crate::{title, Desktop, Frame};
+use crate::{open_card, title, Desktop, Frame};
+use bwos::paint::Canvas;
 use bwos::unix::Watch;
 use bwos::{Access, SharedMemory};
 use bwwm::output::{Input, Show, FRAMES};
+use bwwm::scene::Card;
 use std::io::{Error, Result};
 use std::os::fd::OwnedFd;
-use x11rb::connection::Connection;
+use std::path::Path;
+use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::dri3::ConnectionExt as _;
+use x11rb::protocol::present::{self, ConnectionExt as _};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
@@ -32,6 +37,8 @@ enum Pixels {
     Shared(shm::Seg),
     /// It can't, for example because it is on another machine.
     Sent(SharedMemory),
+    /// The graphics card draws there. The frames are for when it doesn't.
+    Card(Vec<Pixmap>, SharedMemory),
 }
 
 struct Memory {
@@ -43,6 +50,9 @@ struct Memory {
 struct View {
     c: RustConnection,
     desktop: Desktop,
+    card: Option<Card>,
+    /// Counts what the card has drawn.
+    serial: u32,
     window: Window,
     gc: Gcontext,
     atoms: Atoms,
@@ -58,12 +68,29 @@ struct View {
 
 impl View {
     fn new_memory(&mut self, number: u32, size: (u32, u32), handle: bwos::Handle) -> Result<()> {
-        if let Some(Memory { pixels: Pixels::Shared(seg), .. }) = self.memory.take() {
-            self.c.shm_detach(seg).map_err(failed)?;
+        match self.memory.take().map(|m| m.pixels) {
+            Some(Pixels::Shared(seg)) => self.c.shm_detach(seg).map(drop).map_err(failed)?,
+            Some(Pixels::Card(pixmaps, _)) => {
+                pixmaps.iter().try_for_each(|p| self.c.free_pixmap(*p).map(drop)).map_err(failed)?
+            }
+            _ => {}
         }
         (self.front, self.reading) = (None, vec![]);
         let memory = SharedMemory::open(handle, Access::ReadOnly)?;
         let mut pixels = None;
+        if let Some(card) = &mut self.card {
+            let made = card.resize(size).and_then(|_| {
+                card.canvases.iter().map(|c| pixmap(&self.c, self.window, c)).collect::<Result<Vec<_>>>()
+            });
+            match made {
+                Ok(pixmaps) => {
+                    self.memory = Some(Memory { number, size, pixels: Pixels::Card(pixmaps, memory) });
+                    // Nobody will see this one, but the desktop waits for it.
+                    return self.seen();
+                }
+                Err(e) => self.lose_card(e)?,
+            }
+        }
         if self.can_share {
             let seg = self.c.generate_id().map_err(failed)?;
             let fd = OwnedFd::from(memory.handle()?);
@@ -73,6 +100,52 @@ impl View {
         let pixels = pixels.unwrap_or(Pixels::Sent(memory));
         self.memory = Some(Memory { number, size, pixels });
         Ok(())
+    }
+
+    /// The compositor draws from now on.
+    fn lose_card(&mut self, why: Error) -> Result<()> {
+        eprintln!("nested: draws without the graphics card from now on: {why}");
+        self.card = None;
+        self.desktop.send(Input::Compose { scenes: false })
+    }
+
+    /// The scene that was drawn last can be seen, or never will be.
+    fn seen(&mut self) -> Result<()> {
+        match self.card.as_mut().and_then(|c| c.drawn.take()) {
+            Some(scene) => self.desktop.send(Input::Shown { scene }),
+            None => Ok(()),
+        }
+    }
+
+    /// Let the card draw what the desktop wants to show.
+    fn draw_scene(&mut self) -> Result<()> {
+        let (Some(card), Some(Memory { number, pixels: Pixels::Card(pixmaps, _), .. })) =
+            (&mut self.card, &self.memory)
+        else {
+            return Ok(());
+        };
+        match card.draw() {
+            Ok(None) => Ok(()),
+            Ok(Some(i)) => {
+                self.serial = self.serial.wrapping_add(1);
+                self.front = Some((*number, i as u32));
+                let (window, pixmap) = (self.window, pixmaps[i]);
+                self.c
+                    .present_pixmap(window, pixmap, self.serial, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, &[])
+                    .map(drop)
+                    .map_err(failed)
+            }
+            Err(e) => {
+                self.lose_card(e)?;
+                match self.memory.take() {
+                    Some(Memory { number, size, pixels: Pixels::Card(pixmaps, memory) }) => {
+                        pixmaps.iter().try_for_each(|p| self.c.free_pixmap(*p).map(drop)).map_err(failed)?;
+                        self.new_memory(number, size, memory.handle()?)
+                    }
+                    _ => Ok(()),
+                }
+            }
+        }
     }
 
     fn draw(&mut self, frame: Frame) -> Result<()> {
@@ -90,6 +163,12 @@ impl View {
                     .shm_put_image(self.window, self.gc, w, h, 0, 0, w, h, 0, 0, self.depth, format, true, *seg, at)
                     .map_err(failed)?;
                 self.reading.push(frame);
+            }
+            // Only when the window has to be drawn again.
+            Pixels::Card(pixmaps, _) => {
+                let from = pixmaps[frame.1 as usize];
+                self.c.copy_area(from, self.window, self.gc, 0, 0, 0, 0, w, h).map_err(failed)?;
+                return Ok(());
             }
             Pixels::Sent(memory) => {
                 // In parts that fit in a request.
@@ -165,6 +244,15 @@ impl View {
                     self.give_back(frame)?;
                 }
             }
+            Event::PresentCompleteNotify(e) if e.serial == self.serial => self.seen()?,
+            Event::PresentIdleNotify(e) => {
+                if let (Some(card), Some(Memory { pixels: Pixels::Card(all, _), .. })) = (&mut self.card, &self.memory)
+                {
+                    if let Some(i) = all.iter().position(|p| *p == e.pixmap) {
+                        card.busy[i] = false;
+                    }
+                }
+            }
             Event::MotionNotify(e) => self.desktop.send(Input::Pointer { x: e.event_x.into(), y: e.event_y.into() })?,
             Event::EnterNotify(e) => self.desktop.send(Input::Pointer { x: e.event_x.into(), y: e.event_y.into() })?,
             Event::LeaveNotify(_) => self.desktop.pointer_away()?,
@@ -202,7 +290,32 @@ fn visual(screen: &Screen) -> Option<Visualid> {
     all.iter().filter(good).find(|v| v.visual_id == screen.root_visual).or(all.iter().find(good)).map(|v| v.visual_id)
 }
 
-pub fn run(desktop: Desktop) -> Result<()> {
+/// The card's memory, for the X server.
+fn pixmap(c: &RustConnection, window: Window, canvas: &Canvas) -> Result<Pixmap> {
+    let memory = canvas.memory().ok_or(std::io::ErrorKind::Unsupported)?;
+    let (layout, id) = (memory.layout(), c.generate_id().map_err(failed)?);
+    let (w, h, stride) = (layout.width as u16, layout.height as u16, layout.stride as u32);
+    let offset = layout.offset as u32;
+    // Line by line, which is number 0 of the arrangements.
+    c.dri3_pixmap_from_buffers(id, window, w, h, stride, offset, 0, 0, 0, 0, 0, 0, 24, 32, 0, vec![memory.handle()?])
+        .map_err(failed)?
+        .check()
+        .map_err(failed)?;
+    Ok(id)
+}
+
+/// Whether the X server takes pictures from the graphics card.
+fn takes_card(c: &RustConnection) -> Result<bool> {
+    let there = |name| c.extension_information(name).map(|e| e.is_some()).map_err(failed);
+    if !there(x11rb::protocol::dri3::X11_EXTENSION_NAME)? || !there(present::X11_EXTENSION_NAME)? {
+        return Ok(false);
+    }
+    let dri3 = c.dri3_query_version(1, 2).map_err(failed)?.reply().map_err(failed)?;
+    c.present_query_version(1, 0).map_err(failed)?.reply().map_err(failed)?;
+    Ok((dri3.major_version, dri3.minor_version) >= (1, 2))
+}
+
+pub fn run(desktop: Desktop, device: Option<&Path>) -> Result<()> {
     let (c, screen) = x11rb::connect(None).map_err(failed)?;
     let screen = c.setup().roots[screen].clone();
     let visual = visual(&screen).ok_or_else(|| failed("the display has no 24-bit color"))?;
@@ -214,7 +327,7 @@ pub fn run(desktop: Desktop) -> Result<()> {
     // The first thing the compositor says is how large the screen is.
     let (first, handle) = loop {
         match desktop.next()? {
-            Some((Show::Memory { number, width, height }, Some(handle))) => break ((number, width, height), handle),
+            Some((Show::Memory { number, width, height }, Some(handle), _)) => break ((number, width, height), handle),
             Some(_) => return Err(Error::other("the compositor sent no memory")),
             None => drop(desktop.wait(&Watch(c.stream()), false)?),
         }
@@ -265,9 +378,27 @@ pub fn run(desktop: Desktop) -> Result<()> {
         let set = c.xkb_per_client_flags(xkb::ID::USE_CORE_KBD.into(), flag, flag, none, none, none);
         drop(set.map_err(failed)?.reply());
     }
+    let mut card = if takes_card(&c)? { open_card(device) } else { None };
+    if let Some(k) = &card {
+        match pixmap(&c, window, &k.canvases[0]) {
+            Ok(p) => {
+                c.free_pixmap(p).map_err(failed)?;
+                let events = present::EventMask::COMPLETE_NOTIFY | present::EventMask::IDLE_NOTIFY;
+                c.present_select_input(c.generate_id().map_err(failed)?, window, events).map_err(failed)?;
+                eprintln!("nested: draws with the graphics card: {}", k.name());
+                desktop.send(Input::Compose { scenes: true })?;
+            }
+            Err(e) => {
+                eprintln!("nested: draws without the graphics card: {e}");
+                card = None;
+            }
+        }
+    }
     let mut v = View {
         c,
         desktop,
+        card,
+        serial: 0,
         window,
         gc,
         atoms,
@@ -288,13 +419,28 @@ pub fn run(desktop: Desktop) -> Result<()> {
                 return Ok(());
             }
         }
-        while let Some((show, handle)) = v.desktop.next()? {
+        while let Some((show, handle, pictures)) = v.desktop.next()? {
             match (show, handle) {
                 (Show::Memory { number, width, height }, Some(h)) => v.new_memory(number, (width, height), h)?,
                 (Show::Memory { .. }, None) => return Err(Error::other("the compositor sent no memory")),
+                // From before it knew that the card draws.
+                (Show::Frame { memory, frame }, _) if v.card.is_some() => {
+                    v.desktop.send(Input::Done { memory, frame })?
+                }
                 (Show::Frame { memory, frame }, _) => v.draw((memory, frame))?,
+                (Show::Scene { number, .. }, _) => {
+                    if let Some(card) = &mut v.card {
+                        card.scene = Some((number, pictures));
+                    }
+                }
+                (show, handle) => {
+                    if let Some(card) = &mut v.card {
+                        card.buffer(show, handle)?;
+                    }
+                }
             }
         }
+        v.draw_scene()?;
         v.c.flush().map_err(failed)?;
         // Replies that were waited for may have brought events along.
         if let Some(event) = v.c.poll_for_event().map_err(failed)? {

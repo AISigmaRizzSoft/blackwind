@@ -4,8 +4,9 @@
 //!
 //! Other sessions can take turns, such as a text console after Ctrl+Alt+F3. Then
 //! this has no screen and no input until it is back.
+use crate::gpu::{GraphicsMemory, Layout, RenderDevice};
 use crate::{SharedMemory, Wait};
-use drm::buffer::{Buffer, DrmFourcc};
+use drm::buffer::{self, Buffer, DrmFourcc};
 use drm::control::dumbbuffer::{DumbBuffer, DumbMapping};
 use drm::control::{connector, crtc, framebuffer, Device as _, Mode, ModeTypeFlags, PageFlipFlags};
 use input::event::keyboard::{KeyState, KeyboardEventTrait};
@@ -17,6 +18,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -127,13 +129,37 @@ struct Frame {
     id: framebuffer::Handle,
 }
 
-/// Two frames for a monitor, one of which can be seen.
+/// Memory that something else has drawn on.
+struct Drawn(buffer::Handle, Layout);
+
+impl Buffer for Drawn {
+    fn size(&self) -> (u32, u32) {
+        (self.1.width as u32, self.1.height as u32)
+    }
+    fn format(&self) -> DrmFourcc {
+        DrmFourcc::Xrgb8888
+    }
+    fn pitch(&self) -> u32 {
+        self.1.stride as u32
+    }
+    fn handle(&self) -> buffer::Handle {
+        self.0
+    }
+}
+
+/// Two frames for a monitor, one of which can be seen, unless something else draws.
 struct Monitor {
     connector: connector::Handle,
     crtc: crtc::Handle,
     mode: Mode,
     frames: Vec<Frame>,
     seen: usize,
+    /// What is on the monitor, or is about to be.
+    showing: framebuffer::Handle,
+    /// The same, if it isn't one of the frames.
+    drawn: Option<framebuffer::Handle>,
+    /// Not needed once a change can be seen.
+    old: Vec<framebuffer::Handle>,
     /// The last change can't be seen yet.
     changing: bool,
 }
@@ -198,9 +224,12 @@ impl Card {
 
     fn start(&self, (connector, crtc, mode): Choice) -> Result<Monitor> {
         let size = (mode.size().0 as u32, mode.size().1 as u32);
-        let mut m = Monitor { connector, crtc, mode, frames: vec![], seen: 0, changing: false };
-        let started = (0..2).try_for_each(|_| self.frame(size).map(|f| m.frames.push(f))).and_then(|_| self.light(&m));
-        match started {
+        let first = self.frame(size)?;
+        let showing = first.id;
+        let frames = vec![first];
+        let mut m =
+            Monitor { connector, crtc, mode, frames, seen: 0, showing, drawn: None, old: vec![], changing: false };
+        match self.frame(size).map(|f| m.frames.push(f)).and_then(|_| self.light(&m)) {
             Ok(()) => Ok(m),
             Err(e) => {
                 self.stop(m);
@@ -216,10 +245,34 @@ impl Card {
                 self.set_crtc(*c, None, (0, 0), &[], None)?;
             }
         }
-        self.set_crtc(m.crtc, Some(m.frames[m.seen].id), (0, 0), &[m.connector], Some(m.mode))
+        self.set_crtc(m.crtc, Some(m.showing), (0, 0), &[m.connector], Some(m.mode))
+    }
+
+    /// Change what a monitor shows. False if it can't right now.
+    fn change(&self, m: &mut Monitor, id: framebuffer::Handle, drawn: bool) -> Result<bool> {
+        match self.page_flip(m.crtc, id, PageFlipFlags::EVENT, None) {
+            Ok(()) => m.changing = true,
+            // Lost it this very moment. The news is on its way.
+            Err(e) if e.raw_os_error() == Some(libc::EACCES) => return Ok(false),
+            // It was off, or can't do that.
+            Err(_) => self.set_crtc(m.crtc, Some(id), (0, 0), &[m.connector], Some(m.mode))?,
+        }
+        m.showing = id;
+        m.old.extend(std::mem::replace(&mut m.drawn, drawn.then_some(id)));
+        if !m.changing {
+            self.changed(m);
+        }
+        Ok(true)
+    }
+
+    /// The last change can be seen.
+    fn changed(&self, m: &mut Monitor) {
+        m.changing = false;
+        m.old.drain(..).for_each(|id| drop(self.destroy_framebuffer(id)));
     }
 
     fn stop(&self, m: Monitor) {
+        m.old.into_iter().chain(m.drawn).for_each(|id| drop(self.destroy_framebuffer(id)));
         for f in m.frames {
             let _ = self.destroy_framebuffer(f.id);
             drop(f.pixels);
@@ -292,15 +345,41 @@ impl Console {
             let (_, row, _) = unsafe { row.align_to_mut::<u32>() };
             memory.copy_out(start + y * w as usize, &mut row[..across]);
         }
-        match card.page_flip(m.crtc, frame.id, PageFlipFlags::EVENT, None) {
-            Ok(()) => m.changing = true,
-            // Lost it this very moment. The news is on its way.
-            Err(e) if e.raw_os_error() == Some(libc::EACCES) => return Ok(()),
-            // It was off, or can't do that.
-            Err(_) => card.set_crtc(m.crtc, Some(frame.id), (0, 0), &[m.connector], Some(m.mode))?,
+        let id = frame.id;
+        if card.change(m, id, false)? {
+            m.seen = next;
         }
-        m.seen = next;
         Ok(())
+    }
+
+    /// Show memory of the graphics card as it is, which has the monitor's size.
+    /// The card may still be drawing there. Nothing should change there until
+    /// something else is shown, and that is when [`Console::can_show`] again.
+    pub fn show_drawn(&mut self, memory: &GraphicsMemory) -> Result<()> {
+        let (true, Some(card), Some(m)) = (self.can_show(), &self.card, &mut self.monitor) else { return Ok(()) };
+        let handle = card.prime_fd_to_buffer(memory.raw_handle().as_fd())?;
+        // The framebuffer keeps the memory.
+        let id = card.add_framebuffer(&Drawn(handle, memory.layout()), 24, 32);
+        let _ = card.close_buffer(handle);
+        let id = id?;
+        let changed = card.change(m, id, true);
+        if !matches!(changed, Ok(true)) {
+            let _ = card.destroy_framebuffer(id);
+        }
+        changed.map(drop)
+    }
+
+    /// The graphics card that the monitor is connected to, for drawing.
+    pub fn render_device(&self) -> Result<RenderDevice> {
+        let card = self.card.as_ref().ok_or(ErrorKind::NotFound)?;
+        let number = std::fs::File::from(card.0.try_clone()?).metadata()?.rdev();
+        let about = format!("/sys/dev/char/{}:{}/device/drm", libc::major(number), libc::minor(number));
+        for f in std::fs::read_dir(about)?.flatten() {
+            if f.file_name().as_encoded_bytes().starts_with(b"renderD") {
+                return RenderDevice::usable(&Path::new("/dev/dri").join(f.file_name()));
+            }
+        }
+        Err(Error::new(ErrorKind::NotFound, "it only shows pictures"))
     }
 
     /// Give another session its turn, by the number of its text console.
@@ -331,8 +410,8 @@ impl Console {
                 SeatEvent::Enable => {
                     self.here = true;
                     self.input.resume().map_err(|_| Error::other("can't use keyboards and mice again"))?;
-                    if let Some(m) = &mut self.monitor {
-                        m.changing = false;
+                    if let (Some(card), Some(m)) = (&self.card, &mut self.monitor) {
+                        card.changed(m);
                     }
                     // Monitors may have come and gone.
                     if !self.find_monitor()? {
@@ -348,7 +427,7 @@ impl Console {
             if crate::wait(&[Wait::read(&Fd(card.0.as_raw_fd()))], Some(Duration::ZERO))?[0] {
                 for e in card.receive_events()? {
                     if matches!(e, drm::control::Event::PageFlip(f) if f.crtc == m.crtc) {
-                        m.changing = false;
+                        card.changed(m);
                     }
                 }
             }

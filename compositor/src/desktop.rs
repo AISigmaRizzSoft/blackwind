@@ -13,7 +13,7 @@
 //! | Super alone | Open the launcher, if a shell is running |
 //! | Super+left drag | Move |
 //! | Super+right drag | Resize by the nearest corner |
-use crate::screen::{Picture, Rect, Screen};
+use crate::screen::{Rect, Screen};
 use bwos::{Handle, SharedMemory, Source};
 use bwwm::{Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_SIZE, MAX_WINDOWS};
 use bwwm::{Kind, Order, Shape, MAX_CURSOR};
@@ -74,6 +74,29 @@ pub struct Window {
     told: Option<(i32, i32)>,
     /// Size to ask for next.
     want: Option<(i32, i32)>,
+}
+
+/// A window as it should be on screen now.
+pub struct Part {
+    pub rect: Rect,
+    pub pixels: Rc<SharedMemory>,
+    pub alpha: bool,
+    window: (Key, u32),
+    serial: u32,
+}
+
+/// Which content of which window was shown.
+pub type Drawn = ((Key, u32), u32);
+
+impl Part {
+    pub fn drawn(&self) -> Drawn {
+        (self.window, self.serial)
+    }
+
+    /// Different for any other content.
+    pub fn version(&self) -> u32 {
+        self.serial
+    }
 }
 
 enum Drag {
@@ -1389,26 +1412,39 @@ impl Desktop {
         self.dirty
     }
 
-    /// Draw, and tell layers what is now on screen.
-    pub fn present(&mut self, screen: &mut Screen) {
+    pub fn redraw(&mut self) {
+        self.dirty = true;
+    }
+
+    /// What to show now, from back to front.
+    pub fn scene(&mut self) -> Vec<Part> {
         self.dirty = false;
         // Windows may have moved under the pointer.
         self.update_pointer(false);
-        let picture = |w: &Window| (w.pixels(), w.buffer.clone(), w.record.alpha);
-        let shown: Vec<bool> = self.windows.iter().map(|w| !self.is_minimized(w)).collect();
-        let list: Vec<_> = self.windows.iter().zip(&shown).filter(|(_, s)| **s).map(|(w, _)| picture(w)).collect();
-        let list: Vec<_> =
-            list.iter().map(|(rect, b, alpha)| Picture { rect: *rect, pixels: b, alpha: *alpha }).collect();
-        screen.draw(&list);
-        let mut news = Vec::new();
-        // Hidden apps wait with drawing until they are back.
-        for (w, _) in self.windows.iter_mut().zip(shown).filter(|(_, s)| *s) {
-            if w.presented.replace(w.record.serial) != Some(w.record.serial) {
-                news.push((w.key, Event::Presented { window: w.key.1, serial: w.record.serial }));
+        self.parts()
+    }
+
+    /// The same, just to look at it.
+    pub fn parts(&self) -> Vec<Part> {
+        let shown = self.windows.iter().filter(|w| !self.is_minimized(w));
+        let part = |w: &Window| Part {
+            rect: w.pixels(),
+            pixels: w.buffer.clone(),
+            alpha: w.record.alpha,
+            window: (w.key, w.id),
+            serial: w.record.serial,
+        };
+        shown.map(part).collect()
+    }
+
+    /// Tell layers what is now on screen. Hidden apps wait with drawing until
+    /// they are back.
+    pub fn shown(&mut self, parts: &[Drawn]) {
+        for ((key, id), serial) in parts {
+            let Some(w) = self.find_mut(*key).filter(|w| w.id == *id) else { continue };
+            if w.presented.replace(*serial) != Some(*serial) {
+                self.send(*key, Event::Presented { window: key.1, serial: *serial });
             }
-        }
-        for (k, event) in news {
-            self.send(k, event);
         }
         self.tell_places();
     }

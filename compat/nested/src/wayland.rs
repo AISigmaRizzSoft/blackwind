@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The window on Wayland.
-use crate::{title, Desktop, Frame};
+use crate::{open_card, title, Desktop, Frame};
+use bwos::paint::Canvas;
 use bwos::unix::Watch;
 use bwwm::output::{possible, Input, Show, FRAMES};
+use bwwm::scene::Card;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsFd, OwnedFd};
+use std::path::Path;
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
@@ -19,10 +22,14 @@ use wayland_client::protocol::{
     wl_shm_pool::WlShmPool,
     wl_surface::WlSurface,
 };
-use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_client::{delegate_noop, event_created_child, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
     zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1::{self as params, Flags, ZwpLinuxBufferParamsV1},
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
@@ -44,10 +51,15 @@ struct Memory {
     number: u32,
     size: Size,
     buffers: Vec<WlBuffer>,
+    /// The frames, for when the graphics card doesn't draw.
+    handle: OwnedFd,
 }
 
 struct View {
     desktop: Desktop,
+    card: Option<(Card, ZwpLinuxDmabufV1)>,
+    /// Whether the other desktop took the card's memory, once it has said so.
+    taken: Option<bool>,
     shm: WlShm,
     surface: WlSurface,
     window: XdgSurface,
@@ -96,6 +108,17 @@ impl View {
     fn new_memory(&mut self, number: u32, size: Size, fd: OwnedFd, qh: &QueueHandle<View>) -> Result<()> {
         self.old.extend(self.memory.take().into_iter().flat_map(|m| m.buffers));
         self.next = None;
+        if self.card.is_some() {
+            // Nobody will see this one, but the desktop waits for it.
+            self.seen();
+            match self.card_memory(number, size, qh) {
+                Ok(buffers) => {
+                    self.memory = Some(Memory { number, size, buffers, handle: fd });
+                    return Ok(());
+                }
+                Err(e) => self.lose_card(e),
+            }
+        }
         let (w, h) = (size.0 as i32, size.1 as i32);
         let one = w.checked_mul(h).and_then(|n| n.checked_mul(4)).filter(|n| *n > 0);
         let all = one.and_then(|n| n.checked_mul(FRAMES as i32)).ok_or_else(|| failed("the screen is too large"))?;
@@ -104,8 +127,51 @@ impl View {
             let at = all / FRAMES as i32 * i as i32;
             pool.create_buffer(at, w, h, w * 4, Format::Xrgb8888, qh, (number, i))
         };
-        self.memory = Some(Memory { number, size, buffers: (0..FRAMES).map(buffer).collect() });
+        self.memory = Some(Memory { number, size, buffers: (0..FRAMES).map(buffer).collect(), handle: fd });
         pool.destroy();
+        Ok(())
+    }
+
+    fn card_memory(&mut self, number: u32, size: Size, qh: &QueueHandle<View>) -> Result<Vec<WlBuffer>> {
+        let Some((card, dmabuf)) = &mut self.card else { return Ok(vec![]) };
+        card.resize(size)?;
+        let buffer = |(i, c): (usize, &Canvas)| {
+            let (width, height) = (size.0 as i32, size.1 as i32);
+            let (params, format) = describe(dmabuf, c, qh)?;
+            let buffer = params.create_immed(width, height, format, Flags::empty(), qh, (number, i as u32));
+            params.destroy();
+            Ok(buffer)
+        };
+        card.canvases.iter().enumerate().map(buffer).collect()
+    }
+
+    /// The compositor draws from now on.
+    fn lose_card(&mut self, why: Error) {
+        eprintln!("nested: draws without the graphics card from now on: {why}");
+        self.card = None;
+        self.send(Input::Compose { scenes: false });
+    }
+
+    /// The scene that was drawn last can be seen, or never will be.
+    fn seen(&mut self) {
+        if let Some(scene) = self.card.as_mut().and_then(|(c, _)| c.drawn.take()) {
+            self.send(Input::Shown { scene });
+        }
+    }
+
+    /// Let the card draw what the desktop wants to show.
+    fn draw(&mut self, qh: &QueueHandle<View>) -> Result<()> {
+        let (Some((card, _)), Some(m)) = (&mut self.card, &self.memory) else { return Ok(()) };
+        match card.draw() {
+            Ok(Some(i)) => self.next = Some((m.number, i as u32)),
+            Ok(None) => {}
+            Err(e) => {
+                self.lose_card(e);
+                let m = self.memory.take().unwrap();
+                self.old.extend(m.buffers);
+                self.new_memory(m.number, m.size, m.handle, qh)?;
+            }
+        }
         Ok(())
     }
 
@@ -200,8 +266,11 @@ impl Dispatch<XdgWmBase, ()> for View {
 
 impl Dispatch<WlBuffer, Frame> for View {
     fn event(v: &mut Self, _: &WlBuffer, e: wl_buffer::Event, f: &Frame, _: &Connection, _: &QueueHandle<Self>) {
-        if let wl_buffer::Event::Release = e {
-            v.send(Input::Done { memory: f.0, frame: f.1 });
+        let wl_buffer::Event::Release = e else { return };
+        match &mut v.card {
+            Some((card, _)) if v.memory.as_ref().is_some_and(|m| m.number == f.0) => card.busy[f.1 as usize] = false,
+            Some(_) => {}
+            None => v.send(Input::Done { memory: f.0, frame: f.1 }),
         }
     }
 }
@@ -209,6 +278,10 @@ impl Dispatch<WlBuffer, Frame> for View {
 impl Dispatch<WlCallback, ()> for View {
     fn event(v: &mut Self, _: &WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         v.waiting = false;
+        // One that came meanwhile will be, with the next.
+        if v.next.is_none() {
+            v.seen();
+        }
     }
 }
 
@@ -300,6 +373,38 @@ impl Dispatch<WlRegistry, GlobalListContents> for View {
     }
 }
 
+impl Dispatch<ZwpLinuxBufferParamsV1, ()> for View {
+    fn event(
+        v: &mut Self,
+        _: &ZwpLinuxBufferParamsV1,
+        e: params::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let params::Event::Created { buffer } = &e {
+            buffer.destroy();
+        }
+        v.taken = Some(matches!(e, params::Event::Created { .. }));
+    }
+    event_created_child!(View, ZwpLinuxBufferParamsV1, [params::EVT_CREATED_OPCODE => (WlBuffer, (0, 0))]);
+}
+
+/// The card's memory, as the other desktop wants to have it, and the format.
+fn describe(
+    dmabuf: &ZwpLinuxDmabufV1,
+    canvas: &Canvas,
+    qh: &QueueHandle<View>,
+) -> Result<(ZwpLinuxBufferParamsV1, u32)> {
+    let memory = canvas.memory().ok_or(ErrorKind::Unsupported)?;
+    let (layout, fd) = (memory.layout(), memory.handle()?);
+    let params = dmabuf.create_params(qh, ());
+    // Line by line, which is number 0 of the arrangements.
+    params.add(fd.as_fd(), 0, layout.offset as u32, layout.stride as u32, 0, 0);
+    Ok((params, u32::from_le_bytes(*b"XR24")))
+}
+
+delegate_noop!(View: ignore ZwpLinuxDmabufV1);
 delegate_noop!(View: ignore WlCompositor);
 delegate_noop!(View: ignore WlSurface);
 delegate_noop!(View: ignore WlShm);
@@ -309,7 +414,7 @@ delegate_noop!(View: ignore ZxdgToplevelDecorationV1);
 delegate_noop!(View: ignore ZwpKeyboardShortcutsInhibitManagerV1);
 delegate_noop!(View: ignore ZwpKeyboardShortcutsInhibitorV1);
 
-pub fn run(mut desktop: Desktop) -> Result<()> {
+pub fn run(mut desktop: Desktop, device: Option<&Path>) -> Result<()> {
     let c = Connection::connect_to_env().map_err(failed)?;
     let (globals, mut queue) = registry_queue_init::<View>(&c).map_err(failed)?;
     let qh = queue.handle();
@@ -322,7 +427,7 @@ pub fn run(mut desktop: Desktop) -> Result<()> {
     // The first thing the compositor says is how large the screen is.
     let (number, size, handle) = loop {
         match desktop.next()? {
-            Some((Show::Memory { number, width, height }, Some(h))) => break (number, (width, height), h),
+            Some((Show::Memory { number, width, height }, Some(h), _)) => break (number, (width, height), h),
             Some(_) => return Err(Error::other("the compositor sent no memory")),
             None => drop(desktop.wait(&Watch(c.as_fd()), false)?),
         }
@@ -336,8 +441,11 @@ pub fn run(mut desktop: Desktop) -> Result<()> {
     if let Ok(m) = globals.bind::<ZxdgDecorationManagerV1, _, _>(&qh, 1..=1, ()) {
         m.get_toplevel_decoration(&toplevel, &qh, ()).set_mode(Mode::ServerSide);
     }
+    let dmabuf = globals.bind::<ZwpLinuxDmabufV1, _, _>(&qh, 3..=3, ()).ok();
     let mut v = View {
         desktop,
+        card: dmabuf.and_then(|d| Some((open_card(device)?, d))),
+        taken: None,
         shm,
         surface,
         window,
@@ -360,21 +468,51 @@ pub fn run(mut desktop: Desktop) -> Result<()> {
         closed: false,
         error: None,
     };
+    // Try it with something small. Being refused later would end the connection.
+    if let Some((card, dmabuf)) = &v.card {
+        let (params, format) = describe(dmabuf, &card.canvases[0], &qh)?;
+        params.create(64, 64, format, Flags::empty());
+        let name = card.name();
+        while v.taken.is_none() {
+            queue.blocking_dispatch(&mut v).map_err(failed)?;
+        }
+        params.destroy();
+        if v.taken == Some(true) {
+            eprintln!("nested: draws with the graphics card: {name}");
+            v.send(Input::Compose { scenes: true });
+        } else {
+            v.lose_card(failed("the other desktop doesn't take its memory"));
+        }
+    }
     v.show_title();
     v.new_memory(number, size, handle.into(), &qh)?;
     v.surface.commit();
     v.desktop.ready()?;
     loop {
         queue.dispatch_pending(&mut v).map_err(failed)?;
-        while let Some((show, handle)) = v.desktop.next()? {
+        while let Some((show, handle, pictures)) = v.desktop.next()? {
             match (show, handle) {
                 (Show::Memory { number, width, height }, Some(h)) => {
                     v.new_memory(number, (width, height), h.into(), &qh)?
                 }
                 (Show::Memory { .. }, None) => return Err(Error::other("the compositor sent no memory")),
+                // From before it knew that the card draws.
+                (Show::Frame { memory, frame }, _) if v.card.is_some() => v.send(Input::Done { memory, frame }),
                 (Show::Frame { memory, frame }, _) => v.frame((memory, frame)),
+                (Show::Scene { number, .. }, _) => {
+                    if let Some((card, _)) = &mut v.card {
+                        card.scene = Some((number, pictures));
+                    }
+                }
+                (show, handle) => {
+                    let result = v.card.as_mut().map(|(card, _)| card.buffer(show, handle));
+                    if let Some(Err(e)) = result {
+                        return Err(e);
+                    }
+                }
             }
         }
+        v.draw(&qh)?;
         v.show(&qh);
         if let Some(e) = v.error.take() {
             return Err(e);

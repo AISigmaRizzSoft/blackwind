@@ -5,6 +5,11 @@
 //! Pictures are in memory that the compositor allocates, with [`FRAMES`] in a row:
 //! 0xXXRRGGBB, without gaps. A frame belongs to the program from [`Show::Frame`]
 //! until [`Input::Done`].
+//!
+//! A program that can put windows together itself, with a graphics card, asks for
+//! that with [`Input::Compose`]. Then it gets no frames, but scenes: which part of
+//! which window's memory goes where. That memory belongs to other programs, which
+//! draw their next picture only after [`Input::Shown`].
 use bwos::{Channel, Handle, Received};
 use std::io::{Error, ErrorKind, Result};
 
@@ -32,7 +37,42 @@ pub enum Show {
         memory: u32,
         frame: u32,
     },
+    /// The memory of a window, which comes along, is known by this number.
+    Buffer {
+        number: u32,
+    },
+    /// No scene from now on uses this one.
+    Forget {
+        number: u32,
+    },
+    /// What to show now, with this many [`Picture`]s in the same message.
+    Scene {
+        number: u32,
+        pictures: u32,
+    },
 }
+
+/// A part of a [`Show::Scene`]. They come from back to front,
+/// on [`BACKGROUND`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub buffer: u32,
+    /// Changes whenever the pixels do.
+    pub version: u32,
+    pub x: i32,
+    pub y: i32,
+    /// The memory begins with this many pixels, without gaps.
+    pub width: u32,
+    pub height: u32,
+    /// 0xAARRGGBB, premultiplied. If not, the first byte says nothing.
+    pub alpha: bool,
+}
+
+/// The color of a screen without windows.
+pub const BACKGROUND: u32 = 0x1b1828;
+
+/// More than a message can hold are never shown.
+pub const MAX_PICTURES: usize = bwos::MAX_MESSAGE / size_of::<Words>() - 1;
 
 /// What the program says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,11 +109,19 @@ pub enum Input {
     },
     /// The keyboard is used for something else, so no key is held any more.
     KeysAway,
+    /// Send scenes if true, and frames if not. In frames is how it begins.
+    Compose {
+        scenes: bool,
+    },
+    /// This scene can be seen, and its memory isn't needed for it any more.
+    Shown {
+        scene: u32,
+    },
 }
 
-type Words = [u32; 4];
+type Words = [u32; 8];
 
-/// A message as four words.
+/// A message as eight words.
 pub trait Pack: Sized {
     fn pack(&self) -> Words;
     fn unpack(words: Words) -> Option<Self>;
@@ -82,35 +130,55 @@ pub trait Pack: Sized {
 impl Pack for Show {
     fn pack(&self) -> Words {
         match *self {
-            Show::Memory { number, width, height } => [1, number, width, height],
-            Show::Frame { memory, frame } => [2, memory, frame, 0],
+            Show::Memory { number, width, height } => [1, number, width, height, 0, 0, 0, 0],
+            Show::Frame { memory, frame } => [2, memory, frame, 0, 0, 0, 0, 0],
+            Show::Buffer { number } => [3, number, 0, 0, 0, 0, 0, 0],
+            Show::Forget { number } => [4, number, 0, 0, 0, 0, 0, 0],
+            Show::Scene { number, pictures } => [5, number, pictures, 0, 0, 0, 0, 0],
         }
     }
 
-    fn unpack([kind, a, b, c]: Words) -> Option<Show> {
+    fn unpack([kind, a, b, c, ..]: Words) -> Option<Show> {
         Some(match kind {
             1 => Show::Memory { number: a, width: b, height: c },
             2 => Show::Frame { memory: a, frame: b },
+            3 => Show::Buffer { number: a },
+            4 => Show::Forget { number: a },
+            5 => Show::Scene { number: a, pictures: b },
             _ => return None,
         })
     }
 }
 
-impl Pack for Input {
+impl Pack for Picture {
     fn pack(&self) -> Words {
-        match *self {
-            Input::Done { memory, frame } => [1, memory, frame, 0],
-            Input::Size { width, height } => [2, width, height, 0],
-            Input::Pointer { x, y } => [3, x as u32, y as u32, 0],
-            Input::PointerAway => [4, 0, 0, 0],
-            Input::Button { button, pressed } => [5, button, pressed as u32, 0],
-            Input::Scroll { x, y } => [6, x as u32, y as u32, 0],
-            Input::Key { code, pressed } => [7, code, pressed as u32, 0],
-            Input::KeysAway => [8, 0, 0, 0],
-        }
+        let Picture { buffer, version, x, y, width, height, alpha } = *self;
+        [buffer, version, x as u32, y as u32, width, height, alpha as u32, 0]
     }
 
-    fn unpack([kind, a, b, _]: Words) -> Option<Input> {
+    fn unpack([buffer, version, x, y, width, height, alpha, _]: Words) -> Option<Picture> {
+        Some(Picture { buffer, version, x: x as i32, y: y as i32, width, height, alpha: alpha != 0 })
+    }
+}
+
+impl Pack for Input {
+    fn pack(&self) -> Words {
+        let (kind, a, b) = match *self {
+            Input::Done { memory, frame } => (1, memory, frame),
+            Input::Size { width, height } => (2, width, height),
+            Input::Pointer { x, y } => (3, x as u32, y as u32),
+            Input::PointerAway => (4, 0, 0),
+            Input::Button { button, pressed } => (5, button, pressed as u32),
+            Input::Scroll { x, y } => (6, x as u32, y as u32),
+            Input::Key { code, pressed } => (7, code, pressed as u32),
+            Input::KeysAway => (8, 0, 0),
+            Input::Compose { scenes } => (9, scenes as u32, 0),
+            Input::Shown { scene } => (10, scene, 0),
+        };
+        [kind, a, b, 0, 0, 0, 0, 0]
+    }
+
+    fn unpack([kind, a, b, ..]: Words) -> Option<Input> {
         Some(match kind {
             1 => Input::Done { memory: a, frame: b },
             2 => Input::Size { width: a, height: b },
@@ -120,6 +188,8 @@ impl Pack for Input {
             6 => Input::Scroll { x: a as i32, y: b as i32 },
             7 => Input::Key { code: a, pressed: b != 0 },
             8 => Input::KeysAway,
+            9 => Input::Compose { scenes: a != 0 },
+            10 => Input::Shown { scene: a },
             _ => return None,
         })
     }
@@ -129,20 +199,43 @@ pub fn encode(message: &impl Pack) -> Vec<u8> {
     message.pack().iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-/// The next message and what came along. None if there is none yet, and an
-/// error if the other side is gone or makes no sense.
-pub fn next<T: Pack>(channel: &Channel) -> Result<Option<(T, Option<Handle>)>> {
+/// A [`Show::Scene`] with everything in it.
+pub fn encode_scene(number: u32, pictures: &[Picture]) -> Vec<u8> {
+    let mut all = encode(&Show::Scene { number, pictures: pictures.len() as u32 });
+    pictures.iter().for_each(|p| all.extend(encode(p)));
+    all
+}
+
+fn decode<T: Pack>(bytes: &[u8]) -> Result<T> {
+    let mut words = Words::default();
+    if bytes.len() == size_of::<Words>() {
+        words.iter_mut().zip(bytes.chunks(4)).for_each(|(w, b)| *w = u32::from_le_bytes(b.try_into().unwrap()));
+    }
+    T::unpack(words).ok_or_else(|| Error::new(ErrorKind::InvalidData, "bad message"))
+}
+
+/// A message, what came along, and more of it.
+pub type Whole<T> = (T, Option<Handle>, Vec<Picture>);
+
+/// The next message with all its parts. None if there is none yet, and an error
+/// if the other side is gone or makes no sense.
+pub fn next_whole<T: Pack>(channel: &Channel) -> Result<Option<Whole<T>>> {
     match channel.recv()? {
         Received::Empty => Ok(None),
         Received::Closed => Err(ErrorKind::BrokenPipe.into()),
         Received::Message(bytes, handles) => {
-            let mut words = Words::default();
-            if bytes.len() == size_of::<Words>() {
-                words.iter_mut().zip(bytes.chunks(4)).for_each(|(w, b)| *w = u32::from_le_bytes(b.try_into().unwrap()));
-            }
-            let message = T::unpack(words).ok_or_else(|| Error::new(ErrorKind::InvalidData, "bad message"))?;
-            Ok(Some((message, handles.into_iter().next())))
+            let (first, rest) = bytes.split_at(bytes.len().min(size_of::<Words>()));
+            let pictures = rest.chunks(size_of::<Words>()).map(decode).collect::<Result<_>>()?;
+            Ok(Some((decode(first)?, handles.into_iter().next(), pictures)))
         }
+    }
+}
+
+/// The same, for messages that have no pictures.
+pub fn next<T: Pack>(channel: &Channel) -> Result<Option<(T, Option<Handle>)>> {
+    match next_whole(channel)? {
+        Some((_, _, pictures)) if !pictures.is_empty() => Err(Error::new(ErrorKind::InvalidData, "bad message")),
+        m => Ok(m.map(|(message, handle, _)| (message, handle))),
     }
 }
 
@@ -162,15 +255,29 @@ mod tests {
             Input::Scroll { x: 0, y: -120 },
             Input::Key { code: 30, pressed: false },
             Input::KeysAway,
+            Input::Compose { scenes: true },
+            Input::Shown { scene: 5 },
         ];
         for i in input {
             a.send(&encode(&i), &[]).unwrap();
             assert_eq!(next::<Input>(&b).unwrap().unwrap().0, i);
         }
-        for s in [Show::Memory { number: 1, width: 2, height: 3 }, Show::Frame { memory: 1, frame: 2 }] {
+        let show = [
+            Show::Memory { number: 1, width: 2, height: 3 },
+            Show::Frame { memory: 1, frame: 2 },
+            Show::Buffer { number: 4 },
+            Show::Forget { number: 4 },
+        ];
+        for s in show {
             b.send(&encode(&s), &[]).unwrap();
             assert_eq!(next::<Show>(&a).unwrap().unwrap().0, s);
         }
+        let one = Picture { buffer: 1, version: 2, x: -3, y: 4, width: 5, height: 6, alpha: true };
+        let most = vec![one; MAX_PICTURES];
+        b.send(&encode_scene(7, &most), &[]).unwrap();
+        let (scene, _, pictures) = next_whole::<Show>(&a).unwrap().unwrap();
+        assert_eq!(scene, Show::Scene { number: 7, pictures: MAX_PICTURES as u32 });
+        assert!(pictures == most);
         assert!(next::<Input>(&b).unwrap().is_none());
         a.send(&[1, 2, 3], &[]).unwrap();
         assert!(next::<Input>(&b).is_err());
