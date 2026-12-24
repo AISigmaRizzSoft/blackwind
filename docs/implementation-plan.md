@@ -168,6 +168,27 @@ Steps, each with real apps as its test:
 3. Selections shared with Wayland apps, menus, dialogs, drag and drop: a browser and an editor
 4. Wine, as a large real-world test and until the win32 layer exists
 
+*Done 2026-12-24:* steps 1 and 2, and from step 3 menus and selections between X apps. xterm, GTK 3 and Qt 6
+run and take input.
+
+- Drawing is compared with X.org's: `bw-compare-x11` sends the same requests to `bw-x11` and Xvfb. Of 23
+  groups, 19 give the same pixels. Wide lines, dashes and arcs differ in a few pixels along their edges.
+- The proposal above is in place, and goes further: apps can't move, close, retitle or draw on each other's
+  windows either. An app is a process or everything started from one terminal, so tools such as `xclip` and
+  `xdotool` work within that. There are no exceptions to grant yet.
+- `bw-rogue-x11` sends random and nearly right requests. That found crashes and endless loops, all fixed.
+  One app can still slow down the others with requests that take long, as on any X server with one thread.
+- Extensions so far: BIG-REQUESTS, XC-MISC, MIT-SHM, RENDER, XFIXES, SHAPE and RANDR.
+
+Left for later steps:
+
+- The clipboard shared with Wayland apps, and drag and drop
+- Dialogs that stay above their window. The compositor has no notion of that yet.
+- SYNC, XInput 2, XKB, COMPOSITE and DAMAGE. Without XKB, layouts reach apps through the core keymap.
+- The app's own pointer shapes, which are accepted but not shown
+- Windows of one app embedded in another's (XEMBED), as old tray icons and plugins do
+- Wine
+
 The risk is the long tail: old apps rely on details that are written down nowhere. The answer is a list of
 tested apps that grows, as with the toolkits.
 
@@ -327,7 +348,7 @@ and the Linux convention on the other. A session without them works, and just ca
 | `bw-linux-apps`, done | `.desktop` files, icon themes | Offers apps to systemb |
 | `bw-dbus`, notifications done | D-Bus session bus | Calls on systemb's bus. It is the D-Bus daemon itself, so no other is needed. |
 | Later, on `bw-dbus` | Portals, tray icons, media keys, screen readers (AT-SPI), IBus and Fcitx | Shell, settings, libknight |
-| `bw-x11`, next | X11, with our own server (4.4) | An interface layer |
+| `bw-x11`, works for simple apps | X11, with our own server (4.4) | An interface layer |
 
 ## 5. Build order
 

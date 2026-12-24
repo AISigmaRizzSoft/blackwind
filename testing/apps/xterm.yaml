@@ -1,0 +1,13 @@
+# A real X11 terminal, with copy and paste between X11 apps. Needs xterm and xclip.
+session: ../sessions/xterm.yaml
+steps:
+  - wait-focus: Terminal
+  # "Hi", with Shift
+  - key-down: 42
+  - key: 35
+  - key-up: 42
+  - key: 23
+  - key: 28
+  - wait-window: pasted Hi and more
+  - key: 28
+  - wait-program: {name: app, state: exited, code: 0}

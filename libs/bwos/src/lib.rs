@@ -47,13 +47,15 @@ pub enum Access {
 /// Something to [`wait`] for.
 pub struct Wait<'a> {
     pub source: &'a dyn Source,
-    /// Also wake when there is room to send.
+    /// Wake when there is something to read. It always wakes when closed.
+    pub readable: bool,
+    /// Wake when there is room to send.
     pub writable: bool,
 }
 
 impl<'a> Wait<'a> {
     pub fn read(source: &'a dyn Source) -> Self {
-        Wait { source, writable: false }
+        Wait { source, readable: true, writable: false }
     }
 }
 

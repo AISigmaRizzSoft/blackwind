@@ -51,6 +51,15 @@ pub fn peer(socket: &impl AsFd) -> Result<(u32, u32)> {
     Ok((c.uid, c.pid as u32))
 }
 
+/// Which login or terminal session a process belongs to. Programs that start
+/// others, such as a browser with its helpers, usually share it with them.
+/// None if it is ours, which says nothing.
+pub fn session_of(process: u32) -> Option<u32> {
+    let get = |p: i32| unsafe { libc::getsid(p) };
+    let id = get(i32::try_from(process).ok().filter(|p| *p > 0)?);
+    (id > 0 && id != get(0)).then_some(id as u32)
+}
+
 /// A read-only file that holds these bytes, to hand to apps.
 pub fn sealed_file(bytes: &[u8]) -> Result<OwnedFd> {
     let fd = unsafe { libc::memfd_create(c"blackwind".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
@@ -64,6 +73,66 @@ pub fn sealed_file(bytes: &[u8]) -> Result<OwnedFd> {
         return Err(Error::last_os_error());
     }
     Ok(file.into())
+}
+
+/// System V shared memory of an app, which some X11 apps use for images.
+///
+/// Unlike [`AppMemory`] it can be mapped: such a segment can't shrink.
+pub struct SystemVMemory {
+    at: *mut u8,
+    size: usize,
+    writable: bool,
+}
+
+impl SystemVMemory {
+    /// Only takes segments that this user made.
+    pub fn attach(id: i32, writable: bool) -> Result<Self> {
+        let mut info: libc::shmid_ds = unsafe { std::mem::zeroed() };
+        if unsafe { libc::shmctl(id, libc::IPC_STAT, &mut info) } < 0 {
+            return Err(Error::last_os_error());
+        }
+        if info.shm_perm.cuid != user() {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let at = unsafe { libc::shmat(id, std::ptr::null(), if writable { 0 } else { libc::SHM_RDONLY }) };
+        if at as isize == -1 {
+            return Err(Error::last_os_error());
+        }
+        // Ask again: another segment may have got this number in between.
+        let same = unsafe { libc::shmctl(id, libc::IPC_STAT, &mut info) } == 0 && info.shm_perm.cuid == user();
+        let memory = SystemVMemory { at: at.cast(), size: info.shm_segsz, writable };
+        if same {
+            Ok(memory)
+        } else {
+            Err(ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    /// None if it doesn't have that many bytes there. The app may write at the
+    /// same time, so this is a copy.
+    pub fn read(&self, offset: usize, length: usize) -> Option<Vec<u8>> {
+        self.has(offset, length)?;
+        let mut out = vec![0u8; length];
+        // By the C library, since Rust may not look at memory that changes.
+        unsafe { libc::memcpy(out.as_mut_ptr().cast(), self.at.add(offset).cast(), length) };
+        Some(out)
+    }
+
+    pub fn write(&self, offset: usize, bytes: &[u8]) -> Option<()> {
+        self.has(offset, bytes.len()).filter(|_| self.writable)?;
+        unsafe { libc::memcpy(self.at.add(offset).cast(), bytes.as_ptr().cast(), bytes.len()) };
+        Some(())
+    }
+
+    fn has(&self, offset: usize, length: usize) -> Option<()> {
+        (offset.checked_add(length)? <= self.size).then_some(())
+    }
+}
+
+impl Drop for SystemVMemory {
+    fn drop(&mut self) {
+        unsafe { libc::shmdt(self.at.cast()) };
+    }
 }
 
 /// Memory an app shares with us, which it may shrink at any time.

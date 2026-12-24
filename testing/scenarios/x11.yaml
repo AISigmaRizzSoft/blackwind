@@ -1,0 +1,60 @@
+# An X11 app: menus, typing, scrolling, dragging, resizing, maximizing and closing.
+session: ../sessions/x11.yaml
+steps:
+  - wait-focus: Hello
+  - expect-screen: opened
+  - move: [260, 230]
+  - click: left
+  - move: [270, 265]
+  - expect-screen: menu
+  - click: left
+  - expect-screen: chosen
+  - key: 30
+  - key-down: 42
+  - key: 48
+  - key-up: 42
+  - scroll: [0, 15]
+  - expect-screen: typed
+  # Clicking elsewhere closes the menu and does nothing else.
+  - move: [260, 230]
+  - click: left
+  - expect-screen: menu-again
+  - move: [10, 10]
+  - click: left
+  - expect-screen: menu-closed
+  # By its title bar.
+  - move: [300, 140]
+  - press: left
+  - wait-drag: Hello
+  - move: [400, 60]
+  - release: left
+  - expect-screen: moved
+  # A menu is where its window is now.
+  - move: [500, 180]
+  - click: left
+  - expect-screen: menu-moved
+  - click: left
+  # By its corner, just outside of it.
+  - move: [542, 198]
+  - press: left
+  - wait-drag: Hello
+  - move: [600, 300]
+  - release: left
+  - expect-screen: resized
+  # Not smaller than it wants to be.
+  - press: left
+  - wait-drag: Hello
+  - move: [320, 60]
+  - release: left
+  - expect-screen: smallest
+  # Super+M
+  - key-down: 125
+  - key: 50
+  - expect-screen: maximized
+  - key: 50
+  - key-up: 125
+  - expect-screen: smallest
+  # The buttons of the title bar.
+  - close: Hello
+  - wait-no-window: Hello
+  - wait-program: {name: window, state: exited, code: 0}

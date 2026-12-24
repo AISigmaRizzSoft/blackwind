@@ -8,8 +8,8 @@ use bwbus::{map, Bus};
 use bwos::{wait, SharedMemory, Wait};
 pub use bwwm::MAXIMIZED;
 pub use bwwm::MAX_SIZE;
-use bwwm::{Client, Record, MAX_WINDOWS};
-pub use bwwm::{Event, Level, Shell};
+use bwwm::{Client, MAX_WINDOWS};
+pub use bwwm::{Event, Level, Popup, Record, Shell};
 use std::collections::BTreeSet;
 use std::io::{Error, Result};
 use std::time::Duration;
@@ -76,6 +76,12 @@ impl Display {
         Ok(())
     }
 
+    /// Everything about a window, for layers that serve apps. Changes show with
+    /// the next [`Display::draw`]. The size and buffer aren't theirs to change.
+    pub fn record(&mut self, window: u32) -> Result<&mut Record> {
+        Ok(&mut self.get(window)?.record)
+    }
+
     /// Pixels have transparency from now on: 0xAARRGGBB, premultiplied.
     pub fn set_transparent(&mut self, window: u32) -> Result<()> {
         self.get(window)?.record.alpha = true;
@@ -106,6 +112,21 @@ impl Display {
     /// Let the user drag the window. Only works while a button is down on it.
     pub fn start_move(&mut self, window: u32) -> Result<()> {
         self.client.start_move(window as usize)
+    }
+
+    /// The same for the size, by these edges.
+    pub fn start_resize(&mut self, window: u32, edges: u32) -> Result<()> {
+        self.client.start_resize(window as usize, edges)
+    }
+
+    /// Ask to be in these states. See [`bwwm::MAXIMIZED`] and the others.
+    pub fn set_state(&mut self, window: u32, state: u32) -> Result<()> {
+        self.client.set_state(window as usize, state)
+    }
+
+    /// Whether [`Display::draw`] would show something now.
+    pub fn is_ready(&self, window: u32) -> bool {
+        self.windows.get(window as usize).and_then(Option::as_ref).is_some_and(|w| w.presented)
     }
 
     /// Show new content: `width * height` pixels, 0xRRGGBB. Returns false and
@@ -155,6 +176,11 @@ impl Display {
             }
         }
         Ok(event)
+    }
+
+    /// Wakes when there may be events.
+    pub fn source(&self) -> &dyn bwos::Source {
+        self.client.source()
     }
 
     /// Sleep until there may be events or bus calls.

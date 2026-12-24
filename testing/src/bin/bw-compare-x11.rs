@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: MIT
+//! Draws the same things on two X servers and compares the pixels.
+//!
+//!     bw-compare-x11 :1 :2
+//!
+//! One is ours and the other one that is known to be right.
+use std::error::Error;
+use std::thread::sleep;
+use std::time::Duration;
+use x11rb::connection::Connection;
+use x11rb::protocol::render::{self, ConnectionExt as _, PictOp, Pictformat, Pointfix, Repeat};
+use x11rb::protocol::xproto::*;
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+type Res<T = ()> = Result<T, Box<dyn Error>>;
+const W: u16 = 160;
+const H: u16 = 120;
+
+struct Screen {
+    c: RustConnection,
+    root: u32,
+    window: u32,
+    /// What everything is drawn on.
+    pixmap: u32,
+    gc: u32,
+    argb: Pictformat,
+    rgb: Pictformat,
+    a8: Pictformat,
+    font: u32,
+}
+
+impl Screen {
+    fn open(name: &str) -> Res<Screen> {
+        // The other one may still be starting.
+        let tries = (0..500).map(|_| x11rb::connect(Some(name)).inspect_err(|_| sleep(Duration::from_millis(10))));
+        let (c, n) = tries.flatten().next().ok_or("can't connect")?;
+        let s = &c.setup().roots[n];
+        let (root, visual) = (s.root, s.root_visual);
+        let window = c.generate_id()?;
+        let aux = CreateWindowAux::new().background_pixel(0x336699).event_mask(EventMask::EXPOSURE);
+        c.create_window(24, window, root, 0, 0, W, H, 0, WindowClass::INPUT_OUTPUT, visual, &aux)?;
+        c.map_window(window)?;
+        c.flush()?;
+        while !matches!(c.wait_for_event()?, x11rb::protocol::Event::Expose(_)) {}
+        let formats = c.render_query_pict_formats()?.reply()?.formats;
+        let find = |depth: u8, alpha: u16| {
+            let f = |f: &&render::Pictforminfo| {
+                f.depth == depth && f.direct.alpha_mask == alpha && f.direct.red_shift.is_multiple_of(16)
+            };
+            formats.iter().find(f).map(|f| f.id).ok_or("no such format")
+        };
+        let (argb, rgb, a8) = (find(32, 255)?, find(24, 0)?, find(8, 255)?);
+        let (pixmap, gc, font) = (c.generate_id()?, c.generate_id()?, c.generate_id()?);
+        c.create_pixmap(24, pixmap, root, W, H)?;
+        c.open_font(font, b"fixed")?;
+        c.create_gc(gc, pixmap, &CreateGCAux::new().font(font).graphics_exposures(0))?;
+        Ok(Screen { c, root, window, pixmap, gc, argb, rgb, a8, font })
+    }
+
+    fn set(&self, aux: &ChangeGCAux) -> Res {
+        Ok(self.c.change_gc(self.gc, aux)?.check()?)
+    }
+
+    fn color(&self, color: u32) -> Res {
+        self.set(&ChangeGCAux::new().foreground(color))
+    }
+
+    /// A pixmap with a colorful pattern.
+    fn pattern(&self, depth: u8, w: u16, h: u16) -> Res<u32> {
+        let p = self.c.generate_id()?;
+        self.c.create_pixmap(depth, p, self.root, w, h)?;
+        let gc = self.c.generate_id()?;
+        self.c.create_gc(gc, p, &CreateGCAux::new())?;
+        for y in 0..h {
+            for x in 0..w {
+                let a = (x as u32 * 37 + y as u32 * 91) & 255;
+                let part = |v: u32| (v & 255) * a / 255;
+                let color = match depth {
+                    1 => (x + y * 3) as u32 / 2 % 2,
+                    8 => a,
+                    24 => (x as u32 * 1234567).wrapping_add(y as u32 * 7654321) & 0xffffff,
+                    _ => a << 24 | part(x as u32 * 20) << 16 | part(y as u32 * 25) << 8 | part(200),
+                };
+                self.c.change_gc(gc, &ChangeGCAux::new().foreground(color))?;
+                self.c.poly_point(CoordMode::ORIGIN, p, gc, &[Point { x: x as i16, y: y as i16 }])?;
+            }
+        }
+        Ok(p)
+    }
+
+    fn picture(&self, drawable: u32, format: u32, aux: &render::CreatePictureAux) -> Res<u32> {
+        let p = self.c.generate_id()?;
+        self.c.render_create_picture(p, drawable, format, aux)?.check()?;
+        Ok(p)
+    }
+
+    fn solid(&self, red: u16, green: u16, blue: u16, alpha: u16) -> Res<u32> {
+        let p = self.c.generate_id()?;
+        self.c.render_create_solid_fill(p, render::Color { red, green, blue, alpha })?.check()?;
+        Ok(p)
+    }
+
+    fn target(&self) -> Res<u32> {
+        self.picture(self.pixmap, self.rgb, &Default::default())
+    }
+}
+
+fn aux() -> render::CreatePictureAux {
+    Default::default()
+}
+
+fn rect(x: i16, y: i16, width: u16, height: u16) -> Rectangle {
+    Rectangle { x, y, width, height }
+}
+
+fn arc(x: i16, y: i16, width: u16, height: u16, angle1: i16, angle2: i16) -> Arc {
+    Arc { x, y, width, height, angle1, angle2 }
+}
+
+fn fix(x: f64, y: f64) -> Pointfix {
+    Pointfix { x: (x * 65536.0) as i32, y: (y * 65536.0) as i32 }
+}
+
+fn points(list: &[(i16, i16)]) -> Vec<Point> {
+    list.iter().map(|(x, y)| Point { x: *x, y: *y }).collect()
+}
+
+fn star() -> Vec<Point> {
+    points(&[(80, 5), (110, 110), (10, 40), (150, 40), (50, 110)])
+}
+
+type Test = (&'static str, fn(&Screen) -> Res);
+
+/// Name, how much a color may differ, how many pixels may differ by more, and
+/// what to draw.
+const TESTS: &[(u8, usize, Test)] = &[
+    (
+        0,
+        0,
+        ("rectangles", |s| {
+            s.color(0xff8800)?;
+            s.c.poly_fill_rectangle(
+                s.pixmap,
+                s.gc,
+                &[rect(-5, -5, 20, 20), rect(30, 10, 50, 1), rect(150, 100, 50, 50)],
+            )?;
+            s.color(0x00ff44)?;
+            s.c.poly_rectangle(s.pixmap, s.gc, &[rect(10, 30, 40, 20), rect(60, 30, 0, 9), rect(70, 30, 1, 1)])?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("functions", |s| {
+            for i in 0..16u32 {
+                let x = i as i16 * 10;
+                s.set(&ChangeGCAux::new().function(GX::COPY).foreground(0x35a6f0))?;
+                s.c.poly_fill_rectangle(s.pixmap, s.gc, &[rect(x, 0, 10, 30)])?;
+                s.set(&ChangeGCAux::new().function(GX::from(i)).foreground(0xc3695a).plane_mask(0xfff0ff))?;
+                s.c.poly_fill_rectangle(s.pixmap, s.gc, &[rect(x, 10, 10, 40)])?;
+                s.set(&ChangeGCAux::new().plane_mask(u32::MAX))?;
+            }
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("thin lines", |s| {
+            s.color(0xffffff)?;
+            for i in 0..12i16 {
+                let (x, y) = ([20, 0, -20, -7, 13, 19][i as usize % 6], [3, 20, 11, -20, -4, 0][i as usize % 6]);
+                let line = points(&[(25 + i % 6 * 25, 30 + i / 6 * 50), (25 + i % 6 * 25 + x, 30 + i / 6 * 50 + y)]);
+                s.c.poly_line(CoordMode::ORIGIN, s.pixmap, s.gc, &line)?;
+            }
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("lines in one path", |s| {
+            s.set(&ChangeGCAux::new().foreground(0xffffff).function(GX::XOR))?;
+            s.c.poly_line(CoordMode::ORIGIN, s.pixmap, s.gc, &points(&[(5, 5), (50, 5), (50, 40), (5, 40), (5, 5)]))?;
+            s.c.poly_line(CoordMode::PREVIOUS, s.pixmap, s.gc, &points(&[(70, 5), (20, 10), (-20, 10), (30, 30)]))?;
+            s.c.poly_segment(
+                s.pixmap,
+                s.gc,
+                &[Segment { x1: 5, y1: 60, x2: 90, y2: 60 }, Segment { x1: 9, y1: 50, x2: 9, y2: 90 }],
+            )?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        60,
+        ("wide lines", |s| {
+            for (i, (cap, join)) in [
+                (CapStyle::BUTT, JoinStyle::MITER),
+                (CapStyle::ROUND, JoinStyle::ROUND),
+                (CapStyle::PROJECTING, JoinStyle::BEVEL),
+            ]
+            .iter()
+            .enumerate()
+            {
+                s.set(&ChangeGCAux::new().foreground(0xffcc00).line_width(8).cap_style(*cap).join_style(*join))?;
+                let y = 20 + i as i16 * 35;
+                s.c.poly_line(
+                    CoordMode::ORIGIN,
+                    s.pixmap,
+                    s.gc,
+                    &points(&[(15, y), (60, y - 10), (50, y + 15), (120, y + 15)]),
+                )?;
+                s.c.poly_line(CoordMode::ORIGIN, s.pixmap, s.gc, &points(&[(140, y - 5), (140, y + 15)]))?;
+            }
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        25,
+        ("dashes", |s| {
+            s.set(&ChangeGCAux::new().foreground(0xffffff).background(0x0000ff).line_style(LineStyle::ON_OFF_DASH))?;
+            s.c.poly_segment(
+                s.pixmap,
+                s.gc,
+                &[Segment { x1: 5, y1: 10, x2: 150, y2: 10 }, Segment { x1: 5, y1: 15, x2: 5, y2: 100 }],
+            )?;
+            s.c.set_dashes(s.gc, 3, &[6, 2, 1])?;
+            s.set(&ChangeGCAux::new().line_style(LineStyle::DOUBLE_DASH))?;
+            s.c.poly_line(CoordMode::ORIGIN, s.pixmap, s.gc, &points(&[(20, 30), (100, 30), (100, 80), (20, 80)]))?;
+            s.set(&ChangeGCAux::new().line_width(3).line_style(LineStyle::ON_OFF_DASH))?;
+            s.c.poly_line(CoordMode::ORIGIN, s.pixmap, s.gc, &points(&[(20, 100), (140, 100)]))?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("polygons", |s| {
+            s.color(0xff00ff)?;
+            s.c.fill_poly(s.pixmap, s.gc, PolyShape::COMPLEX, CoordMode::ORIGIN, &star())?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("winding polygons", |s| {
+            s.set(&ChangeGCAux::new().foreground(0x00ffff).fill_rule(FillRule::WINDING))?;
+            s.c.fill_poly(s.pixmap, s.gc, PolyShape::COMPLEX, CoordMode::ORIGIN, &star())?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        160,
+        ("arcs", |s| {
+            s.color(0xffffff)?;
+            s.c.poly_arc(
+                s.pixmap,
+                s.gc,
+                &[arc(5, 5, 60, 40, 0, 23040), arc(70, 5, 30, 30, 0, 23040), arc(110, 5, 40, 40, 2880, 8640)],
+            )?;
+            s.set(&ChangeGCAux::new().line_width(6))?;
+            s.c.poly_arc(s.pixmap, s.gc, &[arc(10, 60, 50, 50, 0, 23040), arc(80, 60, 60, 40, 0, 11520)])?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        60,
+        ("filled arcs", |s| {
+            s.color(0x88ff00)?;
+            s.c.poly_fill_arc(
+                s.pixmap,
+                s.gc,
+                &[arc(5, 5, 60, 40, 0, 23040), arc(70, 5, 31, 31, 0, 23040), arc(110, 5, 40, 40, 2880, 8640)],
+            )?;
+            s.set(&ChangeGCAux::new().arc_mode(ArcMode::CHORD))?;
+            s.c.poly_fill_arc(s.pixmap, s.gc, &[arc(5, 60, 60, 40, 640, 8000), arc(80, 60, 50, 50, 0, -9000)])?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("tiles and stipples", |s| {
+            let (tile, stipple) = (s.pattern(24, 7, 5)?, s.pattern(1, 9, 4)?);
+            s.set(
+                &ChangeGCAux::new().tile(tile).stipple(stipple).fill_style(FillStyle::TILED).tile_stipple_x_origin(3),
+            )?;
+            s.c.poly_fill_rectangle(s.pixmap, s.gc, &[rect(2, 2, 60, 50)])?;
+            s.set(&ChangeGCAux::new().fill_style(FillStyle::STIPPLED).foreground(0xff0000).background(0x00ff00))?;
+            s.c.poly_fill_rectangle(s.pixmap, s.gc, &[rect(50, 30, 60, 50)])?;
+            s.set(&ChangeGCAux::new().fill_style(FillStyle::OPAQUE_STIPPLED))?;
+            s.c.fill_poly(s.pixmap, s.gc, PolyShape::COMPLEX, CoordMode::ORIGIN, &star())?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("clipping", |s| {
+            s.color(0xffffff)?;
+            s.c.set_clip_rectangles(ClipOrdering::UNSORTED, s.gc, 5, 5, &[rect(0, 0, 30, 30), rect(20, 20, 50, 40)])?;
+            s.c.poly_fill_rectangle(s.pixmap, s.gc, &[rect(0, 0, W, H)])?;
+            let mask = s.pattern(1, 40, 30)?;
+            s.set(&ChangeGCAux::new().clip_mask(mask).clip_x_origin(100).clip_y_origin(60).foreground(0xffff00))?;
+            s.c.poly_fill_rectangle(s.pixmap, s.gc, &[rect(0, 0, W, H)])?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("copies", |s| {
+            let p = s.pattern(24, 50, 40)?;
+            s.c.copy_area(p, s.pixmap, s.gc, 0, 0, 5, 5, 50, 40)?;
+            s.c.copy_area(p, s.pixmap, s.gc, -10, 20, 60, 5, 50, 40)?;
+            // Onto itself.
+            s.c.copy_area(s.pixmap, s.pixmap, s.gc, 5, 5, 15, 12, 60, 50)?;
+            let b = s.pattern(1, 40, 40)?;
+            s.set(&ChangeGCAux::new().foreground(0xff0000).background(0x0000ff))?;
+            s.c.copy_plane(b, s.pixmap, s.gc, 3, 0, 100, 60, 37, 40, 1)?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("images", |s| {
+            let data: Vec<u8> = (0..30 * 20 * 4u32).map(|i| (i * 7 % 251) as u8).collect();
+            s.c.put_image(ImageFormat::Z_PIXMAP, s.pixmap, s.gc, 30, 20, 5, 5, 0, 24, &data)?;
+            s.set(&ChangeGCAux::new().foreground(0xffffff).background(0x222222))?;
+            s.c.put_image(ImageFormat::XY_BITMAP, s.pixmap, s.gc, 29, 20, 50, 5, 3, 1, &data[..80])?;
+            s.c.put_image(ImageFormat::XY_PIXMAP, s.pixmap, s.gc, 30, 10, 90, 5, 0, 24, &data[..24 * 40])?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("text", |s| {
+            s.set(&ChangeGCAux::new().foreground(0xffffff).background(0x444400))?;
+            s.c.image_text8(s.pixmap, s.gc, 5, 20, b"Hello, World! {}~")?;
+            s.c.poly_text8(s.pixmap, s.gc, 5, 40, b"\x05\x00quick\x05\x03brown")?;
+            s.c.poly_text16(s.pixmap, s.gc, 5, 60, b"\x02\x00\x00\xe9\x00\xdf")?;
+            s.set(&ChangeGCAux::new().function(GX::XOR))?;
+            s.c.image_text8(s.pixmap, s.gc, 5, 80, b"xor")?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("windows", |s| {
+            // Drawing on a window with others on it, and moving them.
+            let color = |c| CreateWindowAux::new().background_pixel(c).border_pixel(0xffffff);
+            let (a, b) = (s.c.generate_id()?, s.c.generate_id()?);
+            s.c.create_window(0, a, s.window, 20, 20, 50, 40, 3, WindowClass::INPUT_OUTPUT, 0, &color(0xaa0000))?;
+            s.c.create_window(0, b, s.window, 50, 40, 50, 40, 2, WindowClass::INPUT_OUTPUT, 0, &color(0x00aa00))?;
+            s.c.map_subwindows(s.window)?;
+            s.color(0xffff00)?;
+            s.c.poly_line(CoordMode::ORIGIN, s.window, s.gc, &points(&[(0, 0), (159, 119)]))?;
+            s.c.poly_line(CoordMode::ORIGIN, a, s.gc, &points(&[(0, 0), (159, 119)]))?;
+            s.c.configure_window(b, &ConfigureWindowAux::new().x(70).height(20).stack_mode(StackMode::BELOW))?;
+            s.c.clear_area(false, a, 5, 5, 10, 10)?;
+            s.set(&ChangeGCAux::new().subwindow_mode(SubwindowMode::INCLUDE_INFERIORS))?;
+            s.c.copy_area(s.window, s.pixmap, s.gc, 0, 0, 0, 0, W, H)?;
+            s.c.destroy_window(a)?;
+            s.c.copy_area(s.window, s.pixmap, s.gc, 60, 20, 100, 80, 60, 40)?;
+            s.c.destroy_window(b)?;
+            Ok(())
+        }),
+    ),
+    (
+        1,
+        0,
+        ("operators", |s| {
+            let t = s.target()?;
+            let from = s.picture(s.pattern(32, 12, 25)?, s.argb, &aux())?;
+            let to = s.pattern(32, 12, 25)?;
+            for op in 0..14u8 {
+                let (x, y) = (op as i16 % 7 * 20 + 5, op as i16 / 7 * 50 + 5);
+                let p = s.c.generate_id()?;
+                s.c.create_pixmap(32, p, s.root, 12, 25)?;
+                let gc = s.c.generate_id()?;
+                s.c.create_gc(gc, p, &CreateGCAux::new())?;
+                // Another way around, so that all kinds of pixels meet.
+                s.c.copy_area(to, p, gc, 0, 10, 0, 0, 12, 15)?;
+                s.c.copy_area(to, p, gc, 0, 0, 0, 15, 12, 10)?;
+                let d = s.picture(p, s.argb, &aux())?;
+                s.c.render_composite(PictOp::from(op), from, 0u32, d, 0, 0, 0, 0, 0, 0, 12, 25)?.check()?;
+                s.c.render_composite(PictOp::SRC, d, 0u32, t, 0, 0, 0, 0, x, y, 12, 25)?;
+            }
+            Ok(())
+        }),
+    ),
+    (
+        1,
+        0,
+        ("masks", |s| {
+            let t = s.target()?;
+            let from = s.picture(s.pattern(32, 30, 30)?, s.argb, &aux().repeat(Repeat::NORMAL))?;
+            let mask = s.picture(s.pattern(8, 30, 30)?, s.a8, &aux())?;
+            s.c.render_composite(PictOp::OVER, from, mask, t, 3, 4, 0, 0, 5, 5, 50, 30)?;
+            let mask = s.picture(s.pattern(32, 30, 30)?, s.argb, &aux().componentalpha(1).repeat(Repeat::REFLECT))?;
+            s.c.render_composite(PictOp::OVER, from, mask, t, 0, 0, 2, 2, 60, 5, 50, 50)?;
+            s.c.render_composite(
+                PictOp::OVER,
+                s.solid(0xffff, 0x8000, 0, 0xffff)?,
+                mask,
+                t,
+                0,
+                0,
+                2,
+                2,
+                60,
+                60,
+                50,
+                50,
+            )?;
+            Ok(())
+        }),
+    ),
+    (
+        2,
+        30,
+        ("transforms", |s| {
+            let t = s.target()?;
+            let f = |v: f64| (v * 65536.0) as i32;
+            let pixmap = s.pattern(24, 20, 20)?;
+            for (i, (filter, repeat)) in [
+                ("nearest", Repeat::NONE),
+                ("bilinear", Repeat::PAD),
+                ("bilinear", Repeat::NORMAL),
+                ("nearest", Repeat::REFLECT),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let from = s.picture(pixmap, s.rgb, &aux().repeat(*repeat))?;
+                let m = render::Transform {
+                    matrix11: f(0.45),
+                    matrix12: f(0.2),
+                    matrix13: f(-3.0),
+                    matrix21: f(-0.2),
+                    matrix22: f(0.45),
+                    matrix23: f(4.0),
+                    matrix31: 0,
+                    matrix32: 0,
+                    matrix33: f(1.0),
+                };
+                s.c.render_set_picture_transform(from, m)?;
+                s.c.render_set_picture_filter(from, filter.as_bytes(), &[])?.check()?;
+                s.c.render_composite(
+                    PictOp::OVER,
+                    from,
+                    0u32,
+                    t,
+                    0,
+                    0,
+                    0,
+                    0,
+                    i as i16 % 2 * 80 + 2,
+                    i as i16 / 2 * 60 + 2,
+                    74,
+                    54,
+                )?;
+            }
+            Ok(())
+        }),
+    ),
+    (
+        3,
+        40,
+        ("gradients", |s| {
+            let t = s.target()?;
+            let color = |red, green, blue, alpha| render::Color { red, green, blue, alpha };
+            let colors = [color(0xffff, 0, 0, 0xffff), color(0, 0xffff, 0, 0x8000), color(0, 0, 0xffff, 0xffff)];
+            let stops = [0, 0x4000, 0x10000];
+            for (i, repeat) in [Repeat::NONE, Repeat::NORMAL, Repeat::PAD].iter().enumerate() {
+                let y = i as i16 * 40;
+                let (a, b) = (s.c.generate_id()?, s.c.generate_id()?);
+                s.c.render_create_linear_gradient(a, fix(10.0, 5.0), fix(50.0, 20.0), &stops, &colors)?.check()?;
+                s.c.render_create_radial_gradient(b, fix(35.0, 18.0), fix(30.0, 20.0), 0, 20 << 16, &stops, &colors)?
+                    .check()?;
+                for (g, x) in [(a, 0), (b, 80)] {
+                    s.c.render_change_picture(g, &render::ChangePictureAux::new().repeat(*repeat))?;
+                    s.c.render_composite(PictOp::OVER, g, 0u32, t, 0, 0, 0, 0, x, y, 75, 38)?;
+                }
+            }
+            Ok(())
+        }),
+    ),
+    (
+        2,
+        0,
+        ("trapezoids", |s| {
+            let t = s.target()?;
+            let from = s.solid(0xffff, 0xc000, 0, 0xc000)?;
+            let line = |a, b, c, d| render::Linefix { p1: fix(a, b), p2: fix(c, d) };
+            let traps = [
+                render::Trapezoid {
+                    top: fix(0.0, 5.3).y,
+                    bottom: fix(0.0, 50.7).y,
+                    left: line(20.5, 0.0, 5.0, 60.0),
+                    right: line(40.0, 5.0, 70.3, 55.0),
+                },
+                render::Trapezoid {
+                    top: fix(0.0, 30.0).y,
+                    bottom: fix(0.0, 80.0).y,
+                    left: line(50.0, 30.0, 50.0, 80.0),
+                    right: line(60.4, 80.0, 60.4, 30.0),
+                },
+            ];
+            s.c.render_trapezoids(PictOp::OVER, from, t, s.a8, 0, 0, &traps)?.check()?;
+            let grad = s.picture(s.pattern(32, 30, 30)?, s.argb, &aux().repeat(Repeat::NORMAL))?;
+            let tri = [render::Triangle { p1: fix(90.5, 10.0), p2: fix(150.0, 60.0), p3: fix(80.0, 100.5) }];
+            s.c.render_triangles(PictOp::OVER, grad, t, s.a8, 0, 0, &tri)?.check()?;
+            Ok(())
+        }),
+    ),
+    (
+        1,
+        0,
+        ("glyphs", |s| {
+            let t = s.target()?;
+            let set = s.c.generate_id()?;
+            s.c.render_create_glyph_set(set, s.a8)?;
+            let info = |w, h, x, y| render::Glyphinfo { width: w, height: h, x, y, x_off: w as i16 - 2, y_off: 1 };
+            let data: Vec<u8> = (0..12 * 14 + 8 * 9u32).map(|i| (i * 29 % 256) as u8).collect();
+            s.c.render_add_glyphs(set, &[1, 300], &[info(10, 14, 0, 12), info(8, 9, -2, 8)], &data)?.check()?;
+            let from = s.solid(0xffff, 0xffff, 0xffff, 0xffff)?;
+            let grad = s.picture(s.pattern(32, 30, 30)?, s.argb, &aux().repeat(Repeat::NORMAL))?;
+            let text = |x: i16, y: i16| {
+                let mut v = vec![3, 0, 0, 0];
+                [x, y, 1, 300, 1, 0].iter().for_each(|n: &i16| v.extend(n.to_le_bytes()));
+                v
+            };
+            s.c.render_composite_glyphs16(PictOp::OVER, from, t, 0u32, set, 0, 0, &text(10, 30))?.check()?;
+            s.c.render_composite_glyphs16(
+                PictOp::OVER,
+                grad,
+                t,
+                s.a8,
+                set,
+                3,
+                5,
+                &[text(10, 60), text(5, 5)].concat(),
+            )?
+            .check()?;
+            Ok(())
+        }),
+    ),
+];
+
+fn run() -> Res<bool> {
+    let names: Vec<String> = std::env::args().skip(1).collect();
+    let [a, b] = &names[..] else { return Err("usage: bw-compare-x11 :1 :2".into()) };
+    let screens = [Screen::open(a)?, Screen::open(b)?];
+    let mut good = true;
+    for (tolerance, allowed, (name, draw)) in TESTS {
+        let mut images = vec![];
+        for s in &screens {
+            // All from the start again.
+            s.c.free_gc(s.gc)?;
+            s.c.create_gc(s.gc, s.pixmap, &CreateGCAux::new().foreground(0x203040).font(s.font).graphics_exposures(0))?;
+            s.c.poly_fill_rectangle(s.pixmap, s.gc, &[rect(0, 0, W, H)])?;
+            draw(s).map_err(|e| format!("{name}: {e}"))?;
+            s.c.sync()?;
+            while let Some(e) = s.c.poll_for_event()? {
+                if let x11rb::protocol::Event::Error(e) = e {
+                    return Err(format!("{name}: {e:?}").into());
+                }
+            }
+            let image = s.c.get_image(ImageFormat::Z_PIXMAP, s.pixmap, 0, 0, W, H, u32::MAX)?.reply()?;
+            images.push(image.data);
+        }
+        let mut differ = vec![];
+        for (i, (p, q)) in images[0].chunks_exact(4).zip(images[1].chunks_exact(4)).enumerate() {
+            let most = p[..3].iter().zip(&q[..3]).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            if most > *tolerance {
+                differ.push((i % W as usize, i / W as usize, most));
+            }
+        }
+        let ok = differ.len() <= *allowed;
+        good &= ok;
+        let first = differ.first().map(|d| format!(", first at {},{} by {}", d.0, d.1, d.2)).unwrap_or_default();
+        println!("{}  {name}: {} pixels differ{first}", if ok { "ok   " } else { "FAIL " }, differ.len());
+        if let Some(folder) = std::env::var_os("COMPARE_SAVE").filter(|_| !differ.is_empty()) {
+            for (i, image) in images.iter().enumerate() {
+                let path = std::path::Path::new(&folder).join(format!("{name}-{i}.ppm"));
+                let rgb: Vec<u8> = image.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+                std::fs::write(path, [format!("P6 {W} {H} 255\n").into_bytes(), rgb].concat())?;
+            }
+        }
+    }
+    Ok(good)
+}
+
+fn main() {
+    match run() {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(1),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    }
+}

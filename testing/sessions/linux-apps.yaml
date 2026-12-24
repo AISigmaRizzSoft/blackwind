@@ -16,17 +16,23 @@ programs:
     args: [blackwind-0]
     after: [compositor]
     grants: [layer]
+  x11:
+    run: bw-x11
+    args: [":49"]
+    after: [compositor]
+    grants: [layer]
   dbus:
     run: bw-dbus
     args: [bus]
     restart: true
   linux-apps:
     run: bw-linux-apps
-    after: [wayland, dbus, shell]
+    after: [wayland, x11, dbus, shell]
     grants: [apps]
     # For the apps it offers.
     env:
       WAYLAND_DISPLAY: blackwind-0
+      DISPLAY: ":49"
       XDG_DATA_DIRS: testing/linux-apps
       XDG_DATA_HOME: /nonexistent
       LC_ALL: C.UTF-8

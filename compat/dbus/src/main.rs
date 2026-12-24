@@ -211,7 +211,11 @@ fn run() -> Result<()> {
         }
         let ids: Vec<u32> = s.apps.keys().copied().collect();
         let mut sources = vec![Wait::read(bus.source())];
-        sources.extend(s.apps.values().map(|a| Wait { source: &a.stream, writable: !a.output.is_empty() }));
+        sources.extend(s.apps.values().map(|a| Wait {
+            source: &a.stream,
+            readable: true,
+            writable: !a.output.is_empty(),
+        }));
         if s.apps.len() < MAX_APPS {
             sources.push(Wait::read(&listener));
         }

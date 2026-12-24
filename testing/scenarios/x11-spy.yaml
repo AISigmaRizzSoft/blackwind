@@ -1,0 +1,22 @@
+# An X11 app can't see what the user does in others. This also moves over the
+# title bar and types there, which are ours.
+session: ../sessions/x11-spy.yaml
+steps:
+  - wait-focus: Hello
+  - key: 30
+  - move: [320, 210]
+  - key: 48
+  - move: [300, 140]
+  - key: 48
+  - press: left
+  - wait-drag: Hello
+  - move: [310, 150]
+  - release: left
+  - key: 30
+  - move: [330, 210]
+  - click: left
+  - expect-screen: menu
+  - move: [10, 10]
+  - click: left
+  - expect-screen: unharmed
+  - wait-program: {name: spy, state: exited, code: 0}

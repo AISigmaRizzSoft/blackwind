@@ -11,8 +11,8 @@ of it is still on a screen in memory, so there is nothing to log into yet.
 
 ## Try it
 
-Needs Rust on Linux 5.4 or later, and libxkbcommon (`libxkbcommon-dev` on Debian and Ubuntu). With `foot`,
-`wl-clipboard` and `gdbus` installed, it also tests those.
+Needs Rust on Linux 5.4 or later, and libxkbcommon (`libxkbcommon-dev` on Debian and Ubuntu). It also tests
+with real Linux apps, as far as they are installed, and says which ones it misses.
 
 ```bash
 ./check.sh
@@ -34,12 +34,13 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
      shared memory, one per layer  windows, pixels, input
 
      Linux apps -- bw-wayland      a layer for all of their windows
+                   bw-x11          an X server that is a layer, too
                    bw-dbus         D-Bus, turned into calls on systemb's bus
                    bw-linux-apps   puts them in the launcher
 ```
 
-BlackWind is a platform of its own. The three programs for Linux apps are optional: nothing else knows about
-Wayland, D-Bus or `.desktop` files, and a session works without them.
+BlackWind is a platform of its own. The four programs for Linux apps are optional: nothing else knows about
+Wayland, X11, D-Bus or `.desktop` files, and a session works without them.
 
 | Directory | What it is |
 |---|---|
@@ -52,6 +53,7 @@ Wayland, D-Bus or `.desktop` files, and a session works without them.
 | `compositor` | Windows, focus, input, drawing |
 | `layers/native` | Library for BlackWind's own windows |
 | `layers/wayland` | `bw-wayland`, which Wayland apps connect to |
+| `layers/x11` | `bw-x11`, our own X server and window manager, which X11 apps connect to |
 | `shell/desktop` | `bw-shell`: background, icons, panel, launcher, menus, Alt+Tab, notifications |
 | `shell/settings` | The settings window |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb |

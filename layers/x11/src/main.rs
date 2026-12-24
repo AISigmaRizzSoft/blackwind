@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MIT
+//! The X11 layer: windows of X11 apps on a BlackWind desktop.
+//!
+//!     bw-x11 :N
+//!
+//! where apps get DISPLAY=:N.
+//!
+//! This is an X server of our own, with no code from X.Org and no Xwayland. It
+//! has no drivers, and it is its own window manager: windows of apps become
+//! ordinary windows on the desktop.
+//!
+//! Apps can't spy on each other as they can on other X servers. Input goes only
+//! to the app whose window has it, and nobody can read what is in somebody
+//! else's window or type into it. See `Server::same_app`.
+mod client;
+mod color;
+mod draw;
+mod ext;
+mod font;
+mod input;
+mod keymap;
+mod manage;
+mod region;
+mod render;
+mod server;
+mod surface;
+mod window;
+
+use bw_native::{Display, Event};
+use bwbus::{until_session_ends, Bus};
+use bwos::unix::{peer, user, Watch};
+use bwos::{wait, Wait};
+use client::Client;
+use input::Input;
+use knight::Fonts;
+use manage::Look;
+use server::Server;
+use std::io::{Error, ErrorKind, Result};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// As many as there are numbers for.
+const MAX_CLIENTS: u32 = 255;
+/// Requests of one app before it is another's turn.
+const TURN: usize = 2000;
+
+impl Server {
+    /// Handle something from the compositor.
+    fn happened(&mut self, event: Event) {
+        let slot = match event {
+            Event::Screen { width, height } => return self.resize_screen(width, height),
+            Event::WindowsChanged | Event::Switch { .. } | Event::Launcher => return,
+            Event::Presented { .. } | Event::Removed { .. } => return,
+            Event::PointerMove { window, .. }
+            | Event::PointerLeave { window }
+            | Event::Button { window, .. }
+            | Event::Scroll { window, .. }
+            | Event::Key { window, .. }
+            | Event::Focus { window, .. }
+            | Event::Held { window, .. }
+            | Event::Close { window }
+            | Event::Configure { window, .. }
+            | Event::Moved { window, .. } => window,
+        };
+        // Late news about a window that is gone.
+        let Some(id) = self.slots.get(&slot).copied() else { return };
+        match event {
+            Event::PointerMove { x, y, .. } => drop(self.point_at(id, x, y)),
+            Event::PointerLeave { .. } => {
+                self.leave_frame(id);
+                self.pointer_moved(None, 0, 0);
+            }
+            Event::Button { button, pressed, x, y, .. } => {
+                let ours = self.point_at(id, x, y);
+                if ours {
+                    self.dismiss_popups();
+                    self.press_frame(id, button, pressed, x, y);
+                } else {
+                    // A click that gets to the app does the same.
+                    self.input.dismiss = false;
+                    // More than three count from eight, after the wheel.
+                    self.button(if button > 3 { button.min(100) as u8 + 4 } else { button as u8 }, pressed);
+                }
+            }
+            Event::Scroll { x, y, .. } => self.scroll(x, y),
+            Event::Key { code, pressed, .. } => self.key(code, pressed),
+            Event::Held { code, .. } => self.key_held(code),
+            Event::Focus { focused, .. } => self.focus_top(id, focused),
+            Event::Close { .. } if self.windows[&id].free => self.input.dismiss = true,
+            Event::Close { .. } => self.ask_to_close(id),
+            Event::Configure { width, height, state, .. } => self.configure_top(id, width as i32, height as i32, state),
+            Event::Moved { x, y, .. } => self.moved_top(id, x, y),
+            _ => {}
+        }
+    }
+
+    /// Handle what an app sent. False if it has left.
+    fn serve(&mut self, id: u32, read: bool) -> Result<bool> {
+        let (screen, mask) = (self.screen, self.windows[&server::ROOT].everyone());
+        let client = self.clients.get_mut(&id).unwrap();
+        let there = !read || client.read()?;
+        client.greet(id, screen, mask)?;
+        for _ in 0..TURN {
+            // Handling one may end the connection of any app.
+            let Some(client) = self.clients.get_mut(&id).filter(|c| c.listens()) else { break };
+            let Some((header, body)) = client.request()? else { break };
+            self.request(id, header, &body);
+            if !self.leaving.is_empty() {
+                break;
+            }
+        }
+        // It may have said something before it left, such as what to paste.
+        Ok(there)
+    }
+
+    fn end(&mut self, id: u32, why: Option<Error>) {
+        if let Some(why) = why.filter(|w| ![ErrorKind::BrokenPipe, ErrorKind::ConnectionReset].contains(&w.kind())) {
+            eprintln!("x11: closed the connection of app {id}: {why}");
+        }
+        self.remove_client(id);
+    }
+
+    fn accept(&mut self, listener: &UnixListener) {
+        while let Ok((stream, _)) = listener.accept() {
+            let free = (1..=MAX_CLIENTS).find(|i| !self.clients.contains_key(i));
+            let (Some(id), Ok((owner, process))) = (free, peer(&stream)) else { continue };
+            // The folder of the socket may be open to everybody.
+            if owner == user() && stream.set_nonblocking(true).is_ok() {
+                self.clients.insert(id, Client::new(stream, process));
+            }
+        }
+    }
+}
+
+/// Where apps look for a display.
+fn socket_path(name: &str) -> Result<PathBuf> {
+    let number = name.strip_prefix(':').and_then(|n| n.parse::<u16>().ok());
+    let number = number.ok_or_else(|| Error::other(format!("{name} is not a display, such as :1")))?;
+    let folder = Path::new("/tmp/.X11-unix");
+    if std::fs::create_dir(folder).is_ok() {
+        // For everybody, like /tmp itself: others may have displays too.
+        std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o1777))?;
+    }
+    Ok(folder.join(format!("X{number}")))
+}
+
+fn listen(path: &Path) -> Result<UnixListener> {
+    let fail = |e: Error| Error::other(format!("{}: {e}", path.display()));
+    if UnixStream::connect(path).is_ok() {
+        return Err(fail(ErrorKind::AddrInUse.into()));
+    }
+    // Left over from one that crashed.
+    if std::fs::symlink_metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())) {
+        std::fs::remove_file(path).map_err(fail)?;
+    }
+    let listener = UnixListener::bind(path).map_err(fail)?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [name] = &args[..] else { return Err(Error::other("usage: bw-x11 :N")) };
+    let mut bus = Bus::connect()?;
+    let mut display = Display::open(&mut bus)?;
+    let screen = loop {
+        match display.next_event()? {
+            Some(Event::Screen { width, height }) => break (width, height),
+            Some(_) => {}
+            None => display.wait(&bus)?,
+        }
+    };
+    let fonts = match std::env::var_os("KNIGHT_FONTS") {
+        Some(folder) => Fonts::in_folder(Path::new(&folder)),
+        None => Fonts::installed(),
+    };
+    let look = Look::new(fonts.ok_or_else(|| Error::other("no fonts found"))?);
+    let mut server = Server::new(display, screen, Input::new()?, look);
+    let listener = Watch(listen(&socket_path(name)?)?);
+    bus.ready()?;
+
+    loop {
+        while let Some(call) = bus.next_call()? {
+            bus.reply(&call, Err("no methods here".into()))?;
+        }
+        while let Some(event) = server.display.next_event()? {
+            server.happened(event);
+        }
+        server.dismiss_popups();
+        server.repeat_key();
+        for id in std::mem::take(&mut server.leaving) {
+            server.end(id, None);
+        }
+        server.draw_tops();
+        if let Some(e) = server.lost.take() {
+            return Err(e);
+        }
+        for id in server.clients.keys().copied().collect::<Vec<_>>() {
+            if let Err(e) = server.clients.get_mut(&id).unwrap().write() {
+                server.end(id, Some(e));
+            }
+        }
+
+        // Some may have more to do than fits in one turn.
+        let busy = |c: &Client| c.listens() && c.has_request();
+        let ids: Vec<(u32, bool)> = server.clients.iter().map(|(id, c)| (*id, busy(c))).collect();
+        let mut sources = vec![Wait::read(server.display.source()), Wait::read(bus.source()), Wait::read(&listener)];
+        sources.extend(server.clients.values().map(|c| Wait {
+            source: &c.stream,
+            readable: c.listens(),
+            writable: !c.output.is_empty(),
+        }));
+        let now = Instant::now();
+        let until = server.input.repeat_at().map(|at| at.saturating_duration_since(now));
+        let until =
+            if ids.iter().any(|i| i.1) || !server.leaving.is_empty() { Some(Default::default()) } else { until };
+        let ready = wait(&sources, until)?;
+        drop(sources);
+        if ready[2] {
+            server.accept(&listener.0);
+        }
+        for ((id, busy), ready) in ids.into_iter().zip(&ready[3..]) {
+            if (*ready || busy) && server.clients.contains_key(&id) {
+                match server.serve(id, *ready) {
+                    Ok(true) => {}
+                    Ok(false) => server.end(id, None),
+                    Err(e) => server.end(id, Some(e)),
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    if let Err(e) = until_session_ends(run()) {
+        eprintln!("x11: {e}");
+        std::process::exit(1);
+    }
+}

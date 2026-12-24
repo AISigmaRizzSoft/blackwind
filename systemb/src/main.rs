@@ -424,7 +424,7 @@ impl Broker {
 
 impl<'a> From<&'a Peer> for Wait<'a> {
     fn from(p: &'a Peer) -> Self {
-        Wait { source: p.channel.as_ref().expect("connected"), writable: !p.queue.is_empty() }
+        Wait { source: p.channel.as_ref().expect("connected"), readable: true, writable: !p.queue.is_empty() }
     }
 }
 

@@ -35,7 +35,7 @@ pub fn wait(sources: &[Wait], timeout: Option<Duration>) -> Result<Vec<bool>> {
         .iter()
         .map(|w| libc::pollfd {
             fd: w.source.raw(),
-            events: libc::POLLIN | if w.writable { libc::POLLOUT } else { 0 },
+            events: if w.readable { libc::POLLIN } else { 0 } | if w.writable { libc::POLLOUT } else { 0 },
             revents: 0,
         })
         .collect();
@@ -128,7 +128,7 @@ impl Channel {
     /// Send, waiting for room if needed.
     pub fn send(&self, bytes: &[u8], handles: &[&Handle]) -> Result<()> {
         while !self.try_send(bytes, handles)? {
-            wait(&[Wait { source: self, writable: true }], None)?;
+            wait(&[Wait { source: self, readable: true, writable: true }], None)?;
         }
         Ok(())
     }

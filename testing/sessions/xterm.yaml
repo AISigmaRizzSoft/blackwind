@@ -1,0 +1,23 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":46"]
+    after: [compositor]
+    grants: [layer]
+  app:
+    run: xterm
+    args: 
+      - -T
+      - Terminal
+      - -e
+      - sh
+      - -c
+      # Shows what was typed, then what another app gives back.
+      - 'title() { printf "\033]2;%s\007" "$1"; }; read a; title "typed $a"; echo "$a and more" | xclip -i; title "pasted $(xclip -o)"; read b'
+    after: [x11]
+    env: {DISPLAY: ":46", LC_ALL: C.UTF-8}

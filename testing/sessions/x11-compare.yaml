@@ -1,0 +1,19 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":43"]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  xvfb:
+    run: Xvfb
+    args: [":44", -screen, "0", 800x600x24, -noreset, -nolisten, tcp]
+  compare:
+    run: bw-compare-x11
+    args: [":43", ":44"]
+    after: [x11]

@@ -1,0 +1,4 @@
+# Our X server draws the same as X.org's.
+session: ../sessions/x11-compare.yaml
+steps:
+  - wait-program: {name: compare, state: exited, code: 0}

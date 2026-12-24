@@ -1,0 +1,918 @@
+// SPDX-License-Identifier: MIT
+//! What a window manager does: windows below the root become windows on the
+//! desktop. The parts that only the user can decide, such as where they are, are
+//! up to the compositor.
+use crate::region::Rect;
+use crate::server::*;
+use crate::surface::{copy, Mode, Shared, Surface};
+use crate::window::Window;
+use bw_app::settings::{self, Settings};
+use bw_native::{Popup, MAXIMIZED, MAX_SIZE};
+use bwwm::{Area, BOTTOM, FULLSCREEN, LEFT, MINIMIZED, RIGHT, TOP};
+use knight::{Action, Align, Event, Fonts, Id, Origin, Ui};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use x11rb_protocol::protocol::xproto::*;
+
+/// Around windows with our title bar, for resizing with the pointer.
+const MARGIN: i32 = 6;
+/// How far from a corner it still resizes both ways.
+const CORNER: i32 = 18;
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+/// Windows on screen for one app.
+const MAX_TOPS: usize = 100;
+/// Pixels in all windows together. The compositor has a limit for a layer, and
+/// each window has two buffers, and four for a moment while it is resized.
+const MAX_AREA: i64 = 120 << 20;
+
+/// How title bars look.
+pub struct Look {
+    fonts: Fonts,
+    css: String,
+    theme: String,
+}
+
+const CSS: &str = "
+window { background: transparent; border: none; padding: 0 }
+.headerbar { padding: 3px 5px 3px 14px; min-height: 28px; border-radius: 12px 12px 0 0 }
+window.maximized .headerbar { border-radius: 0 }
+.headerbar button { background: transparent; border-radius: 13px; padding: 0; min-width: 26px; min-height: 26px }
+.headerbar button:hover { background: @control }
+.headerbar button.close:hover { background: #d43c4a; color: white }
+";
+
+impl Look {
+    pub fn new(fonts: Fonts) -> Look {
+        Look { fonts, css: Settings::load().css() + CSS, theme: settings::theme() }
+    }
+}
+
+struct Frame {
+    ui: Ui,
+    title: Id,
+    buttons: [Id; 3],
+    height: i32,
+    /// The last press on the bar itself.
+    pressed: Option<Instant>,
+    /// Whether the button that is down went down here.
+    holds: bool,
+}
+
+impl Frame {
+    fn new(look: &Look, title: &str) -> Frame {
+        let mut ui = Ui::new(look.fonts.clone(), title);
+        for p in ui.set_css(Origin::App, &look.css).into_iter().chain(ui.set_css(Origin::Theme, &look.theme)) {
+            eprintln!("title bar: {p}");
+        }
+        let bar = ui.row(2.0);
+        ui.set_class(bar, "headerbar", true);
+        ui.set_expand(bar, true, false);
+        let label = ui.short_text(title);
+        ui.set_expand(label, true, false);
+        ui.set_align(label, Align::Start, Align::Center);
+        ui.add(bar, label);
+        let buttons = [("–", "Minimize", "minimize"), ("□", "Maximize", "maximize"), ("×", "Close", "close")];
+        let buttons = buttons.map(|(text, name, class)| {
+            let b = ui.button(text);
+            ui.set_label(b, name);
+            ui.set_class(b, class, true);
+            ui.set_align(b, Align::Center, Align::Center);
+            ui.add(bar, b);
+            b
+        });
+        let root = ui.root();
+        ui.add(root, bar);
+        let height = ui.height_for(400.0).ceil().clamp(1.0, 200.0) as i32;
+        Frame { ui, title: label, buttons, height, pressed: None, holds: false }
+    }
+}
+
+/// A window on the desktop.
+pub struct Top {
+    pub canvas: Shared,
+    /// None if there are too many.
+    slot: Option<u32>,
+    /// For menus and the like: the top that it belongs to.
+    parent: Option<u32>,
+    frame: Option<Frame>,
+    /// How much of each side isn't part of what the user sees as the window:
+    /// left, right, top, bottom.
+    extents: [i32; 4],
+    state: u32,
+    /// The size to go back to from being maximized.
+    first: (i32, i32),
+    /// What the compositor asked for.
+    wanted: Option<(i32, i32)>,
+    dirty: bool,
+    /// Whether it was ever shown.
+    shown: bool,
+}
+
+impl Top {
+    /// What we add around the app's part: left, top, and in total each way.
+    fn added(&self) -> (i32, i32, i32, i32) {
+        let title = self.frame.as_ref().filter(|_| self.state & FULLSCREEN == 0).map_or(0, |f| f.height);
+        let m = if title > 0 && self.state & MAXIMIZED == 0 { MARGIN } else { 0 };
+        (m, m + title, 2 * m, 2 * m + title)
+    }
+
+    /// The part the user sees as the window, for this size of the app's part.
+    fn geometry(&self, w: i32, h: i32) -> Rect {
+        let (left, top, ..) = self.added();
+        if self.frame.is_some() {
+            return Rect { x0: left, y0: left, x1: left + w, y1: top + h };
+        }
+        let [l, r, t, b] = self.extents;
+        let r = Rect { x0: l, y0: t, x1: w - r, y1: h - b };
+        if r.is_empty() {
+            Rect::new(0, 0, w, h)
+        } else {
+            r
+        }
+    }
+}
+
+fn area(r: Rect) -> Area {
+    Area { x: r.x0 as u32, y: r.y0 as u32, w: r.w() as u32, h: r.h() as u32 }
+}
+
+/// Which edges a point in the margin is for.
+fn edges(x: i32, y: i32, w: i32, h: i32) -> u32 {
+    let near = |v: i32, all: i32, limit: i32, less: u32, more: u32| {
+        if v < limit {
+            less
+        } else if v >= all - limit {
+            more
+        } else {
+            0
+        }
+    };
+    let on = near(x, w, MARGIN, LEFT, RIGHT) | near(y, h, MARGIN, TOP, BOTTOM);
+    if on == 0 {
+        0
+    } else {
+        near(x, w, CORNER, LEFT, RIGHT) | near(y, h, CORNER, TOP, BOTTOM)
+    }
+}
+
+const SUPPORTED: [&str; 26] = [
+    "_NET_SUPPORTED",
+    "_NET_SUPPORTING_WM_CHECK",
+    "_NET_WM_NAME",
+    "_NET_WM_PID",
+    "_NET_ACTIVE_WINDOW",
+    "_NET_CLIENT_LIST",
+    "_NET_WORKAREA",
+    "_NET_NUMBER_OF_DESKTOPS",
+    "_NET_CURRENT_DESKTOP",
+    "_NET_DESKTOP_GEOMETRY",
+    "_NET_DESKTOP_VIEWPORT",
+    "_NET_CLOSE_WINDOW",
+    "_NET_FRAME_EXTENTS",
+    "_NET_REQUEST_FRAME_EXTENTS",
+    "_NET_WM_MOVERESIZE",
+    "_NET_WM_STATE",
+    "_NET_WM_STATE_FULLSCREEN",
+    "_NET_WM_STATE_MAXIMIZED_VERT",
+    "_NET_WM_STATE_MAXIMIZED_HORZ",
+    "_NET_WM_STATE_FOCUSED",
+    "_NET_WM_STATE_HIDDEN",
+    "_NET_WM_WINDOW_TYPE",
+    "_NET_WM_WINDOW_TYPE_NORMAL",
+    "_NET_WM_WINDOW_TYPE_DIALOG",
+    "_GTK_FRAME_EXTENTS",
+    "UTF8_STRING",
+];
+
+impl Server {
+    pub fn set_up_root(&mut self) {
+        let (w, h) = (self.screen.0 as i32, self.screen.1 as i32);
+        let plain = Window { depth: 24, visual: VISUAL, colormap: COLORMAP, mapped: true, w, h, ..Default::default() };
+        self.windows.insert(ROOT, plain);
+        // Never shown. Others look at it to see that somebody manages windows.
+        let check = Window { parent: ROOT, w: 1, h: 1, depth: 24, visual: VISUAL, ..Default::default() };
+        self.windows.insert(MANAGER, check);
+        for id in [ROOT, MANAGER] {
+            self.set_numbers(id, "_NET_SUPPORTING_WM_CHECK", "WINDOW", &[MANAGER]);
+        }
+        let (name, utf8) = (self.atom("_NET_WM_NAME"), self.atom("UTF8_STRING"));
+        self.set_property(MANAGER, name, utf8, 8, b"BlackWind".to_vec());
+        let supported = SUPPORTED.map(|n| self.atom(n));
+        self.set_numbers(ROOT, "_NET_SUPPORTED", "ATOM", &supported);
+        self.set_numbers(ROOT, "_NET_NUMBER_OF_DESKTOPS", "CARDINAL", &[1]);
+        self.set_numbers(ROOT, "_NET_CURRENT_DESKTOP", "CARDINAL", &[0]);
+        self.set_numbers(ROOT, "_NET_DESKTOP_VIEWPORT", "CARDINAL", &[0, 0]);
+        // Being the owner of these says that windows are managed, and that they
+        // can have transparent parts.
+        for name in ["WM_S0", "_NET_WM_CM_S0"] {
+            let (selection, since) = (self.atom(name), self.time());
+            self.selections.insert(selection, Selection { client: 0, window: MANAGER, since });
+        }
+        self.show_screen();
+        self.show_active();
+        self.show_list();
+    }
+
+    fn show_screen(&mut self) {
+        let (w, h) = self.screen;
+        self.set_numbers(ROOT, "_NET_DESKTOP_GEOMETRY", "CARDINAL", &[w, h]);
+        self.set_numbers(ROOT, "_NET_WORKAREA", "CARDINAL", &[0, 0, w, h]);
+    }
+
+    pub fn resize_screen(&mut self, w: u32, h: u32) {
+        self.screen = (w, h);
+        let root = self.windows.get_mut(&ROOT).unwrap();
+        (root.w, root.h) = (w as i32, h as i32);
+        self.show_screen();
+        self.tell_configured(ROOT);
+        self.screen_changed();
+    }
+
+    fn show_list(&mut self) {
+        let ordinary = |w: &&u32| self.windows[w].top.as_ref().is_some_and(|t| t.parent.is_none());
+        let list: Vec<u32> = self.windows[&ROOT].children.iter().filter(ordinary).copied().collect();
+        self.set_numbers(ROOT, "_NET_CLIENT_LIST", "WINDOW", &list);
+    }
+
+    pub fn show_active(&mut self) {
+        self.set_numbers(ROOT, "_NET_ACTIVE_WINDOW", "WINDOW", &[self.input.active.unwrap_or(0)]);
+        let tops: Vec<u32> = self.windows[&ROOT].children.clone();
+        tops.into_iter().for_each(|t| self.show_state(t));
+    }
+
+    /// Put a window's states in its property.
+    fn show_state(&mut self, id: u32) {
+        let Some(top) = self.windows.get(&id).and_then(|w| w.top.as_ref()).filter(|t| t.parent.is_none()) else {
+            return;
+        };
+        let state = top.state;
+        let ours = [
+            ("_NET_WM_STATE_MAXIMIZED_VERT", state & MAXIMIZED != 0),
+            ("_NET_WM_STATE_MAXIMIZED_HORZ", state & MAXIMIZED != 0),
+            ("_NET_WM_STATE_FULLSCREEN", state & FULLSCREEN != 0),
+            ("_NET_WM_STATE_HIDDEN", state & MINIMIZED != 0),
+            ("_NET_WM_STATE_FOCUSED", self.input.active == Some(id)),
+        ];
+        let ours = ours.map(|(n, on)| (self.atom(n), on));
+        let old = self.numbers(id, "_NET_WM_STATE").unwrap_or_default();
+        let mut new: Vec<u32> = old.iter().copied().filter(|a| !ours.iter().any(|(o, _)| o == a)).collect();
+        new.extend(ours.iter().filter(|(_, on)| *on).map(|(a, _)| *a));
+        if new != old {
+            self.set_numbers(id, "_NET_WM_STATE", "ATOM", &new);
+        }
+    }
+
+    // Reading what apps say about their windows.
+
+    fn numbers(&mut self, id: u32, name: &str) -> Option<Vec<u32>> {
+        let atom = self.atom(name);
+        let p = self.windows.get(&id)?.properties.get(&atom).filter(|p| p.format == 32)?;
+        Some(p.data.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect())
+    }
+
+    fn title(&mut self, id: u32) -> String {
+        let read = |s: &mut Self, name| {
+            let atom = s.atom(name);
+            let p = s.windows.get(&id)?.properties.get(&atom).filter(|p| p.format == 8 && !p.data.is_empty())?;
+            let data = &p.data[..p.data.len().min(1000)];
+            // Older ones are Latin-1, unless they aren't.
+            let text = match std::str::from_utf8(data) {
+                Ok(t) => t.to_string(),
+                Err(e) if name == "_NET_WM_NAME" => String::from_utf8_lossy(&data[..e.valid_up_to()]).into(),
+                Err(_) => data.iter().map(|b| *b as char).collect(),
+            };
+            Some(text.trim_end_matches('\0').to_string())
+        };
+        read(self, "_NET_WM_NAME").or_else(|| read(self, "WM_NAME")).unwrap_or_default()
+    }
+
+    /// The name of the program, as in its `.desktop` file.
+    fn app_name(&mut self, id: u32) -> String {
+        let atom = self.atom("WM_CLASS");
+        let class = self.windows.get(&id).and_then(|w| w.properties.get(&atom));
+        let class = class.map(|p| String::from_utf8_lossy(&p.data[..p.data.len().min(200)]).into_owned());
+        class.and_then(|c| c.split('\0').nth(1).map(String::from)).unwrap_or_default()
+    }
+
+    /// Whether to give a window focus, and whether to ask it to take it.
+    pub fn focus_hints(&mut self, id: u32) -> (bool, bool) {
+        let hints = self.numbers(id, "WM_HINTS").unwrap_or_default();
+        let input = hints.len() < 2 || hints[0] & 1 == 0 || hints[1] != 0;
+        (input, self.has_protocol(id, "WM_TAKE_FOCUS"))
+    }
+
+    fn has_protocol(&mut self, id: u32, name: &str) -> bool {
+        let atom = self.atom(name);
+        self.numbers(id, "WM_PROTOCOLS").is_some_and(|p| p.contains(&atom))
+    }
+
+    pub fn send_protocol(&mut self, id: u32, name: &str, time: u32) {
+        let (type_, what) = (self.atom("WM_PROTOCOLS"), self.atom(name));
+        let data = ClientMessageData::from([what, time, 0, 0, 0]);
+        let e = ClientMessageEvent {
+            response_type: CLIENT_MESSAGE_EVENT | 0x80,
+            format: 32,
+            sequence: 0,
+            window: id,
+            type_,
+            data,
+        };
+        self.event(Self::owner(id), e);
+    }
+
+    /// Smallest and largest size of the app's part, and in which steps it
+    /// grows, starting where.
+    fn limits(&mut self, id: u32) -> [(i32, i32); 4] {
+        let h = self.numbers(id, "WM_NORMAL_HINTS").unwrap_or_default();
+        let pair = |bit: u32, i: usize, other: (i32, i32)| {
+            let get = |i: usize| h.get(i).map(|v| (*v as i32).clamp(0, MAX_SIZE as i32));
+            let on = h.first().is_some_and(|f| f & bit != 0);
+            on.then(|| Some((get(i)?, get(i + 1)?))).flatten().unwrap_or(other)
+        };
+        let most = (MAX_SIZE as i32, MAX_SIZE as i32);
+        let base = pair(256, 15, pair(16, 5, (0, 0)));
+        let max = pair(32, 7, most);
+        let max = (if max.0 == 0 { most.0 } else { max.0 }, if max.1 == 0 { most.1 } else { max.1 });
+        let step = pair(64, 9, (1, 1));
+        [pair(16, 5, base), max, (step.0.max(1), step.1.max(1)), base]
+    }
+
+    fn wants_frame(&mut self, id: u32) -> bool {
+        let w = &self.windows[&id];
+        if w.free || w.input_only {
+            return false;
+        }
+        let motif = self.numbers(id, "_MOTIF_WM_HINTS").unwrap_or_default();
+        let none = motif.len() >= 3 && motif[0] & 2 != 0 && motif[2] == 0;
+        !none && self.numbers(id, "_GTK_FRAME_EXTENTS").is_none()
+    }
+
+    // Windows coming and going.
+
+    /// The top that a menu belongs to.
+    fn popup_parent(&mut self, id: u32) -> Option<u32> {
+        if !self.windows[&id].free {
+            return None;
+        }
+        let said = self.numbers(id, "WM_TRANSIENT_FOR").and_then(|p| p.first().copied());
+        let said = said.filter(|p| self.windows.contains_key(p)).and_then(|p| self.top_of(p));
+        let active = self.input.active;
+        let c = Self::owner(id);
+        let same = |t: &u32| Self::owner(*t) == c;
+        let others: Vec<u32> = self.windows[&ROOT].children.iter().rev().copied().collect();
+        // Opened last is on top.
+        let popup = |t: &u32| self.windows[t].free && same(t);
+        let candidates = said.into_iter().chain(others.iter().copied().filter(popup));
+        let candidates = candidates.chain(active.filter(same)).chain(others.iter().copied().filter(same)).chain(active);
+        candidates.into_iter().find(|t| {
+            *t != id
+                && self.windows[t].top.as_ref().is_some_and(|t| t.slot.is_some())
+                && !self.popup_line(*t).contains(&id)
+        })
+    }
+
+    /// A popup, what it belongs to, and so on.
+    fn popup_line(&self, id: u32) -> Vec<u32> {
+        let next = |t: &u32| self.windows.get(t)?.top.as_ref()?.parent;
+        std::iter::successors(Some(id), next).take(bwwm::MAX_WINDOWS).collect()
+    }
+
+    /// Get everything ready before a window below the root is mapped.
+    pub fn prepare_top(&mut self, id: u32) {
+        let limit = |v: i32| v.clamp(1, MAX_SIZE as i32 - 300);
+        let w = self.windows.get_mut(&id).unwrap();
+        // Menus have one, but others get a frame from us.
+        w.border = if w.free { w.border.min(100) } else { 0 };
+        if w.input_only {
+            return;
+        }
+        (w.w, w.h) = (limit(w.w), limit(w.h));
+        let (size, border, depth) = ((w.w, w.h), 2 * w.border, w.depth);
+        let parent = self.popup_parent(id);
+        let title = self.title(id);
+        let frame = self.wants_frame(id).then(|| Frame::new(&self.look, &title));
+        let mut state = 0;
+        let asked = self.numbers(id, "_NET_WM_STATE").unwrap_or_default();
+        let bits = [("_NET_WM_STATE_MAXIMIZED_VERT", MAXIMIZED), ("_NET_WM_STATE_FULLSCREEN", FULLSCREEN)];
+        for (name, bit) in bits {
+            state |= if asked.contains(&self.atom(name)) { bit } else { 0 };
+        }
+        let mut top = Top {
+            canvas: Rc::new(RefCell::new(Surface::new(size.0 + border, size.1 + border, depth))),
+            slot: None,
+            parent,
+            frame,
+            extents: [0; 4],
+            state: 0,
+            first: size,
+            wanted: None,
+            dirty: true,
+            shown: false,
+        };
+        top.extents = self.read_extents(id);
+        self.windows.get_mut(&id).unwrap().top = Some(top);
+        self.open_slot(id);
+        let w = &self.windows[&id];
+        if !w.free {
+            self.set_numbers(id, "WM_STATE", "WM_STATE", &[1, 0]);
+            self.show_extents(id);
+            self.raise(id);
+            self.show_list();
+            self.show_state(id);
+        }
+        if let Some(slot) = self.slot(id).filter(|_| state != 0) {
+            // Drawn first, since the compositor has to know the window.
+            self.draw_top(id);
+            let r = self.display.set_state(slot, state);
+            self.sent(r);
+        }
+    }
+
+    fn slot(&self, id: u32) -> Option<u32> {
+        self.windows.get(&id)?.top.as_ref()?.slot
+    }
+
+    fn open_slot(&mut self, id: u32) {
+        let c = Self::owner(id);
+        let shown = |w: &u32| self.windows[w].top.as_ref().is_some_and(|t| t.slot.is_some());
+        let tops: Vec<u32> = self.windows[&ROOT].children.iter().copied().filter(shown).collect();
+        let used: i64 = tops.iter().map(|t| self.windows[t].w as i64 * self.windows[t].h as i64).sum();
+        let mine = tops.iter().filter(|t| Self::owner(**t) == c).count();
+        let w = &self.windows[&id];
+        let (_, _, more_w, more_h) = w.top.as_ref().unwrap().added();
+        let (width, height) = ((w.outer().w() + more_w) as u32, (w.outer().h() + more_h) as u32);
+        if mine >= MAX_TOPS || used + width as i64 * height as i64 > MAX_AREA {
+            eprintln!("x11: too many windows, not showing one of app {c}");
+            return;
+        }
+        let title = self.title(id);
+        // It says no by itself if there are too many in all.
+        let Ok(slot) = self.display.create(&title, width, height) else { return };
+        self.slots.insert(slot, id);
+        self.windows.get_mut(&id).unwrap().top.as_mut().unwrap().slot = Some(slot);
+    }
+
+    /// A window below the root was unmapped.
+    pub fn close_top(&mut self, id: u32) {
+        let Some(top) = self.windows.get_mut(&id).and_then(|w| w.top.take()) else { return };
+        self.close_slot(top.slot);
+        // Menus on it need something else to belong to.
+        let on = |w: &&u32| self.windows[w].top.as_ref().is_some_and(|t| t.parent == Some(id));
+        let popups: Vec<u32> = self.windows[&ROOT].children.iter().filter(on).copied().collect();
+        for p in popups {
+            let old = self.slot(p);
+            self.close_slot(old);
+            let parent = self.popup_parent(p);
+            let top = self.windows.get_mut(&p).unwrap().top.as_mut().unwrap();
+            (top.slot, top.parent, top.dirty, top.shown) = (None, parent, true, false);
+            self.open_slot(p);
+        }
+        if self.input.active == Some(id) {
+            self.focus_top(id, false);
+        }
+        if !self.windows[&id].free {
+            self.set_numbers(id, "WM_STATE", "WM_STATE", &[0, 0]);
+            let state = self.atom("_NET_WM_STATE");
+            self.delete_property(id, state);
+            self.show_list();
+        }
+    }
+
+    fn close_slot(&mut self, slot: Option<u32>) {
+        if let Some(slot) = slot {
+            self.slots.remove(&slot);
+            let r = self.display.destroy(slot);
+            self.sent(r);
+        }
+    }
+
+    pub fn raise(&mut self, id: u32) {
+        let root = self.windows.get_mut(&ROOT).unwrap();
+        if root.children.contains(&id) {
+            root.children.retain(|c| *c != id);
+            root.children.push(id);
+            // Its popups stay above it.
+            let popups: Vec<u32> = self.windows[&ROOT]
+                .children
+                .iter()
+                .copied()
+                .filter(|c| self.popup_line(*c)[1..].contains(&id))
+                .collect();
+            let root = self.windows.get_mut(&ROOT).unwrap();
+            root.children.retain(|c| !popups.contains(c));
+            root.children.extend(popups);
+        }
+    }
+
+    // Size.
+
+    fn read_extents(&mut self, id: u32) -> [i32; 4] {
+        let e = self.numbers(id, "_GTK_FRAME_EXTENTS").unwrap_or_default();
+        std::array::from_fn(|i| if e.len() == 4 { (e[i] as i32).clamp(0, 500) } else { 0 })
+    }
+
+    fn show_extents(&mut self, id: u32) {
+        let top = self.windows[&id].top.as_ref();
+        let (left, title, ..) = top.map_or((0, 0, 0, 0), |t| t.added());
+        self.set_numbers(id, "_NET_FRAME_EXTENTS", "CARDINAL", &[0, 0, (title - left) as u32, 0]);
+    }
+
+    /// Give a top a new size for the app's part.
+    fn set_size(&mut self, id: u32, width: i32, height: i32) {
+        let limit = |v: i32| v.clamp(1, MAX_SIZE as i32 - 300);
+        let (width, height) = (limit(width), limit(height));
+        let w = &self.windows[&id];
+        if (w.w, w.h) != (width, height) {
+            self.rearrange(id, |s| {
+                s.resize_inside(id, width, height);
+                let w = s.windows.get_mut(&id).unwrap();
+                let Some(top) = &mut w.top else { return };
+                let mut new = Surface::new(width + 2 * w.border, height + 2 * w.border, w.depth);
+                let all = new.bounds().into();
+                copy(&mut new, &all, &top.canvas.borrow(), 0, 0, Mode::COPY);
+                *top.canvas.borrow_mut() = new;
+            });
+        }
+        self.mark(id);
+    }
+
+    /// Tell an app where its window is and how large, even if that is what it
+    /// was. It may be waiting for an answer.
+    fn answer_configure(&mut self, id: u32) {
+        self.tell_configured(id);
+    }
+
+    /// An app asks for a size.
+    pub fn resize_top(&mut self, id: u32, width: i32, height: i32) {
+        let w = self.windows.get_mut(&id).unwrap();
+        if let Some(top) = w.top.as_mut().filter(|_| (w.w, w.h) != (width, height)) {
+            top.first = (width, height);
+            if top.state & (MAXIMIZED | FULLSCREEN) == 0 {
+                top.wanted = None;
+                self.set_size(id, width, height);
+            }
+        } else if w.top.is_none() {
+            (w.w, w.h) = (width, height);
+        }
+        self.answer_configure(id);
+    }
+
+    pub fn move_free_top(&mut self, id: u32, x: i32, y: i32) {
+        let w = self.windows.get_mut(&id).unwrap();
+        if (w.x, w.y) != (x, y) {
+            (w.x, w.y) = (x, y);
+            self.mark(id);
+            self.pointer_maybe_moved();
+        }
+    }
+
+    /// The compositor wants a size or state. Zero is up to us.
+    pub fn configure_top(&mut self, id: u32, width: i32, height: i32, state: u32) {
+        let [min, max, step, base] = self.limits(id);
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        let Some(top) = &mut w.top else { return };
+        top.state = state;
+        if let Some(f) = &mut top.frame {
+            let root = f.ui.root();
+            f.ui.set_class(root, "maximized", state & MAXIMIZED != 0);
+        }
+        let free = state & (MAXIMIZED | FULLSCREEN) == 0;
+        let (_, _, more_w, more_h) = top.added();
+        let (around_w, around_h) = match top.frame {
+            Some(_) => {
+                let m = if more_w > 0 { 2 * MARGIN } else { 0 };
+                (0, m - more_h)
+            }
+            None => (top.extents[0] + top.extents[1], top.extents[2] + top.extents[3]),
+        };
+        let side = |asked: i32, first: i32, around: i32, i: fn((i32, i32)) -> i32| {
+            if asked == 0 {
+                return first;
+            }
+            let v = asked.saturating_add(around);
+            if !free {
+                return v;
+            }
+            let v = i(base) + (v - i(base)).max(0) / i(step) * i(step);
+            v.max(i(min)).min(i(max).max(i(min)))
+        };
+        let size = (side(width, top.first.0, around_w, |p| p.0), side(height, top.first.1, around_h, |p| p.1));
+        top.wanted = (width != 0 && height != 0).then_some((width, height));
+        if free {
+            top.first = size;
+        }
+        // It waits for an answer even if nothing changed.
+        top.dirty = true;
+        self.set_size(id, size.0, size.1);
+        self.show_state(id);
+        self.show_extents(id);
+        self.answer_configure(id);
+    }
+
+    /// Where the compositor has put a window.
+    pub fn moved_top(&mut self, id: u32, x: i32, y: i32) {
+        let w = self.windows.get_mut(&id).unwrap();
+        let Some(top) = w.top.as_ref().filter(|t| t.parent.is_none()) else { return };
+        let geometry = top.geometry(w.w, w.h);
+        let (left, title, ..) = top.added();
+        let new = (x - geometry.x0 + left, y - geometry.y0 + title);
+        if (w.x, w.y) != new {
+            (w.x, w.y) = new;
+            self.answer_configure(id);
+            // Those that belong to it are placed relative to it.
+            let on = |w: &&u32| self.windows[w].top.as_ref().is_some_and(|t| t.parent == Some(id));
+            let popups: Vec<u32> = self.windows[&ROOT].children.iter().filter(on).copied().collect();
+            popups.into_iter().for_each(|p| self.mark(p));
+        }
+    }
+
+    /// A property changed that says something about the window.
+    pub fn hint_changed(&mut self, id: u32, atom: u32) {
+        if self.windows.get(&id).is_none_or(|w| w.top.is_none()) {
+            return;
+        }
+        match self.atom_name(atom) {
+            b"_NET_WM_NAME" | b"WM_NAME" => {
+                let title = self.title(id);
+                let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
+                if let Some(f) = &mut top.frame {
+                    f.ui.set_text(f.title, &title);
+                }
+            }
+            b"_GTK_FRAME_EXTENTS" | b"_MOTIF_WM_HINTS" => {
+                let (wants, extents) = (self.wants_frame(id), self.read_extents(id));
+                let title = self.title(id);
+                let frame = wants.then(|| Frame::new(&self.look, &title));
+                let w = self.windows.get_mut(&id).unwrap();
+                let top = w.top.as_mut().unwrap();
+                if wants != top.frame.is_some() {
+                    top.frame = frame;
+                }
+                if top.extents == extents {
+                    self.show_extents(id);
+                    return self.mark(id);
+                }
+                top.extents = extents;
+                if let Some((width, height)) = top.wanted.filter(|_| !wants) {
+                    let state = top.state;
+                    self.configure_top(id, width, height, state);
+                }
+            }
+            b"WM_CLASS" => {}
+            _ => return,
+        }
+        self.mark(id);
+    }
+
+    // Showing.
+
+    /// A window has to be shown again.
+    pub fn mark(&mut self, id: u32) {
+        if let Some(top) = self.windows.get_mut(&id).and_then(|w| w.top.as_mut()) {
+            top.dirty = true;
+        }
+    }
+
+    /// Send windows that changed to the compositor.
+    pub fn draw_tops(&mut self) {
+        let due = |w: &&u32| self.windows[w].top.as_ref().is_some_and(|t| t.dirty && t.slot.is_some());
+        let mut tops: Vec<u32> = self.windows[&ROOT].children.iter().filter(due).copied().collect();
+        // Popups need what they belong to first.
+        tops.sort_by_key(|t| self.popup_line(*t).len());
+        tops.into_iter().for_each(|t| self.draw_top(t));
+    }
+
+    fn draw_top(&mut self, id: u32) {
+        let Some(slot) = self.slot(id) else { return };
+        if !self.display.is_ready(slot) {
+            return;
+        }
+        let w = &self.windows[&id];
+        let top = w.top.as_ref().unwrap();
+        let mut place = None;
+        if let Some(parent) = top.parent.filter(|_| w.free) {
+            let p = &self.windows[&parent];
+            let above = p.top.as_ref().unwrap();
+            let Some(slot) = above.slot.filter(|_| above.shown) else { return };
+            // Between the parts that the user sees as the windows.
+            let (g, (left, title, ..)) = (above.geometry(p.w, p.h), above.added());
+            let at = (p.x - left + g.x0, p.y - title + g.y0);
+            let mine = top.geometry(w.outer().w(), w.outer().h());
+            place = Some(Popup { parent: slot, x: w.x + mine.x0 - at.0, y: w.y + mine.y0 - at.1 });
+        }
+        let (title, app) = (self.title(id), self.app_name(id));
+        let active = self.input.active == Some(id);
+        let w = self.windows.get_mut(&id).unwrap();
+        let top = w.top.as_mut().unwrap();
+        let (left, above, more_w, more_h) = top.added();
+        let full = Rect::new(0, 0, w.w + 2 * w.border, w.h + 2 * w.border);
+        let (width, height) = ((full.w() + more_w) as usize, (full.h() + more_h) as usize);
+        let mut pixels = vec![0u32; width * height];
+        if above > 0 {
+            let f = top.frame.as_mut().unwrap();
+            f.ui.event(Event::WindowFocus(active));
+            f.ui.layout(w.w as f32, f.height as f32);
+            let mut bar = vec![0; (w.w * f.height) as usize];
+            f.ui.paint(&mut bar, w.w as usize, 1.0);
+            for (y, row) in bar.chunks_exact(w.w as usize).enumerate() {
+                let start = (y + (above - f.height) as usize) * width + left as usize;
+                pixels[start..][..row.len()].copy_from_slice(row);
+            }
+        }
+        let canvas = top.canvas.borrow();
+        let opaque = if w.depth == 32 { 0 } else { 0xff00_0000 };
+        let shape = w.shape.as_ref().map_or(full.into(), |s| s.moved(w.border, w.border).within(&full));
+        for r in shape.rects() {
+            for y in r.y0..r.y1 {
+                let from = &canvas.row(y)[r.x0 as usize..r.x1 as usize];
+                let start = (y + above) as usize * width + (left + r.x0) as usize;
+                pixels[start..][..from.len()].iter_mut().zip(from).for_each(|(p, f)| *p = f | opaque);
+            }
+        }
+        drop(canvas);
+        let geometry = top.geometry(full.w(), full.h());
+        let input = match &w.input_shape {
+            Some(s) if top.frame.is_none() => s.bounds().moved(w.border, w.border).meet(&full),
+            _ => Rect::new(0, 0, width as i32, height as i32),
+        };
+        // Nowhere is also a place for the compositor.
+        let input = if input.is_empty() { Rect::default() } else { input };
+        let alpha = w.depth == 32 || above > 0 || w.shape.is_some();
+        let show = |display: &mut bw_native::Display| {
+            display.resize(slot, width as u32, height as u32)?;
+            let r = display.record(slot)?;
+            (r.geometry, r.input) = (area(geometry), area(input));
+            (r.title, r.app, r.popup, r.alpha) = (title, app, place, alpha);
+            display.draw(slot, &pixels)
+        };
+        let r = show(&mut self.display);
+        if self.sent(r) == Some(true) {
+            let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
+            (top.dirty, top.shown) = (false, true);
+        }
+    }
+
+    // The pointer on what we added.
+
+    /// The pointer is at a point of one of our windows. Returns whether that is
+    /// on a part that we added.
+    pub fn point_at(&mut self, id: u32, x: i32, y: i32) -> bool {
+        let w = self.windows.get_mut(&id).unwrap();
+        let outer = w.outer();
+        let Some(top) = &mut w.top else { return false };
+        let (left, above, ..) = top.added();
+        let (px, py) = (x - left, y - above);
+        let theirs = px >= 0 && py >= 0 && px < outer.w() && py < outer.h();
+        let mut ours = above > 0 && !theirs;
+        if let Some(f) = &mut top.frame {
+            ours |= f.holds;
+            let e = match ours {
+                true => Event::PointerMove { x: px as f32, y: (y - above + f.height) as f32 },
+                false => Event::PointerLeave,
+            };
+            f.ui.event(e);
+            top.dirty |= f.ui.needs_paint();
+        }
+        let at = (w.x + px, w.y + py);
+        self.pointer_moved((!ours).then_some(id), at.0, at.1);
+        ours
+    }
+
+    pub fn leave_frame(&mut self, id: u32) {
+        let top = self.windows.get_mut(&id).and_then(|w| w.top.as_mut());
+        if let Some((f, dirty)) = top.and_then(|t| Some((t.frame.as_mut()?, &mut t.dirty))) {
+            f.ui.event(Event::PointerLeave);
+            f.holds = false;
+            *dirty |= f.ui.needs_paint();
+        }
+    }
+
+    /// A button on our title bar or the margin.
+    pub fn press_frame(&mut self, id: u32, button: u32, pressed: bool, x: i32, y: i32) {
+        let Some(slot) = self.slot(id) else { return };
+        let w = self.windows.get_mut(&id).unwrap();
+        let top = w.top.as_mut().unwrap();
+        let (left, above, more_w, more_h) = top.added();
+        let state = top.state;
+        let Some(f) = &mut top.frame else { return };
+        f.holds = pressed;
+        let edges = if left > 0 { edges(x, y, w.w + more_w, w.h + more_h) } else { 0 };
+        if edges != 0 && pressed && button == 1 {
+            f.holds = false;
+            let r = self.display.start_resize(slot, edges);
+            self.sent(r);
+            return;
+        }
+        let (x, y) = ((x - left) as f32 + 0.5, (y - above + f.height) as f32 + 0.5);
+        f.ui.event(Event::Button { button, pressed, x, y });
+        let mut actions = vec![];
+        for a in f.ui.take_actions() {
+            match a {
+                Action::Clicked(b) if b == f.buttons[0] => actions.push(Some(state | MINIMIZED)),
+                Action::Clicked(b) if b == f.buttons[1] => actions.push(Some(state ^ MAXIMIZED)),
+                Action::Clicked(_) => self.input.dismiss = true,
+                Action::MoveWindow => {
+                    f.holds = false;
+                    let twice = f.pressed.replace(Instant::now()).is_some_and(|p| p.elapsed() < DOUBLE_CLICK);
+                    actions.push(twice.then(|| {
+                        f.pressed = None;
+                        state ^ MAXIMIZED
+                    }));
+                }
+                _ => {}
+            }
+        }
+        top.dirty = true;
+        let close = std::mem::take(&mut self.input.dismiss);
+        for a in actions {
+            let r = match a {
+                Some(state) => self.display.set_state(slot, state),
+                None => self.display.start_move(slot),
+            };
+            self.sent(r);
+        }
+        if close {
+            self.ask_to_close(id);
+        }
+    }
+
+    /// The user wants a window gone.
+    pub fn ask_to_close(&mut self, id: u32) {
+        if self.has_protocol(id, "WM_DELETE_WINDOW") {
+            let time = self.time();
+            self.send_protocol(id, "WM_DELETE_WINDOW", time);
+        } else {
+            // It can't be asked. This is what other window managers do too.
+            self.leaving.push(Self::owner(id));
+        }
+    }
+
+    /// An app asks the window manager for something.
+    pub fn asked(&mut self, c: u32, m: ClientMessageEvent) {
+        let id = m.window;
+        let d = m.data.as_data32();
+        let Some(top) = self.windows.get(&id).filter(|_| self.may_watch(c, id)).and_then(|w| w.top.as_ref()) else {
+            if self.atom_name(m.type_) == b"_NET_REQUEST_FRAME_EXTENTS" && Self::owner(id) == c {
+                self.guess_extents(id);
+            }
+            return;
+        };
+        let (Some(slot), old) = (top.slot, top.state) else { return };
+        let r = match self.atom_name(m.type_) {
+            b"_NET_WM_STATE" => {
+                let mut bits = 0;
+                for a in [d[1], d[2]] {
+                    bits |= match self.atom_name(a) {
+                        b"_NET_WM_STATE_MAXIMIZED_VERT" | b"_NET_WM_STATE_MAXIMIZED_HORZ" => MAXIMIZED,
+                        b"_NET_WM_STATE_FULLSCREEN" => FULLSCREEN,
+                        b"_NET_WM_STATE_HIDDEN" => MINIMIZED,
+                        _ => 0,
+                    };
+                }
+                let new = match d[0] {
+                    0 => old & !bits,
+                    1 => old | bits,
+                    _ => old ^ bits,
+                };
+                // Others are just remembered.
+                if bits == 0 {
+                    Ok(())
+                } else {
+                    self.display.set_state(slot, new)
+                }
+            }
+            b"WM_CHANGE_STATE" if d[0] == 3 => self.display.set_state(slot, old | MINIMIZED),
+            b"_NET_CLOSE_WINDOW" => {
+                self.ask_to_close(id);
+                Ok(())
+            }
+            b"_NET_WM_MOVERESIZE" => {
+                // It let go of the pointer already, and the button stays ours
+                // until it is up.
+                self.input.release_for_drag();
+                match d[2] {
+                    8 => self.display.start_move(slot),
+                    e @ 0..=7 => {
+                        let edges = [TOP | LEFT, TOP, TOP | RIGHT, RIGHT, BOTTOM | RIGHT, BOTTOM, BOTTOM | LEFT, LEFT];
+                        self.display.start_resize(slot, edges[e as usize])
+                    }
+                    _ => Ok(()),
+                }
+            }
+            b"_NET_REQUEST_FRAME_EXTENTS" => {
+                self.show_extents(id);
+                Ok(())
+            }
+            // Raising is up to the user.
+            _ => Ok(()),
+        };
+        self.sent(r);
+    }
+
+    /// For apps that want to know before they show a window.
+    fn guess_extents(&mut self, id: u32) {
+        let title = if self.wants_frame(id) { Frame::new(&self.look, "").height as u32 } else { 0 };
+        self.set_numbers(id, "_NET_FRAME_EXTENTS", "CARDINAL", &[0, 0, title, 0]);
+    }
+}

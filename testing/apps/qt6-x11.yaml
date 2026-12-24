@@ -1,0 +1,6 @@
+# A Qt 6 app on its X11 backend. Needs qt6-base-examples.
+session: ../sessions/qt6-x11.yaml
+steps:
+  - wait-focus: Calculator
+  - close: Calculator
+  - wait-program: {name: app, state: exited, code: 0}

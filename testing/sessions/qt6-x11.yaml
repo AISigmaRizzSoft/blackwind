@@ -1,0 +1,16 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":48"]
+    after: [compositor]
+    grants: [layer]
+  app:
+    run: /usr/lib/x86_64-linux-gnu/qt6/examples/widgets/widgets/calculator/calculator
+    args: []
+    after: [x11]
+    env: {DISPLAY: ":48", LC_ALL: C.UTF-8, QT_QPA_PLATFORM: xcb}

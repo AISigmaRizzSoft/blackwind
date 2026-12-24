@@ -1,0 +1,635 @@
+// SPDX-License-Identifier: MIT
+//! Extensions other than RENDER: long requests, images in shared memory,
+//! regions, shapes, and what screens there are.
+use crate::draw::bitmap_region;
+use crate::region::{Rect, Region};
+use crate::server::*;
+use crate::surface::{bits_per_pixel, read_image, stride, write_image, write_planes};
+use bwos::unix::SystemVMemory;
+use std::rc::Rc;
+use x11rb_protocol::protocol::shape::{SK, SO};
+use x11rb_protocol::protocol::xproto::{ClipOrdering, ImageFormat, Rectangle};
+use x11rb_protocol::protocol::Request as R;
+use x11rb_protocol::protocol::{bigreq, randr, render, shape, shm, xc_misc, xfixes};
+
+const BAD_SEGMENT: u8 = SHM.error;
+const BAD_REGION: u8 = XFIXES.error;
+const BAD_OUTPUT: u8 = RANDR.error;
+const BAD_CRTC: u8 = RANDR.error + 1;
+/// There is one screen, whose parts have these numbers.
+const OUTPUT: u32 = 0x40;
+const CRTC: u32 = 0x41;
+const MODE: u32 = 0x42;
+const OUTPUT_NAME: &str = "BlackWind-1";
+/// Rectangles in a region that an app makes.
+const MAX_PARTS: usize = 20_000;
+
+fn rect(r: &Rectangle) -> Rect {
+    Rect::new(r.x as i32, r.y as i32, r.width as i32, r.height as i32)
+}
+
+fn rectangle(r: &Rect) -> Rectangle {
+    let short = |v: i32| v.clamp(i16::MIN as i32, i16::MAX as i32);
+    let (x, y) = (short(r.x0), short(r.y0));
+    let size = |v: i32| v.clamp(0, 65535) as u16;
+    Rectangle { x: x as i16, y: y as i16, width: size(r.x1 - x), height: size(r.y1 - y) }
+}
+
+impl Server {
+    fn region(&self, id: u32) -> Res<&Region> {
+        match self.things.get(&id) {
+            Some(Thing::Region(r)) => Ok(r),
+            _ => Err(Fail(BAD_REGION, id)),
+        }
+    }
+
+    fn check_region(r: Region) -> Res<Region> {
+        // Moving one again and again shouldn't take it out of all numbers.
+        let near = r.within(&Rect { x0: -100_000, y0: -100_000, x1: 100_000, y1: 100_000 });
+        if near.rects().len() > MAX_PARTS {
+            Err(Fail(BAD_ALLOC, 0))
+        } else {
+            Ok(near)
+        }
+    }
+
+    fn set_region(&mut self, id: u32, new: Region) -> Res {
+        self.region(id)?;
+        self.things.insert(id, Thing::Region(Self::check_region(new)?));
+        Ok(())
+    }
+
+    fn create_region(&mut self, c: u32, id: u32, new: Region) -> Res {
+        self.insert(c, id, Thing::Region(Self::check_region(new)?))
+    }
+
+    pub fn region_of(rectangles: &[Rectangle]) -> Res<Region> {
+        if rectangles.len() > MAX_PARTS {
+            return Err(Fail(BAD_ALLOC, 0));
+        }
+        Ok(Region::of(rectangles.iter().map(rect)))
+    }
+
+    pub fn extension(&mut self, c: u32, request: R) -> Res {
+        match request {
+            R::BigreqEnable(_) => {
+                self.clients.get_mut(&c).unwrap().long = true;
+                let r = bigreq::EnableReply { sequence: 0, length: 0, maximum_request_length: MAX_REQUEST };
+                self.reply(c, r);
+                Ok(())
+            }
+            R::XcMiscGetVersion(_) => {
+                let (server_major_version, server_minor_version) = (1, 1);
+                let r = xc_misc::GetVersionReply { sequence: 0, length: 0, server_major_version, server_minor_version };
+                self.reply(c, r);
+                Ok(())
+            }
+            R::XcMiscGetXIDRange(_) => {
+                let (start_id, count) = self.free_ids(c);
+                self.reply(c, xc_misc::GetXIDRangeReply { sequence: 0, length: 0, start_id, count });
+                Ok(())
+            }
+            R::XcMiscGetXIDList(r) => {
+                let (start, count) = self.free_ids(c);
+                let ids = (start..start + count.min(r.count)).collect();
+                self.reply(c, xc_misc::GetXIDListReply { sequence: 0, length: 0, ids });
+                Ok(())
+            }
+
+            R::ShmQueryVersion(_) => {
+                let r = shm::QueryVersionReply {
+                    // Drawing into it would go past us.
+                    shared_pixmaps: false,
+                    sequence: 0,
+                    length: 0,
+                    major_version: 1,
+                    minor_version: 1,
+                    uid: 0,
+                    gid: 0,
+                    pixmap_format: 2,
+                };
+                self.reply(c, r);
+                Ok(())
+            }
+            R::ShmAttach(r) => {
+                self.check_new(c, r.shmseg)?;
+                let memory = SystemVMemory::attach(r.shmid as i32, !r.read_only);
+                let memory = memory.map_err(|_| Fail(BAD_ACCESS, r.shmid))?;
+                self.insert(c, r.shmseg, Thing::Memory(Rc::new(memory)))
+            }
+            R::ShmDetach(r) => self.free(r.shmseg, BAD_SEGMENT, |t| matches!(t, Thing::Memory(_))),
+            R::ShmPutImage(r) => self.put_shared_image(c, r),
+            R::ShmGetImage(r) => self.get_shared_image(c, r),
+
+            R::XfixesQueryVersion(_) => {
+                self.reply(c, xfixes::QueryVersionReply { sequence: 0, length: 0, major_version: 5, minor_version: 0 });
+                Ok(())
+            }
+            R::XfixesSelectSelectionInput(r) => {
+                self.window(r.window)?;
+                self.check_atom(r.selection)?;
+                let mask = u32::from(r.event_mask);
+                self.selection_watchers.retain(|w| (w.0, w.1, w.2) != (c, r.window, r.selection));
+                if mask != 0 && self.selection_watchers.iter().filter(|w| w.0 == c).count() < 1000 {
+                    self.selection_watchers.push((c, r.window, r.selection, mask));
+                }
+                Ok(())
+            }
+            R::XfixesCreateRegion(r) => self.create_region(c, r.region, Self::region_of(&r.rectangles)?),
+            R::XfixesCreateRegionFromBitmap(r) => {
+                let new = bitmap_region(&self.pixmap(r.bitmap)?.borrow());
+                self.create_region(c, r.region, new)
+            }
+            R::XfixesCreateRegionFromWindow(r) => {
+                self.window(r.window)?;
+                let new = self.shape_of(r.window, r.kind);
+                self.create_region(c, r.region, new)
+            }
+            R::XfixesCreateRegionFromGC(r) => {
+                let new = self.gc(r.gc)?.clip.clone().ok_or(Fail(BAD_MATCH, r.gc))?;
+                self.create_region(c, r.region, new)
+            }
+            R::XfixesCreateRegionFromPicture(r) => {
+                let new = self.picture(r.picture)?.clip.clone().ok_or(Fail(BAD_MATCH, r.picture))?;
+                self.create_region(c, r.region, new)
+            }
+            R::XfixesDestroyRegion(r) => self.free(r.region, BAD_REGION, |t| matches!(t, Thing::Region(_))),
+            R::XfixesSetRegion(r) => self.set_region(r.region, Self::region_of(&r.rectangles)?),
+            R::XfixesCopyRegion(r) => self.set_region(r.destination, self.region(r.source)?.clone()),
+            R::XfixesUnionRegion(r) => {
+                let new = self.region(r.source1)?.clone().union(self.region(r.source2)?);
+                self.set_region(r.destination, new)
+            }
+            R::XfixesIntersectRegion(r) => {
+                let new = self.region(r.source1)?.meet(self.region(r.source2)?);
+                self.set_region(r.destination, new)
+            }
+            R::XfixesSubtractRegion(r) => {
+                let new = self.region(r.source1)?.clone().minus(self.region(r.source2)?);
+                self.set_region(r.destination, new)
+            }
+            R::XfixesInvertRegion(r) => {
+                let new = Region::from(rect(&r.bounds)).minus(self.region(r.source)?);
+                self.set_region(r.destination, new)
+            }
+            R::XfixesTranslateRegion(r) => {
+                let new = self.region(r.region)?.moved(r.dx as i32, r.dy as i32);
+                self.set_region(r.region, new)
+            }
+            R::XfixesRegionExtents(r) => {
+                let new = self.region(r.source)?.bounds().into();
+                self.set_region(r.destination, new)
+            }
+            R::XfixesExpandRegion(r) => {
+                let [left, right, top, bottom] = [r.left, r.right, r.top, r.bottom].map(|v| v as i32);
+                let more = |q: &Rect| Rect { x0: q.x0 - left, y0: q.y0 - top, x1: q.x1 + right, y1: q.y1 + bottom };
+                let new = Region::of(self.region(r.source)?.rects().iter().map(more));
+                self.set_region(r.destination, new)
+            }
+            R::XfixesFetchRegion(r) => {
+                let region = self.region(r.region)?;
+                let extents = rectangle(&region.bounds());
+                let rectangles = region.rects().iter().map(rectangle).collect();
+                self.reply(c, xfixes::FetchRegionReply { sequence: 0, extents, rectangles });
+                Ok(())
+            }
+            R::XfixesSetGCClipRegion(r) => {
+                let clip = if r.region == 0 { None } else { Some(self.region(r.region)?.clone()) };
+                self.gc_mut(r.gc)?.set_clip(clip, (r.x_origin as i32, r.y_origin as i32));
+                Ok(())
+            }
+            R::XfixesSetPictureClipRegion(r) => {
+                let clip = if r.region == 0 { None } else { Some(self.region(r.region)?.clone()) };
+                self.set_picture_clip(r.picture, clip, r.x_origin as i32, r.y_origin as i32)
+            }
+            R::XfixesSetWindowShapeRegion(r) => {
+                let new = if r.region == 0 { None } else { Some(self.region(r.region)?.clone()) };
+                self.set_shape(r.dest, r.dest_kind, new.map(|n| n.moved(r.x_offset as i32, r.y_offset as i32)))
+            }
+            R::XfixesGetCursorName(_) => {
+                self.reply(c, xfixes::GetCursorNameReply { sequence: 0, length: 0, atom: 0, name: vec![] });
+                Ok(())
+            }
+            R::XfixesGetCursorImage(_) => {
+                let r =
+                    xfixes::GetCursorImageReply { width: 1, height: 1, cursor_image: vec![0], ..Default::default() };
+                self.reply(c, r);
+                Ok(())
+            }
+            R::XfixesGetCursorImageAndName(_) => {
+                let r = xfixes::GetCursorImageAndNameReply {
+                    width: 1,
+                    height: 1,
+                    cursor_image: vec![0],
+                    ..Default::default()
+                };
+                self.reply(c, r);
+                Ok(())
+            }
+            // Nothing that apps say about cursors matters yet.
+            R::XfixesChangeSaveSet(_)
+            | R::XfixesSelectCursorInput(_)
+            | R::XfixesSetCursorName(_)
+            | R::XfixesChangeCursor(_)
+            | R::XfixesChangeCursorByName(_)
+            | R::XfixesHideCursor(_)
+            | R::XfixesShowCursor(_)
+            | R::XfixesCreatePointerBarrier(_)
+            | R::XfixesDeletePointerBarrier(_) => Ok(()),
+
+            R::ShapeQueryVersion(_) => {
+                self.reply(c, shape::QueryVersionReply { sequence: 0, length: 0, major_version: 1, minor_version: 1 });
+                Ok(())
+            }
+            R::ShapeRectangles(r) => {
+                let new = Self::region_of(&r.rectangles)?.moved(r.x_offset as i32, r.y_offset as i32);
+                self.combine_shape(r.destination_window, r.destination_kind, r.operation, Some(new))
+            }
+            R::ShapeMask(r) => {
+                let new = match r.source_bitmap {
+                    0 => None,
+                    m => Some(bitmap_region(&self.pixmap(m)?.borrow()).moved(r.x_offset as i32, r.y_offset as i32)),
+                };
+                self.combine_shape(r.destination_window, r.destination_kind, r.operation, new)
+            }
+            R::ShapeCombine(r) => {
+                self.window(r.source_window)?;
+                let new = self.shape_of(r.source_window, r.source_kind).moved(r.x_offset as i32, r.y_offset as i32);
+                self.combine_shape(r.destination_window, r.destination_kind, r.operation, Some(new))
+            }
+            R::ShapeOffset(r) => {
+                self.window(r.destination_window)?;
+                match self.own_shape(r.destination_window, r.destination_kind) {
+                    Some(old) => {
+                        let new = old.moved(r.x_offset as i32, r.y_offset as i32);
+                        self.set_shape(r.destination_window, r.destination_kind, Some(new))
+                    }
+                    None => Ok(()),
+                }
+            }
+            R::ShapeQueryExtents(r) => {
+                let w = self.window(r.destination_window)?;
+                let (bounding_shaped, clip_shaped) = (w.shape.is_some(), w.clip_shape.is_some());
+                let bounds = |kind| rectangle(&self.shape_of(r.destination_window, kind).bounds());
+                let (b, k) = (bounds(SK::BOUNDING), bounds(SK::CLIP));
+                let r = shape::QueryExtentsReply {
+                    sequence: 0,
+                    length: 0,
+                    bounding_shaped,
+                    clip_shaped,
+                    bounding_shape_extents_x: b.x,
+                    bounding_shape_extents_y: b.y,
+                    bounding_shape_extents_width: b.width,
+                    bounding_shape_extents_height: b.height,
+                    clip_shape_extents_x: k.x,
+                    clip_shape_extents_y: k.y,
+                    clip_shape_extents_width: k.width,
+                    clip_shape_extents_height: k.height,
+                };
+                self.reply(c, r);
+                Ok(())
+            }
+            R::ShapeSelectInput(r) => {
+                let w = self.window_mut(r.destination_window)?;
+                w.shape_watchers.retain(|x| *x != c);
+                if r.enable {
+                    w.shape_watchers.push(c);
+                }
+                Ok(())
+            }
+            R::ShapeInputSelected(r) => {
+                let enabled = self.window(r.destination_window)?.shape_watchers.contains(&c);
+                self.reply(c, shape::InputSelectedReply { enabled, sequence: 0, length: 0 });
+                Ok(())
+            }
+            R::ShapeGetRectangles(r) => {
+                self.window(r.window)?;
+                let rectangles = self.shape_of(r.window, r.source_kind).rects().iter().map(rectangle).collect();
+                let ordering = ClipOrdering::YX_BANDED;
+                self.reply(c, shape::GetRectanglesReply { ordering, sequence: 0, length: 0, rectangles });
+                Ok(())
+            }
+            r => self.screens(c, r),
+        }
+    }
+
+    /// The longest run of numbers that an app doesn't use.
+    fn free_ids(&self, c: u32) -> (u32, u32) {
+        let start = c << ID_BITS;
+        let all = self.things.keys().chain(self.windows.keys()).copied();
+        let mut used: Vec<u32> = all.filter(|id| Self::owner(*id) == c).collect();
+        used.sort();
+        used.push(start + (1 << ID_BITS));
+        let (mut best, mut next) = ((0, 0), start + 1);
+        for id in used {
+            if id > next && id - next > best.1 {
+                best = (next, id - next);
+            }
+            next = next.max(id + 1);
+        }
+        best
+    }
+
+    // Images in shared memory.
+
+    fn memory(&self, id: u32) -> Res<Rc<SystemVMemory>> {
+        match self.things.get(&id) {
+            Some(Thing::Memory(m)) => Ok(m.clone()),
+            _ => Err(Fail(BAD_SEGMENT, id)),
+        }
+    }
+
+    fn put_shared_image(&mut self, c: u32, r: shm::PutImageRequest) -> Res {
+        let memory = self.memory(r.shmseg)?;
+        let format = ImageFormat::from(r.format);
+        let bitmap = format == ImageFormat::XY_BITMAP;
+        // Others split images into planes for this, which nobody asks for.
+        if format == ImageFormat::XY_PIXMAP && r.depth != 1 || bitmap && r.depth != 1 {
+            return Err(Fail(BAD_MATCH, r.drawable));
+        }
+        let (w, h) = (r.total_width as usize, r.total_height as usize);
+        let part = Rect::new(r.src_x as i32, r.src_y as i32, r.src_width as i32, r.src_height as i32);
+        if part.x1 > w as i32 || part.y1 > h as i32 {
+            return Err(Fail(BAD_VALUE, r.src_width as u32));
+        }
+        // Only the lines that are used.
+        let line = stride(w, bits_per_pixel(r.depth));
+        let start = r.offset as usize + line * part.y0 as usize;
+        let data = memory.read(start, line * part.h() as usize).ok_or(Fail(BAD_ACCESS, r.shmseg))?;
+        let image = read_image(&data, w, part.h() as usize, 0, r.depth).ok_or(Fail(BAD_LENGTH, 0))?;
+        let image = image.part(Rect { y0: 0, y1: part.h(), ..part });
+        self.draw_image(r.drawable, r.gc, image, r.dst_x as i32, r.dst_y as i32, bitmap)?;
+        if r.send_event {
+            let e = shm::CompletionEvent {
+                response_type: SHM.event,
+                sequence: 0,
+                drawable: r.drawable,
+                minor_event: shm::PUT_IMAGE_REQUEST as u16,
+                major_event: SHM.major,
+                shmseg: r.shmseg,
+                offset: r.offset,
+            };
+            self.event(c, e);
+        }
+        Ok(())
+    }
+
+    fn get_shared_image(&mut self, c: u32, r: shm::GetImageRequest) -> Res {
+        let memory = self.memory(r.shmseg)?;
+        let area = Rect::new(r.x as i32, r.y as i32, r.width as i32, r.height as i32);
+        let (image, visual) = self.read_pixels(c, r.drawable, area)?;
+        let data = match ImageFormat::from(r.format) {
+            ImageFormat::Z_PIXMAP => write_image(&image, r.plane_mask),
+            _ => write_planes(&image, r.plane_mask),
+        };
+        memory.write(r.offset as usize, &data).ok_or(Fail(BAD_ACCESS, r.shmseg))?;
+        let size = data.len() as u32;
+        self.reply(c, shm::GetImageReply { depth: image.depth, sequence: 0, length: 0, visual, size });
+        Ok(())
+    }
+
+    // Shapes.
+
+    fn own_shape(&self, id: u32, kind: SK) -> Option<Region> {
+        let w = &self.windows[&id];
+        match kind {
+            SK::BOUNDING => &w.shape,
+            SK::CLIP => &w.clip_shape,
+            _ => &w.input_shape,
+        }
+        .clone()
+    }
+
+    /// The shape, or what it is without one.
+    fn shape_of(&self, id: u32, kind: SK) -> Region {
+        let w = &self.windows[&id];
+        let b = if kind == SK::CLIP { 0 } else { w.border };
+        self.own_shape(id, kind).unwrap_or_else(|| Rect::new(-b, -b, w.w + 2 * b, w.h + 2 * b).into())
+    }
+
+    fn combine_shape(&mut self, id: u32, kind: SK, how: SO, with: Option<Region>) -> Res {
+        self.window(id)?;
+        let Some(with) = with else {
+            // Without a shape there is nothing to combine.
+            return if how == SO::SET { self.set_shape(id, kind, None) } else { Ok(()) };
+        };
+        let old = self.shape_of(id, kind);
+        let new = match how {
+            SO::SET => with,
+            SO::UNION => old.union(&with),
+            SO::INTERSECT => old.meet(&with),
+            SO::SUBTRACT => old.minus(&with),
+            SO::INVERT => with.minus(&old),
+            _ => return Err(Fail(BAD_VALUE, u8::from(how) as u32)),
+        };
+        self.set_shape(id, kind, Some(new))
+    }
+
+    fn set_shape(&mut self, id: u32, kind: SK, new: Option<Region>) -> Res {
+        self.window(id)?;
+        if id == ROOT {
+            return Err(Fail(BAD_ACCESS, id));
+        }
+        let new = new.map(Self::check_region).transpose()?;
+        let top = self.top_of(id).unwrap_or(id);
+        let shaped = new.is_some();
+        self.rearrange(top, |s| {
+            let w = s.windows.get_mut(&id).unwrap();
+            *match kind {
+                SK::BOUNDING => &mut w.shape,
+                SK::CLIP => &mut w.clip_shape,
+                _ => &mut w.input_shape,
+            } = new;
+        });
+        let extents = rectangle(&self.shape_of(id, kind).bounds());
+        let e = shape::NotifyEvent {
+            response_type: SHAPE.event,
+            shape_kind: kind,
+            sequence: 0,
+            affected_window: id,
+            extents_x: extents.x,
+            extents_y: extents.y,
+            extents_width: extents.width,
+            extents_height: extents.height,
+            server_time: self.time(),
+            shaped,
+        };
+        self.windows[&id].shape_watchers.clone().into_iter().for_each(|c| self.event(c, e));
+        Ok(())
+    }
+
+    // Screens.
+
+    fn screens(&mut self, c: u32, request: R) -> Res {
+        let time = 1;
+        let (w, h) = (self.screen.0 as u16, self.screen.1 as u16);
+        let mm = |p: u16| (p as f32 * 25.4 / 96.0).round() as u32;
+        let mode = randr::ModeInfo {
+            id: MODE,
+            width: w,
+            height: h,
+            // Sixty times a second.
+            dot_clock: w as u32 * h as u32 * 60,
+            htotal: w,
+            vtotal: h,
+            name_len: format!("{w}x{h}").len() as u16,
+            ..Default::default()
+        };
+        let names = format!("{w}x{h}").into_bytes();
+        match request {
+            R::RandrQueryVersion(_) => {
+                self.reply(c, randr::QueryVersionReply { sequence: 0, length: 0, major_version: 1, minor_version: 5 });
+            }
+            R::RandrSelectInput(r) => {
+                self.window(r.window)?;
+                self.screen_watchers.retain(|x| *x != (c, r.window));
+                if u16::from(r.enable) != 0 && self.screen_watchers.len() < 10_000 {
+                    self.screen_watchers.push((c, r.window));
+                }
+            }
+            R::RandrGetScreenSizeRange(_) => {
+                let (min_width, min_height, max_width, max_height) = (w, h, w, h);
+                let r = randr::GetScreenSizeRangeReply {
+                    sequence: 0,
+                    length: 0,
+                    min_width,
+                    min_height,
+                    max_width,
+                    max_height,
+                };
+                self.reply(c, r);
+            }
+            R::RandrGetScreenInfo(_) => {
+                let size = randr::ScreenSize { width: w, height: h, mwidth: mm(w) as u16, mheight: mm(h) as u16 };
+                let r = randr::GetScreenInfoReply {
+                    rotations: randr::Rotation::ROTATE0,
+                    sequence: 0,
+                    length: 0,
+                    root: ROOT,
+                    timestamp: time,
+                    config_timestamp: time,
+                    size_id: 0,
+                    rotation: randr::Rotation::ROTATE0,
+                    rate: 60,
+                    n_info: 2,
+                    sizes: vec![size],
+                    rates: vec![randr::RefreshRates { rates: vec![60] }],
+                };
+                self.reply(c, r);
+            }
+            R::RandrGetScreenResources(_) | R::RandrGetScreenResourcesCurrent(_) => {
+                let r = randr::GetScreenResourcesReply {
+                    sequence: 0,
+                    length: 0,
+                    timestamp: time,
+                    config_timestamp: time,
+                    crtcs: vec![CRTC],
+                    outputs: vec![OUTPUT],
+                    modes: vec![mode],
+                    names,
+                };
+                self.reply(c, r);
+            }
+            R::RandrGetOutputInfo(r) if r.output == OUTPUT => {
+                let r = randr::GetOutputInfoReply {
+                    status: randr::SetConfig::SUCCESS,
+                    sequence: 0,
+                    length: 0,
+                    timestamp: time,
+                    crtc: CRTC,
+                    mm_width: mm(w),
+                    mm_height: mm(h),
+                    connection: randr::Connection::CONNECTED,
+                    subpixel_order: render::SubPixel::UNKNOWN,
+                    num_preferred: 1,
+                    crtcs: vec![CRTC],
+                    modes: vec![MODE],
+                    clones: vec![],
+                    name: OUTPUT_NAME.into(),
+                };
+                self.reply(c, r);
+            }
+            R::RandrGetOutputInfo(r) => return Err(Fail(BAD_OUTPUT, r.output)),
+            R::RandrListOutputProperties(_) => {
+                self.reply(c, randr::ListOutputPropertiesReply { sequence: 0, length: 0, atoms: vec![] });
+            }
+            R::RandrGetOutputProperty(_) => {
+                self.reply(c, randr::GetOutputPropertyReply::default());
+            }
+            R::RandrGetCrtcInfo(r) if r.crtc == CRTC => {
+                let r = randr::GetCrtcInfoReply {
+                    status: randr::SetConfig::SUCCESS,
+                    sequence: 0,
+                    length: 0,
+                    timestamp: time,
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                    mode: MODE,
+                    rotation: randr::Rotation::ROTATE0,
+                    rotations: randr::Rotation::ROTATE0,
+                    outputs: vec![OUTPUT],
+                    possible: vec![OUTPUT],
+                };
+                self.reply(c, r);
+            }
+            R::RandrGetCrtcInfo(r) => return Err(Fail(BAD_CRTC, r.crtc)),
+            R::RandrGetCrtcGammaSize(_) => {
+                self.reply(c, randr::GetCrtcGammaSizeReply { sequence: 0, length: 0, size: 0 });
+            }
+            R::RandrGetOutputPrimary(_) => {
+                self.reply(c, randr::GetOutputPrimaryReply { sequence: 0, length: 0, output: OUTPUT });
+            }
+            R::RandrGetProviders(_) => {
+                self.reply(c, randr::GetProvidersReply { sequence: 0, length: 0, timestamp: time, providers: vec![] });
+            }
+            R::RandrGetMonitors(_) => {
+                let monitor = randr::MonitorInfo {
+                    name: self.atom(OUTPUT_NAME),
+                    primary: true,
+                    automatic: true,
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                    width_in_millimeters: mm(w),
+                    height_in_millimeters: mm(h),
+                    outputs: vec![OUTPUT],
+                };
+                let (n_outputs, monitors) = (1, vec![monitor]);
+                self.reply(c, randr::GetMonitorsReply { sequence: 0, length: 0, timestamp: time, n_outputs, monitors });
+            }
+            // The screen isn't theirs to change.
+            R::RandrSetScreenConfig(_) | R::RandrSetCrtcConfig(_) | R::RandrSetScreenSize(_) => {
+                return Err(Fail(BAD_ACCESS, 0));
+            }
+            r => return self.render(c, r),
+        }
+        Ok(())
+    }
+
+    pub fn screen_changed(&mut self) {
+        let (w, h) = (self.screen.0 as u16, self.screen.1 as u16);
+        let mm = |p: u16| (p as f32 * 25.4 / 96.0).round() as u16;
+        let time = self.time();
+        for (c, window) in self.screen_watchers.clone() {
+            let e = randr::ScreenChangeNotifyEvent {
+                response_type: RANDR.event,
+                rotation: randr::Rotation::ROTATE0,
+                sequence: 0,
+                timestamp: time,
+                config_timestamp: time,
+                root: ROOT,
+                request_window: window,
+                size_id: 0,
+                subpixel_order: render::SubPixel::UNKNOWN,
+                width: w,
+                height: h,
+                mwidth: mm(w),
+                mheight: mm(h),
+            };
+            self.event(c, e);
+        }
+    }
+}

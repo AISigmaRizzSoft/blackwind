@@ -1,0 +1,6 @@
+# A GTK 3 app on its X11 backend. Needs gtk-3-examples.
+session: ../sessions/gtk3-x11.yaml
+steps:
+  - wait-focus: gtk3-widget-factory
+  - close: gtk3-widget-factory
+  - wait-program: {name: app, state: exited, code: 0}

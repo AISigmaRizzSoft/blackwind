@@ -1,0 +1,27 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":42"]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  window:
+    run: bw-test-x11
+    args: [Hello]
+    after: [x11]
+    env: {DISPLAY: ":42"}
+  noise-1:
+    run: bw-rogue-x11
+    args: [noise, "1", "2"]
+    after: [x11]
+    env: {DISPLAY: ":42"}
+  noise-2:
+    run: bw-rogue-x11
+    args: [noise, "2", "2"]
+    after: [x11]
+    env: {DISPLAY: ":42"}

@@ -34,6 +34,10 @@ source, it belongs in the replacement library.
 
 This is an engineering summary, not legal advice.
 
+## The X11 layer's font
+
+`layers/x11/src/fixed.bin` is the 6x13 `fixed` font that X servers have always had. It is in the public domain.
+
 ## Fonts for tests
 
 `testing/fonts` holds fonts under their own free licenses, which are next to them. Tests use them so that

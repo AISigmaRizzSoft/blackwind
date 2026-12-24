@@ -1,0 +1,16 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":47"]
+    after: [compositor]
+    grants: [layer]
+  app:
+    run: gtk3-widget-factory
+    args: []
+    after: [x11]
+    env: {DISPLAY: ":47", LC_ALL: C.UTF-8, GDK_BACKEND: x11}

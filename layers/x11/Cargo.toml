@@ -1,0 +1,16 @@
+[package]
+name = "bw-x11"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bw-app.workspace = true
+bw-native.workspace = true
+bwbus.workspace = true
+bwos.workspace = true
+bwwm.workspace = true
+knight.workspace = true
+x11rb-protocol.workspace = true
+xkbcommon.workspace = true

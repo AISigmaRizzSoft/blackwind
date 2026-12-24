@@ -1,0 +1,9 @@
+# X11 apps that send nonsense don't affect others.
+session: ../sessions/hostile-x11.yaml
+steps:
+  - wait-program: {name: noise-1, state: exited, code: 0}
+  - wait-program: {name: noise-2, state: exited, code: 0}
+  - wait-program: {name: x11, state: ready, starts: 1}
+  - wait-focus: Hello
+  - close: Hello
+  - wait-program: {name: window, state: exited, code: 0}
