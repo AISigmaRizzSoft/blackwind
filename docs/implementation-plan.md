@@ -185,8 +185,8 @@ Notepad run and take input.
 - `bw-rogue-x11` sends random and nearly right requests, and `bw-rogue-x11 spy` tries to watch another app.
   One app can still slow down the others with requests that take long, such as drawing in enormous windows,
   as on any X server with one thread.
-- Extensions: BIG-REQUESTS, XC-MISC, MIT-SHM, RENDER, XFIXES, SHAPE, RANDR, XInput 1 and 2, XKB, GLX and
-  Generic Event. Every request of RANDR and XInput 1 gets a proper answer, since most apps quit at the first error.
+- Extensions: BIG-REQUESTS, XC-MISC, MIT-SHM, RENDER, XFIXES, SHAPE, RANDR, XInput 1 and 2, XKB, GLX,
+  X-Resource and Generic Event. Every request of RANDR and XInput 1 gets a proper answer, since most apps quit at the first error.
   `bw-compare-x11` also checks that we refuse what Xvfb refuses, and nothing else.
 - OpenGL: the app's own library (Mesa) draws, and the layer only says which kinds of surfaces there are. Apps
   that want the server to draw for them, as over a network, are refused. Steam's client needs this to start,

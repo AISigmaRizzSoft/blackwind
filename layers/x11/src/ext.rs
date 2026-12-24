@@ -10,8 +10,10 @@ use std::rc::Rc;
 use x11rb_protocol::protocol::shape::{SK, SO};
 use x11rb_protocol::protocol::xproto::{ClipOrdering, ImageFormat, Rectangle};
 use x11rb_protocol::protocol::Request as R;
-use x11rb_protocol::protocol::{bigreq, randr, render, shape, shm, xc_misc, xfixes};
+use x11rb_protocol::protocol::{bigreq, randr, render, res, shape, shm, xc_misc, xfixes};
 
+/// More questions than this in one request make no sense.
+const MAX_ASKED: usize = 256;
 const BAD_SEGMENT: u8 = SHM.error;
 const BAD_REGION: u8 = XFIXES.error;
 const BAD_OUTPUT: u8 = RANDR.error;
@@ -103,6 +105,44 @@ impl Server {
                 let (start, count) = self.free_ids(c);
                 let ids = (start..start + count.min(r.count)).collect();
                 self.reply(c, xc_misc::GetXIDListReply { sequence: 0, length: 0, ids });
+                Ok(())
+            }
+
+            R::ResQueryVersion(_) => {
+                self.reply(c, res::QueryVersionReply { sequence: 0, length: 0, server_major: 1, server_minor: 2 });
+                Ok(())
+            }
+            // Steam asks which program a window belongs to, and its library ends the
+            // connection if there is nobody to ask.
+            R::ResQueryClientIds(r) => {
+                let ids = r.specs.iter().take(MAX_ASKED).flat_map(|s| self.client_ids(c, s)).collect();
+                self.reply(c, res::QueryClientIdsReply { sequence: 0, length: 0, ids });
+                Ok(())
+            }
+            R::ResQueryClients(_) => {
+                let resource_mask = (1 << ID_BITS) - 1;
+                let all = self.clients.keys().filter(|o| self.same_app(c, **o));
+                let clients = all.map(|o| res::Client { resource_base: o << ID_BITS, resource_mask }).collect();
+                self.reply(c, res::QueryClientsReply { sequence: 0, length: 0, clients });
+                Ok(())
+            }
+            // How much an app uses is nobody's business, and ours to limit.
+            R::ResQueryClientResources(r) => {
+                self.known_client(r.xid)?;
+                self.reply(c, res::QueryClientResourcesReply { sequence: 0, length: 0, types: vec![] });
+                Ok(())
+            }
+            R::ResQueryClientPixmapBytes(r) => {
+                self.known_client(r.xid)?;
+                let r = res::QueryClientPixmapBytesReply { sequence: 0, length: 0, bytes: 0, bytes_overflow: 0 };
+                self.reply(c, r);
+                Ok(())
+            }
+            R::ResQueryResourceBytes(r) => {
+                if r.client != 0 {
+                    self.known_client(r.client)?;
+                }
+                self.reply(c, res::QueryResourceBytesReply { sequence: 0, length: 0, sizes: vec![] });
                 Ok(())
             }
 
@@ -350,6 +390,28 @@ impl Server {
             Some(Thing::Memory(m)) => Ok(m.clone()),
             _ => Err(Fail(BAD_SEGMENT, id)),
         }
+    }
+
+    fn known_client(&self, id: u32) -> Res {
+        self.clients.get(&Self::owner(id)).map(drop).ok_or(Fail(BAD_VALUE, id))
+    }
+
+    /// Who has made something, or for 0, all processes of the same app.
+    fn client_ids(&self, c: u32, asked: &res::ClientIdSpec) -> Vec<res::ClientIdValue> {
+        let owner = Self::owner(asked.client);
+        let all = self.clients.iter();
+        let wanted = all.filter(|(o, _)| if asked.client == 0 { self.same_app(c, **o) } else { **o == owner });
+        let mask = u32::from(asked.mask);
+        let kinds = [(res::ClientIdMask::CLIENT_XID, false), (res::ClientIdMask::LOCAL_CLIENT_PID, true)];
+        let kinds = kinds.into_iter().filter(|k| mask == 0 || mask & u32::from(k.0) != 0);
+        let one = |(o, client): (&u32, &crate::client::Client)| {
+            let (client, process) = (o << ID_BITS, client.process);
+            kinds.clone().map(move |(mask, number)| res::ClientIdValue {
+                spec: res::ClientIdSpec { client, mask },
+                value: if number { vec![process] } else { vec![] },
+            })
+        };
+        wanted.flat_map(one).collect()
     }
 
     fn put_shared_image(&mut self, c: u32, r: shm::PutImageRequest) -> Res {

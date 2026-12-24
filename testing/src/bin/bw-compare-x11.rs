@@ -13,6 +13,7 @@ use x11rb::errors::ReplyError;
 use x11rb::protocol::glx::ConnectionExt as _;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::render::{self, ConnectionExt as _, PictOp, Pictformat, Pointfix, Repeat};
+use x11rb::protocol::res::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
@@ -623,6 +624,17 @@ fn answers(s: &Screen) -> Res<Vec<(String, String)>> {
     }
 
     let (root, visual) = (&c.setup().roots[0], c.setup().roots[0].root_visual);
+    ask!("clients", c.res_query_clients(), reply);
+    let spec = res::ClientIdSpec { client: w, mask: res::ClientIdMask::LOCAL_CLIENT_PID };
+    let ids = c.res_query_client_ids(&[spec])?.reply()?.ids;
+    let found = ids.iter().map(|i| i.value.clone()).collect::<Vec<_>>() == [[std::process::id()]];
+    all.push(("process of a window".into(), format!("found: {found}")));
+    for (n, id) in [("", w), (" of nobody", 0x7f00_0000)] {
+        ask!(format!("resources{n}"), c.res_query_client_resources(id), reply);
+        ask!(format!("pixmap bytes{n}"), c.res_query_client_pixmap_bytes(id), reply);
+        ask!(format!("resource bytes{n}"), c.res_query_resource_bytes(id, &[]), reply);
+    }
+
     ask!("GLX version", c.glx_query_version(1, 4), reply);
     for (n, screen) in [("", 0), (" of no screen", 9)] {
         ask!(format!("GLX visuals{n}"), c.glx_get_visual_configs(screen), reply);

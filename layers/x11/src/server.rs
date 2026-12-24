@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::rc::Rc;
 use std::time::Instant;
-use x11rb_protocol::protocol::{bigreq, ge, xc_misc, xinput, xkb, xproto::*, Request};
+use x11rb_protocol::protocol::{bigreq, ge, res, xc_misc, xinput, xkb, xproto::*, Request};
 use x11rb_protocol::x11_utils::{ExtInfoProvider, ExtensionInformation, RequestHeader, Serialize};
 
 pub const ROOT: u32 = 0x100;
@@ -84,8 +84,9 @@ pub const RANDR: Extension = extension("RANDR", 134, 68, 136);
 pub const XINPUT: Extension = extension(xinput::X11_EXTENSION_NAME, 135, 70, 140);
 pub const XKB: Extension = extension(xkb::X11_EXTENSION_NAME, 137, 90, 150);
 pub const GLX: Extension = extension("GLX", 138, 95, 158);
+const RES: Extension = extension(res::X11_EXTENSION_NAME, 139, 0, 0);
 const GET_GEOMETRY: u8 = 19;
-const EXTENSIONS: [Extension; 11] = [
+const EXTENSIONS: [Extension; 12] = [
     extension(bigreq::X11_EXTENSION_NAME, 128, 0, 0),
     extension(xc_misc::X11_EXTENSION_NAME, 129, 0, 0),
     SHM,
@@ -97,6 +98,7 @@ const EXTENSIONS: [Extension; 11] = [
     XINPUT,
     XKB,
     GLX,
+    RES,
 ];
 
 struct Extensions;
@@ -172,6 +174,8 @@ fn honest(header: &RequestHeader, body: &[u8]) -> bool {
             ]
             .contains(&minor);
         }
+        (major, res::QUERY_CLIENT_IDS_REQUEST) if major == RES.major => (0, 8),
+        (major, res::QUERY_RESOURCE_BYTES_REQUEST) if major == RES.major => (4, 8),
         (major, _) if major != RENDER.major => return true,
         (_, x11rb_protocol::protocol::render::ADD_GLYPHS_REQUEST) => (4, 16),
         (_, x11rb_protocol::protocol::render::CREATE_LINEAR_GRADIENT_REQUEST) => (20, 12),
