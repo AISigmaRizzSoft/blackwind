@@ -65,6 +65,8 @@ static gboolean known_tag(GtkBuildable *o, GObject *child, const char *tag) {
         return GTK_IS_WIDGET(o);
     if (!strcmp(tag, "attributes"))
         return GTK_IS_LABEL(o) || GTK_IS_ENTRY(o) || GTK_IS_TEXT(o) || (child && GTK_IS_CELL_RENDERER(child));
+    if (!strcmp(tag, "cell-packing"))
+        return child && GTK_IS_CELL_RENDERER(child);
     if (!strcmp(tag, "items"))
         return GTK_IS_STRING_LIST(o) || GTK_IS_COMBO_BOX_TEXT(o) || GTK_IS_DROP_DOWN(o);
     if (!strcmp(tag, "marks"))
@@ -157,6 +159,28 @@ static void put_attributes(GtkBuildable *o, Rows *r) {
     g_string_free(s, TRUE);
 }
 
+/* Which column of the rows a property of a cell comes from, and where the cell stands */
+static void put_cell(GtkBuildable *o, GtkBuilder *b, GtkCellRenderer *cell, const char *tag, Rows *r) {
+    if (!GTK_IS_CELL_LAYOUT(o))
+        return;
+    GtkCellArea *a = gtk_cell_layout_get_area(GTK_CELL_LAYOUT(o));
+    for (guint i = 1; i < r->rows->len; i++) {
+        const Row *row = r->rows->pdata[i];
+        char *name = g_strdelimit(g_strdup(get(row, "name")), "_", '-');
+        if (name && !strcmp(tag, "attributes")) {
+            gtk_cell_layout_add_attribute(GTK_CELL_LAYOUT(o), cell, name, atoi(row->text));
+        } else if (name && a) {
+            GParamSpec *p = gtk_cell_area_class_find_cell_property(GTK_CELL_AREA_GET_CLASS(a), name);
+            GValue v = G_VALUE_INIT;
+            if (p && gtk_builder_value_from_string(b, p, said(b, row), &v, NULL)) {
+                gtk_cell_area_cell_set_property(a, cell, name, &v);
+                g_value_unset(&v);
+            }
+        }
+        g_free(name);
+    }
+}
+
 static void put_columns(GtkBuildable *o, GtkBuilder *b, Rows *r) {
     GType *types = g_new0(GType, r->rows->len);
     int n = 0;
@@ -238,6 +262,8 @@ static void tag_finished(GtkBuildable *o, GtkBuilder *b, GObject *child, const c
         put_layout(GTK_WIDGET(o), b, r);
     else if (!strcmp(tag, "attributes") && !child)
         put_attributes(o, r);
+    else if (child && GTK_IS_CELL_RENDERER(child))
+        put_cell(o, b, GTK_CELL_RENDERER(child), tag, r);
     else if (!strcmp(tag, "columns"))
         put_columns(o, b, r);
     else if (!strcmp(tag, "data"))

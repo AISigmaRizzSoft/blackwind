@@ -766,6 +766,8 @@ void gtk_widget_queue_resize(GtkWidget *w) {
                     gtk_widget_queue_resize(i->data);
         depth--;
     }
+    /* It may look different at the same size. */
+    gtk_widget_queue_draw(w);
     for (GtkWidget *p = w; p; p = W(p)->window ? NULL : W(p)->parent) {
         GtkWidgetFields *f = W(p);
         f->n_sizes[0] = f->n_sizes[1] = 0;

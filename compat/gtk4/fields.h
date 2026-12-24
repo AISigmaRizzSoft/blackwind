@@ -56,7 +56,7 @@ typedef struct {
     char *shown; GArray *spans; gunichar mnemonic; int sel_from, sel_to; PangoLayout *pango_layout; \
     GArray *links; gboolean pressed; PangoAttrList *markup_attrs;
 #define GTK_TEXT_FIELDS gboolean typing, quiet, dragging, focused; int sel_a, sel_b, grab; gulong ids[4]; GPtrArray *undo; guint undone; GtkWidget *menu;
-#define GTK_ENTRY_FIELDS GtkWidget *inner, *icons[2], *progress; guint pulse;
+#define GTK_ENTRY_FIELDS GtkEntryCompletion *completes; GtkWidget *inner, *icons[2], *progress; guint pulse;
 #define GTK_ENTRY_BUFFER_FIELDS GString *string;
 #define GTK_BUILDER_FIELDS \
     GHashTable *objects; GSList *order, *delayed, *finals; const char *const *only; const char *file; \
@@ -189,3 +189,31 @@ typedef struct {
     GtkTextMark *scroll_to; double scroll_margin, scroll_x, scroll_y; gboolean scroll_align; \
     gulong ids[2], from_buffer[8]; guint blink, validate; int column, x_offset, y_offset, page_w, page_h, wide; \
     GtkWidget *menu; GtkIMContext *im; GtkWidget *gutters[4]; GList *overlays; GtkTextMark *anchor, *drag_from; gint64 typed;
+#define GTK_LIST_STORE_FIELDS struct KgStore *s;
+#define GTK_TREE_STORE_FIELDS struct KgStore *s;
+#define GTK_TREE_MODEL_SORT_FIELDS struct KgStore *s;
+#define GTK_TREE_MODEL_FILTER_FIELDS struct KgStore *s;
+#define GTK_CELL_RENDERER_TEXT_FIELDS int rows; gboolean marked;
+#define GTK_CELL_AREA_CONTEXT_FIELDS int width, height; GArray *sizes;
+#define GTK_CELL_AREA_FIELDS GPtrArray *cells; char *path; GArray *siblings;
+#define GTK_CELL_VIEW_FIELDS GtkTreeModel *of; GtkTreeRowReference *row; gboolean own;
+#define GTK_TREE_VIEW_FIELDS struct KgTree *t;
+#define GTK_TREE_VIEW_COLUMN_FIELDS \
+    GtkTreeView *view; GtkWidget *button, *holder, *label, *arrow; GtkCellAreaContext *context; \
+    int wanted, natural, now, by_hand; GObject *sortable;
+#define GTK_TREE_SELECTION_FIELDS GtkTreeView *view; GtkTreeSelectionFunc func; gpointer data; GDestroyNotify free;
+#define GTK_COMBO_BOX_FIELDS \
+    GtkWidget *box, *button, *cells, *popup, *list, *scroll; GtkTreeViewColumn *column; GtkTreeModel *of; \
+    GtkTreeRowReference *row; int wanted; char *wanted_id; \
+    GtkTreeViewRowSeparatorFunc separates; gpointer separates_data; GDestroyNotify separates_free;
+#define GTK_ENTRY_COMPLETION_FIELDS \
+    GtkWidget *entry, *popup, *list, *scroll; GtkEventController *keys; GtkTreeModel *filter; GtkCellRenderer *cell; \
+    char *key; guint soon; gboolean quiet; \
+    GtkEntryCompletionMatchFunc match; gpointer match_data; GDestroyNotify match_free;
+#define GTK_ICON_VIEW_FIELDS struct KgIcons *t;
+#define GTK_COLOR_CHOOSER_WIDGET_FIELDS \
+    gpointer now; GtkWidget *stack, *chooser, *editor, *palettes, *custom, *strips[3], *sample, *hex; GList *swatches; \
+    int own_palettes; gboolean quiet;
+#define GTK_COLOR_CHOOSER_DIALOG_FIELDS GtkWidget *inner;
+#define GTK_COLOR_DIALOG_BUTTON_FIELDS GtkWidget *button, *sample;
+#define GTK_COLOR_BUTTON_FIELDS GtkWidget *button, *sample;

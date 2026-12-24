@@ -23,7 +23,9 @@ static double from_size(GdkPaintable *p) {
     int w = gdk_paintable_get_intrinsic_width(p), h = gdk_paintable_get_intrinsic_height(p);
     return w > 0 && h > 0 ? (double) w / h : 0;
 }
+static void nothing(GdkPaintable *p, GdkSnapshot *s, double w, double h) {}
 void gdk_paintable__default_init(GdkPaintableInterface *i) {
+    i->snapshot = nothing;
     i->get_current_image = itself;
     i->get_flags = no_flags;
     i->get_intrinsic_width = no_size;

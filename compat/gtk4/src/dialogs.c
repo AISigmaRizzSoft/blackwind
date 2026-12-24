@@ -450,6 +450,46 @@ GtkAlertDialog *gtk_alert_dialog_new(const char *format, ...) {
     return d;
 }
 
+/* ---- Dialogs that give one thing back later ---- */
+
+static gboolean ask_ends(GTask *task) {
+    if (g_object_get_data(G_OBJECT(task), "kg-done"))
+        return FALSE;
+    g_object_set_data(G_OBJECT(task), "kg-done", task);
+    return TRUE;
+}
+static void ask_done(GtkDialog *w, int id, GTask *task) {
+    KgTake take = (KgTake) g_object_get_data(G_OBJECT(w), "kg-take");
+    if (!ask_ends(task))
+        return;
+    if (id == GTK_RESPONSE_OK || id == GTK_RESPONSE_ACCEPT)
+        take(GTK_WIDGET(w), task);
+    else
+        g_task_return_new_error(task, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED, "Dismissed by user");
+    if (id != GTK_RESPONSE_DELETE_EVENT)
+        gtk_window_destroy(GTK_WINDOW(w));
+}
+static void ask_gone(GtkWidget *w, GTask *task) {
+    if (ask_ends(task))
+        g_task_return_new_error(task, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_CANCELLED, "Cancelled by application");
+    g_object_unref(task);
+}
+/* Shows a dialog. When it says OK, `take` gives the task what was chosen. */
+void kg_ask(gpointer source, GtkWidget *w, GtkWindow *parent, gboolean modal, GCancellable *c, GAsyncReadyCallback f,
+            gpointer data, KgTake take) {
+    GTask *task = g_task_new(source, c, f, data);
+    g_task_set_check_cancellable(task, FALSE);
+    if (parent)
+        gtk_window_set_transient_for(GTK_WINDOW(w), parent);
+    gtk_window_set_modal(GTK_WINDOW(w), modal);
+    g_object_set_data(G_OBJECT(w), "kg-take", take);
+    g_signal_connect(w, "response", G_CALLBACK(ask_done), task);
+    g_signal_connect(w, "destroy", G_CALLBACK(ask_gone), task);
+    if (c)
+        g_signal_connect_object(c, "cancelled", G_CALLBACK(alert_cancelled), w, 0);
+    gtk_window_present(GTK_WINDOW(w));
+}
+
 /* ---- Opening things ---- */
 
 static void uri_opened(GObject *o, GAsyncResult *r, gpointer data) {

@@ -170,3 +170,10 @@ void kg_drag_forget(GtkWidget *);
 void kg_drag_from(GtkDragSource *, double x, double y);
 void kg_let_go(void); /* the pointer is somebody else's until the buttons are up */
 GPtrArray *kg_way_up(GtkWidget *);
+/* Dialogs that give one thing back later */
+typedef void (*KgTake)(GtkWidget *dialog, GTask *);
+void kg_ask(gpointer source, GtkWidget *dialog, GtkWindow *parent, gboolean modal, GCancellable *, GAsyncReadyCallback,
+            gpointer data, KgTake);
+/* Texts that GTK's own translations have */
+#define _(s) g_dgettext("gtk40", s)
+

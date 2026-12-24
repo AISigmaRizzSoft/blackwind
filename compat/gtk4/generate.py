@@ -166,6 +166,8 @@ class Kind:
         if how == "boolean":
             return f"g_param_spec_boolean({start}, {default or 'FALSE'}, {flags})"
         if self.number and how not in ("enum", "flags", "gtype"):
+            if name == "invisible-char":
+                return f"g_param_spec_unichar({start}, {default or 0}, {flags})"
             return f"g_param_spec_{how}({start}, {self.limits}, {default or 0}, {flags})"
         if how == "gtype":
             return f"g_param_spec_gtype({start}, G_TYPE_NONE, {flags})"

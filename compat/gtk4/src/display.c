@@ -168,6 +168,8 @@ gboolean gtk_init_check(void) {
         return TRUE;
     setlocale(LC_ALL, "");
     g_type_ensure(GTK_TYPE_WIDGET);
+    void kg_color_types(void);
+    kg_color_types();
     started = kg_open();
     return started;
 }

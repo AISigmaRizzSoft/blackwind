@@ -158,6 +158,9 @@ GArray *kg_spans_of(PangoAttrList *attrs, float font_size) {
 /* "_Open" is "Open", with O as its key. "__" is one that is meant. */
 char *kg_strip_mnemonic(const char *s, gunichar *key, int *at) {
     GString *out = g_string_new(NULL);
+    gunichar own;
+    if (!key)
+        key = &own;
     *key = 0;
     for (; *s; s = g_utf8_next_char(s)) {
         if (*s == '_' && s[1]) {

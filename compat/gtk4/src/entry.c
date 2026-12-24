@@ -1,12 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* A line of text: GtkEditable, GtkText and the widgets with one in them. */
-#include "internal.h"
+#include "cells.h"
 #include <gdk/gdkkeysyms.h>
 #include <math.h>
 #include <string.h>
 
-#define ACROSS GTK_ORIENTATION_HORIZONTAL
-#define DOWN GTK_ORIENTATION_VERTICAL
 
 static int bytes_in(const char *s, int chars) {
     int n = g_utf8_strlen(s, -1);
@@ -1108,6 +1106,13 @@ void gtk_entry_progress_pulse(GtkEntry *e) {
 }
 void gtk_entry__changed(GtkEntry *e, int prop) {
     switch (prop) {
+        case P_GTK_ENTRY_COMPLETION:
+            if (E(e)->completes)
+                kg_completion_entry(E(e)->completes, NULL);
+            E(e)->completes = E(e)->completion;
+            if (E(e)->completes)
+                kg_completion_entry(E(e)->completes, GTK_WIDGET(e));
+            break;
         case P_GTK_ENTRY_HAS_FRAME:
             kg_class_if(GTK_WIDGET(e), "flat", !E(e)->has_frame);
             break;
