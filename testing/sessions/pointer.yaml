@@ -1,0 +1,10 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  screen:
+    run: bw-test-pointer
+    after: [compositor]
+    grants: [screen, debug]

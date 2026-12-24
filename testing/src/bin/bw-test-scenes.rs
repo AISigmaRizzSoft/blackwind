@@ -62,6 +62,8 @@ fn run() -> Res {
                 Show::Lent { number, layout } => composer.add_lent(number, handle, layout)?,
                 Show::Read { number } => composer.read(number, handle)?,
                 Show::Forget { number } => composer.forget(number),
+                // Only for those that ask.
+                Show::Pointer { .. } => {}
                 Show::Scene { number, .. } => {
                     canvases.rotate_left(1);
                     composer.draw(canvases.first().ok_or("no size")?, &pictures)?;

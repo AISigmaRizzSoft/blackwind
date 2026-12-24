@@ -200,6 +200,14 @@ class Machine:
         return s
 
 
+def pointer(m):
+    """Where the graphics card shows a pointer of its own, if it does."""
+    state = m.root("cat /sys/kernel/debug/dri/*/state")
+    # Its plane is the only one this small.
+    place = re.search(r"crtc-pos=(?:64x64|128x128|256x256)([+-]\d+)([+-]\d+)", state)
+    return place and (int(place[1]), int(place[2]))
+
+
 def until(check, what):
     end = time.monotonic() + PATIENCE
     while not (result := check()):
@@ -244,6 +252,7 @@ def test(m):
 
     m.key("ctrl", "alt", "f3")
     until(lambda: active() == "tty3" and not m.shows_desktop(small, "console"), "Ctrl+Alt+F3 shows a console")
+    until(lambda: not pointer(m), "without the desktop's pointer")
     m.key("ctrl", "alt", "f7")
     until(lambda: active() == "tty7" and m.shows_desktop(small), "Ctrl+Alt+F7 shows the desktop again")
     typed("two", "typing after that")
@@ -253,6 +262,8 @@ def test(m):
     until(lambda: number() not in ("", old) and m.shows_desktop(small), "bw-screen starts again after a crash")
     time.sleep(1)
     typed("three", "typing after that")
+
+    until(lambda: pointer(m), "it shows the pointer again")
 
     old = number()
     cable = "/sys/class/drm/card*-Virtual-1/status"
@@ -268,8 +279,9 @@ def test(m):
     assert number() == old, "bw-screen didn't survive that"
     viewer.close()
 
-    # The top left corner, where no window is.
+    # The top left corner, where no window is. The point is a little inside.
     m.move(-3000, -3000)
+    until(lambda: pointer(m) == (-7, -2), "the graphics card moves the pointer")
     m.click("right")
     time.sleep(2)
     m.key("up")

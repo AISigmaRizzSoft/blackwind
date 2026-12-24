@@ -418,7 +418,7 @@ flowchart LR
 | **M2a, done** | Wayland layer, basic window management, still on a screen in memory | A terminal, GTK 4 and Qt 6 apps and a browser run, take input and open menus |
 | **Nested, done** | BlackWind in a window on an X11 or Wayland desktop, by an optional program. The compositor only knows a screen in shared memory | `./run.sh` on a real machine. `./install.sh` adds a session for greeters |
 | **M2b, done in a virtual machine** | Real displays and input, by a program of its own. The compositor still only knows a screen in shared memory | A terminal and a browser are usable, from a greeter, on Ubuntu in a virtual machine. Still to do on real hardware |
-| **M2c** | GPU buffers for apps and for drawing, a pointer drawn by the graphics card, several monitors | A video plays smoothly at the size of a large monitor |
+| **M2c** | GPU buffers for apps and for drawing, done. A pointer drawn by the graphics card, done. Several monitors | A video plays smoothly at the size of a large monitor |
 | **M3, done** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4a, done** | Shell: background, icons, panel, menus, launcher, Alt+Tab, notifications. Linux apps in the launcher, D-Bus emulation with notifications. Still on a screen in memory. | A Linux app is found in the launcher, started from it, shown on the panel, and notifies the user through D-Bus |
 | **M4b, done** | X11 layer with our own server | xterm, a GTK 3 app, a Qt app on its X11 backend and a Wine program run, take input, and share the clipboard with Wayland apps |
@@ -458,8 +458,11 @@ M5 never blocks having a working desktop. M8 depends only on M4, so it can come 
   top of its own pixels, which are for title bars and shadows. Layers may use that after `Event::Direct`, and an app
   gets its memory back when the next picture is on screen. If that ends, layers copy again. The compositor only
   passes the memory on, and for screenshots asks the program with the driver if it can't read it. The `direct-*`
-  scenarios test it. Still to do: the pointer as a layer of its own, and memory that isn't arranged line by
-  line.
+  scenarios test it. Still to do: memory that isn't arranged line by line.
+- The graphics card moves the pointer. The program with the driver knows where the pointer is anyway, so the
+  compositor only sends what it looks like (`Show::Pointer`), and moving it draws nothing. If the card can't, or the
+  picture is too large for it, the compositor draws it. `bw-screen --draw-pointer` turns it off. `pointer.yaml` and
+  `testing/vm/screen.py` test it.
 - More than 60 frames a second, and showing frames exactly in step with the monitor
 - Several monitors at once, choosing a resolution, scaling, rotation, and turning the monitor off when idle
 - Settings for mice and touchpads. Touchpads tap to click and scroll naturally.

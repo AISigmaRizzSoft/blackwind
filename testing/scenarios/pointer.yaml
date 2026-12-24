@@ -1,0 +1,4 @@
+# A screen that shows the pointer itself gets no new picture when that moves.
+session: ../sessions/pointer.yaml
+steps:
+  - wait-program: {name: screen, state: exited, code: 0}

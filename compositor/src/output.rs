@@ -30,6 +30,11 @@ pub struct Output {
     free: Vec<u32>,
     /// Whether the pointer is on it.
     pointer: bool,
+    /// The largest pointer that the program shows itself, what it should look like
+    /// as far as it knows, and whether that isn't too large.
+    largest: u32,
+    told: Option<Look>,
+    theirs: bool,
     /// The pointer in the last frame.
     drawn: Option<((i32, i32), Look)>,
     /// The last frame isn't what is on the screen now.
@@ -101,6 +106,9 @@ impl Output {
             size: (screen.w, screen.h),
             free: vec![],
             pointer: false,
+            largest: 0,
+            told: None,
+            theirs: false,
             drawn: None,
             old: true,
             scenes: None,
@@ -157,6 +165,7 @@ impl Output {
                     desktop.set_direct(scenes);
                     self.old = true;
                 }
+                Input::OwnPointer { largest } => (self.largest, self.told, self.theirs) = (largest, None, false),
                 Input::Shown { scene } => self.seen(desktop, Some(scene)),
             }
         }
@@ -208,6 +217,34 @@ impl Output {
         }
     }
 
+    /// The pointer, if we have to draw it.
+    fn our_pointer(&self, desktop: &Desktop) -> Option<((i32, i32), Look)> {
+        (self.pointer && !self.theirs).then(|| desktop.pointer())
+    }
+
+    /// A program that shows the pointer itself has to know what it looks like. It
+    /// told us where it is.
+    pub fn tell_pointer(&mut self, desktop: &Desktop, screen: &mut Screen) -> Result<()> {
+        if self.largest == 0 || !self.pointer {
+            return Ok(());
+        }
+        let look = desktop.pointer().1;
+        if self.told.as_ref() == Some(&look) {
+            return Ok(());
+        }
+        let ((width, height), hot, pixels) = screen.image(&look);
+        self.theirs = *width.max(height) <= self.largest;
+        if self.theirs {
+            let memory = SharedMemory::create(pixels.len() * 4)?;
+            memory.copy_in(0, pixels);
+            self.send(Show::Pointer { width: *width, height: *height, hot: *hot }, &[&memory.handle()?])?;
+        } else {
+            self.send(Show::Pointer { width: 0, height: 0, hot: (0, 0) }, &[])?;
+        }
+        self.told = Some(look);
+        Ok(())
+    }
+
     /// Whether there is something new to see and a frame to put it in.
     pub fn is_due(&self, desktop: &Desktop) -> bool {
         let can = match &self.scenes {
@@ -215,13 +252,13 @@ impl Output {
             None => !self.free.is_empty(),
         };
         let new = self.old || self.takes_scenes() && desktop.needs_drawing();
-        can && (new || self.drawn != self.pointer.then(|| desktop.pointer()))
+        can && (new || self.drawn != self.our_pointer(desktop))
     }
 
     /// Say what goes where, and let the program do the rest.
     pub fn show_scene(&mut self, desktop: &mut Desktop, screen: &mut Screen) -> Result<()> {
         let parts = desktop.scene();
-        self.drawn = self.pointer.then(|| desktop.pointer());
+        self.drawn = self.our_pointer(desktop);
         let is_first = std::mem::take(&mut self.old);
         let s = self.scenes.as_mut().unwrap();
         let mut messages: Messages = vec![];
@@ -317,7 +354,7 @@ impl Output {
 
     pub fn show(&mut self, desktop: &Desktop, screen: &mut Screen) -> Result<()> {
         let Some(frame) = self.free.pop() else { return Ok(()) };
-        self.drawn = self.pointer.then(|| desktop.pointer());
+        self.drawn = self.our_pointer(desktop);
         self.old = false;
         screen.copy(&self.memory, frame as usize * (screen.w * screen.h) as usize, self.drawn.as_ref());
         self.send(Show::Frame { memory: self.number, frame }, &[])

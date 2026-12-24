@@ -58,6 +58,15 @@ pub enum Show {
     Forget {
         number: u32,
     },
+    /// The pointer looks like this from now on, for a program that shows it itself.
+    /// The memory that comes along has the pixels: 0xAARRGGBB, premultiplied.
+    /// Without a size there is no memory, and nothing to show.
+    Pointer {
+        width: u32,
+        height: u32,
+        /// The point in it that points.
+        hot: (u32, u32),
+    },
     /// What to show now, with this many [`Picture`]s in the same message.
     Scene {
         number: u32,
@@ -133,6 +142,13 @@ pub enum Input {
     Compose {
         scenes: bool,
     },
+    /// The program shows the pointer itself, as long as neither side of it has more
+    /// pixels than this. Then [`Show::Pointer`] says what it looks like, now and
+    /// whenever that changes, and it isn't part of the picture. With zero, which is
+    /// how it begins, it always is.
+    OwnPointer {
+        largest: u32,
+    },
     /// This scene can be seen, and its memory isn't needed for it any more.
     Shown {
         scene: u32,
@@ -154,6 +170,7 @@ impl Pack for Show {
             Show::Frame { memory, frame } => [2, memory, frame, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             Show::Buffer { number } => [3, number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             Show::Forget { number } => [4, number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            Show::Pointer { width, height, hot } => [8, width, height, hot.0, hot.1, 0, 0, 0, 0, 0, 0, 0],
             Show::Scene { number, pictures } => [5, number, pictures, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             Show::Lent { number, layout: [a, b, c, d] } => [6, number, a, b, c, d, 0, 0, 0, 0, 0, 0],
             Show::Read { number } => [7, number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -169,6 +186,7 @@ impl Pack for Show {
             5 => Show::Scene { number: a, pictures: b },
             6 => Show::Lent { number: a, layout: [b, c, d, e] },
             7 => Show::Read { number: a },
+            8 => Show::Pointer { width: a, height: b, hot: (c, d) },
             _ => return None,
         })
     }
@@ -201,6 +219,7 @@ impl Pack for Input {
             Input::KeysAway => (8, 0, 0),
             Input::Compose { scenes } => (9, scenes as u32, 0),
             Input::Shown { scene } => (10, scene, 0),
+            Input::OwnPointer { largest } => (11, largest, 0),
         };
         [kind, a, b, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     }
@@ -217,6 +236,7 @@ impl Pack for Input {
             8 => Input::KeysAway,
             9 => Input::Compose { scenes: a != 0 },
             10 => Input::Shown { scene: a },
+            11 => Input::OwnPointer { largest: a },
             _ => return None,
         })
     }
@@ -284,6 +304,7 @@ mod tests {
             Input::KeysAway,
             Input::Compose { scenes: true },
             Input::Shown { scene: 5 },
+            Input::OwnPointer { largest: 64 },
         ];
         for i in input {
             a.send(&encode(&i), &[]).unwrap();
@@ -296,6 +317,7 @@ mod tests {
             Show::Forget { number: 4 },
             Show::Lent { number: 4, layout: [5, 6, 7, 8] },
             Show::Read { number: 9 },
+            Show::Pointer { width: 5, height: 6, hot: (7, 8) },
         ];
         for s in show {
             b.send(&encode(&s), &[]).unwrap();

@@ -9,6 +9,7 @@ use crate::{SharedMemory, Wait};
 use drm::buffer::{self, Buffer, DrmFourcc};
 use drm::control::dumbbuffer::{DumbBuffer, DumbMapping};
 use drm::control::{connector, crtc, framebuffer, Device as _, Mode, ModeTypeFlags, PageFlipFlags};
+use drm::{Device as _, DriverCapability};
 use input::event::keyboard::{KeyState, KeyboardEventTrait};
 use input::event::pointer::{Axis, ButtonState, PointerScrollEvent};
 use input::event::{DeviceEvent, EventTrait, KeyboardEvent, PointerEvent};
@@ -65,6 +66,11 @@ pub enum Event {
 
 fn other(what: &str, e: impl std::fmt::Display) -> Error {
     Error::other(format!("{what}: {e}"))
+}
+
+/// Losing the screen this very moment is no error. The news is on its way.
+fn not_lost(result: Result<()>) -> Result<()> {
+    result.or_else(|e| if e.raw_os_error() == Some(libc::EACCES) { Ok(()) } else { Err(e) })
 }
 
 struct Fd(RawFd);
@@ -162,6 +168,7 @@ struct Monitor {
     old: Vec<framebuffer::Handle>,
     /// The last change can't be seen yet.
     changing: bool,
+    pointer: Option<DumbBuffer>,
 }
 
 /// A monitor and what to show on it, before anything is set up.
@@ -227,10 +234,24 @@ impl Card {
         let first = self.frame(size)?;
         let showing = first.id;
         let frames = vec![first];
-        let mut m =
-            Monitor { connector, crtc, mode, frames, seen: 0, showing, drawn: None, old: vec![], changing: false };
+        let mut m = Monitor {
+            connector,
+            crtc,
+            mode,
+            frames,
+            seen: 0,
+            showing,
+            drawn: None,
+            old: vec![],
+            changing: false,
+            pointer: None,
+        };
         match self.frame(size).map(|f| m.frames.push(f)).and_then(|_| self.light(&m)) {
-            Ok(()) => Ok(m),
+            Ok(()) => {
+                // Another session may have left one.
+                let _ = self.point(&mut m, None);
+                Ok(m)
+            }
             Err(e) => {
                 self.stop(m);
                 Err(e)
@@ -271,7 +292,50 @@ impl Card {
         m.old.drain(..).for_each(|id| drop(self.destroy_framebuffer(id)));
     }
 
-    fn stop(&self, m: Monitor) {
+    /// The longest side of a pointer that the card can show.
+    fn largest_pointer(&self) -> u32 {
+        let side = |c| self.get_driver_capability(c).ok().filter(|s| *s > 0).unwrap_or(64) as u32;
+        side(DriverCapability::CursorWidth).min(side(DriverCapability::CursorHeight))
+    }
+
+    /// Show this as the pointer, or none. These old calls work with every driver,
+    /// and unlike newer ones they needn't wait for the next picture.
+    #[allow(deprecated)]
+    fn point(&self, m: &mut Monitor, look: Option<&Pointer>) -> Result<()> {
+        let Some(p) = look else {
+            self.set_cursor(m.crtc, None::<&DumbBuffer>)?;
+            m.pointer.take().map(|b| self.destroy_dumb_buffer(b));
+            return Ok(());
+        };
+        let side = self.largest_pointer();
+        if p.width == 0 || p.width > side || p.height > side || p.pixels.len() != (p.width * p.height) as usize {
+            return Err(Error::other("the pointer has a wrong size"));
+        }
+        let mut buffer = self.create_dumb_buffer((side, side), DrmFourcc::Argb8888, 32)?;
+        let result = (|| {
+            // The call has no place for anything else.
+            if buffer.pitch() != side * 4 {
+                return Err(ErrorKind::Unsupported.into());
+            }
+            let mut to = self.map_dumb_buffer(&mut buffer)?;
+            to.fill(0);
+            for (row, from) in to.chunks_mut(side as usize * 4).zip(p.pixels.chunks(p.width as usize)) {
+                row.chunks_mut(4).zip(from).for_each(|(to, p)| to.copy_from_slice(&p.to_le_bytes()));
+            }
+            drop(to);
+            self.set_cursor2(m.crtc, Some(&buffer), (p.hot.0 as i32, p.hot.1 as i32))
+        })();
+        let old = match result {
+            Ok(()) => m.pointer.replace(buffer),
+            Err(_) => Some(buffer),
+        };
+        old.map(|b| self.destroy_dumb_buffer(b));
+        result
+    }
+
+    fn stop(&self, mut m: Monitor) {
+        let _ = self.point(&mut m, None);
+        m.pointer.take().map(|b| self.destroy_dumb_buffer(b));
         m.old.into_iter().chain(m.drawn).for_each(|id| drop(self.destroy_framebuffer(id)));
         for f in m.frames {
             let _ = self.destroy_framebuffer(f.id);
@@ -279,6 +343,15 @@ impl Card {
             let _ = self.destroy_dumb_buffer(f.buffer);
         }
     }
+}
+
+/// What the pointer looks like: 0xAARRGGBB, premultiplied.
+pub struct Pointer {
+    pub width: u32,
+    pub height: u32,
+    /// The point in it that points.
+    pub hot: (u32, u32),
+    pub pixels: Vec<u32>,
 }
 
 pub struct Console {
@@ -291,6 +364,9 @@ pub struct Console {
     card: Option<Card>,
     monitor: Option<Monitor>,
     wanted: Option<String>,
+    /// The corner of the pointer relative to where it points, and where that is.
+    hot: (i32, i32),
+    at: (i32, i32),
 }
 
 impl Console {
@@ -314,7 +390,18 @@ impl Console {
         input.udev_assign_seat(&name).map_err(|_| Error::other("no access to keyboards and mice"))?;
         // Before looking for monitors, to miss none.
         let changes = udev::MonitorBuilder::new()?.match_subsystem("drm")?.listen()?;
-        let mut c = Console { devices, turns, here: true, input, changes, card: None, monitor: None, wanted: monitor };
+        let mut c = Console {
+            devices,
+            turns,
+            here: true,
+            input,
+            changes,
+            card: None,
+            monitor: None,
+            wanted: monitor,
+            hot: (0, 0),
+            at: (0, 0),
+        };
         c.find_monitor()?;
         if c.card.is_none() {
             return Err(Error::new(ErrorKind::NotFound, "there is no graphics card that can show something"));
@@ -369,6 +456,39 @@ impl Console {
         changed.map(drop)
     }
 
+    /// The longest side of a pointer for [`Console::set_pointer`]. Zero if there
+    /// can't be one now.
+    pub fn largest_pointer(&self) -> u32 {
+        self.card.as_ref().filter(|_| self.monitor.is_some()).map_or(0, Card::largest_pointer)
+    }
+
+    /// Let the graphics card show a pointer over everything else, or none. It is
+    /// gone after [`Event::Screen`]. Does nothing if it isn't our turn.
+    pub fn set_pointer(&mut self, look: Option<&Pointer>) -> Result<()> {
+        let (true, Some(card), Some(m)) = (self.here, &self.card, &mut self.monitor) else { return Ok(()) };
+        self.hot = look.map_or((0, 0), |p| (p.hot.0 as i32, p.hot.1 as i32));
+        not_lost(card.point(m, look))?;
+        self.place_pointer()
+    }
+
+    /// Put it somewhere else, at once.
+    pub fn move_pointer(&mut self, to: (i32, i32)) -> Result<()> {
+        if std::mem::replace(&mut self.at, to) == to {
+            return Ok(());
+        }
+        self.place_pointer()
+    }
+
+    #[allow(deprecated)]
+    fn place_pointer(&self) -> Result<()> {
+        match (&self.card, &self.monitor) {
+            (Some(card), Some(m)) if self.here && m.pointer.is_some() => {
+                not_lost(card.move_cursor(m.crtc, (self.at.0 - self.hot.0, self.at.1 - self.hot.1)))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The graphics card that the monitor is connected to, for drawing.
     pub fn render_device(&self) -> Result<RenderDevice> {
         let card = self.card.as_ref().ok_or(ErrorKind::NotFound)?;
@@ -404,6 +524,10 @@ impl Console {
                 SeatEvent::Disable => {
                     self.here = false;
                     self.input.suspend();
+                    // Text consoles don't know of it. This may be too late.
+                    if let (Some(card), Some(m)) = (&self.card, &mut self.monitor) {
+                        let _ = card.point(m, None);
+                    }
                     let _ = self.devices.borrow_mut().seat.disable();
                     events.push(Event::Away);
                 }

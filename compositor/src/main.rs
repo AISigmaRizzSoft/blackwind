@@ -195,6 +195,9 @@ fn run(w: i32, h: i32) -> std::io::Result<()> {
         if let Some(o) = &mut output {
             o.go_on(&mut desktop);
         }
+        if let Some(Err(e)) = output.as_mut().map(|o| o.tell_pointer(&desktop, &mut screen)) {
+            lose(&mut output, &mut desktop, e);
+        }
         if is_due(&desktop, &output) && Instant::now() >= shown + pace(&output) {
             let scenes = output.as_ref().is_some_and(Output::takes_scenes);
             if !scenes && desktop.needs_drawing() {

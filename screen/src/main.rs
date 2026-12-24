@@ -2,16 +2,20 @@
 //! Shows a BlackWind session on the computer's own screen, and gives it the
 //! keyboard and mouse.
 //!
-//!     bw-screen [MONITOR] [/dev/dri/renderD128]
+//!     bw-screen [MONITOR] [/dev/dri/renderD128] [--draw-pointer]
 //!
 //! MONITOR is a name such as `HDMI-A-1`, for when there are several. Only one is
 //! used. The graphics card that it is connected to puts the windows together if it
-//! can, or another one if said so. With `/dev/null` none does. The compositor knows nothing of all this, see [`bwwm::output`]. If this
-//! crashes and starts again, all windows are still there.
+//! can, or another one if said so. With `/dev/null` none does. The compositor
+//! knows nothing of all this, see [`bwwm::output`]. If this crashes and starts
+//! again, all windows are still there.
+//!
+//! The graphics card also shows the pointer over everything else, so that moving it
+//! draws nothing. If that goes wrong, `--draw-pointer` makes it a part of the picture.
 //!
 //! Ctrl+Alt+F1 to F12 go to other sessions and text consoles.
 use bwbus::{map, until_session_ends, Bus};
-use bwos::console::{Console, Event};
+use bwos::console::{Console, Event, Pointer};
 use bwos::gpu::RenderDevice;
 use bwos::{wait, Access, Channel, SharedMemory, Wait};
 use bwwm::output::{encode, next_whole, possible, Input, Show, FRAMES};
@@ -61,8 +65,13 @@ impl Devices {
         self.move_to(self.at)
     }
 
+    fn place(&self) -> (i32, i32) {
+        (self.at.0 as i32, self.at.1 as i32)
+    }
+
     fn pointer(&self) -> Input {
-        Input::Pointer { x: self.at.0 as i32, y: self.at.1 as i32 }
+        let (x, y) = self.place();
+        Input::Pointer { x, y }
     }
 
     fn move_to(&mut self, (x, y): (f64, f64)) -> Input {
@@ -147,6 +156,7 @@ struct Memory {
 fn run() -> Result<()> {
     let mut bus = Bus::connect()?;
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let draw_pointer = args.iter().position(|a| a == "--draw-pointer").map(|i| args.remove(i)).is_some();
     let device = args.pop_if(|a| a.starts_with('/'));
     let mut console = Console::open(args.pop())?;
     let (_, handles) = bus.call("compositor", "connect-screen", map([]), &[])?;
@@ -156,6 +166,11 @@ fn run() -> Result<()> {
 
     let mut devices = Devices::default();
     let mut memory: Option<Memory> = None;
+    let mut own_pointer = !draw_pointer;
+    let offer = |console: &Console, own: bool| {
+        send(Input::OwnPointer { largest: if own { console.largest_pointer() } else { 0 } })
+    };
+    offer(&console, own_pointer)?;
     // Frames that nobody has seen yet, and the first time everything is there.
     let mut waiting: Vec<(u32, u32)> = vec![];
     let mut is_ready = false;
@@ -184,7 +199,17 @@ fn run() -> Result<()> {
     };
     // The canvas on the monitor, and the one that is about to be.
     let (mut front, mut coming): (Option<usize>, Option<usize>) = (None, None);
+    let mut is_moved = false;
     loop {
+        // First, since everything else can take longer.
+        if std::mem::take(&mut is_moved) {
+            if let Err(e) = console.move_pointer(devices.place()) {
+                eprintln!("screen: the graphics card doesn't move the pointer: {e}");
+                own_pointer = false;
+                let _ = console.set_pointer(None);
+                offer(&console, own_pointer)?;
+            }
+        }
         while let Some((message, handle, pictures)) = next_whole::<Show>(&channel)? {
             match message {
                 Show::Memory { number, width, height } => {
@@ -195,6 +220,8 @@ fn run() -> Result<()> {
                     }
                     memory = Some(Memory { number, size: (width, height), pixels });
                     send(devices.resize((width, height)))?;
+                    // If that fails, it will the next time as well.
+                    let _ = console.move_pointer(devices.place());
                     if let Some(c) = &mut card {
                         // Nobody will see this one, but the desktop waits for it.
                         if let Some(scene) = c.drawn.take() {
@@ -204,6 +231,20 @@ fn run() -> Result<()> {
                         if let Err(e) = c.resize((width, height)) {
                             lose(&mut card, e)?;
                         }
+                    }
+                }
+                Show::Pointer { width, height, hot } => {
+                    let look = handle.map(|h| -> Result<Pointer> {
+                        let memory = SharedMemory::open(h, Access::ReadOnly)?;
+                        let mut pixels = vec![0; memory.words().min((width * height) as usize)];
+                        memory.copy_out(0, &mut pixels);
+                        Ok(Pointer { width, height, hot, pixels })
+                    });
+                    let look = look.transpose()?;
+                    if let Err(e) = console.set_pointer(look.as_ref().filter(|_| own_pointer)) {
+                        eprintln!("screen: the graphics card doesn't show the pointer: {e}");
+                        own_pointer = false;
+                        offer(&console, own_pointer)?;
                     }
                 }
                 // From before it knew that the card draws.
@@ -268,8 +309,10 @@ fn run() -> Result<()> {
             bus.reply(&call, Err("no methods here".into()))?;
         }
         for event in console.events()? {
+            is_moved = true;
             if event == Event::Screen {
                 fit(&console, memory.as_ref().map(|m| m.size))?;
+                offer(&console, own_pointer)?;
             }
             for what in devices.event(event) {
                 match what {
