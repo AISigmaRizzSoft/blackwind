@@ -39,6 +39,11 @@ The same goes for Wine. Its driver uses Wine's internal headers, and three of th
 
 This is an engineering summary, not legal advice.
 
+## stabby
+
+Our own libraries use [stabby](https://github.com/ZettaScaleLabs/stabby) between each other, under Apache-2.0. The
+FSF considers that incompatible with GPL-2.0-only, so the GTK and Qt replacements, which apps link to, don't use it.
+
 ## The X11 layer's font
 
 `layers/x11/src/fixed.bin` is the 6x13 `fixed` font that X servers have always had. It is in the public domain.

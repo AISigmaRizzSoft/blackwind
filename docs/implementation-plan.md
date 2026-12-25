@@ -479,7 +479,19 @@ GTK layer until it is done.
 **Steps.** `./check.sh` passes after each, and only then does it go to `main`.
 
 1. The interface crate, version check and shared library for the smallest one, `bwbus`. Installer, `run.sh` and tests
-   learn to find libraries. An incompatible version becomes a test.
+   learn to find libraries. An incompatible version becomes a test. **Done 2026-12-25,** and this is the pattern for
+   the others:
+   - `libs/bwbus` is the interface crate. It has the same Rust interface as before, so its users didn't change.
+     `src/abi.rs` has what crosses over: a struct of functions, and the major version.
+   - `libs/bwbus/shared` is `libbwbus.so`, with the actual code.
+   - `libs/bw-abi` loads libraries when the program first needs them, not at link time. The system's loader would end
+     the program with its own message about a missing symbol, before ours could say which versions don't fit.
+     It looks next to the program and in the folder `lib` beside that one, and nowhere else.
+   - After the number it compares the types too, so a forgotten new number gets a short message as well. Stabby's own
+     comparison overlooks missing fields, so `bw-abi` has a stricter one.
+   - Stabby's `Result` makes the compiler give up on larger types. `bw_abi::Outcome` replaces it.
+   - `testing/libraries.sh` starts a real program without the library, with a broken one, with one that isn't ours and
+     with another version.
 2. The same for `knight/core`. Its Wayland client moves to a library of its own, and `knight/layers/c` becomes
    the checked `extern "C"` side of `libknight.so`. Check that no other file contains the engine.
 3. The other libraries.
