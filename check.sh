@@ -9,6 +9,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
 cargo test --workspace --locked --quiet
 testing/libraries.sh
+testing/front-ends.sh
 target/debug/bwtest testing/scenarios/*.yaml
 
 # Real apps, as far as they are installed.

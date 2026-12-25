@@ -85,7 +85,9 @@ dependencies = [
 name = "bw-linux-apps"
 version = "0.1.0"
 dependencies = [
+ "bw-app",
  "bwbus",
+ "bwos",
 ]
 
 [[package]]

@@ -40,6 +40,20 @@ for l in $libraries; do
     [ -f "target/release/lib$l.so" ] || fail "target/release/lib$l.so is missing"
 done
 
+# The front ends for apps of other toolkits. BlackWind works without them.
+front_ends=
+if pkg-config --exists gtk4 gtk4-unix-print 2>/dev/null && command -v python3 cc >/dev/null; then
+    echo "Building the front end for GTK 4"
+    if knight/layers/gtk4/build.sh target/release >target/front-ends.log 2>&1; then
+        front_ends=target/release/front-ends/libgtk-4.so.1
+    else
+        echo "That didn't work, so GTK 4 apps will keep their own look. target/front-ends.log says why."
+    fi
+else
+    echo "Left out the front end for GTK 4, so its apps will keep their own look. It needs a C compiler, Python"
+    echo "and GTK's files for developers, such as libgtk-4-dev."
+fi
+
 echo "Installing to $dir"
 [ ! -e "$dir" ] || $root "$dir/uninstall.sh" --quiet
 # First, so that whatever fails after this can be cleaned up.
@@ -50,6 +64,10 @@ for p in systemb $programs; do
 done
 for l in $libraries; do
     $root install -m 644 "target/release/lib$l.so" "$dir/lib/lib$l.so"
+done
+for f in $front_ends; do
+    $root install -D -m 644 "$f" "$dir/lib/front-ends/$(basename "$f")"
+    $root install -m 644 LICENSES/LGPL-2.1-or-later.txt "$dir/lib/LICENSE-front-ends"
 done
 $root install -m 755 sessions/start.sh "$dir/bin/blackwind"
 $root install -m 644 sessions/*.yaml "$dir/sessions/"

@@ -1,16 +1,17 @@
 #!/bin/sh
 # SPDX-License-Identifier: LGPL-2.1-or-later
-# Build the libraries that stand in for GTK 4 into target/gtk4.
+# Build the library that stands in for GTK 4 into the folder `front-ends` next to libknight.so. Only front ends go
+# there, as that folder comes first in LD_LIBRARY_PATH for apps from the launcher.
 #
 #     knight/layers/gtk4/build.sh [FOLDER WITH libknight.so]
 #
 # Needs a C compiler, Python, and what the real GTK 4 has for developers.
 set -e
+engine=$(cd "${1:-$(dirname "$0")/../../../target/debug}" && pwd)
 cd "$(dirname "$0")"
 root=$(cd ../../.. && pwd)
-engine=${1:-$root/target/debug}
 out=$root/target/gtk4
-mkdir -p "$out/made" "$out/parts"
+mkdir -p "$out/made" "$out/parts" "$engine/front-ends"
 flags=$(pkg-config --cflags gtk4 gtk4-unix-print xkbcommon gio-unix-2.0)
 # Only if something changed, as this takes a while.
 new=$(cat generate.py common.h fields.h | cksum)
@@ -51,6 +52,5 @@ if [ ! -e "$out/parts/none-yet.o" ] || ! cmp -s "$out/made/missing.c.new" "$out/
     cc -c -O1 -fPIC -x c "$out/made/missing.txt" -o "$out/parts/none-yet.o"
 fi
 rm -f "$out/made/missing.c.new"
-cc -shared -o "$out/libgtk-4.so.1" -Wl,-soname,libgtk-4.so.1 -Wl,--no-undefined -Wl,-rpath,'$ORIGIN' "$out"/parts/*.o \
+cc -shared -o "$engine/front-ends/libgtk-4.so.1" -Wl,-soname,libgtk-4.so.1 -Wl,--no-undefined -Wl,-rpath,'$ORIGIN/..' "$out"/parts/*.o \
     -L"$engine" -lknight $(pkg-config --libs gio-unix-2.0 gmodule-2.0 pangocairo pangoft2 gdk-pixbuf-2.0 graphene-gobject-1.0 xkbcommon epoxy) -lm
-ln -sf "$engine/libknight.so" "$out/libknight.so"

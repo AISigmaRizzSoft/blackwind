@@ -21,6 +21,7 @@ fn parse(text: &str) -> Settings {
     let Some(y) = docs.first() else { return s };
     read_look(&mut s, y);
     s.kana = y["kana"].as_bool().unwrap_or(s.kana);
+    s.front_ends = y["front-ends"].as_bool().unwrap_or(s.front_ends);
     s.wallpaper = y["wallpaper"].as_str().unwrap_or_default().into();
     let apps = y["desktop"].as_vec().map(Vec::as_slice).unwrap_or_default();
     s.desktop = apps.iter().filter_map(|a| Some(a.as_str()?.to_string())).collect();
@@ -41,10 +42,10 @@ pub fn read_look(s: &mut Settings, y: &Yaml) {
 }
 
 fn write(s: &Settings) -> String {
-    let Settings { dark, accent, text_size, kana, wallpaper, desktop, panels, theme } = s;
+    let Settings { dark, accent, text_size, kana, front_ends, wallpaper, desktop, panels, theme } = s;
     let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
     format!(
-        "dark: {dark}\naccent: {accent}\ntext-size: {text_size}\nkana: {kana}\n\
+        "dark: {dark}\naccent: {accent}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
          wallpaper: {}\ndesktop: [{}]\ntheme: {}\n{}",
         quote(wallpaper),
         desktop.join(", "),
@@ -112,7 +113,14 @@ mod tests {
 
     #[test]
     fn files() {
-        let s = Settings { dark: false, accent: "green".into(), text_size: 20, kana: true, ..Default::default() };
+        let s = Settings {
+            dark: false,
+            accent: "green".into(),
+            text_size: 20,
+            kana: true,
+            front_ends: true,
+            ..Default::default()
+        };
         let s = Settings { wallpaper: "/a \"b\"\\: é\n#".into(), desktop: vec!["x y".into(), "yes".into()], ..s };
         let parts = vec![Part::Space, Part::App("a: \"b\"".into()), Part::Session];
         let panels =

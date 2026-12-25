@@ -127,6 +127,12 @@ steps:
   - move: [100, 250]
   - release: left
   - expect-screen: small
+  # At the end of the page: front ends for other apps.
+  - scroll: [0, 60]
+  - expect-screen: end
+  - move: [538, 378]
+  - click: left
+  - expect-screen: front-ends
   # The close button.
   - move: [575, 50]
   - click: left

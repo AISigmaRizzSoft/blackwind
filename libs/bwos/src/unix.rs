@@ -29,6 +29,12 @@ impl<T: AsFd> Source for Watch<T> {
     }
 }
 
+/// Run another program in place of this one, as the same process. Only returns if that fails.
+pub fn become_program(program: &str, args: &[String], env: &[(&str, std::ffi::OsString)]) -> Error {
+    use std::os::unix::process::CommandExt;
+    std::process::Command::new(program).args(args).envs(env.iter().map(|(k, v)| (k, v))).exec()
+}
+
 /// Create a folder that other users can't look into.
 pub fn private_dir(path: &Path) -> Result<()> {
     std::fs::DirBuilder::new().mode(0o700).create(path)

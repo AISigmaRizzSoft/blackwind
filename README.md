@@ -58,6 +58,10 @@ update. Everything is in `/opt/blackwind`, except the file that greeters look fo
   are. The log says `draws from the memory of apps, without copies` then. Other windows are copied by the processor.
 - With more than one monitor it uses one, at its preferred size, and turns the others off. To choose, put its name
   in `/opt/blackwind/sessions/screen.yaml`. `ls /sys/class/drm` lists the names.
+- "Theme other apps too" in the settings gives GTK 4 apps BlackWind's look. It is experimental, off at first, and
+  counts for apps that you open from the launcher afterwards. They use our stand-in for GTK, which
+  `install.sh` builds if it finds `libgtk-4-dev` (Debian and Ubuntu), a C compiler and Python. Flatpak apps bring
+  their own GTK and stay as they are.
 - There is no lock screen yet, and the screen never turns off by itself.
 - If the program that drives the screen crashes, it starts again and your windows are still there.
 - If it returns to the greeter, `~/.local/state/blackwind/session.log` says why.
@@ -128,7 +132,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications |
 | `shell/settings` | The settings window |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb |
-| `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps |
+| `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps, and starts them with the front ends if the user wants that |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
 | `sessions` | The session to use, and the script that starts it |
 | `install` | What `install.sh` needs |

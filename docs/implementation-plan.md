@@ -530,6 +530,15 @@ GTK layer until it is done.
 5. Native windows for the Knight front ends, see below.
 6. Only then the rest of GTK 4 (printing, recent files, choosing apps and smaller things), and Qt 6.
 
+**A setting for the front ends. Done 2026-12-25, asked for by the author.** "Theme other apps too" is off at first. When
+it is on, apps from the launcher get `lib/front-ends` as the first folder of `LD_LIBRARY_PATH`. Only front ends are in
+there, and they find `libknight.so` one folder up, so nothing else of ours gets in the way of an app's own libraries.
+
+- `bw-linux-apps --start` does it, just before it becomes the app. So systemb and the shell still know nothing of
+  Linux, and the setting counts for the next app without starting the session again.
+- What an app starts inherits it, such as programs from a terminal. Flatpaks don't, and neither do setuid programs.
+- `install.sh` builds the front end for GTK 4 if it can. Exceptions for single apps are still to come (section 4.6).
+
 **Knight front ends use native windows, not Wayland. Asked for by the author on 2026-12-25,** so that apps with GTK or
 Qt get lazy drawing in the compositor (M6) without a private Wayland extension.
 

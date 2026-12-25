@@ -16,6 +16,8 @@ pub struct Settings {
     pub text_size: i64,
     /// Type Japanese kana with Latin letters.
     pub kana: bool,
+    /// Linux apps get the stand-ins for their toolkits that draw with libknight.
+    pub front_ends: bool,
     /// PNG file to show behind everything. Empty for the theme's background.
     pub wallpaper: String,
     /// Ids of the apps with an icon on the desktop.
@@ -38,6 +40,7 @@ impl Default for Settings {
             accent: "violet".into(),
             text_size: 15,
             kana: false,
+            front_ends: false,
             wallpaper: String::new(),
             desktop: vec![],
             panels: panels::standard(),

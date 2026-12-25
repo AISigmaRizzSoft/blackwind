@@ -31,6 +31,7 @@ struct Window {
     themes: Vec<(Id, String)>,
     name: Id,
     save: Id,
+    front_ends: Id,
     reset: Id,
     /// Says what went wrong, or where something was saved.
     status: Id,
@@ -129,6 +130,9 @@ fn build(ui: &mut Ui) -> Window {
     ui.add(saving, save);
     line(ui, theme, "Save the current look", "Colors, panels, wallpaper and style sheet", saving);
     ui.set_label(name, "Name of the theme");
+    let front_ends = ui.switch(false);
+    let about = "Experimental. Apps made with GTK 4 get this look the next time you open them.";
+    line(ui, theme, "Theme other apps too", about, front_ends);
 
     let status = ui.paragraph("");
     ui.set_class(status, "status", true);
@@ -137,7 +141,7 @@ fn build(ui: &mut Ui) -> Window {
     let reset = ui.button("Reset to defaults");
     ui.set_align(reset, Align::End, Align::Fill);
     ui.add(page, reset);
-    Window { close, dark, accents, size, size_text, kana, list, themes: vec![], name, save, reset, status }
+    Window { close, dark, accents, size, size_text, kana, list, themes: vec![], name, save, front_ends, reset, status }
 }
 
 /// Show the themes there are, in rows.
@@ -161,6 +165,7 @@ fn list_themes(ui: &mut Ui, w: &mut Window) {
 fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     ui.set_on(w.dark, s.dark);
     ui.set_on(w.kana, s.kana);
+    ui.set_on(w.front_ends, s.front_ends);
     ui.set_value(w.size, s.text_size as f64);
     ui.set_text(w.size_text, &format!("{} px", s.text_size));
     for (button, name) in &w.themes {
@@ -194,6 +199,7 @@ fn run() -> std::io::Result<()> {
             }
             Action::Toggled(id, on) if id == w.dark => s.dark = on,
             Action::Toggled(id, on) if id == w.kana => s.kana = on,
+            Action::Toggled(id, on) if id == w.front_ends => s.front_ends = on,
             Action::Toggled(id, _) => {
                 if let Some(i) = w.accents.iter().position(|a| *a == id) {
                     s.accent = ACCENTS[i].0.into();

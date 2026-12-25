@@ -70,7 +70,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 1;
+    const MAJOR: u32 = 2;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -110,6 +110,7 @@ pub struct Chosen {
     text_size: i64,
     dark: bool,
     kana: bool,
+    front_ends: bool,
 }
 
 impl Wired for Panel {
@@ -150,6 +151,7 @@ impl Wired for Settings {
             text_size: v.text_size,
             dark: v.dark,
             kana: v.kana,
+            front_ends: v.front_ends,
         }
     }
     fn keep(w: Chosen) -> Settings {
@@ -158,6 +160,7 @@ impl Wired for Settings {
             accent: str::keep(w.accent),
             text_size: w.text_size,
             kana: w.kana,
+            front_ends: w.front_ends,
             wallpaper: str::keep(w.wallpaper),
             desktop: Vec::<String>::keep(w.desktop),
             panels: Vec::<Panel>::keep(w.panels),

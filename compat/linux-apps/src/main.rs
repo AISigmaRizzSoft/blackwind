@@ -2,14 +2,22 @@
 //! Offers installed Linux apps to systemb, so that the launcher shows them.
 //!
 //!     bw-linux-apps [--terminal COMMAND]
+//!     bw-linux-apps --start COMMAND...
 //!
 //! This is the only part of BlackWind that knows about `.desktop` files and
 //! icon themes. It needs the `apps` grant, runs once and exits. Apps get the
 //! environment that the session file sets for this program, so that is the place
 //! for `WAYLAND_DISPLAY`. Apps for the terminal are only offered with
 //! `--terminal`, which is put in front of their command.
+//!
+//! The second form is how the launcher starts each of them. If the user wants
+//! other apps to have BlackWind's theme, it puts the folder `front-ends` first
+//! in `LD_LIBRARY_PATH`. That has the stand-ins for toolkits, and nothing else.
+//! Then it becomes the app. The setting is read each time, so it counts for
+//! the next app that is opened.
 use bwbus::{map, until_session_ends, Bus, Value};
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 const PAGE: usize = 50;
@@ -176,18 +184,54 @@ fn find(terminal: &[String]) -> Vec<App> {
         .collect()
 }
 
+/// The folder with the front ends, seen from the one that this program is in.
+fn front_ends(programs: &Path) -> Option<PathBuf> {
+    [programs.join("front-ends"), programs.with_file_name("lib").join("front-ends")].into_iter().find(|p| p.is_dir())
+}
+
+/// Search in this folder before all others.
+fn first(folder: &Path, others: Option<&OsStr>) -> OsString {
+    let mut path = folder.as_os_str().to_owned();
+    // An empty entry would mean the current folder.
+    if let Some(others) = others.filter(|o| !o.is_empty()) {
+        path.push(":");
+        path.push(others);
+    }
+    path
+}
+
+/// Become an app. Returns only if that doesn't work.
+fn start(command: &[String]) -> std::io::Result<()> {
+    const PATH: &str = "LD_LIBRARY_PATH";
+    let (program, args) = command.split_first().ok_or(std::io::Error::other("--start needs a command"))?;
+    let mut env = vec![];
+    if bw_app::Settings::load().front_ends {
+        match std::env::current_exe()?.parent().and_then(front_ends) {
+            Some(folder) => env.push((PATH, first(&folder, std::env::var_os(PATH).as_deref()))),
+            None => eprintln!("linux-apps: there are no front ends, so {program} keeps its own look"),
+        }
+    }
+    let e = bwos::unix::become_program(program, args, &env);
+    Err(std::io::Error::new(e.kind(), format!("{program}: {e}")))
+}
+
 fn run() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--start") {
+        return start(&args[1..]);
+    }
+    let starter = std::env::current_exe()?.to_str().ok_or(std::io::Error::other("its folder isn't UTF-8"))?.to_string();
     let terminal = match &args[..] {
         [] => vec![],
         [flag, command] if flag == "--terminal" => command.split_whitespace().map(String::from).collect(),
-        _ => return Err(std::io::Error::other("usage: bw-linux-apps [--terminal COMMAND]")),
+        _ => return Err(std::io::Error::other("usage: bw-linux-apps [--terminal COMMAND] or --start COMMAND...")),
     };
     let mut bus = Bus::connect()?;
     let apps = find(&terminal);
     let mut offer = |some: &[App], more: bool| {
         let list = some.iter().map(|a| {
-            let command = a.command.iter().map(|w| w.as_str().into()).collect();
+            let start = [starter.as_str(), "--start"].into_iter();
+            let command = start.chain(a.command.iter().map(String::as_str)).map(Value::from).collect();
             map([
                 ("id", a.id.as_str().into()),
                 ("name", a.name.as_str().into()),
@@ -228,6 +272,12 @@ mod tests {
         assert_eq!(c(r#""/a b/c" "x\\"y" %c 100%%"#), Some("/a b/c|x\"y|My App|100%".into()));
         assert_eq!(c(r#"sh -c "echo \\$HOME""#), Some("sh|-c|echo $HOME".into()));
         assert_eq!((c("\"open"), c(""), c("%")), (None, None, None));
+    }
+
+    #[test]
+    fn front_ends_come_first() {
+        let f = |others: Option<&str>| first(Path::new("/f"), others.map(OsStr::new));
+        assert_eq!((f(None), f(Some("")), f(Some("/a:/b"))), ("/f".into(), "/f".into(), "/f:/a:/b".into()));
     }
 
     #[test]
