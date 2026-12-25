@@ -1,0 +1,24 @@
+# For terminal.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1000x600"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  settings:
+    run: bw-settings
+    after: [shell]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}
+  term:
+    run: bw-test-window
+    launcher: Term
+    args: [A terminal, 27483a]
+    after: [shell]
+    grants: [layer]

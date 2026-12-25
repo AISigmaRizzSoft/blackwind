@@ -33,6 +33,7 @@ mod icons;
 mod memory;
 mod panels;
 mod shots;
+mod terminal;
 mod tray;
 mod update;
 
@@ -967,6 +968,7 @@ impl Desktop {
                 self.show_tasks()?;
             }
             SystemEvent::Switch { id, done } => self.switch(id, done)?,
+            SystemEvent::Terminal => self.start_terminal()?,
             SystemEvent::Launcher if self.launcher.is_some() => self.close_launcher()?,
             SystemEvent::Launcher => self.open_launcher(None)?,
             SystemEvent::Monitor { .. } if self.monitors.hear(&event) => {

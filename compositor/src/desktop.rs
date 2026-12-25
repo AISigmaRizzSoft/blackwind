@@ -71,6 +71,7 @@ const UNSEEN: Duration = Duration::from_secs(1);
 mod key {
     pub const ESCAPE: u32 = 1;
     pub const TAB: u32 = 15;
+    pub const ENTER: u32 = 28;
     pub const CAPS_LOCK: u32 = 58;
     pub const H: u32 = 35;
     pub const L: u32 = 38;
@@ -2735,6 +2736,12 @@ impl Desktop {
                 if let Err(why) = self.lock() {
                     eprintln!("compositor: can't lock: {why}");
                 }
+            }
+            // Without a shell nobody could start it. With other keys it is for the app.
+            key::ENTER
+                if self.holds_any(key::CTRL) && !sup && !alt && !self.holds_any(key::SHIFT) && self.has_shell() =>
+            {
+                self.tell_shell(Event::Terminal);
             }
             key::TAB if alt => {
                 let back = key::SHIFT.iter().any(|k| self.keys.contains(k));

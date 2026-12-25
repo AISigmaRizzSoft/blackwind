@@ -99,6 +99,7 @@ impl State {
             Event::WindowsChanged
             | Event::Locked { .. }
             | Event::Switch { .. }
+            | Event::Terminal
             | Event::Launcher
             | Event::Dragging { .. } => return,
             Event::Minimized { .. } | Event::Settled { .. } | Event::Screen { .. } => return,

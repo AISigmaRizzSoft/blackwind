@@ -1,0 +1,38 @@
+# Ctrl+Enter starts the terminal that the settings name.
+session: ../sessions/terminal.yaml
+steps:
+  - wait-focus: Settings
+  # There is none that it knows.
+  - key-down: 29
+  - key: 28
+  - key-up: 29
+  - wait-window: Notification
+  - expect-screen: none
+  - move: [500, 300]
+  - scroll: [0, 75]
+  - pause: 200
+  - scroll: [0, -10]
+  - pause: 300
+  - move: [640, 383]
+  - click: left
+  # "term". The app has another name for its window.
+  - key: 20
+  - key: 18
+  - key: 19
+  - key: 50
+  - pause: 300
+  - expect-screen: typed
+  - key-down: 29
+  - key: 28
+  - key-up: 29
+  - wait-focus: A terminal
+  - pause: 300
+  - expect-screen: started
+  # With Shift it is for the app.
+  - key-down: 29
+  - key-down: 42
+  - key: 28
+  - key-up: 42
+  - key-up: 29
+  - pause: 500
+  - expect-screen: started

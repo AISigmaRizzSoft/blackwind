@@ -462,6 +462,8 @@ pub enum Event {
     },
     /// For the shell: the Super key was tapped.
     Launcher,
+    /// For the shell: the user wants a terminal.
+    Terminal,
     /// What can be pasted now, or is being dragged over a window. See
     /// [`Client::formats`]. Zero for nothing. `source` is the layer's own number
     /// for it if it comes from here, and zero otherwise.
@@ -575,6 +577,7 @@ impl Event {
             Event::Settled { window } => [27, window, 0, 0, 0, 0],
             Event::Workspace { monitor, x, y, width, height } => [28, monitor, x as u32, y as u32, width, height],
             Event::Direct { direct } => [29, 0, direct as u32, 0, 0, 0],
+            Event::Terminal => [32, 0, 0, 0, 0, 0],
             Event::Locked { locked } => [31, 0, locked as u32, 0, 0, 0],
             Event::Monitor { number, count, id, area: a } => [30, number << 16 | count, a.x, a.y, a.w << 16 | a.h, id],
         }
@@ -617,6 +620,7 @@ impl Event {
                 Event::Monitor { number: window >> 16, count: window & 0xffff, id: d, area }
             }
             31 => Event::Locked { locked: a != 0 },
+            32 => Event::Terminal,
             _ => return None,
         })
     }

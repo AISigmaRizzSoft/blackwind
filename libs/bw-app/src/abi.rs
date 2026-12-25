@@ -76,7 +76,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 11;
+    const MAJOR: u32 = 12;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -113,6 +113,7 @@ pub struct Chosen {
     accent: SString,
     wallpaper: SString,
     theme: SString,
+    terminal: SString,
     desktop: SVec<SString>,
     panels: SVec<Bar>,
     text_size: i64,
@@ -174,6 +175,7 @@ impl Wired for Settings {
             accent: str::give(&v.accent),
             wallpaper: str::give(&v.wallpaper),
             theme: str::give(&v.theme),
+            terminal: str::give(&v.terminal),
             desktop: <[String]>::give(&v.desktop),
             panels: v.panels.iter().map(Panel::give).collect(),
             text_size: v.text_size,
@@ -209,6 +211,7 @@ impl Wired for Settings {
             desktop: Vec::<String>::keep(w.desktop),
             panels: Vec::<Panel>::keep(w.panels),
             theme: str::keep(w.theme),
+            terminal: str::keep(w.terminal),
         }
     }
 }

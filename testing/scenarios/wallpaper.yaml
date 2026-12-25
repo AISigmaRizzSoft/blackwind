@@ -3,7 +3,7 @@ session: ../sessions/wallpaper.yaml
 steps:
   - wait-focus: Settings
   - move: [450, 300]
-  - scroll: [0, 19]
+  - scroll: [0, 21]
   # Day was taken with the camera on its side. Broken isn't a picture.
   - expect-screen: list
   - move: [450, 262]

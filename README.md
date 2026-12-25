@@ -144,6 +144,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | Shortcut | Action |
 |---|---|
 | Super | Launcher. Type to search, Enter to start, right click to put an app on the desktop or a panel. |
+| Ctrl+Enter | A terminal. The settings say which one, under Session. Apps never get this shortcut. |
 | Alt+Tab, Alt+Shift+Tab | Next or previous window. Escape cancels. |
 | Super+Q | Close |
 | Super+M | Maximize or restore |
@@ -183,6 +184,9 @@ Two of them change how all apps are used, whatever they are made with:
 - `hover`: the window under the pointer gets the keyboard, without coming to the front. The pointer has to stay for
   `hover-delay` (ms), and places within `hover-margin` (pixels) of an edge don't count, on either side of it. Nothing
   is selected while a menu, the launcher or Alt+Tab is open or a button is held.
+
+`terminal` is the app that Ctrl+Enter starts: its name in the launcher, or its id, such as `kitty` or `org.kde.konsole`.
+Without it, BlackWind takes the first one that it knows. Only apps in the launcher can be started.
 
 ## Tiles
 

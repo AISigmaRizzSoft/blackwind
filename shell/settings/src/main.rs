@@ -83,6 +83,7 @@ struct Window {
     lock_asleep: Id,
     tiling: Id,
     reopen: Id,
+    terminal: Id,
     wallpaper: wallpaper::Card,
     /// Holds a button for each theme.
     list: Id,
@@ -189,6 +190,9 @@ fn build(ui: &mut Ui) -> Window {
     let session = card(ui, page, "Session");
     let reopen = ui.switch(true);
     line(ui, session, "Open apps again", "After logging in, where they were", reopen);
+    let terminal = ui.entry("", "Any");
+    ui.set_align(terminal, Align::Fill, Align::Center);
+    line(ui, session, "Terminal", "The app in the launcher that Ctrl+Enter starts", terminal);
 
     let wallpaper = wallpaper::Card::new(ui, page);
 
@@ -230,6 +234,7 @@ fn build(ui: &mut Ui) -> Window {
         lock_asleep,
         tiling,
         reopen,
+        terminal,
         wallpaper,
         list,
         themes: vec![],
@@ -275,6 +280,10 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     ui.set_on(w.lock_asleep, s.lock_asleep);
     ui.set_on(w.tiling, s.tiling);
     ui.set_on(w.reopen, s.reopen);
+    // Not while the user types in it.
+    if ui.text_of(w.terminal) != s.terminal {
+        ui.set_text(w.terminal, &s.terminal);
+    }
     for slider in [&w.delay, &w.margin] {
         ui.set_visible(slider.row, s.hover);
     }
@@ -380,6 +389,7 @@ fn run() -> std::io::Result<()> {
                     Err(e) => status = Some(format!("Can't use {name}: {e}")),
                 }
             }
+            Action::Changed(id) if id == w.terminal => s.terminal = app.ui().text_of(id).to_string(),
             Action::Changed(id) => {
                 let value = app.ui().value(id) as i64;
                 match id {

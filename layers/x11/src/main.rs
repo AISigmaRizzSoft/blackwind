@@ -79,6 +79,7 @@ impl Server {
             | Event::WindowsChanged
             | Event::Locked { .. }
             | Event::Switch { .. }
+            | Event::Terminal
             | Event::Launcher => return,
             Event::Presented { .. } | Event::Removed { .. } | Event::Settled { .. } => return,
             Event::Direct { direct } => return self.set_direct(direct),

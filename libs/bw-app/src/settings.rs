@@ -32,6 +32,8 @@ pub struct Settings {
     pub tiling: bool,
     /// Apps that were open when the last session ended open again.
     pub reopen: bool,
+    /// The app that Ctrl+Enter starts, by its id or name in the launcher. Empty for one that is there.
+    pub terminal: String,
     /// Linux apps get the stand-ins for their toolkits that draw with libknight.
     pub front_ends: bool,
     /// PNG, JPEG or WebP file to show behind everything. Empty for the theme's background.
@@ -68,6 +70,7 @@ impl Default for Settings {
             lock_asleep: true,
             tiling: false,
             reopen: true,
+            terminal: String::new(),
             front_ends: false,
             wallpaper: String::new(),
             desktop: vec![],
