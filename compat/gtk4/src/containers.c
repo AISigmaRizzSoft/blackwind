@@ -818,6 +818,12 @@ static void scrolled_measure(GtkWidget *w, GtkOrientation o, int f, int *min, in
     *min = a + bar;
     *nat = MAX(a, b) + bar;
 }
+/* Only the content counts, not the bars. */
+static void scrolled_expand(GtkWidget *w, gboolean *h, gboolean *v) {
+    GtkWidget *c = X(w)->child;
+    *h = c && gtk_widget_compute_expand(c, ACROSS);
+    *v = c && gtk_widget_compute_expand(c, DOWN);
+}
 static void scrolled_allocate(GtkWidget *w, int width, int height, int baseline) {
     GtkScrolledWindow *s = GTK_SCROLLED_WINDOW(w);
     GtkScrolledWindowFields *x = X(s);
@@ -1018,6 +1024,7 @@ static void scroll_key(GtkWidgetClass *c, guint key, GtkScrollType t, gboolean a
 }
 void gtk_scrolled_window__class_init(GtkWidgetClass *c) {
     c->measure = scrolled_measure;
+    c->compute_expand = scrolled_expand;
     c->size_allocate = scrolled_allocate;
     scroll_key(c, GDK_KEY_Left, GTK_SCROLL_STEP_BACKWARD, TRUE);
     scroll_key(c, GDK_KEY_Right, GTK_SCROLL_STEP_FORWARD, TRUE);
