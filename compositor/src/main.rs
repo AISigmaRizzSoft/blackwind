@@ -63,7 +63,9 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         *output = Some(new);
         return Ok((map([]), vec![handle]));
     }
-    if !matches!(call.member.as_str(), "windows" | "thumbnail" | "control" | "habits") || !call.granted("shell") {
+    if !matches!(call.member.as_str(), "windows" | "thumbnail" | "control" | "habits" | "screenshot")
+        || !call.granted("shell")
+    {
         need("debug")?;
     }
     let int = |key: &str| {

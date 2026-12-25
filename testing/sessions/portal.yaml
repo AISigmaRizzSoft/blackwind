@@ -1,0 +1,26 @@
+# For portal.yaml. The main monitor is on the right.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600+400+0", "400x600+0+0"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  window:
+    run: bw-test-window
+    args: [One]
+    after: [shell]
+    grants: [layer]
+  dbus:
+    run: bw-dbus
+    args: [bus]
+  asks:
+    run: bw-test-portal
+    args: [bus, wait, close, "whole=1200x600:2c2543", wait, "whole=no", wait, "whole=no", wait, "choose=400x600:2f2748", wait, "choose=198x104:7c5cff", wait, "choose=no"]
+    after: [dbus, window]

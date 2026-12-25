@@ -1,0 +1,29 @@
+# Flameshot takes a picture through the portal, from its icon in the tray. Its editor is
+# in front of everything on both monitors. It closes before the picture is copied, which
+# its background process does. Needs flameshot 12 and wl-clipboard.
+session: ../sessions/flameshot.yaml
+steps:
+  - wait-window: One
+  - pause: 2000
+  - move: [974, 580]
+  - click: left
+  - wait-focus: Screenshot
+  # Too early to be meant doesn't count.
+  - pause: 600
+  - move: [1085, 480]
+  - click: left
+  - pause: 1500
+  - move: [250, 200]
+  - press: left
+  - pause: 150
+  - move: [400, 300]
+  - pause: 150
+  - move: [650, 420]
+  - pause: 150
+  - release: left
+  - pause: 300
+  - expect-screen: editor
+  - key-down: 29
+  - key: 46
+  - key-up: 29
+  - wait-program: {name: flameshot, state: exited, code: 0}

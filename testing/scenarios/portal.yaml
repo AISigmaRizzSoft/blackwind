@@ -1,0 +1,55 @@
+# An app asks for pictures of the screen, over D-Bus. It checks what it gets.
+session: ../sessions/portal.yaml
+steps:
+  # The first question it gave up at once. With this one, it gets everything.
+  - wait-focus: Screenshot
+  - move: [700, 540]
+  - expect-screen: whole
+  - pause: 500
+  # The keyboard doesn't say yes by accident.
+  - key: 28
+  - key: 57
+  - move: [700, 540]
+  - expect-screen: whole
+  - move: [1085, 480]
+  - click: left
+  # The next two get nothing: by button, and because the shell crashes.
+  - pause: 1500
+  - move: [700, 540]
+  - expect-screen: whole
+  - move: [985, 480]
+  - click: left
+  - pause: 1500
+  - move: [700, 540]
+  - expect-screen: whole
+  - call: {program: systemb, member: kill, name: shell}
+  # Now the user can choose. A click is for a monitor.
+  - pause: 1500
+  - wait-focus: Screenshot
+  - move: [700, 540]
+  - expect-screen: choose
+  - move: [600, 300]
+  - click: left
+  - expect-screen: monitor
+  - pause: 500
+  - move: [1085, 480]
+  - click: left
+  # Dragging is for any part, from any corner.
+  - pause: 1500
+  - wait-focus: Screenshot
+  - move: [650, 330]
+  - press: left
+  - move: [600, 300]
+  - move: [545, 275]
+  - release: left
+  - expect-screen: part
+  - pause: 500
+  - move: [1085, 480]
+  - click: left
+  # And Escape says no.
+  - pause: 1500
+  - wait-focus: Screenshot
+  - move: [700, 540]
+  - expect-screen: choose
+  - key: 1
+  - wait-program: {name: asks, state: exited, code: 0}

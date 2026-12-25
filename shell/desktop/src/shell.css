@@ -50,6 +50,9 @@ window.editor .card { padding: 2px 12px }
 window.editor .name { font-weight: bold }
 window.editor button { padding: 5px 11px }
 window.editor button:checked { background: @accent; color: @accent_fg }
+window.question { padding: 18px 20px }
+window.question .title { margin: 0 }
+window.question .preview { border-radius: 4px; outline: 1px solid alpha(@window_fg, 0.25) }
 window.ghost { background: @accent; color: @accent_fg; border: none; border-radius: 8px; padding: 6px 12px; font-weight: bold }
 
 window.launcher { padding: 10px }

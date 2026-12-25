@@ -229,6 +229,8 @@ pub struct Desktop {
     /// Super went down, and nothing else has happened since.
     tapped: bool,
     focus: Option<Key>,
+    /// The layer whose window had the keyboard until it closed, and when that was.
+    left: Option<(u32, Instant)>,
     /// The last window in use on each monitor.
     used: BTreeMap<usize, Key>,
     /// How the user likes to work.
@@ -564,7 +566,9 @@ impl Desktop {
         }
         // Only the app that the user is doing something with.
         let by = if kind == Kind::Dragged { self.grab } else { self.focus };
-        if by.is_none_or(|k| k.0 != layer) {
+        // Some close their window and then copy what was in it.
+        let left = self.left.filter(|l| kind != Kind::Dragged && l.1.elapsed() < bwwm::COPIES_AFTER);
+        if by.is_none_or(|k| k.0 != layer) && left.is_none_or(|l| l.0 != layer) {
             return self.send((layer, 0), Event::Cancelled { kind, source });
         }
         if old.is_some_and(|o| (o.layer, o.source) != (layer, source)) {
@@ -578,6 +582,9 @@ impl Desktop {
             self.update_pointer(true);
         } else {
             self.tell_offer(kind, layer);
+            if let Some(k) = self.focus.filter(|k| k.0 != layer) {
+                self.tell_offer(kind, k.0);
+            }
         }
     }
 
@@ -812,6 +819,7 @@ impl Desktop {
             }
             self.raise(self.root(key));
         } else {
+            let before = self.find(key).map(|w| self.is_curtain(w));
             let dragged = self.find(key).is_some_and(|w| self.is_dragged(w));
             let window = self.find_mut(key).unwrap();
             (window.rect.w, window.rect.h) = (gw, gh);
@@ -837,6 +845,9 @@ impl Desktop {
                 self.move_to(key, to.0, to.1);
             }
             self.ask(key);
+            if self.find(key).map(|w| self.is_curtain(w)) != before {
+                self.restack();
+            }
         }
         if joined {
             self.restack();
@@ -1202,7 +1213,9 @@ impl Desktop {
             }
         }
         if !self.focus.as_ref().is_some_and(exists) {
-            self.focus = None;
+            if let Some(k) = self.focus.take() {
+                self.left = Some((k.0, Instant::now()));
+            }
             self.set_focus(self.top());
         }
     }
@@ -1323,6 +1336,13 @@ impl Desktop {
         last.or_else(|| self.windows.iter().rfind(shown)).map(|w| w.key)
     }
 
+    /// Whether it hides a whole monitor, and not because that was asked of us.
+    fn is_curtain(&self, w: &Window) -> bool {
+        let r = w.rect;
+        let hides = |m: Rect| r.x <= m.x && r.y <= m.y && r.x + r.w >= m.x + m.w && r.y + r.h >= m.y + m.h;
+        w.state == 0 && (0..self.monitors.all().len()).any(|i| hides(self.monitor(i)))
+    }
+
     /// Keep the parts of the shell where they belong, and windows above the ones
     /// they belong to. Otherwise the order stays.
     fn restack(&mut self) {
@@ -1351,7 +1371,9 @@ impl Desktop {
                         }
                     };
                     let above = |k: &Key| self.find(*k).is_some_and(|w| w.record.above);
-                    if self.leads(key).iter().any(full) {
+                    // One that is above all others and hides a whole monitor means that.
+                    let curtain = |k: &Key| above(k) && self.find(*k).is_some_and(|w| self.is_curtain(w));
+                    if self.leads(key).iter().any(|k| full(k) || curtain(k)) {
                         4
                     } else if self.leads(key).iter().any(above) {
                         2

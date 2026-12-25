@@ -1,0 +1,35 @@
+# For testing/apps/flameshot.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600+400+0", "400x600+0+0"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  x11:
+    run: bw-x11
+    args: [":77"]
+    after: [compositor]
+    grants: [layer]
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  window:
+    run: bw-test-window
+    args: [One]
+    after: [shell]
+    grants: [layer]
+  dbus:
+    run: bw-dbus
+    args: [bus]
+  flameshot:
+    run: testing/apps/flameshot.sh
+    after: [wayland, x11, dbus, window]
+    env: {WAYLAND_DISPLAY: blackwind-0, DISPLAY: ":77", XDG_SESSION_TYPE: wayland, XDG_CURRENT_DESKTOP: BlackWind}

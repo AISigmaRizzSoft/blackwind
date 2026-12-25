@@ -48,6 +48,8 @@ pub struct Client {
     wine: Option<PathBuf>,
     /// What its program is called, for the log.
     pub name: String,
+    /// Its program, if that is known.
+    pub program: Option<PathBuf>,
     /// Where its program is, if that is a folder of its own and not one for all
     /// kinds of programs.
     folder: Option<PathBuf>,
@@ -89,6 +91,7 @@ impl Client {
             session_is_ours,
             name: program.as_deref().and_then(Path::file_name).map_or("?".into(), |n| n.to_string_lossy().into()),
             folder,
+            program: program.clone(),
             wine: program.filter(|p| is_wine(p)).and_then(|p| Some(p.parent()?.into())),
             starters: starters_of(process),
         }

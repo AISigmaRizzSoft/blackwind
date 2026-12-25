@@ -200,6 +200,12 @@ fn first(folder: &Path, others: Option<&OsStr>) -> OsString {
     path
 }
 
+/// Some apps do things only on the desktops that they know, though ours can do them too.
+/// Flameshot asks nobody for a picture otherwise. Others must not think that this is GNOME.
+fn desktop_for(program: &str) -> Option<&'static str> {
+    (Path::new(program).file_name()? == "flameshot").then_some("BlackWind:GNOME")
+}
+
 /// Become an app. Returns only if that doesn't work.
 fn start(command: &[String]) -> std::io::Result<()> {
     const PATH: &str = "LD_LIBRARY_PATH";
@@ -210,6 +216,9 @@ fn start(command: &[String]) -> std::io::Result<()> {
             Some(folder) => env.push((PATH, first(&folder, std::env::var_os(PATH).as_deref()))),
             None => eprintln!("linux-apps: there are no front ends, so {program} keeps its own look"),
         }
+    }
+    if let Some(desktop) = desktop_for(program) {
+        env.push(("XDG_CURRENT_DESKTOP", desktop.into()));
     }
     let e = bwos::unix::become_program(program, args, &env);
     Err(std::io::Error::new(e.kind(), format!("{program}: {e}")))
@@ -272,6 +281,11 @@ mod tests {
         assert_eq!(c(r#""/a b/c" "x\\"y" %c 100%%"#), Some("/a b/c|x\"y|My App|100%".into()));
         assert_eq!(c(r#"sh -c "echo \\$HOME""#), Some("sh|-c|echo $HOME".into()));
         assert_eq!((c("\"open"), c(""), c("%")), (None, None, None));
+    }
+
+    #[test]
+    fn desktops() {
+        assert_eq!((desktop_for("/usr/bin/flameshot"), desktop_for("foot")), (Some("BlackWind:GNOME"), None));
     }
 
     #[test]

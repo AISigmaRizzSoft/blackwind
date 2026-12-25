@@ -30,6 +30,7 @@
 mod editor;
 mod icons;
 mod panels;
+mod shots;
 mod tray;
 
 use bw_app::panels::Part;
@@ -39,6 +40,7 @@ use bw_app::{
 use editor::Editor;
 use icons::Icons;
 use panels::{Area, Panel, Spot};
+use shots::Shots;
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Result};
 use std::rc::Rc;
@@ -178,6 +180,7 @@ struct Desktop {
     switcher: Option<Switcher>,
     toasts: Vec<Toast>,
     tray: Tray,
+    shots: Shots,
 }
 
 /// A failed call must not take the desktop down, unless the session is over.
@@ -229,6 +232,7 @@ impl Desktop {
             switcher: None,
             toasts: vec![],
             tray: Tray::default(),
+            shots: Shots::default(),
         };
         d.tell_habits()?;
         d.read_apps()?;
@@ -833,6 +837,8 @@ impl Desktop {
             "notify" | "close-notification" | "settings-changed" | "apps-changed" => Ok(map([])),
             "tray-set" => tray::check(&call.body).map(|_| map([])),
             "tray-remove" | "tray-menu" | "gone" => Ok(map([])),
+            "screenshot" if call.body.get("id").and_then(Value::int).is_none() => Err("id must be a number".into()),
+            "screenshot" | "forget-screenshot" => Ok(map([])),
             m => Err(format!("shell has no method {m}")),
         };
         let good = answer.is_ok();
@@ -849,8 +855,19 @@ impl Desktop {
             "tray-menu" => self.tray_menu(key, &call.body),
             "gone" if call.from == "systemb" => {
                 let left = text(&call.body, "program");
-                self.tray_remove(|i| i.owner == left)
+                self.tray_remove(|i| i.owner == left)?;
+                self.forget_shot(|s| s.0 == left)
             }
+            "screenshot" if good => {
+                let app = match text(&call.body, "app") {
+                    app if app.is_empty() => call.from.clone(),
+                    app => app,
+                };
+                // So that it goes away when the program does.
+                soft(self.s.call("systemb", "tell-when-gone", map([("program", call.from.as_str().into())])))?;
+                self.ask_for_shot(key.expect("it was checked"), &app, flag(&call.body, "choose"))
+            }
+            "forget-screenshot" => self.forget_shot(|s| key.as_ref() == Some(s)),
             "settings-changed" => self.use_settings(Settings::load()),
             "apps-changed" => {
                 self.stop_dragging()?;
@@ -891,6 +908,9 @@ impl Desktop {
     fn action(&mut self, window: u32, action: Action) -> Result<()> {
         if self.editor.as_ref().is_some_and(|e| e.window == window) {
             return self.editor_action(action);
+        }
+        if self.shots.window() == Some(window) {
+            return self.shot_action(action);
         }
         if let Some(panel) = self.panel_of(window) {
             return match self.editor {
@@ -1002,6 +1022,8 @@ impl Desktop {
             }
         } else if self.editor.as_ref().is_some_and(|e| e.window == window) {
             self.editor_key(key)?;
+        } else if self.shots.window() == Some(window) {
+            self.shot_key(key)?;
         }
         Ok(())
     }
@@ -1027,11 +1049,16 @@ impl Desktop {
             // Until the next minute, or a notification has been there long enough.
             let minute = Duration::from_secs(60 - bwos::local_time().second.min(59) as u64);
             let clock = self.fixed_clock.is_none().then(|| Instant::now() + minute);
-            let until = self.toasts.iter().map(|t| t.until).chain(clock).min();
+            let until = self.toasts.iter().map(|t| t.until).chain(clock).chain(self.shots.due()).min();
             match self.s.next(until)? {
                 News::Action(w, a) => self.action(w, a)?,
                 News::Key(w, k) => self.key(w, k)?,
-                News::Press(w) => self.left(Some(w))?,
+                News::Press(w) => {
+                    if self.shots.window() == Some(w) {
+                        self.shot_pressed();
+                    }
+                    self.left(Some(w))?
+                }
                 News::Focus(w, false) => {
                     let menu = self.menu.as_ref().map(|m| m.window);
                     // A menu of the launcher leaves it open.
@@ -1048,6 +1075,8 @@ impl Desktop {
                         self.close_menu()?;
                     } else if self.editor.as_ref().is_some_and(|e| e.window == w) {
                         self.close_editor()?;
+                    } else if self.shots.window() == Some(w) {
+                        self.end_shot(false)?;
                     }
                 }
                 News::System(e) => self.system(e)?,
@@ -1055,6 +1084,7 @@ impl Desktop {
                 News::Picture { path, size, image } => self.use_wallpaper(path, size, image),
                 News::Pictures(_) | News::Time => {}
             }
+            self.finish_shots()?;
             self.show_time();
             let now = Instant::now();
             self.drop_toasts(|t| t.until <= now)?;

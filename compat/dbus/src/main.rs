@@ -10,10 +10,11 @@
 //! find it by themselves if NAME is `bus`. Otherwise, or if there is a
 //! `DBUS_SESSION_BUS_ADDRESS` from elsewhere, set that to `unix:path=...`.
 //!
-//! So far it provides notifications and the tray. It doesn't start services when
+//! So far it provides notifications, the tray, and pictures of the screen. It doesn't start services when
 //! they are called.
 mod broker;
 mod notifications;
+mod portal;
 mod tray;
 mod wire;
 
@@ -23,6 +24,7 @@ use bwos::gpu::{read_with_handles, write_with_handles};
 use bwos::unix::Watch;
 use bwos::{wait, Wait};
 use notifications::Notifications;
+use portal::Portal;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::OwnedFd;
@@ -185,6 +187,7 @@ struct Server {
     apps: BTreeMap<u32, App>,
     notifications: Notifications,
     tray: Tray,
+    portal: Portal,
 }
 
 impl Server {
@@ -224,11 +227,14 @@ impl Server {
             for (from, m) in std::mem::take(&mut self.broker.calls) {
                 if m.path == tray::PATH {
                     self.tray.call(&mut self.broker, from, &m);
+                } else if portal::is_ours(&m.path) {
+                    self.portal.call(&mut self.broker, bus, from, &m)?;
                 } else {
                     self.notifications.call(&mut self.broker, bus, from, &m)?;
                 }
             }
             self.tray.follow(&mut self.broker, bus)?;
+            self.portal.follow(&self.broker, bus)?;
             if self.broker.out.is_empty() {
                 return Ok(());
             }
@@ -272,15 +278,22 @@ fn run() -> Result<()> {
     let listener = Watch(listen(&socket_path(name)?)?);
     // Only has to be different from other buses.
     let id = format!("{:032x}", std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos());
-    let broker = Broker::new(&id, &[notifications::NAME, tray::NAME], &tray::LISTEN);
-    let mut s =
-        Server { id, broker, apps: BTreeMap::new(), notifications: Notifications::default(), tray: Tray::default() };
+    let broker = Broker::new(&id, &[notifications::NAME, tray::NAME, portal::NAME], &tray::LISTEN);
+    let mut s = Server {
+        id,
+        broker,
+        apps: BTreeMap::new(),
+        notifications: Notifications::default(),
+        tray: Tray::default(),
+        portal: Portal::default(),
+    };
     let mut last = 0u32;
     bus.ready()?;
     loop {
         while let Some(call) = bus.next_call()? {
             bus.reply(&call, Ok((bwbus::map([]), vec![])))?;
             s.tray.told(&mut s.broker, &call);
+            s.portal.told(&mut s.broker, &call);
         }
         s.deliver(&mut bus)?;
         let ids: Vec<u32> = s.apps.keys().copied().collect();

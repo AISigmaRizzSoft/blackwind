@@ -282,6 +282,21 @@ impl Broker {
         self.refuse(to, call, UNKNOWN_METHOD, &text);
     }
 
+    /// The process of an app.
+    pub fn process(&self, peer: u32) -> u32 {
+        self.peers.get(&peer).map_or(0, |p| p.process)
+    }
+
+    pub fn is_here(&self, peer: u32) -> bool {
+        self.peers.contains_key(&peer)
+    }
+
+    /// A signal that is only for this app.
+    pub fn emit_to(&mut self, to: u32, path: &str, signal: (&str, &str), signature: &str, body: Vec<u8>) {
+        let m = self.signal(path, signal.0, signal.1, signature, body);
+        self.send(to, &Message { sender: unique(US), destination: unique(to), ..m });
+    }
+
     /// A signal from one of our services.
     pub fn emit(&mut self, path: &str, interface: &str, member: &str, signature: &str, body: Vec<u8>) {
         let m = self.signal(path, interface, member, signature, body);

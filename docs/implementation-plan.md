@@ -396,8 +396,8 @@ and the Linux convention on the other. A session without them works, and just ca
 |---|---|---|
 | `bw-wayland`, done | Wayland | An interface layer |
 | `bw-linux-apps`, done | `.desktop` files, icon themes | Offers apps to systemb |
-| `bw-dbus`, notifications and tray icons done | D-Bus session bus | Calls on systemb's bus. It is the D-Bus daemon itself, so no other is needed. It passes file descriptors, with which Steam starts Proton. |
-| Later, on `bw-dbus` | Portals, media keys, screen readers (AT-SPI), IBus and Fcitx | Shell, settings, libknight |
+| `bw-dbus`, notifications, tray icons and screenshots done | D-Bus session bus | Calls on systemb's bus. It is the D-Bus daemon itself, so no other is needed. It passes file descriptors, with which Steam starts Proton. |
+| Later, on `bw-dbus` | The other portals (screen sharing, choosing files), a permission manager for them, media keys, screen readers (AT-SPI), IBus and Fcitx | Shell, settings, libknight |
 | `bw-x11`, done | X11, with our own server (4.4) | An interface layer |
 
 ## 5. Build order
@@ -629,7 +629,7 @@ which they load, still does.
 - Buttons, icons and a history for notifications. `bw-dbus` reports one as closed only if the app closed it.
 - Controls for sound, network, Bluetooth and battery on the panel, which need hardware to test
 - More than one screen
-- D-Bus services that start when called, which portals need
+- D-Bus services that start when called. `flameshot gui` needs that to copy if Flameshot isn't running yet
 - Windows of the shell appear and disappear without animation
 
 **Left out of M4c:**

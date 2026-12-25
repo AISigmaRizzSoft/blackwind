@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+//! Asks for pictures of the screen, the way apps that aren't made for BlackWind do:
+//! through a desktop portal. Used by test scenarios.
+//!
+//!     bw-test-portal SOCKET QUESTION...
+//!
+//! A question is `HOW=ANSWER`. HOW is `whole`, or `choose` to let the user choose a
+//! part. ANSWER is what has to come of it: `no`, or the size and the color of the
+//! pixel in the middle, such as `800x600:ff0000`. `close` asks, and gives up at once.
+//! `wait` waits for a second.
+#[allow(dead_code)]
+#[path = "../../../compat/dbus/src/wire.rs"]
+mod wire;
+
+use bwbus::{until_session_ends, Bus};
+use std::io::{BufReader, Error, Read, Result, Write};
+use std::os::unix::net::UnixStream;
+use wire::{Message, Writer, CALL, ERROR, REPLY, SIGNAL};
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PATH: &str = "/org/freedesktop/portal/desktop";
+
+struct App {
+    stream: UnixStream,
+    input: Vec<u8>,
+    serial: u32,
+}
+
+impl App {
+    fn call(&mut self, to: &str, path: &str, (interface, member): (&str, &str), args: (&str, Vec<u8>)) -> Result<()> {
+        self.serial += 1;
+        let m = Message {
+            kind: CALL,
+            serial: self.serial,
+            path: path.into(),
+            interface: interface.into(),
+            member: member.into(),
+            destination: to.into(),
+            signature: args.0.into(),
+            body: args.1,
+            ..Default::default()
+        };
+        self.stream.write_all(&m.encode())
+    }
+
+    fn next(&mut self) -> Result<Message> {
+        let bad = |_| Error::other("not a D-Bus message");
+        loop {
+            if let Some(n) = Message::length(&self.input).map_err(bad)?.filter(|n| *n <= self.input.len()) {
+                let bytes: Vec<u8> = self.input.drain(..n).collect();
+                return Message::parse(&bytes).map_err(bad);
+            }
+            let mut part = [0; 4096];
+            match self.stream.read(&mut part)? {
+                0 => return Err(std::io::ErrorKind::BrokenPipe.into()),
+                n => self.input.extend(&part[..n]),
+            }
+        }
+    }
+
+    fn answer(&mut self) -> Result<Message> {
+        loop {
+            let m = self.next()?;
+            match m.kind {
+                REPLY if m.reply_to == self.serial => return Ok(m),
+                ERROR if m.reply_to == self.serial => return Err(Error::other(format!("got the error {}", m.error))),
+                _ => {}
+            }
+        }
+    }
+
+    fn ask(&mut self, choose: bool, token: &str) -> Result<String> {
+        let options = Writer::default().string("").array('{', |w| {
+            let w = w.entry("handle_token", "s").string(token);
+            w.entry("interactive", "b").u32(choose as u32)
+        });
+        let method = ("org.freedesktop.portal.Screenshot", "Screenshot");
+        self.call(PORTAL, PATH, method, ("sa{sv}", options.done()))?;
+        let path = self.answer()?.texts().first().copied().flatten().unwrap_or_default().to_string();
+        match path.starts_with(PATH) && path.ends_with(token) {
+            true => Ok(path),
+            false => Err(Error::other(format!("strange path {path}"))),
+        }
+    }
+
+    /// What came of it, in the words of the arguments.
+    fn result(&mut self, path: &str) -> Result<String> {
+        let m = loop {
+            let m = self.next()?;
+            if m.kind == SIGNAL && m.path == path && m.member == "Response" {
+                break m;
+            }
+        };
+        let results = m.argument(1).ok_or_else(|| Error::other("no results"))?;
+        let uri = results.get("uri").text();
+        match m.argument(0).and_then(|n| n.number()) {
+            Some(0) => {}
+            Some(1) if uri.is_empty() => return Ok("no".into()),
+            other => return Err(Error::other(format!("response {other:?} with {uri:?}"))),
+        }
+        let file = uri.strip_prefix("file://").ok_or_else(|| Error::other(format!("strange address {uri}")))?;
+        let mut reader = png::Decoder::new(BufReader::new(std::fs::File::open(file)?)).read_info()?;
+        let mut bytes = vec![0; reader.output_buffer_size().ok_or_else(|| Error::other("too large"))?];
+        let info = reader.next_frame(&mut bytes)?;
+        std::fs::remove_file(file)?;
+        let at = ((info.height / 2 * info.width + info.width / 2) * 3) as usize;
+        let [r, g, b] = [bytes[at], bytes[at + 1], bytes[at + 2]];
+        Ok(format!("{}x{}:{r:02x}{g:02x}{b:02x}", info.width, info.height))
+    }
+}
+
+fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let folder = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    let name = args.first().ok_or_else(|| Error::other("usage: bw-test-portal SOCKET QUESTION..."))?;
+    let mut stream = UnixStream::connect(format!("{folder}/{name}"))?;
+    stream.write_all(b"\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")?;
+    let mut lines = 0;
+    while lines < 2 {
+        let mut byte = [0];
+        stream.read_exact(&mut byte)?;
+        lines += (byte[0] == b'\n') as usize;
+    }
+    let mut app = App { stream, input: vec![], serial: 0 };
+    let driver = "org.freedesktop.DBus";
+    app.call(driver, "/org/freedesktop/DBus", (driver, "Hello"), ("", vec![]))?;
+    app.answer()?;
+    Bus::connect()?.ready()?;
+    // Apps ask for this first, to see what there is.
+    let version = Writer::default().string("org.freedesktop.portal.Screenshot").string("version").done();
+    app.call(PORTAL, PATH, ("org.freedesktop.DBus.Properties", "Get"), ("ss", version))?;
+    if app.answer()?.argument(0).and_then(|v| v.number()) != Some(2) {
+        return Err(Error::other("wrong version"));
+    }
+    for (i, question) in args[1..].iter().enumerate() {
+        if question == "wait" {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            continue;
+        }
+        let (how, expected) = question.split_once('=').unwrap_or((question, ""));
+        let path = app.ask(how == "choose", &format!("question{i}"))?;
+        if how == "close" {
+            app.call(PORTAL, &path, ("org.freedesktop.portal.Request", "Close"), ("", vec![]))?;
+            app.answer()?;
+            continue;
+        }
+        let got = app.result(&path)?;
+        if got != expected {
+            return Err(Error::other(format!("question {i} led to {got}, not {expected}")));
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    until_session_ends(run())
+}

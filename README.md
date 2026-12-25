@@ -132,7 +132,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `libs/bw32` | `libbw32.so`: how win32 programs talk to `bw-win32`, for Rust and C |
 | `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications, tray |
 | `shell/settings` | The settings window |
-| `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb, with notifications and tray icons |
+| `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb, with notifications, tray icons and screenshots |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps, and starts them with the front ends if the user wants that |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
 | `sessions` | The session to use, and the script that starts it |
@@ -203,6 +203,25 @@ The tray has the icons of apps that go on running without a window. Files withou
 was one, so it is added next to the clock. Any program on systemb's bus can put an icon there, with `tray-set`; apps
 for Linux do it over D-Bus (StatusNotifierItem). Not supported yet are the older way over X11 (XEMBED), icons of
 Windows programs, and icons that exist only as SVG, which show the first letter of the app instead.
+
+## Screenshots
+
+![Flameshot asks for a picture](testing/scenarios/portal-whole.png)
+
+Linux apps ask for a picture of the screen through the desktop portal, which `bw-dbus` answers. BlackWind asks you
+each time, and shows the picture that the app would get. Some apps let you choose: click a monitor, drag over a part, or
+take everything. Nothing is remembered yet, and only the mouse can say yes, so that typing never does by accident.
+
+[Flameshot](https://flameshot.org) 12 works. Open it from the launcher, then click its icon in the tray. It only uses the
+portal on desktops that it knows, so the launcher tells it, and no other app, that this is GNOME too. From a terminal:
+
+```bash
+XDG_CURRENT_DESKTOP=BlackWind:GNOME flameshot gui
+```
+
+Copying from there needs a Flameshot that is running already, since `bw-dbus` doesn't start programs yet.
+`flameshot full` never finishes, and doesn't with a plain X server and D-Bus either. Not supported yet are sharing the screen,
+picking a color, choosing files, and apps from Flatpak, which can't open the picture.
 
 ## Themes
 

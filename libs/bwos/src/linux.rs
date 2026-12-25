@@ -472,6 +472,19 @@ impl Drop for Process {
     }
 }
 
+/// A folder for files that only the user can read, and that are gone after they log out.
+pub fn private_folder() -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let folder = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| Error::other("XDG_RUNTIME_DIR is not set"))?;
+    let folder = Path::new(&folder).join("blackwind");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
+    let about = std::fs::symlink_metadata(&folder)?;
+    match about.is_dir() && about.uid() == crate::unix::user() && about.mode() & 0o077 == 0 {
+        true => Ok(folder),
+        false => Err(Error::other(format!("{} isn't private", folder.display()))),
+    }
+}
+
 /// Where the user keeps pictures, and where the system has some for the desktop.
 /// Not all of them have to exist.
 pub fn picture_folders() -> Vec<PathBuf> {

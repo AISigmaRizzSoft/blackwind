@@ -13,6 +13,7 @@ use bwwm::monitors::{self, Monitors};
 use bwwm::{Area, BOTTOM, FULLSCREEN, LEFT, MINIMIZED, RIGHT, TOP};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 use x11rb_protocol::protocol::xproto::*;
 
 /// Around windows with our title bar, for resizing with the pointer.
@@ -340,9 +341,20 @@ impl Server {
 
     // Windows coming and going.
 
+    /// Whether it wants no window manager and hides all of a monitor. That is no menu, but
+    /// something that is in front of everything, such as the editor of Flameshot.
+    fn is_curtain(&self, id: u32) -> bool {
+        let w = &self.windows[&id];
+        let hides = |m: &monitors::Monitor| {
+            let (x, y, width, height) = m.place();
+            w.x <= x && w.y <= y && w.x + w.w >= x + width && w.y + w.h >= y + height
+        };
+        w.free && self.monitors.all().iter().any(hides)
+    }
+
     /// The top that a menu belongs to.
     fn popup_parent(&mut self, id: u32) -> Option<u32> {
-        if !self.windows[&id].free {
+        if !self.windows[&id].free || self.is_curtain(id) {
             return None;
         }
         let said = self.numbers(id, "WM_TRANSIENT_FOR").and_then(|p| p.first().copied());
@@ -393,7 +405,10 @@ impl Server {
         let title = self.title(id);
         let frame = self.wants_frame(id).then(|| TitleBar::new(&self.look, &title, &Button::ALL, None));
         let mut state = 0;
-        let asked = self.numbers(id, "_NET_WM_STATE").unwrap_or_default();
+        // No window manager touches those that don't want one. They have the size that they
+        // say, even if they also ask for a state, as Flameshot does across all monitors.
+        let asked = if self.windows[&id].free { None } else { self.numbers(id, "_NET_WM_STATE") };
+        let asked = asked.unwrap_or_default();
         let bits = [("_NET_WM_STATE_MAXIMIZED_VERT", MAXIMIZED), ("_NET_WM_STATE_FULLSCREEN", FULLSCREEN)];
         for (name, bit) in bits {
             state |= if asked.contains(&self.atom(name)) { bit } else { 0 };
@@ -420,7 +435,7 @@ impl Server {
         };
         top.extents = self.read_extents(id);
         self.windows.get_mut(&id).unwrap().top = Some(top);
-        if self.has_own_place(id) || state & FULLSCREEN != 0 && self.has_own_monitor(id) {
+        if self.is_curtain(id) || self.has_own_place(id) || state & FULLSCREEN != 0 && self.has_own_monitor(id) {
             let w = &self.windows[&id];
             let (x, y) = (w.x, w.y);
             self.place_top(id, x, y);
@@ -482,6 +497,7 @@ impl Server {
             self.open_slot(p);
         }
         if self.input.active == Some(id) {
+            self.selections.left = Some(Instant::now());
             self.focus_top(id, false);
         }
         if !self.windows[&id].free {
@@ -578,6 +594,9 @@ impl Server {
     pub fn move_free_top(&mut self, id: u32, x: i32, y: i32) {
         let w = self.windows.get_mut(&id).unwrap();
         if (w.x, w.y) != (x, y) {
+            if w.top.as_ref().is_some_and(|t| t.parent.is_none()) {
+                return self.place_top(id, x, y);
+            }
             (w.x, w.y) = (x, y);
             self.mark(id);
             self.pointer_maybe_moved();
@@ -856,7 +875,7 @@ impl Server {
         let carried = self.is_carried(id);
         let (title, app) = (self.title(id), self.app_name(id));
         let states = self.numbers(id, "_NET_WM_STATE").unwrap_or_default();
-        let stays_above = states.contains(&self.atom("_NET_WM_STATE_ABOVE"));
+        let stays_above = self.is_curtain(id) || states.contains(&self.atom("_NET_WM_STATE_ABOVE"));
         // The backdrop of a game. Dialogs may say the same, but belong to something.
         let passive = states.contains(&self.atom("_NET_WM_STATE_SKIP_TASKBAR"))
             && self.numbers(id, "WM_TRANSIENT_FOR").is_none()
@@ -1050,6 +1069,7 @@ impl Server {
         // Apps ask for several things in a row, before the first is answered.
         let old = top.asked.or(top.begins).map_or(top.state, |a| a | top.state & MINIMIZED);
         let r = match self.atom_name(m.type_) {
+            b"_NET_WM_STATE" if self.windows[&id].free => Ok(()),
             b"_NET_WM_STATE" => {
                 let mut bits = 0;
                 for a in [d[1], d[2]] {

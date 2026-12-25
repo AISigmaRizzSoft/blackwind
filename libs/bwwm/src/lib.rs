@@ -40,6 +40,8 @@ use wire::*;
 
 pub const VERSION: u32 = 8;
 pub const MAX_WINDOWS: usize = 256;
+/// For how long an app may still copy something after its window closed.
+pub const COPIES_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 /// Most buffers a layer may have attached, and their total size.
 pub const MAX_BUFFERS: usize = 1024;
 pub const MAX_BUFFER_WORDS: usize = 512 << 20; // 2 GiB
