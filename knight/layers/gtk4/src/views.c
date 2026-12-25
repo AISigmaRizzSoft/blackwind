@@ -408,13 +408,17 @@ static GtkOrientation along(GtkWidget *v) {
 static GtkAdjustment *scroll_of(GtkWidget *v, GtkOrientation o) {
     return o == DOWN ? V(v)->vadjustment : V(v)->hadjustment;
 }
+/* Whether things are as large as they like, or only as they have to be. */
+static gboolean likes(GtkWidget *v, GtkOrientation o) {
+    return (o == DOWN ? V(v)->vscroll_policy : V(v)->hscroll_policy) == GTK_SCROLL_NATURAL;
+}
 /* Makes the rows of a line and says how high it is. */
 static int measure_line(GtkWidget *v, guint line, int across) {
     guint cols = V(v)->columns;
     int size = 1, w = MAX(across / (int) cols, 1);
     for (guint i = line * cols; i < (line + 1) * cols && i < V(v)->n; i++) {
         Row *r = need_row(v, i);
-        int h = kg_measure(r->w, along(v), across < 0 ? -1 : w, FALSE);
+        int h = kg_measure(r->w, along(v), across < 0 ? -1 : w, likes(v, along(v)));
         if (r->head)
             h += kg_measure(r->head, along(v), across, FALSE);
         size = MAX(size, h);
@@ -463,13 +467,13 @@ static void view_measure(GtkWidget *v, GtkOrientation o, int size, int *min, int
     guint n = lines(v), cols = V(v)->columns;
     double all = 0;
     if (V(v)->most > 1 && size > 0) {
-        cols = CLAMP(size / MAX(widest(v, TRUE), 1), V(v)->least, V(v)->most);
+        cols = CLAMP(size / MAX(widest(v, likes(v, !along(v))), 1), V(v)->least, V(v)->most);
         n = (V(v)->n + cols - 1) / cols;
     }
     double tallest = 0, sum = 0;
     for (guint i = 0; i < V(v)->rows->len; i++) {
         Row *r = V(v)->rows->pdata[i];
-        int s = kg_measure(r->w, o, size < 0 ? -1 : size / (int) cols, FALSE) + (r->head ? kg_measure(r->head, o, size, FALSE) : 0);
+        int s = kg_measure(r->w, o, size < 0 ? -1 : size / (int) cols, likes(v, o)) + (r->head ? kg_measure(r->head, o, size, FALSE) : 0);
         sum += s;
         tallest = MAX(tallest, s);
     }
@@ -497,7 +501,7 @@ static void view_allocate(GtkWidget *v, int width, int height, int baseline) {
     }
     need_row(v, MIN(f->anchor, f->n - 1));
     int least = widest(v, FALSE), wide = MAX(across, least * (int) f->least);
-    guint cols = f->most > 1 ? CLAMP(across / MAX(widest(v, TRUE), 1), f->least, f->most) : 1;
+    guint cols = f->most > 1 ? CLAMP(across / MAX(widest(v, likes(v, !along(v))), 1), f->least, f->most) : 1;
     if (cols != f->columns || f->sizes->len != (f->n + cols - 1) / cols) {
         f->columns = cols;
         forget_sizes(v);
@@ -1598,12 +1602,10 @@ static char *text_for(GtkDropDown *d, gpointer item) {
 static void own_setup(GtkListItemFactory *f, GtkListItem *i, GtkDropDown *d) {
     GtkWidget *box = gtk_box_new(ACROSS, 0), *l = gtk_label_new(NULL);
     gtk_label_set_xalign(GTK_LABEL(l), 0);
-    gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
     gtk_widget_set_hexpand(l, TRUE);
     gtk_box_append(GTK_BOX(box), l);
     if (f == DD(d)->own_list) {
         GtkWidget *tick = gtk_image_new_from_icon_name("object-select-symbolic");
-        gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_NONE);
         gtk_box_append(GTK_BOX(box), tick);
     }
     gtk_list_item_set_child(i, box);

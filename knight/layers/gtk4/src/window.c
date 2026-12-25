@@ -102,6 +102,7 @@ static void window_layout(GtkWidget *me) {
     /* Now it is known what comes first. */
     if (F(w)->fresh) {
         F(w)->fresh = FALSE;
+        gtk_window_set_focus_visible(w, FALSE); /* until somebody uses the keys */
         if (!F(w)->focus_widget)
             move_focus(me, GTK_DIR_TAB_FORWARD);
     }

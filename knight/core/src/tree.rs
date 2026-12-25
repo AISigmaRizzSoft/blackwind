@@ -710,8 +710,10 @@ impl Ui {
         let way = self.ancestors(id);
         let top = *way.last().unwrap();
         if self.node(top).age != self.age {
-            self.update_tree(top);
-        } else if let Some(at) = way.iter().rposition(|n| self.node(*n).stale) {
+            self.node_mut(top).age = self.age;
+            self.mark(top);
+        }
+        if let Some(at) = way.iter().rposition(|n| self.node(*n).stale) {
             self.restyle(way[at..].to_vec());
         }
     }

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* What classes remember besides their properties. */
 #pragma once
-#include "../knight/knight.h"
+#include "../c/knight.h"
 
 typedef struct KgWindow KgWindow;
 typedef struct KgMuxer KgMuxer;

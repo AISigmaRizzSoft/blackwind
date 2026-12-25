@@ -535,12 +535,12 @@ static void image_snapshot(GtkWidget *w, GtkSnapshot *s) {
     if (M(w)->storage_type == GTK_IMAGE_PAINTABLE)
         pw = width, ph = height;
     r = gdk_paintable_get_intrinsic_aspect_ratio(p);
-    if (r > 0) {
-        if (pw / ph > r)
-            pw = ph * r;
-        else
-            ph = pw / r;
-    }
+    if (r <= 0)
+        r = 1;
+    if (pw / ph > r)
+        pw = ph * r;
+    else
+        ph = pw / r;
     kg_draw_paintable(w, p, s, floor((width - pw) / 2), floor((height - ph) / 2), pw, ph);
 }
 static void image_css(GtkWidget *w, GtkCssStyleChange *c) {

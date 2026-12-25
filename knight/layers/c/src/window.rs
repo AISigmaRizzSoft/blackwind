@@ -626,7 +626,9 @@ impl Windows {
     pub fn flush(&mut self) {
         // If there is too much, the rest goes out the next time.
         if let Err(WaylandError::Io(e)) = self.connection.flush() {
-            self.gone |= e.kind() != ErrorKind::WouldBlock;
+            if e.kind() != ErrorKind::WouldBlock && !std::mem::replace(&mut self.gone, true) {
+                self.state.events.push_back(Event::Gone);
+            }
         }
     }
 

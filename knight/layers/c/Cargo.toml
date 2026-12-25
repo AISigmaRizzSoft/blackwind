@@ -12,7 +12,7 @@ doc = false
 doctest = false
 
 [dependencies]
-engine = { package = "knight", path = "../../libs/knight" }
+engine = { package = "knight", path = "../../core" }
 bw-app.workspace = true
 bwos.workspace = true
 bwwm.workspace = true

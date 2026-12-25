@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Uses all of libknight the way a toolkit would. Prints what doesn't work.
-#include "../../compat/knight/knight.h"
+#include "../../knight/layers/c/knight.h"
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
