@@ -1381,13 +1381,15 @@ static void spin_moved(GtkAdjustment *a, GtkSpinButton *s) {
     }
 }
 static void spin_width(GtkSpinButton *s) {
-    if (gtk_editable_get_width_chars(GTK_EDITABLE(s)) >= 0)
-        return;
+    int now = gtk_editable_get_width_chars(GTK_EDITABLE(N(s)->inner));
+    if (now >= 0 && now != N(s)->chars)
+        return; /* the app said how wide */
     char a[400], b[400];
     g_snprintf(a, sizeof a, "%.*f", N(s)->digits, A(N(s)->adjustment)->lower);
     g_snprintf(b, sizeof b, "%.*f", N(s)->digits, A(N(s)->adjustment)->upper);
     int n = MIN(MAX(strlen(a), strlen(b)), 10);
-    gtk_editable_set_max_width_chars(GTK_EDITABLE(N(s)->inner), MAX(n, 2) + 1);
+    N(s)->chars = n;
+    gtk_editable_set_width_chars(GTK_EDITABLE(N(s)->inner), n);
 }
 static void spin_limits(GtkAdjustment *a, GtkSpinButton *s) {
     spin_width(s);
@@ -1591,6 +1593,8 @@ static void spin_measure(GtkWidget *w, GtkOrientation o, int f, int *min, int *n
         *min = o == ACROSS ? MAX(*min, a) : *min + a;
         *nat = o == ACROSS ? MAX(*nat, b) : *nat + b;
     }
+    if (o == DOWN)
+        *min += 2 * kg_css(w)->gap[1], *nat += 2 * kg_css(w)->gap[1];
 }
 static void spin_allocate(GtkWidget *w, int width, int height, int baseline) {
     if (N(w)->orientation == ACROSS) {
@@ -1603,8 +1607,9 @@ static void spin_allocate(GtkWidget *w, int width, int height, int baseline) {
         return;
     }
     int up = kg_measure(N(w)->up, DOWN, -1, TRUE), down = kg_measure(N(w)->down, DOWN, -1, TRUE);
+    int gap = kg_css(w)->gap[1];
     kg_put_at(N(w)->up, 0, 0, width, up);
-    kg_put_at(N(w)->inner, 0, up, width, MAX(height - up - down, 0));
+    kg_put_at(N(w)->inner, 0, up + gap, width, MAX(height - up - down - 2 * gap, 0));
     kg_put_at(N(w)->down, 0, height - down, width, down);
 }
 void gtk_spin_button__changed(GtkSpinButton *s, int prop) {
@@ -1616,7 +1621,6 @@ void gtk_spin_button__changed(GtkSpinButton *s, int prop) {
             break;
         }
         case P_GTK_SPIN_BUTTON_DIGITS:
-            spin_width(s);
             spin_show(s);
             break;
         case P_GTK_SPIN_BUTTON_WRAP:
@@ -1624,6 +1628,7 @@ void gtk_spin_button__changed(GtkSpinButton *s, int prop) {
             break;
         case P_GTK_SPIN_BUTTON_ORIENTATION:
             kg_orientation_class(GTK_WIDGET(s));
+            gtk_editable_set_alignment(GTK_EDITABLE(N(s)->inner), N(s)->orientation == DOWN ? 0.5 : 0);
             gtk_widget_queue_resize(GTK_WIDGET(s));
             break;
         case P_GTK_SPIN_BUTTON_ACTIVATES_DEFAULT:

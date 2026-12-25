@@ -326,7 +326,7 @@ impl Canvas<'_> {
     }
 
     fn text(&mut self, fonts: &crate::Fonts, lines: &Buffer, (x, y): (f32, f32), color: Color, clip: Rect) {
-        self.text_in(fonts, lines, (x, y), None, color, clip);
+        self.text_in(fonts, lines, (x, y), &|_| 0.0, color, clip);
     }
 
     /// The same, with lines where they should be in this width.
@@ -335,18 +335,26 @@ impl Canvas<'_> {
         fonts: &crate::Fonts,
         lines: &Buffer,
         (x, y): (f32, f32),
-        across: Option<(f32, f32)>,
+        left: &dyn Fn(f32) -> f32,
         color: Color,
         clip: Rect,
     ) {
         let base = cosmic_text::Color::rgb(0, 0, 0);
         let fonts = &mut *fonts.get();
         for run in lines.layout_runs() {
-            let x = x + across.map_or(0.0, |(width, part)| ((width - run.line_w).max(0.0) * part).round());
+            let x = x + left(run.line_w);
             let own = |c: Option<cosmic_text::Color>| match c.map(|c| c.as_rgba_tuple()) {
                 Some((r, g, b, a)) => Color([r, g, b, a].map(|v| v as f32 / 255.0)).fade(color.0[3]),
                 None => color,
             };
+            for part in run.glyphs.chunk_by(|a, b| a.metadata == b.metadata).filter(|p| p[0].metadata != 0) {
+                let from = part.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+                let to = part.iter().map(|g| g.x + g.w).fold(f32::MIN, f32::max);
+                let c = part[0].metadata as u32;
+                let back = Color([c >> 16, c >> 8, c, c >> 24].map(|v| (v & 255) as f32 / 255.0)).fade(color.0[3]);
+                let area = self.scaled(Rect { x: x + from, y: y + run.line_top, w: to - from, h: run.line_height });
+                self.fill(area, [0.0; 4], clip, |_, _| back);
+            }
             for d in run.decorations {
                 let glyphs = &run.glyphs[d.glyph_range.clone()];
                 let from = glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
@@ -480,9 +488,11 @@ impl Ui {
         match &n.kind {
             Kind::Label { lines: Some(how), .. } => {
                 if let Some((_, lines)) = &n.lines {
-                    let at = (area.x, area.y + ((area.h - crate::text::size(lines).1) * how.at.1).round());
-                    let (lines, across) = (lines.clone(), Some((area.w, how.at.0)));
-                    canvas.text_in(&self.fonts, &lines, at, across, style.color, clip);
+                    let (wide, high) = crate::text::size(lines);
+                    let at = (area.x, area.y + ((area.h - high) * how.at.1).round());
+                    let (lines, how) = (lines.clone(), *how);
+                    let left = move |line| how.left(area.w, wide, line);
+                    canvas.text_in(&self.fonts, &lines, at, &left, style.color, clip);
                 }
             }
             Kind::Label { .. } => {

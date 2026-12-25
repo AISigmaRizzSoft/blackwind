@@ -195,6 +195,9 @@ fn pieces<'a>(
             if let Some(c) = s.color {
                 a.color_opt = Some(cosmic_text::Color(c));
             }
+            if let Some(c) = s.background {
+                a.metadata = c as usize;
+            }
         }
         a.text_decoration = line;
         if scale != 1.0 {

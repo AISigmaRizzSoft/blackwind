@@ -638,6 +638,8 @@ void gtk_menu_button__init(GtkMenuButton *b) {
     B(b)->direction = GTK_ARROW_DOWN;
     gtk_button_set_child(GTK_BUTTON(B(b)->button), B(b)->box);
     gtk_widget_set_halign(B(b)->box, GTK_ALIGN_FILL);
+    gtk_widget_set_hexpand(B(b)->box, FALSE);
+    gtk_widget_add_css_class(GTK_WIDGET(b), "popup");
     gtk_widget_set_parent(B(b)->button, GTK_WIDGET(b));
     gtk_widget_set_sensitive(B(b)->button, FALSE);
     g_signal_connect(B(b)->button, "toggled", G_CALLBACK(button_toggled), b);

@@ -14,6 +14,7 @@ typedef struct {
     gboolean visited;
 } Link;
 
+static void can_focus(GtkLabel *);
 static void free_link(gpointer p) {
     g_free(((Link *) p)->uri);
     g_free(((Link *) p)->title);
@@ -143,6 +144,9 @@ GArray *kg_spans_of(PangoAttrList *attrs, float font_size) {
             case PANGO_ATTR_FOREGROUND:
                 s.color = argb(&((PangoAttrColor *) v)->color);
                 break;
+            case PANGO_ATTR_BACKGROUND:
+                s.background = argb(&((PangoAttrColor *) v)->color);
+                break;
             }
         }
         if (scale != 1)
@@ -178,6 +182,12 @@ char *kg_strip_mnemonic(const char *s, gunichar *key, int *at) {
 
 /* ---- What the engine shows ---- */
 
+static uint32_t part_of(uint32_t color, double alpha) {
+    return (color & 0xffffff) | (uint32_t) ((color >> 24) * alpha) << 24;
+}
+static int bytes_in(const char *s, int chars) {
+    return g_utf8_offset_to_pointer(s, chars) - s;
+}
 static void show_spans(GtkLabel *l) {
     GtkLabelFields *f = F(l);
     PangoAttrList *all = f->markup_attrs ? pango_attr_list_copy(f->markup_attrs) : pango_attr_list_new();
@@ -198,12 +208,31 @@ static void show_spans(GtkLabel *l) {
         s->end = MIN(s->end, length);
         s->start = MIN(s->start, s->end);
     }
+    uint32_t accent = 0;
+    for (guint i = 0; f->links && i < f->links->len; i++) {
+        const Link *k = &g_array_index(f->links, Link, i);
+        KnSpan s = {.start = k->start, .end = k->end, .weight = -1, .italic = -1};
+        if (kn_color("accent_color", &accent))
+            s.color = accent;
+        if ((int) i == f->link && gtk_widget_has_visible_focus(GTK_WIDGET(l)))
+            s.background = part_of(accent, 0.25);
+        g_array_prepend_val(spans, s);
+    }
+    if (f->sel_from != f->sel_to && f->selectable) {
+        KnSpan s = {.weight = -1, .italic = -1};
+        s.start = bytes_in(f->shown, MIN(f->sel_from, f->sel_to));
+        s.end = bytes_in(f->shown, MAX(f->sel_from, f->sel_to));
+        if (kn_color("accent_bg_color", &accent))
+            s.background = part_of(accent, gtk_widget_has_focus(GTK_WIDGET(l)) ? 0.5 : 0.3);
+        g_array_append_val(spans, s);
+    }
     kn_set_spans(kg_node(GTK_WIDGET(l)), (KnSpan *) spans->data, spans->len);
     g_array_unref(spans);
     pango_attr_list_unref(all);
+    gtk_widget_queue_draw(GTK_WIDGET(l));
 }
 
-static void show_lines(GtkLabel *l, gboolean many) {
+static void show_lines(GtkLabel *l) {
     GtkLabelFields *f = F(l);
     KnLines n = {f->wrap && !f->single_line_mode, f->wrap_mode != PANGO_WRAP_WORD, KN_CUT_NOTHING, 0, f->xalign, f->yalign};
     static const int cuts[] = {KN_CUT_NOTHING, KN_CUT_START, KN_CUT_MIDDLE, KN_CUT_END};
@@ -213,15 +242,20 @@ static void show_lines(GtkLabel *l, gboolean many) {
         n.most = 1;
     if (strchr(f->shown ? f->shown : "", '\n') && !f->wrap && !f->single_line_mode)
         n.most = 0;
-    if (many && f->justify == GTK_JUSTIFY_LEFT)
-        n.x = 0;
-    if (f->justify == GTK_JUSTIFY_CENTER)
-        n.x = 0.5;
-    if (f->justify == GTK_JUSTIFY_RIGHT)
-        n.x = 1;
-    if (gtk_widget_get_direction(GTK_WIDGET(l)) == GTK_TEXT_DIR_RTL)
+    n.justify = f->justify == GTK_JUSTIFY_CENTER ? 0.5 : f->justify == GTK_JUSTIFY_RIGHT ? 1 : 0;
+    if (n.wrap)
+        n.x = MAX(n.x, n.justify);
+    if (gtk_widget_get_direction(GTK_WIDGET(l)) == GTK_TEXT_DIR_RTL) {
         n.x = 1 - n.x;
+        if (f->justify != GTK_JUSTIFY_CENTER)
+            n.justify = 1 - n.justify;
+    }
     kn_set_lines(kg_node(GTK_WIDGET(l)), &n);
+}
+
+/* Something can be done in it with the keyboard. */
+static void can_focus(GtkLabel *l) {
+    gtk_widget_set_focusable(GTK_WIDGET(l), F(l)->selectable || (F(l)->links && F(l)->links->len));
 }
 
 static void rebuild(GtkLabel *l) {
@@ -257,8 +291,12 @@ static void rebuild(GtkLabel *l) {
     gtk_label__put_mnemonic_keyval(l, f->mnemonic ? gdk_unicode_to_keyval(f->mnemonic) : GDK_KEY_VoidSymbol);
     (void) old;
     kn_set_text(kg_node(GTK_WIDGET(l)), f->shown);
+    f->sel_from = f->sel_to = 0;
+    f->link = f->links && f->links->len ? 0 : -1;
+    kg_class_if(GTK_WIDGET(l), "link", f->link >= 0);
+    can_focus(l);
     show_spans(l);
-    show_lines(l, FALSE);
+    show_lines(l);
     g_clear_object(&f->pango_layout);
     gtk_widget_queue_resize(GTK_WIDGET(l));
 }
@@ -294,7 +332,8 @@ static void measure(GtkWidget *w, GtkOrientation o, int size, int *min, int *nat
         return;
     }
     float tw, th, base;
-    if (f->wrap && size < 0) {
+    gboolean any = f->wrap && size < 0;
+    if (any) {
         /* As high as at its natural width. */
         int a, b;
         measure(w, GTK_ORIENTATION_HORIZONTAL, -1, &a, &b, mb, nb);
@@ -305,14 +344,12 @@ static void measure(GtkWidget *w, GtkOrientation o, int size, int *min, int *nat
         kn_line(n, &th, &base);
     *min = *nat = ceilf(th);
     *mb = *nb = roundf(base);
-}
-
-static void allocate(GtkWidget *w, int width, int height, int baseline) {
-    GtkLabelFields *f = F(w);
-    float tw, th, base, one, b;
-    kn_text_size(kg_node(w), width, &tw, &th, &base);
-    kn_line(kg_node(w), &one, &b);
-    show_lines(GTK_LABEL(w), f->wrap && th > one * 1.5 && tw > width * 0.8);
+    if (any && f->shown && *f->shown) {
+        /* With enough room, only the line breaks in the text itself count. */
+        kn_text_size(n, -1, &tw, &th, &base);
+        *min = MIN(*min, ceilf(th));
+        *mb = roundf(base);
+    }
 }
 
 /* ---- Links ---- */
@@ -329,24 +366,222 @@ static Link *link_at(GtkLabel *l, double x, double y) {
     }
     return NULL;
 }
-static void pressed(GtkGestureClick *g, int n, double x, double y, GtkLabel *l) {
-    if (link_at(l, x, y))
-        gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+static void use_link(GtkLabel *l, Link *k) {
+    gboolean done = FALSE;
+    char *uri = g_strdup(k->uri);
+    k->visited = TRUE;
+    g_signal_emit_by_name(l, "activate-link", uri, &done);
+    g_free(uri);
+}
+
+/* ---- Selecting ---- */
+
+static int length_of(GtkLabel *l) {
+    return g_utf8_strlen(F(l)->shown, -1);
+}
+static void pick(GtkLabel *l, int from, int to) {
+    GtkLabelFields *f = F(l);
+    int n = length_of(l);
+    from = from < 0 ? n : MIN(from, n), to = to < 0 ? n : MIN(to, n);
+    if (from == f->sel_from && to == f->sel_to)
+        return;
+    f->sel_from = from, f->sel_to = to;
+    if (f->selectable && from != to) {
+        char *s = g_utf8_substring(f->shown, MIN(from, to), MAX(from, to));
+        gdk_clipboard_set_text(gtk_widget_get_primary_clipboard(GTK_WIDGET(l)), s);
+        g_free(s);
+    }
+    gtk_widget_action_set_enabled(GTK_WIDGET(l), "clipboard.copy", from != to);
+    show_spans(l);
+}
+static int char_at(GtkLabel *l, double x, double y) {
+    return g_utf8_pointer_to_offset(F(l)->shown, F(l)->shown + kn_text_at(kg_node(GTK_WIDGET(l)), x, y));
+}
+static gboolean in_word(GtkLabel *l, int at) {
+    gunichar c = g_utf8_get_char(g_utf8_offset_to_pointer(F(l)->shown, at));
+    return g_unichar_isalnum(c) || c == '_';
+}
+/* The start of a word before it, or the end of one after it */
+static int word_from(GtkLabel *l, int at, int way) {
+    int n = length_of(l);
+#define NEXT (way > 0 ? at : at - 1)
+#define MORE (way > 0 ? at < n : at > 0)
+    while (MORE && !in_word(l, NEXT))
+        at += way;
+    while (MORE && in_word(l, NEXT))
+        at += way;
+#undef NEXT
+#undef MORE
+    return at;
+}
+static void copy(GtkLabel *l) {
+    GtkLabelFields *f = F(l);
+    if (!f->selectable || f->sel_from == f->sel_to)
+        return;
+    char *s = g_utf8_substring(f->shown, MIN(f->sel_from, f->sel_to), MAX(f->sel_from, f->sel_to));
+    gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(l)), s);
+    g_free(s);
+}
+static void move_cursor(GtkLabel *l, GtkMovementStep step, int by, gboolean select) {
+    GtkLabelFields *f = F(l);
+    if (!f->selectable)
+        return;
+    int to = f->sel_to, n = length_of(l);
+    /* Without selecting, it goes to the end of what is selected first. */
+    if (!select && f->sel_from != f->sel_to && step == GTK_MOVEMENT_VISUAL_POSITIONS)
+        to = by < 0 ? MIN(f->sel_from, f->sel_to) : MAX(f->sel_from, f->sel_to);
+    else if (step == GTK_MOVEMENT_LOGICAL_POSITIONS || step == GTK_MOVEMENT_VISUAL_POSITIONS)
+        to = CLAMP(to + by, 0, n);
+    else if (step == GTK_MOVEMENT_WORDS)
+        for (int i = 0; i < ABS(by); i++)
+            to = word_from(l, to, by < 0 ? -1 : 1);
     else
+        to = by < 0 ? 0 : n;
+    pick(l, select ? f->sel_from : to, to);
+}
+static void label_action(GtkWidget *w, const char *name, GVariant *arg) {
+    GtkLabel *l = GTK_LABEL(w);
+    GArray *links = F(l)->links;
+    if (!strcmp(name, "clipboard.copy"))
+        g_signal_emit_by_name(l, "copy-clipboard");
+    else if (!strcmp(name, "selection.select-all"))
+        pick(l, 0, -1);
+    else if (links && F(l)->menu_link >= 0 && F(l)->menu_link < (int) links->len) {
+        Link *k = &g_array_index(links, Link, F(l)->menu_link);
+        if (!strcmp(name, "link.open"))
+            use_link(l, k);
+        else
+            gdk_clipboard_set_text(gtk_widget_get_clipboard(w), k->uri);
+    }
+}
+static void context_menu(GtkLabel *l, double x, double y) {
+    GtkLabelFields *f = F(l);
+    Link *k = link_at(l, x, y);
+    if (!k && !f->selectable)
+        return;
+    f->menu_link = k ? (int) (k - (Link *) f->links->data) : -1;
+    GMenu *all = g_menu_new(), *part = g_menu_new();
+    if (k) {
+        g_menu_append(part, "_Open Link", "link.open");
+        g_menu_append(part, "Copy _Link Address", "link.copy");
+    } else {
+        g_menu_append(part, "_Copy", "clipboard.copy");
+        g_menu_append(part, "Select _All", "selection.select-all");
+    }
+    g_menu_append_section(all, NULL, G_MENU_MODEL(part));
+    if (f->extra_menu)
+        g_menu_append_section(all, NULL, f->extra_menu);
+    if (!f->menu) {
+        f->menu = gtk_popover_menu_new_from_model(NULL);
+        gtk_popover_set_has_arrow(GTK_POPOVER(f->menu), FALSE);
+        gtk_popover_set_position(GTK_POPOVER(f->menu), GTK_POS_BOTTOM);
+        gtk_widget_set_halign(f->menu, GTK_ALIGN_START);
+        gtk_widget_set_parent(f->menu, GTK_WIDGET(l));
+    }
+    gtk_popover_menu_set_menu_model(GTK_POPOVER_MENU(f->menu), G_MENU_MODEL(all));
+    g_object_unref(part);
+    g_object_unref(all);
+    gtk_popover_set_pointing_to(GTK_POPOVER(f->menu), &(GdkRectangle) {x, y, 1, 1});
+    gtk_popover_popup(GTK_POPOVER(f->menu));
+}
+
+static void pressed(GtkGestureClick *g, int n, double x, double y, GtkLabel *l) {
+    GtkLabelFields *f = F(l);
+    guint button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g));
+    Link *k = link_at(l, x, y);
+    f->dragging = f->dragged = FALSE;
+    if (button == GDK_BUTTON_SECONDARY && (k || f->selectable)) {
+        gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+        context_menu(l, x, y);
+        return;
+    }
+    if (button != GDK_BUTTON_PRIMARY || (!k && !f->selectable)) {
         gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_DENIED);
+        return;
+    }
+    gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+    if (k)
+        f->link = k - (Link *) f->links->data;
+    f->quiet = TRUE;
+    gtk_widget_grab_focus(GTK_WIDGET(l));
+    f->quiet = FALSE;
+    if (!f->selectable)
+        return;
+    int at = char_at(l, x, y);
+    gboolean shift = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(g)) & GDK_SHIFT_MASK;
+    if (n % 3 == 2) {
+        int from = at, to = at, all = length_of(l);
+        while (from > 0 && in_word(l, from - 1))
+            from--;
+        while (to < all && in_word(l, to))
+            to++;
+        pick(l, from, to == from ? MIN(to + 1, all) : to);
+    } else if (n % 3 == 0) {
+        pick(l, 0, -1);
+    } else {
+        pick(l, shift ? f->sel_from : at, at);
+        f->dragging = TRUE;
+    }
+}
+static void moved(GtkGesture *g, GdkEventSequence *s, GtkLabel *l) {
+    double x, y;
+    if (!F(l)->dragging || !gtk_gesture_get_point(g, s, &x, &y))
+        return;
+    int to = char_at(l, x, y);
+    F(l)->dragged |= to != F(l)->sel_from;
+    pick(l, F(l)->sel_from, to);
 }
 static void released(GtkGestureClick *g, int n, double x, double y, GtkLabel *l) {
     Link *k = link_at(l, x, y);
-    gboolean done = FALSE;
-    if (k) {
-        char *uri = g_strdup(k->uri);
-        g_signal_emit_by_name(l, "activate-link", uri, &done);
-        g_free(uri);
-    }
+    F(l)->dragging = FALSE;
+    if (k && !F(l)->dragged && gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g)) == GDK_BUTTON_PRIMARY)
+        use_link(l, k);
 }
 static void motion(GtkEventControllerMotion *c, double x, double y, GtkLabel *l) {
     if (F(l)->links && F(l)->links->len)
-        gtk_widget_set_cursor_from_name(GTK_WIDGET(l), link_at(l, x, y) ? "pointer" : NULL);
+        gtk_widget_set_cursor_from_name(GTK_WIDGET(l), link_at(l, x, y) ? "pointer" : F(l)->selectable ? "text" : NULL);
+}
+
+/* ---- With the keyboard ---- */
+
+static gboolean label_focus(GtkWidget *w, GtkDirectionType way) {
+    GtkLabelFields *f = F(w);
+    int n = f->links ? f->links->len : 0;
+    if (!gtk_widget_get_focusable(w))
+        return FALSE;
+    gboolean on = way == GTK_DIR_TAB_FORWARD || way == GTK_DIR_RIGHT || way == GTK_DIR_DOWN;
+    if (!gtk_widget_is_focus(w)) {
+        if (n)
+            f->link = on ? 0 : n - 1;
+        return gtk_widget_grab_focus(w);
+    }
+    /* From one link to the next */
+    int to = f->link + (on ? 1 : -1);
+    if (!n || to < 0 || to >= n)
+        return FALSE;
+    f->link = to;
+    show_spans(GTK_LABEL(w));
+    return TRUE;
+}
+static gboolean label_grab(GtkWidget *w) {
+    gboolean had = gtk_widget_is_focus(w);
+    if (!GTK_WIDGET_CLASS(g_type_class_peek(GTK_TYPE_WIDGET))->grab_focus(w))
+        return FALSE;
+    if (F(w)->selectable && !had && !F(w)->quiet && (!F(w)->links || !F(w)->links->len))
+        pick(GTK_LABEL(w), 0, -1);
+    return TRUE;
+}
+static void state_changed(GtkWidget *w, GtkStateFlags old) {
+    GtkLabelFields *f = F(w);
+    if ((old ^ gtk_widget_get_state_flags(w)) & (GTK_STATE_FLAG_FOCUSED | GTK_STATE_FLAG_FOCUS_VISIBLE) &&
+        (f->link >= 0 || f->sel_from != f->sel_to))
+        show_spans(GTK_LABEL(w));
+}
+static void use_current(GtkLabel *l) {
+    if (F(l)->links && F(l)->link >= 0 && F(l)->link < (int) F(l)->links->len)
+        use_link(l, &g_array_index(F(l)->links, Link, F(l)->link));
+    else
+        gtk_widget_activate_default(GTK_WIDGET(l));
 }
 static gboolean activate_link(GtkLabel *l, const char *uri) {
     GtkRoot *r = gtk_widget_get_root(GTK_WIDGET(l));
@@ -385,9 +620,13 @@ void gtk_label__changed(GtkLabel *l, int prop) {
     case P_GTK_LABEL_EXTRA_MENU:
         break;
     case P_GTK_LABEL_SELECTABLE:
+        can_focus(l);
+        gtk_widget_set_cursor_from_name(GTK_WIDGET(l), F(l)->selectable ? "text" : NULL);
+        gtk_widget_action_set_enabled(GTK_WIDGET(l), "selection.select-all", F(l)->selectable);
+        pick(l, 0, 0);
         break;
     default:
-        show_lines(l, FALSE);
+        show_lines(l);
         gtk_widget_queue_resize(GTK_WIDGET(l));
     }
 }
@@ -435,9 +674,7 @@ const char *gtk_label_get_text(GtkLabel *l) {
     return F(l)->shown ? F(l)->shown : "";
 }
 void gtk_label_select_region(GtkLabel *l, int from, int to) {
-    int n = g_utf8_strlen(gtk_label_get_text(l), -1);
-    F(l)->sel_from = CLAMP(from < 0 ? n : from, 0, n);
-    F(l)->sel_to = CLAMP(to < 0 ? n : to, 0, n);
+    pick(l, from, to);
 }
 gboolean gtk_label_get_selection_bounds(GtkLabel *l, int *from, int *to) {
     if (from)
@@ -470,6 +707,9 @@ void gtk_label__init(GtkLabel *l) {
     GtkGesture *g = gtk_gesture_click_new();
     g_signal_connect(g, "pressed", G_CALLBACK(pressed), l);
     g_signal_connect(g, "released", G_CALLBACK(released), l);
+    g_signal_connect(g, "update", G_CALLBACK(moved), l);
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 0);
+    F(l)->link = F(l)->menu_link = -1;
     gtk_widget_add_controller(w, GTK_EVENT_CONTROLLER(g));
     GtkEventController *m = gtk_event_controller_motion_new();
     g_signal_connect(m, "motion", G_CALLBACK(motion), l);
@@ -482,18 +722,58 @@ void gtk_label__finalize(GtkLabel *l) {
     g_clear_pointer(&f->links, g_array_unref);
     g_clear_object(&f->pango_layout);
 }
+/* Only where there is a cursor to move; elsewhere the arrows go to other widgets. */
+static gboolean key_moves(GtkWidget *w, GVariant *args, gpointer data) {
+    int step, by;
+    gboolean select;
+    g_variant_get(args, "(iib)", &step, &by, &select);
+    if (!F(w)->selectable)
+        return FALSE;
+    g_signal_emit_by_name(w, "move-cursor", step, by, select);
+    return TRUE;
+}
 /* Sizes in it are for a size of the font. */
 static void css_changed(GtkWidget *w, GtkCssStyleChange *c) {
-    if (F(w)->markup_attrs || F(w)->attributes)
+    if (F(w)->markup_attrs || F(w)->attributes || F(w)->sel_from != F(w)->sel_to)
         show_spans(GTK_LABEL(w));
 }
 void gtk_label__class_init(GtkWidgetClass *o) {
     GtkWidgetClass *c = GTK_WIDGET_CLASS(o);
     c->get_request_mode = mode;
     c->measure = measure;
-    c->size_allocate = allocate;
     c->mnemonic_activate = mnemonic_activate;
     c->css_changed = css_changed;
+    c->focus = label_focus;
+    c->grab_focus = label_grab;
+    c->state_flags_changed = state_changed;
+    static const char *const actions[] = {"clipboard.copy", "selection.select-all", "link.open", "link.copy"};
+    for (guint i = 0; i < G_N_ELEMENTS(actions); i++)
+        gtk_widget_class_install_action(c, actions[i], NULL, label_action);
+    static const struct {
+        guint key;
+        GdkModifierType with;
+        GtkMovementStep step;
+        int by;
+    } moves[] = {
+        {GDK_KEY_Left, 0, GTK_MOVEMENT_VISUAL_POSITIONS, -1},     {GDK_KEY_Right, 0, GTK_MOVEMENT_VISUAL_POSITIONS, 1},
+        {GDK_KEY_Left, GDK_CONTROL_MASK, GTK_MOVEMENT_WORDS, -1}, {GDK_KEY_Right, GDK_CONTROL_MASK, GTK_MOVEMENT_WORDS, 1},
+        {GDK_KEY_Home, 0, GTK_MOVEMENT_DISPLAY_LINE_ENDS, -1},    {GDK_KEY_End, 0, GTK_MOVEMENT_DISPLAY_LINE_ENDS, 1},
+        {GDK_KEY_Home, GDK_CONTROL_MASK, GTK_MOVEMENT_BUFFER_ENDS, -1},
+        {GDK_KEY_End, GDK_CONTROL_MASK, GTK_MOVEMENT_BUFFER_ENDS, 1},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(moves); i++) {
+        gtk_widget_class_add_binding_signal(c, moves[i].key, moves[i].with | GDK_SHIFT_MASK, "move-cursor", "(iib)",
+                                            moves[i].step, moves[i].by, TRUE);
+        gtk_widget_class_add_binding(c, moves[i].key, moves[i].with, key_moves, "(iib)", moves[i].step, moves[i].by, FALSE);
+    }
+    gtk_widget_class_add_binding_signal(c, GDK_KEY_c, GDK_CONTROL_MASK, "copy-clipboard", NULL);
+    gtk_widget_class_add_binding_action(c, GDK_KEY_a, GDK_CONTROL_MASK, "selection.select-all", NULL);
+    static const guint enter[] = {GDK_KEY_Return, GDK_KEY_KP_Enter, GDK_KEY_ISO_Enter};
+    for (guint i = 0; i < G_N_ELEMENTS(enter); i++)
+        gtk_widget_class_add_binding_signal(c, enter[i], 0, "activate-current-link", NULL);
+    g_signal_override_class_handler("move-cursor", G_TYPE_FROM_CLASS(c), G_CALLBACK(move_cursor));
+    g_signal_override_class_handler("copy-clipboard", G_TYPE_FROM_CLASS(c), G_CALLBACK(copy));
+    g_signal_override_class_handler("activate-current-link", G_TYPE_FROM_CLASS(c), G_CALLBACK(use_current));
     gtk_widget_class_set_css_name(c, "label");
     gtk_widget_class_set_accessible_role(c, GTK_ACCESSIBLE_ROLE_LABEL);
     g_signal_override_class_handler("activate-link", G_TYPE_FROM_CLASS(c), G_CALLBACK(activate_link));
@@ -508,7 +788,7 @@ static void inscription_show(GtkInscription *l) {
     KnNode n = kg_node(GTK_WIDGET(l));
     static const int cuts[] = {KN_CUT_NOTHING, KN_CUT_START, KN_CUT_MIDDLE, KN_CUT_END};
     KnLines s = {TRUE, f->wrap_mode != PANGO_WRAP_WORD, cuts[f->text_overflow], MAX(1, MAX(f->min_lines, f->nat_lines)),
-                 f->xalign, f->yalign};
+                 f->xalign, f->yalign, f->xalign};
     kn_set_text(n, f->text ? f->text : "");
     kn_set_lines(n, &s);
     GArray *spans = kg_spans_of(f->attributes, kg_css(GTK_WIDGET(l))->font_size);

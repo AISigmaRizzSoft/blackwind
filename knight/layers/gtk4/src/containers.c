@@ -452,6 +452,7 @@ static void switcher_fill(GListModel *m, guint from, guint gone, guint added, Gt
     for (guint i = 0; m && i < g_list_model_get_n_items(m); i++) {
         GtkStackPage *p = g_list_model_get_item(m, i);
         GtkWidget *b = gtk_toggle_button_new();
+        gtk_widget_set_focus_on_click(b, FALSE);
         g_ptr_array_add(SW(s)->buttons, b);
         gtk_widget_set_hexpand(b, TRUE);
         gtk_widget_set_vexpand(b, TRUE);
@@ -526,6 +527,8 @@ static void sidebar_fill(GListModel *m, guint from, guint gone, guint added, Gtk
         GtkStackPage *p = g_list_model_get_item(m, i);
         GtkWidget *row = gtk_list_box_row_new(), *text = gtk_label_new(NULL);
         gtk_label_set_xalign(GTK_LABEL(text), 0);
+        gtk_widget_set_valign(text, GTK_ALIGN_CENTER);
+        gtk_widget_set_halign(text, GTK_ALIGN_START);
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), text);
         gtk_list_box_append(GTK_LIST_BOX(SB(s)->list), row);
         g_signal_connect_object(p, "notify", G_CALLBACK(sidebar_look), row, 0);
@@ -1662,6 +1665,7 @@ int gtk_notebook_insert_page_menu(GtkNotebook *n, GtkWidget *child, GtkWidget *t
     NP(p)->book = n;
     NP(p)->position = -1;
     NP(p)->box = g_object_new(GTK_TYPE_BOX, "css-name", "tab", NULL);
+    gtk_widget_set_layout_manager(NP(p)->box, gtk_bin_layout_new());
     GtkGesture *g = gtk_gesture_click_new();
     g_signal_connect(g, "pressed", G_CALLBACK(tab_pressed), p);
     gtk_widget_add_controller(NP(p)->box, GTK_EVENT_CONTROLLER(g));
@@ -1830,6 +1834,9 @@ const char *gtk_notebook_get_tab_label_text(GtkNotebook *n, GtkWidget *c) {
     return t && GTK_IS_LABEL(t) ? gtk_label_get_text(GTK_LABEL(t)) : NULL;
 }
 void gtk_notebook_page__changed(GtkNotebookPage *p, int prop) {
+    /* As in the real one, saying it before it is in a notebook has no effect. Apps look as if they knew. */
+    if (!NP(p)->book && prop == P_GTK_NOTEBOOK_PAGE_TAB_EXPAND)
+        NP(p)->tab_expand = FALSE;
     if (NP(p)->book && (prop == P_GTK_NOTEBOOK_PAGE_TAB_LABEL || prop == P_GTK_NOTEBOOK_PAGE_TAB_EXPAND))
         number_tabs(NP(p)->book);
 }

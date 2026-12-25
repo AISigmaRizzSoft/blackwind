@@ -23,7 +23,7 @@ static void squares(GtkSnapshot *g, int w, int h) {
 typedef struct {
     GtkWidget parent;
     GdkRGBA rgba;
-    gboolean filled, selectable, menu, can_drag, small;
+    gboolean filled, selectable, menu, can_drag;
 } GtkColorSwatch;
 typedef struct {
     GtkWidgetClass parent;
@@ -54,7 +54,7 @@ static void swatch_get(GObject *o, guint id, GValue *v, GParamSpec *p) {
         g_value_set_boolean(v, id == SW_SELECTABLE ? SW(o)->selectable : id == SW_MENU ? SW(o)->menu : SW(o)->can_drag);
 }
 static void swatch_measure(GtkWidget *w, GtkOrientation o, int f, int *min, int *nat, int *mb, int *nb) {
-    *min = *nat = o == ACROSS ? (SW(w)->small ? 32 : 48) : SW(w)->small ? 16 : 32;
+    *min = *nat = 16;
 }
 static void swatch_snapshot(GtkWidget *w, GtkSnapshot *g) {
     int x = gtk_widget_get_width(w), y = gtk_widget_get_height(w);
@@ -119,6 +119,7 @@ static gboolean swatch_key(GtkEventControllerKey *k, guint key, guint code, GdkM
 }
 static void gtk_color_swatch_init(GtkColorSwatch *s) {
     GtkWidget *w = GTK_WIDGET(s);
+    gtk_widget_set_size_request(w, 48, 32);
     s->selectable = s->menu = s->can_drag = TRUE;
     gtk_widget_set_focusable(w, TRUE);
     gtk_widget_add_css_class(w, "activatable");
@@ -440,7 +441,9 @@ static void chooser_dispose(GObject *o) {
 void gtk_color_chooser_widget__finalize(GtkColorChooserWidget *c) {
     g_free(CW(c)->now);
 }
+static void chooser_expand(GtkWidget *w, gboolean *across, gboolean *down) {}
 void gtk_color_chooser_widget__class_init(GtkWidgetClass *c) {
+    c->compute_expand = chooser_expand;
     G_OBJECT_CLASS(c)->dispose = chooser_dispose;
     gtk_widget_class_set_layout_manager_type(c, GTK_TYPE_BIN_LAYOUT);
     gtk_widget_class_set_css_name(c, "colorchooser");
@@ -595,7 +598,10 @@ static GtkWidget *color_button(GtkWidget *w, GtkWidget **sample, GCallback click
     *sample = swatch_new(&(GdkRGBA) {0, 0, 0, 1}, FALSE);
     gtk_widget_set_can_target(*sample, FALSE);
     gtk_widget_set_focusable(*sample, FALSE);
-    SW(*sample)->small = TRUE;
+    /* As large as the word, in the language of the user */
+    GtkWidget *word = g_object_ref_sink(gtk_label_new(_("Black")));
+    gtk_widget_set_size_request(*sample, kg_measure(word, ACROSS, -1, TRUE), kg_measure(word, DOWN, -1, TRUE));
+    g_object_unref(word);
     gtk_widget_add_css_class(b, "color");
     gtk_button_set_child(GTK_BUTTON(b), *sample);
     gtk_widget_set_parent(b, w);

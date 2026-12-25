@@ -569,3 +569,84 @@ void gtk_separator__init(GtkSeparator *s) {
 void gtk_separator__changed(GtkSeparator *s, int prop) {
     kg_orientation_class(GTK_WIDGET(s));
 }
+
+/* ---- GtkLockButton ---- */
+
+#define LK(b) GTK_LOCK_BUTTON_P(b)
+static void lock_look(GtkLockButton *b) {
+    GPermission *p = LK(b)->permission;
+    gboolean open = !p || g_permission_get_allowed(p);
+    GtkWidget *me = GTK_WIDGET(b);
+    gtk_widget_set_visible(me, p && (!open || g_permission_get_can_release(p)));
+    gtk_widget_set_sensitive(me, open || g_permission_get_can_acquire(p));
+    gtk_widget_set_tooltip_text(me, open                             ? LK(b)->tooltip_lock
+                                    : g_permission_get_can_acquire(p) ? LK(b)->tooltip_unlock
+                                                                      : LK(b)->tooltip_not_authorized);
+    GIcon *icon = g_themed_icon_new_with_default_fallbacks(open ? "changes-prevent-symbolic" : "changes-allow-symbolic");
+    gtk_image_set_from_gicon(GTK_IMAGE(LK(b)->image), icon);
+    g_object_unref(icon);
+    gtk_label_set_label(GTK_LABEL(LK(b)->texts[0]), LK(b)->text_lock);
+    gtk_label_set_label(GTK_LABEL(LK(b)->texts[1]), LK(b)->text_unlock);
+    gtk_stack_set_visible_child(GTK_STACK(LK(b)->stack), LK(b)->texts[!open]);
+}
+static void lock_done(GObject *p, GAsyncResult *r, gpointer data) {
+    GtkLockButton *b = data;
+    GError *e = NULL;
+    if (LK(b)->opening)
+        g_permission_acquire_finish(G_PERMISSION(p), r, &e);
+    else
+        g_permission_release_finish(G_PERMISSION(p), r, &e);
+    if (e && !g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        g_warning("Error changing a permission: %s", e->message);
+    g_clear_error(&e);
+    g_clear_object(&LK(b)->asking);
+    lock_look(b);
+    g_object_unref(b);
+}
+static void lock_clicked(GtkButton *b) {
+    GPermission *p = LK(b)->permission;
+    if (!p || LK(b)->asking)
+        return;
+    LK(b)->asking = g_cancellable_new();
+    LK(b)->opening = !g_permission_get_allowed(p);
+    (LK(b)->opening ? g_permission_acquire_async : g_permission_release_async)(p, LK(b)->asking, lock_done, g_object_ref(b));
+}
+void gtk_lock_button__changed(GtkLockButton *b, int prop) {
+    if (prop == P_GTK_LOCK_BUTTON_PERMISSION) {
+        g_clear_signal_handler(&LK(b)->id, LK(b)->watched);
+        g_set_object(&LK(b)->watched, LK(b)->permission);
+        if (LK(b)->watched)
+            LK(b)->id = g_signal_connect_swapped(LK(b)->watched, "notify", G_CALLBACK(lock_look), b);
+    }
+    lock_look(b);
+}
+void gtk_lock_button__class_init(GtkButtonClass *c) {
+    c->clicked = lock_clicked;
+}
+void gtk_lock_button__init(GtkLockButton *b) {
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    LK(b)->text_lock = g_strdup(_("Lock"));
+    LK(b)->text_unlock = g_strdup(_("Unlock"));
+    LK(b)->tooltip_lock = g_strdup(_("Dialog is unlocked.\nClick to prevent further changes"));
+    LK(b)->tooltip_unlock = g_strdup(_("Dialog is locked.\nClick to make changes"));
+    LK(b)->tooltip_not_authorized = g_strdup(_("System policy prevents changes.\nContact your system administrator"));
+    LK(b)->image = gtk_image_new();
+    LK(b)->stack = gtk_stack_new();
+    for (int i = 0; i < 2; i++) {
+        LK(b)->texts[i] = gtk_label_new("");
+        gtk_stack_add_child(GTK_STACK(LK(b)->stack), LK(b)->texts[i]);
+    }
+    gtk_box_append(GTK_BOX(box), LK(b)->image);
+    gtk_box_append(GTK_BOX(box), LK(b)->stack);
+    gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
+    gtk_button_set_child(GTK_BUTTON(b), box);
+    gtk_widget_add_css_class(GTK_WIDGET(b), "lock");
+    lock_look(b);
+}
+void gtk_lock_button__finalize(GtkLockButton *b) {
+    g_clear_signal_handler(&LK(b)->id, LK(b)->watched);
+    g_clear_object(&LK(b)->watched);
+    if (LK(b)->asking)
+        g_cancellable_cancel(LK(b)->asking);
+    g_clear_object(&LK(b)->asking);
+}

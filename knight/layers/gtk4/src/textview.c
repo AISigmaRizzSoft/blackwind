@@ -876,7 +876,7 @@ static void measure(GtkWidget *w, GtkOrientation o, int f, int *min, int *nat, i
         }
     int across = left_of(v) + gutter(v, GTK_TEXT_WINDOW_RIGHT), down = top_of(v) + gutter(v, GTK_TEXT_WINDOW_BOTTOM);
     if (o == ACROSS)
-        *min = *nat = across + (V(v)->wrap_mode == GTK_WRAP_NONE ? V(v)->wide : V(v)->left_margin + V(v)->right_margin);
+        *min = *nat = across + V(v)->left_margin + V(v)->right_margin;
     else
         *min = *nat = down + tops(v)[V(v)->tops_lines] + V(v)->top_margin + V(v)->bottom_margin;
 }

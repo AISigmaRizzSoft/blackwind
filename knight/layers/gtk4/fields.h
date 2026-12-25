@@ -54,7 +54,7 @@ typedef struct {
     GtkWidget *contents; int dx, dy; gboolean opening; int popup_w, popup_h; KnPlace place; GtkWidget *old_focus;
 #define GTK_LABEL_FIELDS \
     char *shown; GArray *spans; gunichar mnemonic; int sel_from, sel_to; PangoLayout *pango_layout; \
-    GArray *links; gboolean pressed; PangoAttrList *markup_attrs;
+    GArray *links; gboolean dragging, dragged, quiet; PangoAttrList *markup_attrs; int link, menu_link; GtkWidget *menu;
 #define GTK_TEXT_FIELDS gboolean typing, quiet, dragging, focused; int sel_a, sel_b, grab; gulong ids[4]; GPtrArray *undo; guint undone; GtkWidget *menu;
 #define GTK_ENTRY_FIELDS GtkEntryCompletion *completes; GtkWidget *inner, *icons[2], *progress; guint pulse;
 #define GTK_ENTRY_BUFFER_FIELDS GString *string;
@@ -76,9 +76,9 @@ typedef struct {
 #define GTK_SNAPSHOT_FIELDS GArray *states; int split;
 #define GDK_TEXTURE_FIELDS cairo_surface_t *surface;
 #define GTK_ICON_THEME_FIELDS GPtrArray *paths, *resources, *chain; GHashTable *found;
-#define GTK_ICON_PAINTABLE_FIELDS char *resource; int size; cairo_surface_t *surface; gboolean tried;
+#define GTK_ICON_PAINTABLE_FIELDS cairo_surface_t *many; GdkRGBA colors[4]; gboolean plain; char *resource; int size; cairo_surface_t *surface; gboolean tried;
 #define GTK_PICTURE_FIELDS gulong ids[2];
-#define GTK_IMAGE_FIELDS GdkPaintable *shown; gulong ids[2];
+#define GTK_IMAGE_FIELDS int style; GdkPaintable *shown; gulong ids[2];
 #define GTK_CSS_PROVIDER_FIELDS char *text;
 #define GTK_STYLE_CONTEXT_FIELDS GtkWidget *widget;
 #define GTK_BUTTON_FIELDS GtkGesture *click; gboolean own_child;
@@ -111,7 +111,8 @@ typedef struct {
 #define GTK_SEARCH_BAR_FIELDS GtkWidget *revealer, *box, *center, *close; GtkEditable *entry; GtkEventController *keys;
 #define GTK_PASSWORD_ENTRY_FIELDS GtkWidget *inner, *caps, *peek; GtkEventController *keys;
 #define GTK_SEARCH_ENTRY_FIELDS GtkWidget *inner, *icon, *clear, *capture; guint later; GtkEventController *keys;
-#define GTK_SPIN_BUTTON_FIELDS GtkWidget *inner, *up, *down; guint repeat; GtkWidget *held; gulong ids[2]; gboolean showing; double by;
+#define GTK_LOCK_BUTTON_FIELDS GtkWidget *image, *stack, *texts[2]; GPermission *watched; gulong id; GCancellable *asking; gboolean opening;
+#define GTK_SPIN_BUTTON_FIELDS int chars; GtkWidget *inner, *up, *down; guint repeat; GtkWidget *held; gulong ids[2]; gboolean showing; double by;
 #define GTK_EDITABLE_LABEL_FIELDS GtkWidget *stack, *label, *inner;
 #define GTK_MENU_BUTTON_FIELDS GtkWidget *button, *box, *image, *text, *arrow; GtkMenuButtonCreatePopupFunc make; gpointer make_data; GDestroyNotify make_free; gulong closed; gboolean busy;
 #define GTK_POPOVER_MENU_FIELDS GtkWidget *stack; GPtrArray *models; GHashTable *customs; guint later, pages; gboolean old;
@@ -169,7 +170,7 @@ typedef struct {
 #define GTK_DROP_TARGET_ASYNC_FIELDS gboolean rejected;
 #define GTK_DRAG_ICON_FIELDS GtkWidget *focus;
 #define GTK_DRAWING_AREA_FIELDS GtkDrawingAreaDrawFunc draw; gpointer data; GDestroyNotify free;
-#define GTK_CALENDAR_FIELDS GtkWidget *title, *grid, *cells[42], *names[7], *weeks[6]; guint32 marks; int hidden_day;
+#define GTK_CALENDAR_FIELDS GtkWidget *head, *months, *title, *grid, *cells[42], *names[7], *weeks[6]; guint32 marks; int hidden_day;
 #define GTK_STATUSBAR_FIELDS GtkWidget *label; GPtrArray *names; GArray *stack; guint last;
 #define GTK_MEDIA_CONTROLS_FIELDS GtkWidget *play, *time, *left, *bar, *volume; gboolean busy; gulong id;
 #define GTK_SCALE_BUTTON_FIELDS GtkWidget *button, *popover, *box, *scale, *more, *less;

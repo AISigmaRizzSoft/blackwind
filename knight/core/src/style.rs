@@ -110,6 +110,8 @@ pub struct Style {
     pub line_height: f32,
     /// For toolkits that draw icons themselves, or 0 if nobody said.
     pub icon_size: f32,
+    /// Whether icons should be the ones in one color, if somebody said.
+    pub icon_symbolic: Option<bool>,
     /// Custom properties, with nothing in them resolved yet.
     pub(crate) variables: Rc<BTreeMap<String, Vec<Token>>>,
 
@@ -144,6 +146,7 @@ impl Default for Style {
             italic: false,
             line_height: 1.3,
             icon_size: 0.0,
+            icon_symbolic: None,
             variables: Rc::default(),
             background: Color::TRANSPARENT,
             gradient: None,
@@ -178,6 +181,7 @@ impl Style {
             line_height: self.line_height,
             variables: self.variables.clone(),
             icon_size: self.icon_size,
+            icon_symbolic: self.icon_symbolic,
             ..Style::default()
         }
     }
@@ -508,6 +512,14 @@ impl Values<'_> {
             },
             "min-height" => s.min_height = width(value)?,
             "icon-size" | "-gtk-icon-size" => s.icon_size = width(value)?,
+            "-gtk-icon-style" => {
+                s.icon_symbolic = match one()? {
+                    Token::Ident(n) if n == "symbolic" => Some(true),
+                    Token::Ident(n) if n == "regular" => Some(false),
+                    Token::Ident(n) if n == "requested" => None,
+                    _ => return None,
+                }
+            }
             // The first number of gap is for rows, the other way around than here.
             "border-spacing" | "gap" => {
                 let v = words.iter().map(|w| width(w)).collect::<Option<Vec<_>>>()?;
@@ -625,6 +637,7 @@ fn copy(name: &str, from: &Style, to: &mut Style) -> Option<()> {
         "max-width" => to.max_width = from.max_width,
         "min-height" => to.min_height = from.min_height,
         "icon-size" | "-gtk-icon-size" => to.icon_size = from.icon_size,
+        "-gtk-icon-style" => to.icon_symbolic = from.icon_symbolic,
         "border-spacing" | "gap" => to.gap = from.gap,
         "box-shadow" => to.shadows = from.shadows.clone(),
         "outline" => {
@@ -640,8 +653,10 @@ fn copy(name: &str, from: &Style, to: &mut Style) -> Option<()> {
 pub enum Origin {
     /// The look that comes with the engine.
     Base,
-    /// What an app wants.
+    /// What an app wants, or the toolkit that it is made with.
     App,
+    /// More style sheets of an app, where any rule of a later one wins over all earlier ones.
+    Extra(u16),
     /// The user's theme, which has the last word.
     Theme,
 }
@@ -797,6 +812,11 @@ mod tests {
         s.set(Origin::Base, "a { opacity: .1; padding: 2px; margin: 4px }");
         let a = s.style(&[element("a", States::HOVER)], &Rc::default());
         assert_eq!((a.opacity, a.padding.0[0], a.margin.0[0]), (0.3, 1.0, 4.0));
+        s.set(Origin::Extra(2), "a { padding: 5px }");
+        s.set(Origin::Extra(1), "a:hover { padding: 6px }");
+        assert_eq!(s.style(&[element("a", States::HOVER)], &Rc::default()).padding.0[0], 5.0);
+        s.set(Origin::Extra(2), "");
+        s.set(Origin::Extra(1), "");
         s.set(Origin::Theme, "");
         assert_eq!(s.style(&[element("a", States::HOVER)], &Rc::default()).opacity, 0.5);
     }

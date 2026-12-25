@@ -135,6 +135,7 @@ void kg_actions_changed(GtkWidget *);
 
 /* style.c */
 void kg_css_changed(void);
+void kg_css_settle(void);
 
 /* snapshot.c */
 KnPicture kg_picture(GskRenderNode *, int width, int height);

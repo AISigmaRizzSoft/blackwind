@@ -207,9 +207,12 @@ static void look(GtkIconTheme *t) {
 static Found *find(GtkIconTheme *t, const char *name, int size) {
     GtkIconThemeFields *f = I(t);
     look(t);
-    Found *found = best(f->found, name, size);
+    Found *found = NULL;
     for (guint i = 0; !found && i < f->chain->len; i++)
         found = best(theme(t, f->chain->pdata[i])->icons, name, size);
+    /* What an app brings is for what no theme has. */
+    if (!found)
+        found = best(f->found, name, size);
     return found;
 }
 
@@ -386,6 +389,7 @@ gboolean gtk_icon_paintable_is_symbolic(GtkIconPaintable *p) {
 void gtk_icon_paintable__finalize(GtkIconPaintable *p) {
     g_free(P(p)->resource);
     g_clear_pointer(&P(p)->surface, cairo_surface_destroy);
+    g_clear_pointer(&P(p)->many, cairo_surface_destroy);
 }
 GdkTexture *kg_texture_of(cairo_surface_t *);
 cairo_surface_t *kg_texture_surface(GdkTexture *);
@@ -411,17 +415,69 @@ static cairo_surface_t *pixels(GtkIconPaintable *p) {
     g_clear_object(&s);
     return P(p)->surface;
 }
+/* Symbolic icons may have parts in the colors for errors, warnings and success. */
+static cairo_surface_t *in_colors(GtkIconPaintable *p, const GdkRGBA *c, gsize n) {
+    GtkIconPaintableFields *f = P(p);
+    if (f->plain || n < 4)
+        return NULL;
+    if (f->many && !memcmp(f->colors, c, sizeof f->colors))
+        return f->many;
+    char *text = NULL;
+    gsize len = 0;
+    if (f->resource) {
+        GBytes *b = g_resources_lookup_data(f->resource, 0, NULL);
+        if (b)
+            text = g_strndup(g_bytes_get_data(b, NULL), g_bytes_get_size(b));
+        g_clear_pointer(&b, g_bytes_unref);
+    } else if (f->file) {
+        g_file_load_contents(f->file, NULL, &text, &len, NULL, NULL);
+    }
+    char *start = text ? strstr(text, "<svg") : NULL;
+    char *in = start ? strchr(start, '>') : NULL;
+    if (!in || !(strstr(in, "\"warning\"") || strstr(in, "\"error\"") || strstr(in, "\"success\""))) {
+        f->plain = TRUE;
+        g_free(text);
+        return NULL;
+    }
+    GString *made = g_string_new_len(text, in + 1 - text);
+    const char *what[] = {"rect,circle,path", ".error", ".warning", ".success"};
+    g_string_append(made, "<style type=\"text/css\">");
+    for (int i = 0; i < 4; i++) {
+        char alpha[G_ASCII_DTOSTR_BUF_SIZE];
+        g_string_append_printf(made, "%s{fill:rgb(%d,%d,%d) !important;fill-opacity:%s}", what[i], (int) round(c[i].red * 255),
+                               (int) round(c[i].green * 255), (int) round(c[i].blue * 255),
+                               g_ascii_dtostr(alpha, sizeof alpha, c[i].alpha));
+    }
+    g_string_append(made, "</style>");
+    g_string_append(made, in + 1);
+    g_free(text);
+    GInputStream *s = g_memory_input_stream_new_from_data(made->str, made->len, NULL);
+    GdkPixbuf *b = gdk_pixbuf_new_from_stream_at_scale(s, f->size, f->size, TRUE, NULL, NULL);
+    g_clear_pointer(&f->many, cairo_surface_destroy);
+    if (b) {
+        GdkTexture *t = gdk_texture_new_for_pixbuf(b);
+        f->many = cairo_surface_reference(kg_texture_surface(t));
+        memcpy(f->colors, c, sizeof f->colors);
+        g_object_unref(t);
+        g_object_unref(b);
+    } else {
+        f->plain = TRUE;
+    }
+    g_object_unref(s);
+    g_string_free(made, TRUE);
+    return f->many;
+}
 static void draw_colored(GtkSymbolicPaintable *i, GdkSnapshot *to, double w, double h, const GdkRGBA *colors, gsize n) {
     GtkIconPaintable *p = GTK_ICON_PAINTABLE(i);
     GtkSnapshot *s = GTK_SNAPSHOT(to);
-    cairo_surface_t *picture = pixels(p);
+    cairo_surface_t *many = P(p)->is_symbolic ? in_colors(p, colors, n) : NULL, *picture = many ? many : pixels(p);
     if (!picture)
         return;
     double pw = cairo_image_surface_get_width(picture), ph = cairo_image_surface_get_height(picture);
     double f = MIN(w / pw, h / ph);
     graphene_rect_t at = GRAPHENE_RECT_INIT((w - pw * f) / 2, (h - ph * f) / 2, pw * f, ph * f);
     GdkTexture *t = kg_texture_of(cairo_surface_reference(picture));
-    if (P(p)->is_symbolic) {
+    if (P(p)->is_symbolic && !many) {
         GdkRGBA black = {0, 0, 0, 1};
         gtk_snapshot_push_mask(s, GSK_MASK_MODE_ALPHA);
         gtk_snapshot_append_texture(s, t, &at);
@@ -464,15 +520,19 @@ void gtk_symbolic_paintable_snapshot_symbolic(GtkSymbolicPaintable *p, GdkSnapsh
     gtk_snapshot_restore(GTK_SNAPSHOT(s));
 }
 
+static GtkIconLookupFlags icon_style(GtkWidget *w) {
+    int style = kg_css(w)->icon_style;
+    return style == 1 ? GTK_ICON_LOOKUP_FORCE_SYMBOLIC : style == 2 ? GTK_ICON_LOOKUP_FORCE_REGULAR : 0;
+}
 GdkPaintable *kg_icon(GtkWidget *w, const char *name, int size) {
     return GDK_PAINTABLE(gtk_icon_theme_lookup_icon(gtk_icon_theme_get_for_display(gdk_display_get_default()), name, NULL,
-                                                    size, 1, GTK_TEXT_DIR_LTR, 0));
+                                                    size, 1, GTK_TEXT_DIR_LTR, icon_style(w)));
 }
 GdkPaintable *kg_gicon(GtkWidget *w, GIcon *icon, int size) {
     if (GDK_IS_PAINTABLE(icon))
         return GDK_PAINTABLE(g_object_ref(icon));
     return GDK_PAINTABLE(gtk_icon_theme_lookup_by_gicon(gtk_icon_theme_get_for_display(gdk_display_get_default()), icon,
-                                                        size, 1, GTK_TEXT_DIR_LTR, 0));
+                                                        size, 1, GTK_TEXT_DIR_LTR, icon_style(w)));
 }
 void kg_draw_paintable(GtkWidget *w, GdkPaintable *p, GtkSnapshot *s, double x, double y, double width, double height) {
     if (width <= 0 || height <= 0)
@@ -511,7 +571,12 @@ static void watch(gpointer from, GtkWidget *w, gulong ids[2]) {
 }
 static GdkPaintable *shown(GtkImage *i) {
     GtkImageFields *f = M(i);
-    int size = size_of(GTK_WIDGET(i));
+    int size = size_of(GTK_WIDGET(i)), style = icon_style(GTK_WIDGET(i));
+    if (style != f->style) {
+        f->style = style;
+        if (f->icon_name || f->gicon)
+            g_clear_object(&f->shown);
+    }
     if (f->shown && f->storage_type != GTK_IMAGE_PAINTABLE && gdk_paintable_get_intrinsic_width(f->shown) != size &&
         f->storage_type != GTK_IMAGE_EMPTY)
         g_clear_object(&f->shown);

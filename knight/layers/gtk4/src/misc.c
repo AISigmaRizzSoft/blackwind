@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Widgets that need nothing special, and calls that have little to do here. */
+#include <langinfo.h>
 #include "internal.h"
 #include <gdk/gdkkeysyms.h>
 #include <math.h>
@@ -58,12 +59,15 @@ static void calendar_show(GtkCalendar *c) {
     if (!first || !now)
         return;
     int week_start = 1, y, m, d;
-    /* What day weeks start with, according to the language */
-    const char *lang = g_getenv("LC_TIME") ? g_getenv("LC_TIME") : g_getenv("LANG");
-    if (lang && (g_str_has_prefix(lang, "en_US") || g_str_has_prefix(lang, "ja") || g_str_has_prefix(lang, "pt_BR")))
-        week_start = 7;
+    /* What day weeks start with, according to the language: counted from a day that is a Sunday or a Monday */
+    union { char *text; guint number; } day = {.text = nl_langinfo(_NL_TIME_WEEK_1STDAY)};
+    int first_day = nl_langinfo(_NL_TIME_FIRST_WEEKDAY)[0];
+    week_start = ((day.number == 19971201 ? 1 : 0) + first_day - 1) % 7;
     g_date_time_get_ymd(now, &y, &m, &d);
-    char *title = g_date_time_format(first, "%B %Y");
+    char *title = g_strdup_printf("%d", f->year);
+    char month[8];
+    g_snprintf(month, sizeof month, "%d", f->month);
+    gtk_stack_set_visible_child_name(GTK_STACK(f->months), month);
     gtk_label_set_label(GTK_LABEL(f->title), title);
     g_free(title);
     int before = (g_date_time_get_day_of_week(first) - week_start + 7) % 7;
@@ -167,9 +171,11 @@ static gboolean calendar_key(GtkWidget *w, GVariant *args, gpointer data) {
     calendar_go(GTK_CALENDAR(w), 0, days);
     return TRUE;
 }
+static void no_expand(GtkWidget *w, gboolean *across, gboolean *down) {}
 void gtk_calendar__class_init(GtkWidgetClass *o) {
     GtkWidgetClass *c = GTK_WIDGET_CLASS(o);
     gtk_widget_class_set_layout_manager_type(c, GTK_TYPE_BOX_LAYOUT);
+    c->compute_expand = no_expand;
     gtk_widget_class_set_css_name(c, "calendar");
     gtk_widget_class_add_binding(c, GDK_KEY_Left, 0, calendar_key, "i", -1);
     gtk_widget_class_add_binding(c, GDK_KEY_Right, 0, calendar_key, "i", 1);
@@ -181,17 +187,40 @@ void gtk_calendar__init(GtkCalendar *c) {
     GtkWidget *me = GTK_WIDGET(c), *head = g_object_new(GTK_TYPE_BOX, "css-name", "header", NULL);
     g_object_set(kg_layout_manager(me), "orientation", DOWN, NULL);
     f->show_heading = f->show_day_names = TRUE;
-    const char *icons[] = {"pan-start-symbolic", "pan-end-symbolic"};
+    gtk_widget_add_css_class(me, "view");
     GCallback go[] = {G_CALLBACK(month_back), G_CALLBACK(month_on), G_CALLBACK(year_back), G_CALLBACK(year_on)};
+    f->head = head;
     f->title = gtk_label_new("");
-    gtk_widget_set_hexpand(f->title, TRUE);
-    for (int i = 0; i < 2; i++) {
-        GtkWidget *b = gtk_button_new_from_icon_name(icons[i]);
-        gtk_widget_add_css_class(b, "flat");
+    /* The same room for every year */
+    int wide = 0;
+    for (char d = '0'; d <= '9'; d++) {
+        char year[] = {d, d, d, d, 0};
+        GtkWidget *l = g_object_ref_sink(gtk_label_new(year));
+        wide = MAX(wide, kg_measure(l, ACROSS, -1, TRUE));
+        g_object_unref(l);
+    }
+    gtk_widget_set_size_request(f->title, wide + 8, -1);
+    gtk_widget_add_css_class(f->title, "year");
+    f->months = gtk_stack_new();
+    gtk_widget_add_css_class(f->months, "month");
+    for (int i = 0; i < 12; i++) {
+        GDateTime *t = g_date_time_new_utc(2000, i + 1, 1, 0, 0, 0);
+        char *name = g_date_time_format(t, "%OB"), number[8];
+        g_snprintf(number, sizeof number, "%d", i);
+        gtk_stack_add_named(GTK_STACK(f->months), gtk_label_new(name), number);
+        g_free(name);
+        g_date_time_unref(t);
+    }
+    for (int i = 0; i < 4; i++) {
+        GtkWidget *b = gtk_button_new_from_icon_name(i % 2 ? "pan-end-symbolic" : "pan-start-symbolic");
         g_signal_connect(b, "clicked", go[i], c);
-        if (i)
-            gtk_box_append(GTK_BOX(head), f->title);
         gtk_box_append(GTK_BOX(head), b);
+        if (i % 2 == 0)
+            gtk_box_append(GTK_BOX(head), i ? f->title : f->months);
+        if (i == 1) {
+            gtk_widget_set_hexpand(b, TRUE);
+            gtk_widget_set_halign(b, GTK_ALIGN_START);
+        }
     }
     gtk_widget_set_parent(head, me);
     f->grid = gtk_grid_new();
@@ -201,6 +230,8 @@ void gtk_calendar__init(GtkCalendar *c) {
     for (int i = 0; i < 7; i++) {
         f->names[i] = gtk_label_new("");
         gtk_widget_add_css_class(f->names[i], "day-name");
+        gtk_widget_set_hexpand(f->names[i], TRUE);
+        gtk_widget_set_vexpand(f->names[i], TRUE);
         gtk_grid_attach(GTK_GRID(f->grid), f->names[i], i + 1, 0, 1, 1);
     }
     for (int i = 0; i < 6; i++) {
@@ -211,6 +242,8 @@ void gtk_calendar__init(GtkCalendar *c) {
     for (int i = 0; i < 42; i++) {
         f->cells[i] = gtk_label_new("");
         gtk_widget_add_css_class(f->cells[i], "day-number");
+        gtk_widget_set_hexpand(f->cells[i], TRUE);
+        gtk_widget_set_vexpand(f->cells[i], TRUE);
         GtkGesture *g = gtk_gesture_click_new();
         g_signal_connect(g, "pressed", G_CALLBACK(day_pressed), c);
         gtk_widget_add_controller(f->cells[i], GTK_EVENT_CONTROLLER(g));
@@ -226,7 +259,7 @@ void gtk_calendar__init(GtkCalendar *c) {
 void gtk_calendar__changed(GtkCalendar *c, int prop) {
     int most = g_date_get_days_in_month(CA(c)->month + 1, MAX(CA(c)->year, 1));
     CA(c)->day = CLAMP(CA(c)->day, 1, most);
-    gtk_widget_set_visible(gtk_widget_get_parent(CA(c)->title), CA(c)->show_heading);
+    gtk_widget_set_visible(CA(c)->head, CA(c)->show_heading);
     calendar_show(c);
 }
 
@@ -281,6 +314,7 @@ void gtk_statusbar_remove_all(GtkStatusbar *s, guint context) {
 }
 void gtk_statusbar__class_init(GtkWidgetClass *c) {
     gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(c), GTK_TYPE_BIN_LAYOUT);
+    GTK_WIDGET_CLASS(c)->compute_expand = no_expand;
     gtk_widget_class_set_css_name(GTK_WIDGET_CLASS(c), "statusbar");
 }
 void gtk_statusbar__init(GtkStatusbar *s) {
@@ -290,7 +324,9 @@ void gtk_statusbar__init(GtkStatusbar *s) {
     gtk_label_set_xalign(GTK_LABEL(SB(s)->label), 0);
     gtk_label_set_ellipsize(GTK_LABEL(SB(s)->label), PANGO_ELLIPSIZE_END);
     gtk_widget_set_hexpand(SB(s)->label, TRUE);
-    gtk_widget_set_parent(SB(s)->label, GTK_WIDGET(s));
+    GtkWidget *box = gtk_box_new(ACROSS, 0);
+    gtk_box_append(GTK_BOX(box), SB(s)->label);
+    gtk_widget_set_parent(box, GTK_WIDGET(s));
 }
 void gtk_statusbar__finalize(GtkStatusbar *s) {
     for (guint i = 0; i < SB(s)->stack->len; i++)

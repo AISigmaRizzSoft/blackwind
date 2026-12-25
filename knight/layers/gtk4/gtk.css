@@ -121,7 +121,7 @@ label.warning, .warning { color: @warning_color }
 label.success, .success { color: @success_color }
 label.accent, .accent { color: @accent_color }
 label > selection, selection { background: alpha(@accent, 0.5) }
-label link, link, button.link, label.link { color: @accent_color }
+label link, link, button.link { color: @accent_color }
 
 .normal-icons { icon-size: 16px }
 .large-icons { icon-size: 32px }

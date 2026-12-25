@@ -102,6 +102,7 @@ KnNode kg_node(GtkWidget *w) {
 const KnStyle *kg_css(GtkWidget *w) {
     GtkWidgetFields *f = W(w);
     if (!f->styled) {
+        kg_css_settle();
         kn_style(kg_node(w), &f->css);
         f->styled = 1;
     }

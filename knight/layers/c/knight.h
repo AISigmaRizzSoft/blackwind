@@ -47,6 +47,7 @@ typedef struct {
     float min_width, min_height;
     float gap[2];    /* between the widgets in it, across and down */
     float icon_size; /* 0 if nobody said */
+    int icon_style;  /* 0 what is asked for, 1 always symbolic, 2 never */
     float font_size;
     float line_height; /* times the font size, or 0 for what the font asks for */
     float opacity;
@@ -56,8 +57,9 @@ typedef struct {
 } KnStyle;
 void kn_style(KnNode, KnStyle *);
 /* Style sheets of the toolkit and app, on top of the usual look. The theme comes
- * after it. For each problem, say is called with the line and what it is. */
-void kn_set_css(const char *css, void (*say)(int line, const char *problem, void *), void *data);
+ * after it. Any rule of a higher level wins over all of the lower ones, and each level
+ * has one style sheet. For each problem, say is called with the line and what it is. */
+void kn_set_css(int level, const char *css, void (*say)(int line, const char *problem, void *), void *data);
 int kn_color(const char *name, uint32_t *color); /* from @define-color; 0 if there is none */
 int kn_is_dark(void);
 
@@ -79,6 +81,7 @@ typedef struct {
     int cut;
     int most;     /* lines, or 0 for any number */
     float x, y;   /* where it goes in the space that is left, from 0 to 1 */
+    float justify; /* where a line goes next to a longer one, from 0 to 1 */
 } KnLines;
 typedef struct {
     int start, end;
@@ -86,6 +89,7 @@ typedef struct {
     int monospace, underline, strike;
     float scale;    /* 0 for like the rest */
     uint32_t color; /* 0 for like the rest */
+    uint32_t background; /* 0 for none */
 } KnSpan;
 void kn_set_text(KnNode, const char *text);
 void kn_set_lines(KnNode, const KnLines *);

@@ -245,6 +245,7 @@ struct CStyle {
     min_height: f32,
     gap: [f32; 2],
     icon_size: f32,
+    icon_style: c_int,
     font_size: f32,
     line_height: f32,
     opacity: f32,
@@ -265,6 +266,7 @@ unsafe extern "C" fn kn_style(node: u64, to: *mut CStyle) {
         (to.margin, to.border, to.padding) = (s.margin.0, s.border.0, s.padding.0);
         (to.min_width, to.min_height) = (s.min_width, s.min_height);
         (to.gap, to.icon_size) = (s.gap, s.icon_size);
+        to.icon_style = s.icon_symbolic.map_or(0, |on| if on { 1 } else { 2 });
         (to.font_size, to.line_height, to.opacity) = (s.font_size, s.line_height, s.opacity);
         (to.color, to.background) = (color(s.color), color(s.background));
         (to.weight, to.italic) = (s.font_weight as c_int, s.italic as c_int);
@@ -280,9 +282,12 @@ fn color(c: engine::style::Color) -> u32 {
 type Say = unsafe extern "C" fn(c_int, *const c_char, *mut c_void);
 
 #[no_mangle]
-unsafe extern "C" fn kn_set_css(css: *const c_char, say: Option<Say>, data: *mut c_void) {
+unsafe extern "C" fn kn_set_css(level: c_int, css: *const c_char, say: Option<Say>, data: *mut c_void) {
     let css = unsafe { text(css) };
     let (before, problems) = with((0, vec![]), |l| {
+        if level > 0 {
+            return Some((0, l.ui.set_css(Origin::Extra(level as u16), &css)));
+        }
         let own = l.settings.css();
         Some((own.lines().count() as c_int, l.ui.set_css(Origin::App, &(own + &css))))
     });
@@ -340,6 +345,7 @@ struct CLines {
     most: c_int,
     x: f32,
     y: f32,
+    justify: f32,
 }
 
 #[repr(C)]
@@ -353,6 +359,7 @@ struct CSpan {
     strike: c_int,
     scale: f32,
     color: u32,
+    background: u32,
 }
 
 #[no_mangle]
@@ -371,7 +378,7 @@ unsafe extern "C" fn kn_set_lines(node: u64, how: *const CLines) {
         _ => Cut::Nothing,
     };
     let (wrap, anywhere, most) = (h.wrap != 0, h.anywhere != 0, h.most.max(0) as usize);
-    on(node, (), |l, id| l.ui.set_lines(id, Lines { wrap, anywhere, cut, most, at: (h.x, h.y) }))
+    on(node, (), |l, id| l.ui.set_lines(id, Lines { wrap, anywhere, cut, most, at: (h.x, h.y), justify: h.justify }))
 }
 
 #[no_mangle]
@@ -385,6 +392,7 @@ unsafe extern "C" fn kn_set_spans(node: u64, spans: *const CSpan, count: c_int) 
         strike: s.strike != 0,
         scale: (s.scale > 0.0).then_some(s.scale),
         color: (s.color != 0).then_some(s.color),
+        background: (s.background != 0).then_some(s.background),
     };
     let spans = unsafe { list(spans, count) }.iter().map(read).collect();
     on(node, (), |l, id| l.ui.set_spans(id, spans))

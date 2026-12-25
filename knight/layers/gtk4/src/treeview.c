@@ -886,6 +886,21 @@ static void named(GtkWidget *w, const char *name, double alpha, GdkRGBA *c) {
         gtk_widget_get_color(w, c);
     c->alpha *= alpha;
 }
+/* From each row to the ones that are in it */
+static void draw_branches(GtkTreeView *v, GtkSnapshot *g, Node *n, int x, int y, int h, gboolean rtl) {
+    int unit = EXPANDER + V(v)->level_indentation, d = depth(n);
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(v), &c);
+    c.alpha *= 0.3;
+    for (int k = d; k > 0; k--, n = n->up) {
+        int at = (k - 1) * unit + EXPANDER / 2;
+        gboolean more = n->at + 1 < (int) n->up->in->len, own = k == d;
+        if (more || own)
+            gtk_snapshot_append_color(g, &c, &GRAPHENE_RECT_INIT(rtl ? x - at - 1 : x + at, y, 1, more ? h : h / 2 + 1));
+        if (own)
+            gtk_snapshot_append_color(g, &c, &GRAPHENE_RECT_INIT(rtl ? x - at - unit / 2 : x + at + 1, y + h / 2, unit / 2 - 1, 1));
+    }
+}
 static void draw_row(GtkTreeView *v, GtkSnapshot *g, Node *n, int y, int width, gboolean plain) {
     GtkWidget *w = GTK_WIDGET(v);
     Tree *t = T(v);
@@ -935,6 +950,8 @@ static void draw_row(GtkTreeView *v, GtkSnapshot *g, Node *n, int y, int width, 
                 kg_draw_paintable(w, p, g, ex, y + (h - 16) / 2, 16, 16);
             g_clear_object(&p);
         }
+        if (in && V(v)->enable_tree_lines && V(v)->show_expanders)
+            draw_branches(v, g, n, rtl ? x + wide - SIDE : x + SIDE, y, h, rtl);
         gtk_snapshot_pop(g);
         if (V(v)->enable_grid_lines & GTK_TREE_VIEW_GRID_LINES_VERTICAL && l->next) {
             gtk_widget_get_color(w, &c);

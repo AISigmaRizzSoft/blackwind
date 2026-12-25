@@ -377,6 +377,9 @@ static gboolean add_special(GtkBuildable *o, GObject *c, GtkWidget *w, const cha
             gtk_paned_set_end_child(GTK_PANED(o), w);
         else
             gtk_paned_set_start_child(GTK_PANED(o), w);
+        /* The first keeps its size, if nobody says which it is. */
+        if (!TYPE("start") && !TYPE("end") && w == gtk_paned_get_start_child(GTK_PANED(o)))
+            gtk_paned_set_resize_start_child(GTK_PANED(o), FALSE);
         return TRUE;
     }
     if (GTK_IS_FRAME(o) && TYPE("label"))

@@ -415,8 +415,6 @@ static void insert_row(GtkWidget *b, GtkWidget *w, int at) {
         if (at < 0 || (at > 0 && !after))
             after = next_row(b, NULL, -1, FALSE);
     }
-    if (!after && GTK_IS_LIST_BOX(b) && L(b)->placeholder)
-        after = L(b)->placeholder;
     gtk_widget_insert_after(r, b, after);
     g_signal_connect(r, "notify::visible", G_CALLBACK(row_visibility), NULL);
     filter_row(b, r);
@@ -488,7 +486,7 @@ static void sort_rows(GtkWidget *b) {
             all->pdata[k] = all->pdata[k - 1];
             all->pdata[k - 1] = t;
         }
-    GtkWidget *after = GTK_IS_LIST_BOX(b) ? L(b)->placeholder : NULL;
+    GtkWidget *after = NULL;
     for (guint i = 0; i < all->len; i++) {
         if (W(all->pdata[i])->prev != after)
             gtk_widget_insert_after(all->pdata[i], b, after);
@@ -708,7 +706,7 @@ void gtk_list_box_set_placeholder(GtkListBox *b, GtkWidget *w) {
         gtk_widget_unparent(L(b)->placeholder);
     L(b)->placeholder = w;
     if (w)
-        gtk_widget_insert_after(w, GTK_WIDGET(b), NULL);
+        gtk_widget_insert_before(w, GTK_WIDGET(b), NULL);
     rows_changed(GTK_WIDGET(b));
 }
 void gtk_list_box_set_adjustment(GtkListBox *b, GtkAdjustment *a) {
@@ -782,11 +780,13 @@ void gtk_list_box_row__changed(GtkListBoxRow *r, int prop) {
             break;
     }
 }
+static void row_expand(GtkWidget *w, gboolean *across, gboolean *down) {}
 void gtk_list_box_row__class_init(GtkListBoxRowClass *o) {
     GtkWidgetClass *c = GTK_WIDGET_CLASS(o);
     o->activate = (gpointer) row_use;
     c->focus = row_focus;
     c->grab_focus = row_grab;
+    c->compute_expand = row_expand;
     gtk_widget_class_set_activate_signal_from_name(c, "activate");
     gtk_widget_class_set_layout_manager_type(c, GTK_TYPE_BIN_LAYOUT);
     gtk_widget_class_set_css_name(c, "row");

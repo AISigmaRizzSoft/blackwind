@@ -29,6 +29,8 @@ arrow.left { -gtk-icon-source: -gtk-icontheme("pan-start-symbolic") }
 arrow.right, modelbutton arrow { -gtk-icon-source: -gtk-icontheme("pan-end-symbolic") }
 arrow.none { -gtk-icon-source: none }
 expander { -gtk-icon-source: -gtk-icontheme("pan-end-symbolic") }
+treeview.view.expander { -gtk-icon-source: -gtk-icontheme("pan-end-symbolic"); min-width: 16px; min-height: 16px }
+treeview.view.expander:checked { -gtk-icon-source: -gtk-icontheme("pan-down-symbolic") }
 expander:checked { -gtk-icon-source: -gtk-icontheme("pan-down-symbolic") }
 spinner { -gtk-icon-source: -gtk-icontheme("process-working-symbolic") }
 spinner:not(:checked) { opacity: 0 }

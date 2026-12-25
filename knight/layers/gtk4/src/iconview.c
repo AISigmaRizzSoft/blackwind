@@ -168,7 +168,8 @@ static void measure(GtkWidget *w, GtkOrientation o, int f, int *min, int *nat, i
         n = V(v)->columns > 0 ? n : MAX(1, COUNT(v));
         *nat = m + n * one + (n - 1) * V(v)->column_spacing;
     } else {
-        *min = *nat = arrange(v, f > 0 ? f : m + n * one, FALSE);
+        *nat = arrange(v, f > 0 ? f : m + n * one, FALSE);
+        *min = f > 0 ? *nat : MIN(*nat, m + T(v)->one + 2 * V(v)->item_padding);
     }
 }
 static GtkSizeRequestMode mode(GtkWidget *w) {

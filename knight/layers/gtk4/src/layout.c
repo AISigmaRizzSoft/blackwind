@@ -345,6 +345,7 @@ void gtk_box_remove(GtkBox *b, GtkWidget *w) {
 typedef struct {
     int first, n, *min, *nat, *base, *size, *at;
     gboolean *expand;
+    int each[2]; /* of lines that all have the same size: at least, and wanted */
 } Lines;
 
 static void child_place(GtkGridLayout *m, GtkWidget *c, gboolean down, int *at, int *span) {
@@ -365,7 +366,7 @@ static Lines grid_lines(GtkGridLayout *m, GtkWidget *w, GtkOrientation o, Lines 
     Lines l = {.first = G_MAXINT};
     int last = G_MININT, at, span;
     for (GtkWidget *c = W(w)->first; c; c = W(c)->next)
-        if (gtk_widget_should_layout(c)) {
+        if (!GTK_IS_NATIVE(c)) {
             child_place(m, c, down, &at, &span);
             l.first = MIN(l.first, at);
             last = MAX(last, at + span);
@@ -436,8 +437,11 @@ static Lines grid_lines(GtkGridLayout *m, GtkWidget *w, GtkOrientation o, Lines 
         most = MAX(most, l.min[i]);
         most_nat = MAX(most_nat, l.nat[i]);
     }
+    /* In lines of the same size, those of hidden widgets count for the size but get none of it. */
+    l.each[0] = same ? most : 0, l.each[1] = same ? most_nat : 0;
     for (int i = 0; i < l.n && same; i++)
-        l.min[i] = most, l.nat[i] = most_nat, l.expand[i] = TRUE;
+        if (l.nat[i] > 0 || l.expand[i])
+            l.min[i] = most, l.nat[i] = most_nat, l.expand[i] = TRUE;
     return l;
 }
 
@@ -453,8 +457,14 @@ static void grid_share(Lines *l, int size, int gap, gboolean same) {
     }
     gaps = MAX(0, gaps - gap);
     if (same && l->n) {
-        for (int i = 0; i < l->n; i++)
-            s[i].minimum_size = (size - gaps) * (i + 1) / l->n - (size - gaps) * i / l->n;
+        int used = 0, i = 0, room = MAX(0, size - gaps);
+        for (int k = 0; k < l->n; k++)
+            used += l->nat[k] > 0 || l->expand[k];
+        for (int k = 0; k < l->n; k++)
+            if (l->nat[k] > 0 || l->expand[k]) {
+                s[k].minimum_size = room / used + (i < room % used);
+                i++;
+            }
     } else {
         int extra = gtk_distribute_natural_allocation(MAX(0, size - gaps - sum), l->n, s);
         for (int i = 0; i < l->n; i++)
@@ -499,6 +509,8 @@ static void grid_measure(GtkLayoutManager *m, GtkWidget *w, GtkOrientation o, in
         *nat += l.nat[i];
         gaps += (l.nat[i] > 0 || l.expand[i]) ? gap : 0;
     }
+    if (down ? f->row_homogeneous : f->column_homogeneous)
+        *min = l.each[0] * l.n, *nat = l.each[1] * l.n;
     *min += MAX(0, gaps - gap);
     *nat += MAX(0, gaps - gap);
     free_lines(&l);

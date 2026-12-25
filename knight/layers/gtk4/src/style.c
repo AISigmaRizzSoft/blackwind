@@ -28,18 +28,33 @@ static void complain(int line, const char *problem, void *css) {
 GList *kg_windows(void);
 
 static guint soon;
+static void set_level(GPtrArray *given, guint level, const char *text, void (*say)(int, const char *, void *)) {
+    if (level < given->len && !strcmp(given->pdata[level], text))
+        return;
+    if (level < given->len)
+        g_free(given->pdata[level]);
+    else
+        g_ptr_array_add(given, NULL);
+    given->pdata[level] = g_strdup(text);
+    kn_set_css(level + 1, text, say, NULL);
+}
 static gboolean apply(gpointer data) {
     soon = 0;
     if (!kg_is_open())
         return G_SOURCE_REMOVE;
-    GString *all = g_string_new(kg_look);
+    static GPtrArray *given; /* what was said for each level */
+    void (*say)(int, const char *, void *) = g_getenv("KG_DEBUG_CSS") ? complain : NULL;
+    if (!given)
+        given = g_ptr_array_new_with_free_func(g_free);
+    kn_set_css(0, kg_look, say, NULL);
+    guint level = 0;
     for (guint i = 0; uses && i < uses->len; i++) {
         Use *u = &g_array_index(uses, Use, i);
         if (u->priority > GTK_STYLE_PROVIDER_PRIORITY_THEME && GTK_IS_CSS_PROVIDER(u->provider) && C(u->provider)->text)
-            g_string_append_printf(all, "\n%s", C(u->provider)->text);
+            set_level(given, level++, C(u->provider)->text, say);
     }
-    kn_set_css(all->str, g_getenv("KG_DEBUG_CSS") ? complain : NULL, NULL);
-    g_string_free(all, TRUE);
+    while (level < given->len)
+        set_level(given, level++, "", say);
     for (GList *l = kg_windows(); l; l = l->next) {
         KgWindow *w = l->data;
         w->restyle = TRUE;
@@ -52,6 +67,11 @@ void kg_css_changed(void) {
         g_source_remove(soon);
     soon = 0;
     apply(NULL);
+}
+/* What was said about styles counts for what is asked from now on. */
+void kg_css_settle(void) {
+    if (soon)
+        kg_css_changed();
 }
 /* Apps load one after another, so wait until they are done. */
 static void css_changed_soon(void) {

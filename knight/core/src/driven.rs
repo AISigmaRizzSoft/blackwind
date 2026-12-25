@@ -28,6 +28,8 @@ pub struct Span {
     pub scale: Option<f32>,
     /// 0xAARRGGBB, not premultiplied.
     pub color: Option<u32>,
+    /// What is behind it, in the same way.
+    pub background: Option<u32>,
 }
 
 /// What to leave out of a text that doesn't fit.
@@ -51,6 +53,15 @@ pub struct Lines {
     pub most: usize,
     /// Where lines go if there is more room, from 0 to 1, across and down.
     pub at: (f32, f32),
+    /// Where a line goes next to a longer one, from 0 to 1.
+    pub justify: f32,
+}
+
+impl Lines {
+    /// How far from the left a line of a text is.
+    pub(crate) fn left(&self, room: f32, text: f32, line: f32) -> f32 {
+        ((room - text).max(0.0) * self.at.0).round() + ((text - line).max(0.0) * self.justify).round()
+    }
 }
 
 /// A picture on a widget, from its top left corner.
@@ -204,7 +215,12 @@ impl Ui {
         let area = self.node(id).content();
         self.lay_out_lines(id, Some(area.w));
         let n = self.node(id);
-        let (Kind::Label { text, .. }, Some((_, b))) = (&n.kind, &n.lines) else { return 0 };
+        let (Kind::Label { text, lines, .. }, Some((_, b))) = (&n.kind, &n.lines) else { return 0 };
+        // The text may not be at the corner of its room.
+        let (how, (wide, high)) = (lines.unwrap_or_default(), text::size(b));
+        let y = y - ((area.h - high) * how.at.1).round();
+        let run = b.layout_runs().find(|r| y < r.line_top + r.line_height).or(b.layout_runs().last());
+        let x = x - run.map_or(0.0, |r| how.left(area.w, wide, r.line_w));
         let Some(c) = b.hit(x, y) else { return 0 };
         (text.split_inclusive('\n').take(c.line).map(str::len).sum::<usize>() + c.index).min(text.len())
     }
@@ -216,11 +232,18 @@ impl Ui {
         self.update_tree(top);
         let mut todo = vec![(top, 0.0, 0.0)];
         while let Some((id, x, y)) = todo.pop() {
+            let focused = self.focus == Some(id);
             let n = self.node_mut(id);
+            let before = n.rect.w;
             n.rect = Rect { x: x + n.local.x, y: y + n.local.y, ..n.local };
             let (x, y, width) = (n.rect.x, n.rect.y, n.content().w);
             todo.extend(n.children.iter().map(|c| (*c, x, y)));
+            let resized = n.rect.w != before;
             self.lay_out_lines(id, Some(width));
+            // Its text may have been scrolled for another width, even for none.
+            if focused && resized {
+                self.show_cursor();
+            }
         }
     }
 
@@ -353,6 +376,22 @@ mod tests {
 
     fn at(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }
+    }
+
+    /// Selected while it had no size yet, the text has to be visible once it does.
+    #[test]
+    fn text_is_visible_after_growing() {
+        let mut ui = ui();
+        let top = ui.plain("window");
+        let e = ui.entry("0", "");
+        ui.add(top, e);
+        ui.focus_entry(Some(e));
+        ui.put(e, at(0.0, 0.0, 0.0, 0.0));
+        ui.settle(top);
+        ui.select(e, 0, 1);
+        ui.put(e, at(0.0, 0.0, 100.0, 30.0));
+        ui.settle(top);
+        assert!(ui.caret(e).x > ui.node(e).content().x);
     }
 
     #[test]
