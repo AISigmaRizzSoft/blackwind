@@ -159,6 +159,14 @@ is a complete session. systemb stamps every call with its sender and grants, so 
 `~/.config/blackwind/settings.yaml` holds what the settings window saves, plus `wallpaper`, the path of a PNG
 file, `desktop`, the apps with an icon there, and `panels`.
 
+Two of them change how all apps are used, whatever they are made with:
+
+- `swap-escape`: Caps Lock and Escape change places. Shortcuts of the program that drives the screen, such as
+  Ctrl+Alt+F3, aren't affected.
+- `hover`: the window under the pointer gets the keyboard, without coming to the front. The pointer has to stay for
+  `hover-delay` (ms), and places within `hover-margin` (pixels) of an edge don't count, on either side of it. Nothing
+  is selected while a menu, the launcher or Alt+Tab is open or a button is held.
+
 ## Panels
 
 ![Dragging a clock onto the panel](testing/scenarios/panels-adding.png)

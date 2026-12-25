@@ -202,7 +202,7 @@ impl Output {
                 Input::Button { button: button @ 1..=3, pressed } => desktop.press_button(button, pressed),
                 Input::Button { .. } => {}
                 Input::Scroll { x, y } => desktop.scroll(x, y),
-                Input::Key { code, pressed } => desktop.press_key(code, pressed),
+                Input::Key { code, pressed } => desktop.press_real_key(code, pressed),
                 Input::KeysAway => desktop.release_keys(),
                 Input::Compose { scenes } => {
                     self.seen(desktop, |_| true);

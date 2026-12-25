@@ -1,0 +1,116 @@
+# Caps Lock and Escape change places, and the pointer selects windows. Both are
+# settings, which the shell passes on to the compositor.
+session: ../sessions/habits.yaml
+steps:
+  - wait-focus: Settings
+  # Not yet: Caps Lock doesn't close the launcher, and Escape does.
+  - key: 125
+  - wait-window: Launcher
+  - key: 58
+  - key: 58
+  - pause: 200
+  - wait-window: Launcher
+  - key: 1
+  - wait-no-window: Launcher
+  - wait-focus: Settings
+  # From the switch for the theme to the one for the keys, and to the next one.
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 57
+  - key: 15
+  - key: 57
+  # That one brings two more, for the delay and the safe zone.
+  - key: 15
+  - key: 106
+  - key: 15
+  - key: 105
+  - expect-screen: chosen
+  - key: 125
+  - wait-window: Launcher
+  - key: 58
+  - wait-no-window: Launcher
+  - wait-focus: Settings
+  # Back to the entry, where Escape is Caps Lock now.
+  - key-down: 42
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key-up: 42
+  - key: 1
+  - key: 30
+  - key: 48
+  - key: 1
+  - key: 30
+  - expect-screen: typed
+  - close: Settings
+  - wait-no-window: Settings
+
+  # Two goes to the right, and One in front of it.
+  - move: [500, 270]
+  - key-down: 125
+  - press: left
+  - wait-drag: Two
+  - move: [600, 270]
+  - release: left
+  - move: [420, 240]
+  - press: left
+  - wait-drag: One
+  - move: [360, 200]
+  - release: left
+  - key-up: 125
+  - wait-focus: One
+  - expect-screen: placed
+
+  # With a long wait nothing happens yet.
+  - call: {program: compositor, member: habits, swap-escape: true, hover: true, hover-delay: 10000, hover-margin: 12}
+  - move: [650, 330]
+  - pause: 300
+  - wait-focus: One
+  - call: {program: compositor, member: habits, swap-escape: true, hover: true, hover-delay: 100, hover-margin: 12}
+  - move: [360, 200]
+  # Close to the edges of the other one, or of this one, nothing changes at all.
+  - move: [650, 375]
+  - pause: 300
+  - wait-focus: One
+  - move: [566, 300]
+  - pause: 300
+  - wait-focus: One
+  - move: [650, 330]
+  - wait-focus: Two
+  # Selected, but it stays behind the other one.
+  - expect-screen: selected
+  # What the keyboard chose stays until the pointer goes into another window.
+  - key-down: 56
+  - key: 15
+  - key-up: 56
+  - wait-focus: One
+  - move: [640, 330]
+  - pause: 300
+  - wait-focus: One
+  - move: [360, 200]
+  - move: [650, 330]
+  - wait-focus: Two
+  # Not while a menu is open.
+  - move: [100, 450]
+  - click: right
+  - wait-window: Menu
+  - move: [360, 200]
+  - pause: 300
+  - wait-window: Menu
+  - key: 58
+  - wait-no-window: Menu
+  - wait-focus: One
+  # The desktop and the panel select nothing.
+  - move: [100, 450]
+  - pause: 300
+  - wait-focus: One
+  - call: {program: compositor, member: habits, swap-escape: false, hover: false, hover-delay: 0, hover-margin: 0}
+  - move: [650, 330]
+  - pause: 300
+  - wait-focus: One

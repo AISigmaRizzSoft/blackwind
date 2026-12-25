@@ -2,7 +2,7 @@
 //! `bw-settings`: how BlackWind looks, and how to type in its windows.
 mod monitors;
 
-use bw_app::settings::{ACCENTS, TEXT_SIZES};
+use bw_app::settings::{ACCENTS, HOVER_DELAYS, HOVER_MARGINS, TEXT_SIZES};
 use bw_app::{map, themes, Action, Align, App, Id, News, Press, Settings, SystemEvent, Ui};
 
 const CSS: &str = "
@@ -15,7 +15,7 @@ const CSS: &str = "
 .blue, .blue:hover, .blue:checked { background: #3b82f6 }
 .green, .green:hover, .green:checked { background: #22a06b }
 .orange, .orange:hover, .orange:checked { background: #e8710a }
-.number { min-width: 3em }
+.number { min-width: 4.2em }
 .themes { padding: 9px 0 }
 .themes button.chosen { background: @accent; color: @accent_fg }
 .status { margin: 0 2px }
@@ -29,14 +29,50 @@ const CSS: &str = "
 .moves { padding: 9px 0 }
 ";
 
+/// One with its value next to it.
+struct Slider {
+    row: Id,
+    slider: Id,
+    value: Id,
+}
+
+impl Slider {
+    fn new(
+        ui: &mut Ui,
+        card: Id,
+        (name, about): (&str, &str),
+        range: std::ops::RangeInclusive<i64>,
+        step: f64,
+    ) -> Slider {
+        let both = ui.row(4.0);
+        let slider = ui.slider(*range.start() as f64, *range.end() as f64, step, *range.start() as f64);
+        ui.set_label(slider, name);
+        ui.set_align(slider, Align::Fill, Align::Center);
+        let value = ui.text("");
+        ui.set_class(value, "number", true);
+        ui.set_align(value, Align::Fill, Align::Center);
+        ui.add(both, slider);
+        ui.add(both, value);
+        Slider { row: line(ui, card, name, about, both), slider, value }
+    }
+
+    fn show(&self, ui: &mut Ui, value: i64, unit: &str) {
+        ui.set_value(self.slider, value as f64);
+        ui.set_text(self.value, &format!("{value} {unit}"));
+    }
+}
+
 struct Window {
     close: Id,
     monitors: monitors::Card,
     dark: Id,
     accents: Vec<Id>,
-    size: Id,
-    size_text: Id,
+    size: Slider,
     kana: Id,
+    swap_escape: Id,
+    hover: Id,
+    delay: Slider,
+    margin: Slider,
     /// Holds a button for each theme.
     list: Id,
     themes: Vec<(Id, String)>,
@@ -49,7 +85,7 @@ struct Window {
 }
 
 /// A line with a name, what it means, and something to change it with.
-fn line(ui: &mut Ui, card: Id, name: &str, about: &str, control: Id) {
+fn line(ui: &mut Ui, card: Id, name: &str, about: &str, control: Id) -> Id {
     let row = ui.row(16.0);
     let texts = ui.column(1.0);
     let title = ui.text(name);
@@ -65,6 +101,7 @@ fn line(ui: &mut Ui, card: Id, name: &str, about: &str, control: Id) {
     ui.add(row, texts);
     ui.add(row, control);
     ui.add(card, row);
+    row
 }
 
 fn card(ui: &mut Ui, page: Id, title: &str) -> Id {
@@ -113,22 +150,22 @@ fn build(ui: &mut Ui) -> Window {
         accents.push(b);
     }
     line(ui, look, "Accent color", "", swatches);
-    let sizing = ui.row(4.0);
-    let size = ui.slider(*TEXT_SIZES.start() as f64, *TEXT_SIZES.end() as f64, 1.0, 15.0);
-    ui.set_label(size, "Text size");
-    ui.set_align(size, Align::Fill, Align::Center);
-    let size_text = ui.text("");
-    ui.set_class(size_text, "number", true);
-    ui.set_align(size_text, Align::Fill, Align::Center);
-    ui.add(sizing, size);
-    ui.add(sizing, size_text);
-    line(ui, look, "Text size", "", sizing);
+    let size = Slider::new(ui, look, ("Text size", ""), TEXT_SIZES, 1.0);
 
     let typing = card(ui, page, "Typing");
     let kana = ui.switch(false);
     line(ui, typing, "Kana input", "Latin letters become kana. Space changes to katakana, Enter accepts.", kana);
     let try_it = ui.entry("", "Type something");
     line(ui, typing, "Try it", "", try_it);
+    let swap_escape = ui.switch(false);
+    line(ui, typing, "Swap Caps Lock and Escape", "In all apps", swap_escape);
+
+    let windows = card(ui, page, "Windows");
+    let hover = ui.switch(false);
+    line(ui, windows, "Select windows by hovering", "The window under the pointer gets the keyboard.", hover);
+    let delay = Slider::new(ui, windows, ("Delay", "Before that happens"), HOVER_DELAYS, 50.0);
+    let about = "At the edges of windows";
+    let margin = Slider::new(ui, windows, ("Safe zone", about), HOVER_MARGINS, 2.0);
 
     let theme = card(ui, page, "Theme");
     let list = ui.column(6.0);
@@ -159,8 +196,11 @@ fn build(ui: &mut Ui) -> Window {
         dark,
         accents,
         size,
-        size_text,
         kana,
+        swap_escape,
+        hover,
+        delay,
+        margin,
         list,
         themes: vec![],
         name,
@@ -193,8 +233,14 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     ui.set_on(w.dark, s.dark);
     ui.set_on(w.kana, s.kana);
     ui.set_on(w.front_ends, s.front_ends);
-    ui.set_value(w.size, s.text_size as f64);
-    ui.set_text(w.size_text, &format!("{} px", s.text_size));
+    w.size.show(ui, s.text_size, "px");
+    ui.set_on(w.swap_escape, s.swap_escape);
+    ui.set_on(w.hover, s.hover);
+    w.delay.show(ui, s.hover_delay, "ms");
+    w.margin.show(ui, s.hover_margin, "px");
+    for slider in [&w.delay, &w.margin] {
+        ui.set_visible(slider.row, s.hover);
+    }
     for (button, name) in &w.themes {
         ui.set_class(*button, "chosen", *name == s.theme);
     }
@@ -245,6 +291,8 @@ fn run() -> std::io::Result<()> {
             }
             Action::Toggled(id, on) if id == w.dark => s.dark = on,
             Action::Toggled(id, on) if id == w.kana => s.kana = on,
+            Action::Toggled(id, on) if id == w.swap_escape => s.swap_escape = on,
+            Action::Toggled(id, on) if id == w.hover => s.hover = on,
             Action::Toggled(id, on) if id == w.front_ends => s.front_ends = on,
             Action::Toggled(id, _) => {
                 if let Some(i) = w.accents.iter().position(|a| *a == id) {
@@ -272,7 +320,15 @@ fn run() -> std::io::Result<()> {
                     Err(e) => status = Some(format!("Can't use {name}: {e}")),
                 }
             }
-            Action::Changed(id) if id == w.size => s.text_size = app.ui().value(id) as i64,
+            Action::Changed(id) => {
+                let value = app.ui().value(id) as i64;
+                match id {
+                    _ if id == w.size.slider => s.text_size = value,
+                    _ if id == w.delay.slider => s.hover_delay = value,
+                    _ if id == w.margin.slider => s.hover_margin = value,
+                    _ => {}
+                }
+            }
             _ => {}
         }
         if s != old {

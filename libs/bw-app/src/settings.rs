@@ -16,6 +16,14 @@ pub struct Settings {
     pub text_size: i64,
     /// Type Japanese kana with Latin letters.
     pub kana: bool,
+    /// Caps Lock and Escape change places, in all apps.
+    pub swap_escape: bool,
+    /// The pointer selects windows without a click.
+    pub hover: bool,
+    /// After this many ms, one of [`HOVER_DELAYS`].
+    pub hover_delay: i64,
+    /// Not this close to an edge, in pixels, one of [`HOVER_MARGINS`].
+    pub hover_margin: i64,
     /// Linux apps get the stand-ins for their toolkits that draw with libknight.
     pub front_ends: bool,
     /// PNG file to show behind everything. Empty for the theme's background.
@@ -33,6 +41,9 @@ pub const ACCENTS: [(&str, &str); 4] =
 
 pub const TEXT_SIZES: std::ops::RangeInclusive<i64> = 11..=22;
 
+pub const HOVER_DELAYS: std::ops::RangeInclusive<i64> = 0..=1000;
+pub const HOVER_MARGINS: std::ops::RangeInclusive<i64> = 0..=60;
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -40,6 +51,10 @@ impl Default for Settings {
             accent: "violet".into(),
             text_size: 15,
             kana: false,
+            swap_escape: false,
+            hover: false,
+            hover_delay: 200,
+            hover_margin: 12,
             front_ends: false,
             wallpaper: String::new(),
             desktop: vec![],

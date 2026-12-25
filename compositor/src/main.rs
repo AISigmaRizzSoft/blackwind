@@ -16,6 +16,9 @@
 //! - `windows`, `thumbnail {id, width, height}`, `control {id, action}` (need
 //!   `shell` or `debug`): list windows from back to front, look at one, and
 //!   `activate`, `minimize`, `maximize` or `close` it.
+//! - `habits {swap-escape, hover, hover-delay, hover-margin}` (needs `shell` or `debug`): how the user likes
+//!   to work. Whether Caps Lock and Escape change places, whether the pointer selects windows without a click,
+//!   after how many ms, and how many pixels around edges don't count.
 //! - `screenshot {pointer}` (true to have the pointer in it), `pointer`, `button`, `scroll`, `key`, `close` (need
 //!   `debug`): inspect and drive the desktop. Input takes the same path that
 //!   real devices will.
@@ -29,7 +32,7 @@ use bwbus::{map, until_session_ends, Bus, Call, Value};
 use bwos::{wait, Handle, SharedMemory, Wait};
 use bwwm::monitors::{are_possible, Monitors};
 use bwwm::Area;
-use desktop::Desktop;
+use desktop::{Desktop, Habits, Hover};
 use output::Output;
 use screen::Screen;
 use std::time::{Duration, Instant};
@@ -60,7 +63,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         *output = Some(new);
         return Ok((map([]), vec![handle]));
     }
-    if !matches!(call.member.as_str(), "windows" | "thumbnail" | "control") || !call.granted("shell") {
+    if !matches!(call.member.as_str(), "windows" | "thumbnail" | "control" | "habits") || !call.granted("shell") {
         need("debug")?;
     }
     let int = |key: &str| {
@@ -126,13 +129,19 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             let action = call.body.get("action").and_then(Value::str).ok_or("action must be text")?;
             desktop.control(unsigned("id")?, action)?;
         }
+        "habits" => {
+            let on = |key: &str| call.body.get(key).and_then(Value::bool).ok_or(format!("{key} must be true or false"));
+            let delay = Duration::from_millis(unsigned("hover-delay")?.min(10_000) as u64);
+            let hover = Hover { delay, margin: int("hover-margin")?.clamp(0, 1000) };
+            desktop.habits = Habits { swap_escape: on("swap-escape")?, hover: on("hover")?.then_some(hover) };
+        }
         "pointer" => desktop.move_pointer(int("x")?, int("y")?),
         "button" => match unsigned("button")? {
             b @ 1..=3 => desktop.press_button(b, pressed()?),
             _ => return Err("button must be 1, 2 or 3".into()),
         },
         "scroll" => desktop.scroll(int("x")?, int("y")?),
-        "key" => desktop.press_key(unsigned("code")?, pressed()?),
+        "key" => desktop.press_real_key(unsigned("code")?, pressed()?),
         "close" => {
             let title = call.body.get("title").and_then(Value::str).ok_or("title must be text")?;
             if desktop.close(title) == 0 {
@@ -213,6 +222,7 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
             let answer = serve(&call, &mut desktop, &mut screen, &mut output);
             bus.reply(&call, answer)?;
         }
+        desktop.select_hovered();
         // Pace drawing like a real display would.
         let pace = |o: &Option<Output>| o.as_ref().map_or(FRAME, Output::pace);
         let is_due = |d: &Desktop, o: &Option<Output>| match o {
@@ -242,7 +252,7 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
         }
         desktop.flush();
         let next = is_due(&desktop, &output).then(|| shown + pace(&output));
-        let next = next.into_iter().chain(output.as_ref().and_then(Output::patience)).min();
+        let next = next.into_iter().chain(output.as_ref().and_then(Output::patience)).chain(desktop.selects_at()).min();
         let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));
         let (ids, mut waits): (Vec<u32>, Vec<Wait>) = desktop.sources().map(|(id, s)| (id, Wait::read(s))).unzip();
         waits.push(Wait::read(bus.source()));

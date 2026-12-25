@@ -605,7 +605,7 @@ which they load, still does.
   `testing/vm/screen.py` test it. Still to do: more than one graphics card, panels on each monitor, the same picture
   on two
 - Choosing a resolution, scaling, rotation, and turning the monitor off when idle
-- Settings for mice and touchpads. Touchpads tap to click and scroll naturally.
+- Settings for mice and touchpads, other than selecting windows by hovering. Touchpads tap to click and scroll naturally.
 - The lights on the keyboard, touch screens, drawing tablets and gestures
 - Graphics cards that are plugged in while it runs, unless the one in use has no monitor
 

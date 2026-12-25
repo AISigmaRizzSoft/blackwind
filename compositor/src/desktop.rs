@@ -40,6 +40,7 @@ const RESIZE_TIME: Duration = Duration::from_millis(200);
 mod key {
     pub const ESCAPE: u32 = 1;
     pub const TAB: u32 = 15;
+    pub const CAPS_LOCK: u32 = 58;
     pub const H: u32 = 35;
     pub const SHIFT: [u32; 2] = [42, 54];
     pub const Q: u32 = 16;
@@ -174,6 +175,23 @@ impl Default for Look {
     }
 }
 
+/// How the user likes to work, as the shell says.
+#[derive(Default)]
+pub struct Habits {
+    /// Caps Lock and Escape change places.
+    pub swap_escape: bool,
+    pub hover: Option<Hover>,
+}
+
+/// The pointer selects windows without a click.
+#[derive(Clone, Copy)]
+pub struct Hover {
+    /// It has to stay on one for this long.
+    pub delay: Duration,
+    /// This close to an edge nothing changes.
+    pub margin: i32,
+}
+
 #[derive(Default)]
 pub struct Desktop {
     /// See [`Event::Direct`].
@@ -197,6 +215,12 @@ pub struct Desktop {
     focus: Option<Key>,
     /// The last window in use on each monitor.
     used: BTreeMap<usize, Key>,
+    /// How the user likes to work.
+    pub habits: Habits,
+    /// The window that the pointer went into last, clear of its edges, and when that
+    /// selects it.
+    over: Option<Key>,
+    selects: Option<(Key, Instant)>,
     pointer: (i32, i32),
     /// Where the pointer was when the button went down.
     pressed_at: (i32, i32),
@@ -210,6 +234,8 @@ pub struct Desktop {
     drag: Option<Drag>,
     buttons: u32,
     keys: BTreeSet<u32>,
+    /// Those that are down and count as the other one.
+    swapped: BTreeSet<u32>,
     /// Keys used for a shortcut; their release isn't passed on either.
     swallowed: BTreeSet<u32>,
     /// While Alt+Tab is held: the order it started with, and how far along.
@@ -288,6 +314,13 @@ impl Window {
         // Near a corner it is both.
         let corner = |size: i32| CORNER.min(size / 2);
         near(x, r.x, r.x + r.w, corner(r.w), LEFT, RIGHT) | near(y, r.y, r.y + r.h, corner(r.h), TOP, BOTTOM)
+    }
+
+    /// Whether a place is less than this far from an edge, on either side.
+    fn is_near(&self, (x, y): (i32, i32), far: i32) -> bool {
+        let r = &self.rect;
+        let grown = |by: i32| Rect { x: r.x - by, y: r.y - by, w: r.w + 2 * by, h: r.h + 2 * by };
+        grown(far).contains(x, y) && !grown(-far).contains(x, y)
     }
 
     fn takes(&self, x: i32, y: i32) -> bool {
@@ -1149,6 +1182,7 @@ impl Desktop {
             return;
         }
         let from = std::mem::replace(&mut self.focus, to);
+        self.selects = None;
         self.changed = true;
         self.restack();
         if let Some(k) = to.filter(|k| from.is_none_or(|f| f.0 != k.0)) {
@@ -1390,6 +1424,51 @@ impl Desktop {
         self.pointer = self.monitors.nearest(x, y);
         self.continue_drag();
         self.update_pointer(true);
+        self.watch_hover();
+    }
+
+    /// Whether the pointer went into another window, which selects that one after a
+    /// while if the user likes that.
+    fn watch_hover(&mut self) {
+        let Some(hover) = self.habits.hover else { return (self.over, self.selects) = (None, None) };
+        let under = self.under_pointer().and_then(|(k, _)| self.find(self.root(k)));
+        let Some(w) = under.filter(|w| w.is_listed()) else { return (self.over, self.selects) = (None, None) };
+        let key = w.key;
+        // Not so wide that a small window has nothing else.
+        let near = |w: &Window| w.is_near(self.pointer, hover.margin.min(w.rect.w / 4).min(w.rect.h / 4));
+        let in_use = self.focus.and_then(|f| self.find(self.root(f)));
+        let is_new = in_use.is_none_or(|w| w.key != key);
+        if near(w) || in_use.is_some_and(|w| w.is_ordinary() && !self.is_minimized(w) && near(w)) {
+            if self.selects.take().is_some() {
+                self.over = None;
+            }
+        } else if self.over != Some(key) {
+            self.over = Some(key);
+            self.selects = is_new.then(|| (key, Instant::now() + hover.delay));
+        }
+    }
+
+    /// When the window under the pointer gets selected. Not in the middle of
+    /// something else.
+    pub fn selects_at(&self) -> Option<Instant> {
+        let busy = self.habits.hover.is_none()
+            || self.buttons != 0
+            || self.drag.is_some()
+            || self.is_carrying()
+            || self.cycle.is_some()
+            || self.windows.iter().any(Window::is_popup)
+            || self.focus.and_then(|f| self.find(f)).is_some_and(|w| !w.is_ordinary());
+        self.selects.filter(|_| !busy).map(|(_, at)| at)
+    }
+
+    /// Select it if it's time. It stays behind those in front of it.
+    pub fn select_hovered(&mut self) {
+        if self.selects_at().is_some_and(|at| at <= Instant::now()) {
+            let to = self.selects.take().map(|(k, _)| k);
+            if to.is_some_and(|k| self.find(k).is_some_and(|w| !self.is_minimized(w))) {
+                self.set_focus(to);
+            }
+        }
     }
 
     pub fn press_button(&mut self, button: u32, pressed: bool) {
@@ -1472,7 +1551,26 @@ impl Desktop {
         }
     }
 
-    pub fn press_key(&mut self, code: u32, pressed: bool) {
+    /// A key as it is on the keyboard. The user may want another one there.
+    pub fn press_real_key(&mut self, code: u32, pressed: bool) {
+        let swapped = match code {
+            key::ESCAPE => key::CAPS_LOCK,
+            key::CAPS_LOCK => key::ESCAPE,
+            _ => return self.press_key(code, pressed),
+        };
+        // It goes up as what it went down as, even if the setting has changed.
+        let code = match self.swapped.remove(&code) {
+            true if !pressed => swapped,
+            _ if pressed && self.habits.swap_escape => {
+                self.swapped.insert(code);
+                swapped
+            }
+            _ => code,
+        };
+        self.press_key(code, pressed);
+    }
+
+    fn press_key(&mut self, code: u32, pressed: bool) {
         let held = |set: &BTreeSet<u32>, keys: [u32; 2]| keys.iter().any(|k| set.contains(k));
         if pressed {
             self.tapped = key::SUPER.contains(&code) && self.keys.is_empty() && self.buttons == 0;
@@ -1605,7 +1703,11 @@ impl Desktop {
             key::TAB if alt => {
                 let back = key::SHIFT.iter().any(|k| self.keys.contains(k));
                 let (order, at) = self.cycle.get_or_insert_with(|| {
-                    (self.windows.iter().rev().filter(|w| w.is_listed()).map(|w| w.key).collect(), 0)
+                    let mut all: Vec<Key> =
+                        self.windows.iter().rev().filter(|w| w.is_listed()).map(|w| w.key).collect();
+                    // The one in use comes first, even if it isn't in front.
+                    all.sort_by_key(|k| Some(*k) != self.focus);
+                    (all, 0)
                 });
                 // Some may have closed since.
                 let exists = |k: &Key| self.windows.iter().any(|w| w.key == *k);

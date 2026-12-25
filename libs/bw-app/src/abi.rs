@@ -72,7 +72,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 3;
+    const MAJOR: u32 = 4;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -110,8 +110,12 @@ pub struct Chosen {
     desktop: SVec<SString>,
     panels: SVec<Bar>,
     text_size: i64,
+    hover_delay: i64,
+    hover_margin: i64,
     dark: bool,
     kana: bool,
+    swap_escape: bool,
+    hover: bool,
     front_ends: bool,
 }
 
@@ -153,6 +157,10 @@ impl Wired for Settings {
             text_size: v.text_size,
             dark: v.dark,
             kana: v.kana,
+            swap_escape: v.swap_escape,
+            hover: v.hover,
+            hover_delay: v.hover_delay,
+            hover_margin: v.hover_margin,
             front_ends: v.front_ends,
         }
     }
@@ -162,6 +170,10 @@ impl Wired for Settings {
             accent: str::keep(w.accent),
             text_size: w.text_size,
             kana: w.kana,
+            swap_escape: w.swap_escape,
+            hover: w.hover,
+            hover_delay: w.hover_delay,
+            hover_margin: w.hover_margin,
             front_ends: w.front_ends,
             wallpaper: str::keep(w.wallpaper),
             desktop: Vec::<String>::keep(w.desktop),

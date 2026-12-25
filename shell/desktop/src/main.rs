@@ -226,6 +226,7 @@ impl Desktop {
             toasts: vec![],
             tray: Tray::default(),
         };
+        d.tell_habits()?;
         d.read_apps()?;
         d.place_backgrounds()?;
         d.show_background();
@@ -663,8 +664,9 @@ impl Desktop {
         let window = self.s.open("Switcher", 1, 1)?;
         let columns = ((self.work.w as usize).saturating_sub(60) / (THUMBNAIL.0 as usize + 24)).max(1);
         let rows = (self.work.h as usize / (THUMBNAIL.1 as usize + 60)).max(1);
-        // In front first, like Alt+Tab goes through them.
+        // The one in use, then those in front, like Alt+Tab goes through them.
         let mut list: Vec<Info> = self.windows.iter().rev().cloned().collect();
+        list.sort_by_key(|w| !w.focused);
         let at = list.iter().position(|w| w.id == id).unwrap_or(0);
         list = list.chunks(columns * rows).nth(at / (columns * rows)).unwrap_or_default().to_vec();
         let grid = self.s.ui(window).column(6.0);
@@ -776,9 +778,22 @@ impl Desktop {
         // It may be about something that is gone now.
         self.stop_dragging()?;
         self.s.apply(settings)?;
+        self.tell_habits()?;
         self.show_background();
         self.build_panels()?;
         self.show_editor()
+    }
+
+    /// What the compositor does itself, but the user chooses.
+    fn tell_habits(&mut self) -> Result<()> {
+        let s = self.s.settings();
+        let body = map([
+            ("swap-escape", s.swap_escape.into()),
+            ("hover", s.hover.into()),
+            ("hover-delay", s.hover_delay.into()),
+            ("hover-margin", s.hover_margin.into()),
+        ]);
+        soft(self.s.call("compositor", "habits", body)).map(drop)
     }
 
     fn call(&mut self, call: Call) -> Result<()> {
