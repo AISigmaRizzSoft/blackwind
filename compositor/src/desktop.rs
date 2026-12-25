@@ -195,6 +195,8 @@ pub struct Desktop {
     /// Super went down, and nothing else has happened since.
     tapped: bool,
     focus: Option<Key>,
+    /// The last window in use on each monitor.
+    used: BTreeMap<usize, Key>,
     pointer: (i32, i32),
     /// Where the pointer was when the button went down.
     pressed_at: (i32, i32),
@@ -943,8 +945,9 @@ impl Desktop {
                 self.send(k, Event::Minimized { window: k.1, minimized: false });
             }
         }
-        self.raise(key);
+        // In this order, as one that covers the screen stays in front until then.
         self.set_focus(Some(key));
+        self.raise(key);
     }
 
     /// The ordinary window in front.
@@ -1075,6 +1078,10 @@ impl Desktop {
         let drag = self.drag.take();
         let Some(Drag::Move { window, .. } | Drag::Resize { window, .. }) = drag else { return };
         self.tell_places();
+        // It may be on another monitor now, in front of what covered that.
+        if matches!(drag, Some(Drag::Move { .. })) && self.find(window).is_some_and(|w| !w.minimized) {
+            self.raise(window);
+        }
         if let Some(Drag::Resize { size, .. }) = drag {
             // Say once more, without the resizing state.
             if let Some(w) = self.find_mut(window) {
@@ -1208,35 +1215,55 @@ impl Desktop {
         above.find(|w| w.is_ordinary()).is_some_and(|w| w.key == front)
     }
 
+    /// Remember what the user is doing on the monitor where that is.
+    fn note_used(&mut self) {
+        let window =
+            self.focus.and_then(|f| self.leads(f).into_iter().find(|k| self.find(*k).is_some_and(Window::is_listed)));
+        let Some(w) = window.and_then(|k| self.find(k)) else { return };
+        let (key, on) = (w.key, self.monitor_of(w.rect));
+        self.used.insert(on, key);
+    }
+
+    /// The window that the user is busy with on a monitor, or was before going to
+    /// another one. None if it's a part of the shell, such as the launcher.
+    fn used_on(&self, monitor: usize) -> Option<Key> {
+        let on = |w: &&Window| self.monitor_of(w.rect) == monitor;
+        let focus = self.focus.and_then(|f| self.find(self.root(f)));
+        if focus.filter(on).is_some_and(|w| w.record.shell.is_some()) {
+            return None;
+        }
+        let shown = |w: &&Window| w.is_listed() && !self.is_minimized(w) && on(w);
+        let last = self.used.get(&monitor).and_then(|k| self.find(*k)).filter(shown);
+        // Otherwise the one in front.
+        last.or_else(|| self.windows.iter().rfind(shown)).map(|w| w.key)
+    }
+
     /// Keep the parts of the shell where they belong, and windows above the ones
     /// they belong to. Otherwise the order stays.
     fn restack(&mut self) {
-        let chosen = self.focus.map(|f| self.leads(f)).unwrap_or_default();
-        let busy = self.focus.and_then(|f| self.find(f)).filter(|w| w.is_ordinary());
+        self.note_used();
+        let used: Vec<Option<Key>> = (0..self.monitors.all().len()).map(|i| self.used_on(i)).collect();
         let same_app =
             |a: &Window, b: &Window| a.key.0 == b.key.0 && a.record.app == b.record.app && !a.record.app.is_empty();
         let covers = |w: &&Window| w.state & FULLSCREEN != 0 && !self.is_minimized(w);
         let full_screens: Vec<&Window> = self.windows.iter().filter(covers).collect();
-        // The user can go on with something on another monitor.
-        let in_front = |w: &Window| {
-            let on = self.monitor_of(w.rect);
-            let also = |o: &&Window| self.monitor_of(o.rect) == on;
-            busy.is_some_and(|b| self.monitor_of(b.rect) != on)
-                && self.windows.iter().filter(|o| o.is_listed() && !self.is_minimized(o)).rfind(also).map(|o| o.key)
-                    == Some(w.key)
-        };
         let height = |key: Key| {
             let Some(w) = self.find(key) else { return 0 };
             match w.record.shell.map(|s| s.level) {
                 Some(Level::Desktop) => 0,
                 None => {
                     // A window of an app that also covers the screen is part of that.
-                    let full = |k: &Key| match self.find(*k) {
-                        Some(w) if w.state & FULLSCREEN != 0 => {
-                            chosen.contains(k) || busy.is_some_and(|b| same_app(b, w)) || in_front(w)
+                    // Each monitor is on its own, whichever one has the focus.
+                    let full = |k: &Key| {
+                        let Some(w) = self.find(*k) else { return false };
+                        let on = self.monitor_of(w.rect);
+                        let Some(user) = used[on].and_then(|u| self.find(u)) else { return false };
+                        let chosen = self.leads(user.key).contains(k);
+                        if w.state & FULLSCREEN != 0 {
+                            chosen || same_app(user, w)
+                        } else {
+                            chosen && full_screens.iter().any(|f| self.monitor_of(f.rect) == on && same_app(w, f))
                         }
-                        Some(w) => chosen.contains(k) && full_screens.iter().any(|f| same_app(w, f)),
-                        None => false,
                     };
                     let above = |k: &Key| self.find(*k).is_some_and(|w| w.record.above);
                     if self.leads(key).iter().any(full) {
@@ -1402,10 +1429,10 @@ impl Desktop {
         }
         if let Some((k, edges)) = edges.filter(|_| button == 1) {
             self.pressed_at = self.pointer;
-            self.raise(k);
             if !self.find(k).is_some_and(|w| w.record.passive) {
                 self.set_focus(Some(k));
             }
+            self.raise(k);
             return self.start_resize(k, edges);
         }
         let Some(k) = self.hover else { return };
@@ -1418,8 +1445,8 @@ impl Desktop {
             let shell = self.find(root).and_then(|w| w.record.shell);
             let passive = self.find(root).is_some_and(|w| w.record.passive);
             if !passive && shell.is_none_or(|s| s.keyboard) {
-                self.raise(root);
                 self.set_focus(Some(root));
+                self.raise(root);
             }
             if shell.is_none() && key::SUPER.iter().any(|s| self.keys.contains(s)) && (button == 1 || button == 3) {
                 if button == 1 {

@@ -16,8 +16,13 @@ programs:
     after: [compositor]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts}
+  other:
+    run: bw-test-window
+    args: [Other]
+    after: [shell]
+    grants: [layer]
   game:
     run: testing/apps/wine.sh
     args: [target/windows/fullscreen.exe]
-    after: [x11, shell]
+    after: [x11, other]
     env: {DISPLAY: ":47"}

@@ -6,9 +6,65 @@ steps:
   - expect-screen: window
   - key: 64
   - expect-screen: covers
+  # A window that is brought here goes in front of the game.
+  - key-down: 125
+  - move: [280, 190]
+  - press: left
+  - wait-drag: Other
+  - move: [600, 200]
+  - move: [900, 200]
+  - release: left
+  - pause: 300
+  - expect-screen: brought
+  - key-up: 125
+  - move: [1150, 40]
+  - click: left
+  - wait-focus: Adventure
+  - pause: 300
+  - expect-screen: covers-both
+  - key-down: 56
+  - key: 15
+  - key-up: 56
+  - wait-focus: Other
+  - move: [900, 200]
+  - pause: 300
+  - expect-screen: brought
+  - key-down: 125
+  - press: left
+  - wait-drag: Other
+  - move: [600, 200]
+  - move: [280, 190]
+  - release: left
+  - key-up: 125
+  - move: [900, 200]
+  - click: left
+  - wait-focus: Adventure
+  - expect-screen: covers
   - key: 64
   - expect-screen: window
   - key: 63
+  - expect-screen: full
+  # Whatever the user does on the other one, this one stays as it is.
+  - move: [20, 430]
+  - click: left
+  - pause: 300
+  - expect-screen: full
+  - move: [280, 190]
+  - click: left
+  - wait-focus: Other
+  - pause: 300
+  - expect-screen: full
+  - move: [40, 80]
+  - click: right
+  - wait-window: Menu
+  - pause: 300
+  - expect-screen: menu
+  - key: 1
+  - wait-no-window: Menu
+  - expect-screen: full
+  - move: [900, 200]
+  - click: left
+  - wait-focus: Adventure
   - expect-screen: full
   - key: 63
   - expect-screen: window

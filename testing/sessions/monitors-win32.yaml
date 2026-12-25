@@ -16,8 +16,13 @@ programs:
     after: [compositor]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts}
+  other:
+    run: bw-test-window
+    args: [Other]
+    after: [shell]
+    grants: [layer]
   game:
     run: testing/apps/windows.sh
     args: [target/windows/fullscreen.exe]
-    after: [win32, shell]
+    after: [win32, other]
     env: {WIN32_DISPLAY: fullscreen-test}
