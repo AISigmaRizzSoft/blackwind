@@ -7,8 +7,8 @@ Ubuntu 24.04:
     testing/vm/screen.py [FOLDER]
 
 It logs in at a greeter, uses the keyboard and mouse, changes to a text console and
-back, stops bw-screen, unplugs the monitor, changes its size, plugs in another one and
-arranges them in Settings, and logs out. Pictures of them go to FOLDER, or else target/vm/pictures.
+back, locks the screen, stops bw-screen, unplugs the monitor, changes its size, plugs in
+another one and arranges them in Settings, logs out, and sleeps. Pictures of them go to FOLDER, or else target/vm/pictures.
 
 Needs qemu-system-x86_64, Python, and the network once: the image (about 600 MB) stays
 in target/vm. No root. Being allowed to use /dev/kvm makes it about ten times faster.
@@ -264,6 +264,18 @@ def test(m):
     until(lambda: active() == "tty7" and m.shows_desktop(small), "Ctrl+Alt+F7 shows the desktop again")
     typed("two", "typing after that")
 
+    # With the real PAM, and me as the password.
+    m.key("meta_l", "l")
+    until(lambda: not m.shows_desktop(small), "Super+L locks the screen")
+    time.sleep(1 if KVM else 4)
+    m.picture("locked")
+    m.type("not\n")
+    time.sleep(5 if KVM else 20)
+    assert not m.shows_desktop(small, "wrong"), "a wrong password unlocked it"
+    m.type("me\n")
+    until(lambda: m.shows_desktop(small), "only the right password unlocks it")
+    typed("unlocked", "typing after that")
+
     old = number()
     m.root("pkill -9 -x bw-screen")
     until(lambda: number() not in ("", old) and m.shows_desktop(small), "bw-screen starts again after a crash")
@@ -341,6 +353,25 @@ def test(m):
     m.key("down")
     m.key("ret")
     until(lambda: not m.root("pgrep bw-") and m.root("pgrep -x agreety"), "logging out by mouse, to the greeter")
+
+    # Sleep comes last: the emulated graphics card doesn't work after that. So this
+    # looks at what the compositor says.
+    time.sleep(2)
+    m.type("me\n")
+    time.sleep(2)
+    m.type("me\n")
+    until(lambda: m.root("pgrep -x bw-lock"), "logging in again")
+    time.sleep(5 if KVM else 20)
+    locks = lambda: m.root("grep -c 'compositor: locked' /home/me/.local/state/blackwind/session.log")
+    assert locks() == "0", "it is locked already"
+    # The kernel's rehearsal goes all the way and wakes up after 5 seconds. Nothing else
+    # would wake this machine.
+    slept = m.root("echo core > /sys/power/pm_test && echo mem > /sys/power/state && dmesg | grep 'PM: suspend' | tail -n 1")
+    assert "exit" in slept, slept
+    until(lambda: locks() == "1", "it is locked after the computer slept")
+    unlocks = lambda: m.root("grep -c 'compositor: unlocked' /home/me/.local/state/blackwind/session.log")
+    m.type("not\nme\n")
+    until(lambda: unlocks() == "1", "the password unlocks it")
 
 
 def main():

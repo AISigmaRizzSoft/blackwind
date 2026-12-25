@@ -13,6 +13,7 @@
 //! | Super+1 to 9, Super+0 | Go to a workspace of the monitor with the pointer, or to the last one |
 //! | Super+Ctrl+arrows | Next or previous workspace |
 //! | The same with Shift | Take the window along |
+//! | Super+L | Lock the screen |
 //! | Super alone | Open the launcher, if a shell is running |
 //! | Super+left drag | Move |
 //! | Super+right drag | Resize by the nearest corner |
@@ -58,6 +59,7 @@ mod key {
     pub const TAB: u32 = 15;
     pub const CAPS_LOCK: u32 = 58;
     pub const H: u32 = 35;
+    pub const L: u32 = 38;
     pub const SHIFT: [u32; 2] = [42, 54];
     pub const CTRL: [u32; 2] = [29, 97];
     pub const ONE: u32 = 2;
@@ -76,6 +78,8 @@ struct Layer {
     name: String,
     /// Part of the desktop shell: may place its windows and see all others.
     shell: bool,
+    /// Unlocks the screen. Its windows show while that is locked, and no others.
+    locker: bool,
     server: Server,
     buffers: BTreeMap<u32, Rc<Memory>>,
 }
@@ -219,6 +223,10 @@ pub struct Habits {
     /// Caps Lock and Escape change places.
     pub swap_escape: bool,
     pub hover: Option<Hover>,
+    /// Lock the screen after so long without input.
+    pub lock_after: Option<Duration>,
+    /// And when the computer wakes up.
+    pub lock_asleep: bool,
 }
 
 /// The pointer selects windows without a click.
@@ -232,6 +240,11 @@ pub struct Hover {
 
 #[derive(Default)]
 pub struct Desktop {
+    /// Only [`Desktop::unlock`] ends this, whatever happens to the program that asks
+    /// for the password.
+    locked: bool,
+    /// The last time that the user did something, or was watching something.
+    active: Option<Instant>,
     /// See [`Event::Direct`].
     direct: bool,
     layers: BTreeMap<u32, Layer>,
@@ -400,7 +413,7 @@ impl Window {
 }
 
 impl Desktop {
-    pub fn add_layer(&mut self, name: &str, shell: bool) -> std::io::Result<Vec<Handle>> {
+    pub fn add_layer(&mut self, name: &str, shell: bool, locker: bool) -> std::io::Result<Vec<Handle>> {
         let (mut server, handles) = Server::new()?;
         // The ring is new, so there is room.
         for event in self.about_monitors() {
@@ -410,8 +423,12 @@ impl Desktop {
             let _ = server.push(workspace(i, self.work(i)));
         }
         let _ = server.push(Event::Direct { direct: self.direct });
+        if locker {
+            let _ = server.push(Event::Locked { locked: self.locked });
+        }
         self.next_layer += 1;
-        self.layers.insert(self.next_layer, Layer { name: name.into(), shell, server, buffers: BTreeMap::new() });
+        let layer = Layer { name: name.into(), shell, locker, server, buffers: BTreeMap::new() };
+        self.layers.insert(self.next_layer, layer);
         self.changed |= shell;
         self.told &= !shell;
         Ok(handles)
@@ -421,9 +438,98 @@ impl Desktop {
         self.layers.iter().map(|(id, l)| (*id, l.server.source()))
     }
 
-    /// Back to front.
-    pub fn windows(&self) -> impl Iterator<Item = (&Window, bool)> {
-        self.windows.iter().map(|w| (w, self.focus == Some(w.key)))
+    /// Back to front. All, or only those of the lock while the screen is locked.
+    pub fn windows(&self, all: bool) -> impl Iterator<Item = (&Window, bool)> {
+        let there = move |w: &&Window| all || !self.locked || self.is_present(w.key.0);
+        self.windows.iter().filter(there).map(|w| (w, self.focus == Some(w.key)))
+    }
+
+    // The lock.
+
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    /// Whether the windows of a layer can be there now: those that lock the screen while
+    /// it is locked, and all others while it isn't.
+    fn is_present(&self, layer: u32) -> bool {
+        self.layers.get(&layer).is_some_and(|l| l.locker == self.locked)
+    }
+
+    /// Show nothing and tell nobody anything until [`Desktop::unlock`].
+    pub fn lock(&mut self) -> Result<(), String> {
+        if self.locked {
+            return Ok(());
+        }
+        if !self.layers.values().any(|l| l.locker) {
+            return Err("nothing in this session could unlock the screen again".into());
+        }
+        // What the user was in the middle of ends without having happened.
+        if self.is_carrying() {
+            self.withdraw(Kind::Dragged);
+        }
+        self.release_all();
+        let popups: Vec<Key> = self.windows.iter().filter(|w| w.is_popup()).map(|w| w.key).collect();
+        popups.into_iter().rev().for_each(|k| self.send(k, Event::Close { window: k.1 }));
+        self.locked = true;
+        eprintln!("compositor: locked the screen");
+        self.change_lock(self.top());
+        Ok(())
+    }
+
+    /// For the program that has checked the password.
+    pub fn unlock(&mut self) {
+        if !self.locked {
+            return;
+        }
+        self.release_all();
+        self.locked = false;
+        eprintln!("compositor: unlocked the screen");
+        self.set_focus(None);
+        self.change_lock(self.used_on(self.monitors.at(self.pointer.0, self.pointer.1)));
+    }
+
+    fn change_lock(&mut self, focus: Option<Key>) {
+        self.look = Look::default();
+        self.active = Some(Instant::now());
+        self.set_focus(focus);
+        self.restack();
+        self.changed = true;
+        self.update_pointer(false);
+        let lockers: Vec<u32> = self.layers.iter().filter(|(_, l)| l.locker).map(|(id, _)| *id).collect();
+        lockers.into_iter().for_each(|id| self.send((id, 0), Event::Locked { locked: self.locked }));
+    }
+
+    /// Lock if the user wants that, because nobody is there.
+    fn lock_by_itself(&mut self) {
+        self.active = Some(Instant::now());
+        if let Err(why) = self.lock() {
+            eprintln!("compositor: can't lock: {why}");
+        }
+    }
+
+    pub fn woke_up(&mut self) {
+        if self.habits.lock_asleep {
+            self.lock_by_itself();
+        }
+    }
+
+    /// When the screen gets locked if nothing happens until then.
+    pub fn locks_at(&self) -> Option<Instant> {
+        let after = self.habits.lock_after.filter(|_| !self.locked)?;
+        Some(self.active.unwrap_or_else(Instant::now) + after)
+    }
+
+    /// Whether nobody was there for long enough.
+    pub fn watch_idle(&mut self) {
+        // Somebody is probably watching a film.
+        let full = |w: &Window| w.state & FULLSCREEN != 0 && !self.is_away(w);
+        if self.active.is_none() || !self.locked && self.windows.iter().any(full) {
+            self.active = Some(Instant::now());
+        }
+        if self.locks_at().is_some_and(|at| at <= Instant::now()) {
+            self.lock_by_itself();
+        }
     }
 
     fn find(&self, key: Key) -> Option<&Window> {
@@ -526,7 +632,7 @@ impl Desktop {
                 let elsewhere = self.is_elsewhere(w);
                 // Nobody takes the keyboard from another layer, or the user to another
                 // workspace unless they are using that app.
-                if self.focus.map_or(!elsewhere, |f| f.0 == id) {
+                if !self.locked && self.focus.map_or(!elsewhere, |f| f.0 == id) {
                     self.activate((id, window));
                 } else if elsewhere {
                     self.call_from((id, window));
@@ -579,6 +685,9 @@ impl Desktop {
 
     /// Whether a layer may take this offer now.
     fn sees(&self, layer: u32, kind: Kind, offer: u32) -> bool {
+        if self.locked {
+            return false;
+        }
         let by = match kind {
             Kind::Dragged => self.carry.as_ref().and_then(|c| c.over),
             _ => self.focus,
@@ -761,7 +870,7 @@ impl Desktop {
         if old.is_some_and(|w| w.record.popup.map(|p| p.parent) != record.popup.map(|p| p.parent)) {
             return Err("window changed its parent".into());
         }
-        if record.shell.is_some() && (!layer.shell || record.popup.is_some()) {
+        if record.shell.is_some() && (!(layer.shell || layer.locker) || record.popup.is_some()) {
             return Err("only the shell may place windows".into());
         }
         if old.is_some_and(|w| w.record.shell.is_some() != record.shell.is_some()) {
@@ -1084,6 +1193,10 @@ impl Desktop {
 
     /// The ordinary window in front.
     fn top(&self) -> Option<Key> {
+        if self.locked {
+            let asks = |w: &&Window| self.is_present(w.key.0) && w.record.shell.is_some_and(|s| s.keyboard);
+            return self.windows.iter().rfind(asks).map(|w| w.key);
+        }
         self.windows.iter().rfind(|w| w.is_listed() && !self.is_hidden(w)).map(|w| w.key)
     }
 
@@ -1280,6 +1393,12 @@ impl Desktop {
     }
 
     fn set_focus(&mut self, to: Option<Key>) {
+        let there = |k: Key| self.is_present(k.0);
+        let to = match to {
+            // Nothing that isn't there now gets the keyboard, or takes it away.
+            Some(k) if !there(k) && self.focus.is_some_and(there) => return,
+            to => to.filter(|k| there(*k)),
+        };
         if self.focus == to {
             return;
         }
@@ -1289,8 +1408,10 @@ impl Desktop {
         self.restack();
         if let Some(k) = to.filter(|k| from.is_none_or(|f| f.0 != k.0)) {
             // First, so that the app can paste as soon as it has the keyboard.
-            self.tell_offer(Kind::Copied, k.0);
-            self.tell_offer(Kind::Selected, k.0);
+            if !self.locked {
+                self.tell_offer(Kind::Copied, k.0);
+                self.tell_offer(Kind::Selected, k.0);
+            }
         }
         if let Some(k) = from {
             self.send(k, Event::Focus { window: k.1, focused: false });
@@ -1462,7 +1583,7 @@ impl Desktop {
 
     /// Whether the user can't see it, wherever it is.
     fn is_away(&self, w: &Window) -> bool {
-        w.hides() != 0 && w.seen == 0.0 || self.is_hidden(w)
+        !self.is_present(w.key.0) || w.hides() != 0 && w.seen == 0.0 || self.is_hidden(w)
     }
 
     // Workspaces.
@@ -1598,29 +1719,45 @@ impl Desktop {
         self.used.retain(|s, _| self.spaces.find(*s).is_some());
     }
 
-    /// When apps on workspaces that aren't shown go on, if any of them waits.
+    /// Whether it isn't shown, but the user has it open.
+    fn goes_on_unseen(&self, w: &Window) -> bool {
+        !self.is_minimized(w) && (self.is_elsewhere(w) || !self.is_present(w.key.0))
+    }
+
+    /// When a window that waits for its frame gets it though nobody saw that.
+    fn goes_on_at(&self, w: &Window) -> Option<Instant> {
+        if w.presented == Some(w.record.serial) {
+            None
+        } else if w.hides() != 0 && w.seen == 0.0 {
+            // A panel that hides. The shell draws only what is new, and may want it to stay
+            // from now on, which comes with the next frame.
+            Some(Instant::now())
+        } else {
+            self.goes_on_unseen(w).then(|| self.unseen.map_or_else(Instant::now, |t| t + UNSEEN))
+        }
+    }
+
+    /// When windows that aren't shown go on, if any of them waits.
     pub fn unseen_at(&self) -> Option<Instant> {
-        let waits = |w: &Window| w.presented != Some(w.record.serial) && !self.is_minimized(w) && self.is_elsewhere(w);
-        self.windows.iter().any(waits).then(|| self.unseen.map_or_else(Instant::now, |t| t + UNSEEN))
+        self.windows.iter().filter_map(|w| self.goes_on_at(w)).min()
     }
 
     /// They may have more to do than drawing, such as staying connected to a server.
     pub fn go_on_unseen(&mut self) {
-        if self.unseen_at().is_none_or(|at| at > Instant::now()) {
-            return;
-        }
-        self.unseen = Some(Instant::now());
-        for i in 0..self.windows.len() {
-            let w = &self.windows[i];
-            if self.is_minimized(w) || !self.is_elsewhere(w) {
-                continue;
+        let now = Instant::now();
+        let due: Vec<(Key, u32)> = (self.windows.iter())
+            .filter(|w| self.goes_on_at(w).is_some_and(|at| at <= Instant::now()))
+            .map(|w| (w.key, w.record.serial))
+            .collect();
+        for (key, serial) in due {
+            let Some(w) = self.windows.iter_mut().find(|w| w.key == key) else { continue };
+            w.presented = Some(serial);
+            if w.hides() == 0 {
+                self.unseen = Some(now);
             }
-            let (key, serial) = (w.key, w.record.serial);
-            if self.windows[i].presented.replace(serial) != Some(serial) {
-                if let Some(l) = self.layers.get_mut(&key.0) {
-                    // One that has stopped reading is dropped when there is something new.
-                    let _ = l.server.push(Event::Presented { window: key.1, serial });
-                }
+            if let Some(l) = self.layers.get_mut(&key.0) {
+                // One that has stopped reading is dropped when there is something new.
+                let _ = l.server.push(Event::Presented { window: key.1, serial });
             }
         }
     }
@@ -1707,6 +1844,7 @@ impl Desktop {
     }
 
     pub fn move_pointer(&mut self, x: i32, y: i32) {
+        self.active = Some(Instant::now());
         self.pointer = self.monitors.nearest(x, y);
         self.continue_drag();
         self.update_pointer(true);
@@ -1853,6 +1991,7 @@ impl Desktop {
     }
 
     pub fn press_button(&mut self, button: u32, pressed: bool) {
+        self.active = Some(Instant::now());
         self.update_pointer(false);
         let edges = self.at_edges();
         let bit = 1 << (button & 31);
@@ -1926,6 +2065,7 @@ impl Desktop {
     }
 
     pub fn scroll(&mut self, x: i32, y: i32) {
+        self.active = Some(Instant::now());
         self.update_pointer(false);
         if let Some(k) = self.hover {
             self.send(k, Event::Scroll { window: k.1, x, y });
@@ -1952,23 +2092,27 @@ impl Desktop {
     }
 
     fn press_key(&mut self, code: u32, pressed: bool) {
+        self.active = Some(Instant::now());
         let held = |set: &BTreeSet<u32>, keys: [u32; 2]| keys.iter().any(|k| set.contains(k));
         if pressed {
-            self.tapped = key::SUPER.contains(&code) && self.keys.is_empty() && self.buttons == 0;
+            let free = self.keys.is_empty() && self.buttons == 0 && !self.locked;
+            self.tapped = key::SUPER.contains(&code) && free;
             self.keys.insert(code);
             if self.shortcut(code, held(&self.keys, key::SUPER), held(&self.keys, key::ALT)) {
                 self.swallowed.insert(code);
                 return;
             }
         } else {
-            self.keys.remove(&code);
+            let was_down = self.keys.remove(&code);
             if !held(&self.keys, key::ALT) {
                 self.end_cycle(true);
             }
             if std::mem::take(&mut self.tapped) {
                 self.tell_shell(Event::Launcher);
             }
-            if self.swallowed.remove(&code) {
+            // Or it went down before the screen was locked or unlocked, which nobody needs
+            // to know.
+            if self.swallowed.remove(&code) || !was_down {
                 return;
             }
         }
@@ -2090,7 +2234,15 @@ impl Desktop {
     }
 
     fn shortcut(&mut self, code: u32, sup: bool, alt: bool) -> bool {
+        if self.locked {
+            return false;
+        }
         match code {
+            key::L if sup => {
+                if let Err(why) = self.lock() {
+                    eprintln!("compositor: can't lock: {why}");
+                }
+            }
             key::TAB if alt => {
                 let back = key::SHIFT.iter().any(|k| self.keys.contains(k));
                 if self.cycle.is_none() {

@@ -1,0 +1,13 @@
+[package]
+name = "bw-test-pam"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+
+[dependencies]
+libc.workspace = true

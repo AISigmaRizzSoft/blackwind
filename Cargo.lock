@@ -98,6 +98,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bw-lock"
+version = "0.1.0"
+dependencies = [
+ "bw-app",
+ "bwbus",
+ "bwos",
+]
+
+[[package]]
 name = "bw-native"
 version = "0.1.0"
 dependencies = [
@@ -157,6 +166,13 @@ dependencies = [
  "bwbus",
  "bwos",
  "png",
+]
+
+[[package]]
+name = "bw-test-pam"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

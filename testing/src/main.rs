@@ -269,6 +269,15 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
             let (program, member) = (text(arg, "program")?, text(arg, "member")?);
             s.bus.call(program, member, body, &[]).map(drop).map_err(|e| format!("{program}: {e}"))
         }
+        "refused" => {
+            // The same, for what mustn't work, e.g. {program: compositor, member: unlock, because: needs the lock grant}
+            let (program, member, why) = (text(arg, "program")?, text(arg, "member")?, text(arg, "because")?);
+            match s.bus.call(program, member, value(arg)?, &[]) {
+                Err(e) if e.to_string().contains(why) => Ok(()),
+                Err(e) => Err(format!("refused for another reason: {e}")),
+                Ok(_) => Err(format!("{program} did {member}")),
+            }
+        }
         "close" => s.compositor("close", map([("title", one()?.into())])).map(drop),
         "expect-screen" | "expect-pointer" => {
             let pointer = name == "expect-pointer";

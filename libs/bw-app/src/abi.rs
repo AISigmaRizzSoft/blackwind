@@ -76,7 +76,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 8;
+    const MAJOR: u32 = 9;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -118,11 +118,13 @@ pub struct Chosen {
     text_size: i64,
     hover_delay: i64,
     hover_margin: i64,
+    lock_after: i64,
     dark: bool,
     kana: bool,
     swap_escape: bool,
     hover: bool,
     front_ends: bool,
+    lock_asleep: bool,
 }
 
 impl Wired for Panel {
@@ -180,6 +182,8 @@ impl Wired for Settings {
             hover_delay: v.hover_delay,
             hover_margin: v.hover_margin,
             front_ends: v.front_ends,
+            lock_after: v.lock_after,
+            lock_asleep: v.lock_asleep,
         }
     }
     fn keep(w: Chosen) -> Settings {
@@ -193,6 +197,8 @@ impl Wired for Settings {
             hover_delay: w.hover_delay,
             hover_margin: w.hover_margin,
             front_ends: w.front_ends,
+            lock_after: w.lock_after,
+            lock_asleep: w.lock_asleep,
             wallpaper: str::keep(w.wallpaper),
             desktop: Vec::<String>::keep(w.desktop),
             panels: Vec::<Panel>::keep(w.panels),
@@ -296,6 +302,10 @@ impl Wired for News {
                 to.action.push(Action::give(a));
             }
             News::Key(w, k) => (to.kind, to.window, to.key) = (2, w, k.number()),
+            News::Typed(w, text) => {
+                (to.kind, to.window) = (11, w);
+                to.names.push(str::give(&text));
+            }
             News::Press(w) => (to.kind, to.window) = (3, w),
             News::Focus(w, on) => (to.kind, to.window, to.on) = (4, w, on),
             News::Close(w) => (to.kind, to.window) = (5, w),
@@ -324,6 +334,7 @@ impl Wired for News {
             5 => News::Close(w.window),
             6 => News::System(SystemEvent::keep(w.event)),
             7 => News::Call(bwbus::Call::keep(w.call.pop().expect(known))),
+            11 => News::Typed(w.window, str::keep(w.names.pop().expect(known))),
             9 => News::Pictures(Vec::<String>::keep(w.names)),
             10 => News::Picture {
                 path: str::keep(w.names.pop().expect(known)),

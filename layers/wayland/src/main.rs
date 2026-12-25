@@ -96,7 +96,11 @@ impl State {
                 }
                 return;
             }
-            Event::WindowsChanged | Event::Switch { .. } | Event::Launcher | Event::Dragging { .. } => return,
+            Event::WindowsChanged
+            | Event::Locked { .. }
+            | Event::Switch { .. }
+            | Event::Launcher
+            | Event::Dragging { .. } => return,
             Event::Minimized { .. } | Event::Settled { .. } | Event::Screen { .. } => return,
             Event::Direct { direct } => return self.set_direct(direct),
             Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),

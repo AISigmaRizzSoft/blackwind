@@ -110,7 +110,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bwwm";
-    const MAJOR: u32 = 4;
+    const MAJOR: u32 = 5;
 }
 
 pub(crate) fn functions() -> &'static Functions {

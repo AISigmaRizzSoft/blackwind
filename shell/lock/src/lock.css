@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: MIT */
+window {
+    border: none; border-radius: 0;
+    background: linear-gradient(160deg, mix(@window_bg, @accent, 0.34), @window_bg 60%, mix(@window_bg, black, 0.16));
+}
+window.wallpaper { background: black }
+/* Has to be readable on any picture. */
+.card { background: alpha(@window_bg, 0.86); border: 1px solid @line; border-radius: 18px; padding: 24px 30px 20px }
+.time { font-size: 64px; font-weight: bold }
+.password {
+    background: @control; border: 1px solid @accent; border-radius: 9px;
+    padding: 9px 12px; margin: 14px 0 0; min-width: 240px; min-height: 22px;
+}
+.password.empty { border-color: @line }
+.empty .dots { opacity: 0.5 }
+.status { min-height: 20px }

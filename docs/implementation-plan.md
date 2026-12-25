@@ -367,6 +367,9 @@ the drawing code never runs as root.
 
 The compositor, not the locker, holds the lock. If the locker crashes, the screen stays locked.
 
+*The locker is done:* `bw-lock` in `shell/lock`. The helper turned out to be PAM's own (`unix_chkpwd`), so nothing of
+ours needs root. `bwos::auth` talks to PAM and `bwos::Naps` notices sleep. The greeter is still open.
+
 ### 4.9 Testing framework (M, build first)
 
 - Script format, input injection, waiting on *state* instead of sleeping, screenshots

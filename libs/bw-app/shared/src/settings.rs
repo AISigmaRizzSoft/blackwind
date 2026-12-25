@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Reads and writes the user's settings, and makes style sheets of them.
 use crate::{panels, themes};
-use interface::settings::{Settings, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, TEXT_SIZES};
+use interface::settings::{Settings, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES};
 use std::io::{Error, Result};
 use std::path::{Path, PathBuf};
 use yaml_rust2::{Yaml, YamlLoader};
@@ -28,6 +28,8 @@ fn parse(text: &str) -> Settings {
     s.hover = y["hover"].as_bool().unwrap_or(s.hover);
     s.hover_delay = y["hover-delay"].as_i64().filter(|t| HOVER_DELAYS.contains(t)).unwrap_or(s.hover_delay);
     s.hover_margin = y["hover-margin"].as_i64().filter(|m| HOVER_MARGINS.contains(m)).unwrap_or(s.hover_margin);
+    s.lock_after = y["lock-after"].as_i64().filter(|m| LOCK_AFTER.contains(m)).unwrap_or(s.lock_after);
+    s.lock_asleep = y["lock-asleep"].as_bool().unwrap_or(s.lock_asleep);
     s.front_ends = y["front-ends"].as_bool().unwrap_or(s.front_ends);
     s.wallpaper = y["wallpaper"].as_str().unwrap_or_default().into();
     let apps = y["desktop"].as_vec().map(Vec::as_slice).unwrap_or_default();
@@ -58,11 +60,12 @@ pub fn read_look(s: &mut Settings, y: &Yaml) {
 
 fn write(s: &Settings) -> String {
     let Settings { dark, accent, text_size, kana, front_ends, wallpaper, desktop, panels, theme, .. } = s;
-    let Settings { swap_escape, hover, hover_delay, hover_margin, .. } = s;
+    let Settings { swap_escape, hover, hover_delay, hover_margin, lock_after, lock_asleep, .. } = s;
     let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
     format!(
         "version: {VERSION}\ndark: {dark}\naccent: {accent}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
          swap-escape: {swap_escape}\nhover: {hover}\nhover-delay: {hover_delay}\nhover-margin: {hover_margin}\n\
+         lock-after: {lock_after}\nlock-asleep: {lock_asleep}\n\
          wallpaper: {}\ndesktop: [{}]\ntheme: {}\n{}",
         quote(wallpaper),
         desktop.join(", "),
@@ -140,6 +143,8 @@ mod tests {
             hover: true,
             hover_delay: 0,
             hover_margin: 60,
+            lock_after: 15,
+            lock_asleep: false,
             ..Default::default()
         };
         let s = Settings { wallpaper: "/a \"b\"\\: é\n#".into(), desktop: vec!["x y".into(), "yes".into()], ..s };
@@ -151,7 +156,7 @@ mod tests {
         let s = Settings { theme: "My: own".into(), panels, ..s };
         assert_eq!(parse(&write(&s)), s);
         assert_eq!(
-            parse("text-size: 999\nhover-delay: -1\nhover-margin: 61\naccent: [1]\nfuture: 1"),
+            parse("text-size: 999\nhover-delay: -1\nhover-margin: 61\nlock-after: 61\naccent: [1]\nfuture: 1"),
             Settings::default()
         );
         for broken in ["", ": : :", "- 1", "\"", "dark: maybe"] {

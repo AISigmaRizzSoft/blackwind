@@ -141,7 +141,7 @@ impl Session {
                 self.held = None;
             }
             self.news.retain(|n| {
-                !matches!(n, News::Action(w, _) | News::Key(w, _) | News::Press(w) | News::Focus(w, _) | News::Close(w) if *w == window)
+                !matches!(n, News::Action(w, _) | News::Key(w, _) | News::Typed(w, _) | News::Press(w) | News::Focus(w, _) | News::Close(w) if *w == window)
             });
             self.display.destroy(window)?;
         }
@@ -455,7 +455,10 @@ impl Session {
                 return Ok(());
             }
         }
-        let typed = !s.text.is_empty() && self.send(window, Event::Text(s.text))?;
+        let typed = !s.text.is_empty() && self.send(window, Event::Text(s.text.clone()))?;
+        if !typed && !s.text.is_empty() {
+            self.news.push_back(News::Typed(window, s.text));
+        }
         if let Some(key) = s.key.filter(|_| !typed && !shortcut) {
             self.news.push_back(News::Key(window, key));
         }

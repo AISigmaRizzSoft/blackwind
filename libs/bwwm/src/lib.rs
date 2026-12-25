@@ -525,6 +525,11 @@ pub enum Event {
     Direct {
         direct: bool,
     },
+    /// For the program that unlocks the screen: it is locked, or isn't any more. Only
+    /// windows of that program show while it is, and only then.
+    Locked {
+        locked: bool,
+    },
 }
 
 impl Event {
@@ -560,6 +565,7 @@ impl Event {
             Event::Settled { window } => [27, window, 0, 0, 0, 0],
             Event::Workspace { monitor, x, y, width, height } => [28, monitor, x as u32, y as u32, width, height],
             Event::Direct { direct } => [29, 0, direct as u32, 0, 0, 0],
+            Event::Locked { locked } => [31, 0, locked as u32, 0, 0, 0],
             Event::Monitor { number, count, id, area: a } => [30, number << 16 | count, a.x, a.y, a.w << 16 | a.h, id],
         }
     }
@@ -600,6 +606,7 @@ impl Event {
                 let area = Area { x: a, y: b, w: c >> 16, h: c & 0xffff };
                 Event::Monitor { number: window >> 16, count: window & 0xffff, id: d, area }
             }
+            31 => Event::Locked { locked: a != 0 },
             _ => return None,
         })
     }

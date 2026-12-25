@@ -10,6 +10,7 @@ programs:
     args: [":78"]
     after: [compositor]
     grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
   shell:
     run: bw-shell
     args: [--clock, "Thu 24 Dec  09:41"]

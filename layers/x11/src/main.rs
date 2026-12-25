@@ -75,7 +75,11 @@ impl Server {
                 }
                 return;
             }
-            Event::Screen { .. } | Event::WindowsChanged | Event::Switch { .. } | Event::Launcher => return,
+            Event::Screen { .. }
+            | Event::WindowsChanged
+            | Event::Locked { .. }
+            | Event::Switch { .. }
+            | Event::Launcher => return,
             Event::Presented { .. } | Event::Removed { .. } | Event::Settled { .. } => return,
             Event::Direct { direct } => return self.set_direct(direct),
             Event::Workspace { .. } => {

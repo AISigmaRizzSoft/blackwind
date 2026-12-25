@@ -35,6 +35,8 @@ pub enum News {
     Action(u32, Action),
     /// A key that no widget had a use for.
     Key(u32, Key),
+    /// Text that no widget had a use for.
+    Typed(u32, String),
     /// A mouse button went down somewhere in the window.
     Press(u32),
     Focus(u32, bool),

@@ -1,0 +1,16 @@
+# Without a program that could unlock the screen, it can't be locked, and the shell says so.
+session: ../sessions/shell.yaml
+steps:
+  - wait-focus: A window with a long title
+  - key-down: 125
+  - key: 38
+  - key-up: 125
+  - refused: {program: compositor, member: lock, because: nothing in this session could unlock}
+  - move: [600, 100]
+  - click: right
+  - wait-focus: Menu
+  - key: 103
+  - key: 103
+  - key: 28
+  - wait-window: Notification
+  - expect-screen: said

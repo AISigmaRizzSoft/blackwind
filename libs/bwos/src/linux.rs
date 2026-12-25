@@ -538,6 +538,78 @@ pub fn local_time() -> LocalTime {
     }
 }
 
+/// Notices when the computer has been asleep. [`wait`] wakes for it then.
+pub struct Naps {
+    timer: OwnedFd,
+    /// The time spent asleep so far.
+    asleep: Duration,
+}
+
+impl Source for Naps {
+    fn raw(&self) -> RawFd {
+        self.timer.as_raw_fd()
+    }
+}
+
+impl Naps {
+    pub fn new() -> Result<Naps> {
+        // SAFETY: a new descriptor, which nobody else has.
+        let timer = unsafe {
+            let fd = libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC);
+            if fd < 0 {
+                return Err(Error::last_os_error());
+            }
+            OwnedFd::from_raw_fd(fd)
+        };
+        let naps = Naps { timer, asleep: time_asleep() };
+        naps.arm()?;
+        Ok(naps)
+    }
+
+    /// Far away, but the kernel ends it early when the clock is set, which waking up does.
+    fn arm(&self) -> Result<()> {
+        // SAFETY: plain numbers.
+        let set = unsafe {
+            let mut far: libc::itimerspec = std::mem::zeroed();
+            far.it_value.tv_sec = libc::time_t::MAX / 2;
+            let flags = libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET;
+            libc::timerfd_settime(self.timer.as_raw_fd(), flags, &far, std::ptr::null_mut())
+        };
+        // It says so once more if the clock was set just now.
+        if set < 0 && Error::last_os_error().raw_os_error() != Some(libc::ECANCELED) {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Whether it was asleep since the last call.
+    pub fn just_ended(&mut self) -> bool {
+        let mut count = 0u64;
+        // SAFETY: it writes these 8 bytes at most. Setting the clock is an error here.
+        let read = unsafe { libc::read(self.timer.as_raw_fd(), (&raw mut count).cast(), 8) };
+        if read >= 0 || Error::last_os_error().kind() != ErrorKind::WouldBlock {
+            let _ = self.arm();
+        }
+        // The clock is also set for other reasons.
+        let asleep = time_asleep();
+        let longer = asleep > self.asleep + Duration::from_millis(500);
+        self.asleep = asleep;
+        longer
+    }
+}
+
+/// One clock goes on while the computer sleeps, the other one doesn't.
+fn time_asleep() -> Duration {
+    let now = |clock| {
+        // SAFETY: it only writes to this.
+        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+        unsafe { libc::clock_gettime(clock, &mut t) };
+        Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    };
+    let awake = now(libc::CLOCK_MONOTONIC);
+    now(libc::CLOCK_BOOTTIME).saturating_sub(awake)
+}
+
 /// One of our own shared libraries. It stays loaded until the program ends.
 pub struct Library {
     handle: *mut libc::c_void,

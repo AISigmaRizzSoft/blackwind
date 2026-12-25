@@ -24,6 +24,10 @@ pub struct Settings {
     pub hover_delay: i64,
     /// Not this close to an edge, in pixels, one of [`HOVER_MARGINS`].
     pub hover_margin: i64,
+    /// Lock the screen after so many minutes without input, one of [`LOCK_AFTER`]. Zero for never.
+    pub lock_after: i64,
+    /// Lock it when the computer wakes up.
+    pub lock_asleep: bool,
     /// Linux apps get the stand-ins for their toolkits that draw with libknight.
     pub front_ends: bool,
     /// PNG, JPEG or WebP file to show behind everything. Empty for the theme's background.
@@ -43,6 +47,7 @@ pub const TEXT_SIZES: std::ops::RangeInclusive<i64> = 11..=22;
 
 pub const HOVER_DELAYS: std::ops::RangeInclusive<i64> = 0..=1000;
 pub const HOVER_MARGINS: std::ops::RangeInclusive<i64> = 0..=60;
+pub const LOCK_AFTER: std::ops::RangeInclusive<i64> = 0..=60;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -55,6 +60,8 @@ impl Default for Settings {
             hover: false,
             hover_delay: 200,
             hover_margin: 12,
+            lock_after: 0,
+            lock_asleep: true,
             front_ends: false,
             wallpaper: String::new(),
             desktop: vec![],

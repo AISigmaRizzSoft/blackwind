@@ -20,6 +20,12 @@ programs:
     after: [compositor]
     grants: [layer, shell]
     restart: true
+  # Asks for the password when the screen is locked. Without it, nothing can lock it.
+  lock:
+    run: bw-lock
+    after: [compositor]
+    grants: [layer, lock]
+    restart: true
   settings:
     run: bw-settings
     launcher: Settings

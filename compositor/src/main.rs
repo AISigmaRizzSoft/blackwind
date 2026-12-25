@@ -19,12 +19,17 @@
 //! - `workspaces`, `show-workspace {monitor, workspace}`, `move-to-workspace {id, workspace}` (need `shell` or
 //!   `debug`): for each monitor which one it shows and what the others are like, go to one, and take a window
 //!   there. Each monitor counts its own from 1.
-//! - `habits {swap-escape, hover, hover-delay, hover-margin}` (needs `shell` or `debug`): how the user likes
-//!   to work. Whether Caps Lock and Escape change places, whether the pointer selects windows without a click,
-//!   after how many ms, and how many pixels around edges don't count.
+//! - `habits {swap-escape, hover, hover-delay, hover-margin, lock-after, lock-asleep}` (needs `shell` or `debug`):
+//!   how the user likes to work. Whether Caps Lock and Escape change places, whether the pointer selects windows
+//!   without a click, after how many ms, and how many pixels around edges don't count. After how many seconds
+//!   without input the screen locks, or 0, and whether it does when the computer wakes up.
+//! - `lock` (needs `shell`, `lock` or `debug`): lock the screen. From then on only the layer of a program with the
+//!   `lock` grant shows and gets input. Fails if there is none. If it ends, the screen stays locked and empty until
+//!   it is back.
+//! - `unlock` (needs `lock`): for that program, after it has checked the password.
 //! - `screenshot {pointer}` (true to have the pointer in it), `pointer`, `button`, `scroll`, `key`, `close` (need
 //!   `debug`): inspect and drive the desktop. Input takes the same path that
-//!   real devices will.
+//!   real devices will. While the screen is locked, only the lock can be seen and used this way too.
 mod desktop;
 mod memory;
 mod output;
@@ -56,7 +61,10 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
     };
     if call.member == "connect-layer" {
         need("layer")?;
-        return Ok((map([]), desktop.add_layer(&call.from, call.granted("shell")).map_err(|e| e.to_string())?));
+        return Ok((
+            map([]),
+            desktop.add_layer(&call.from, call.granted("shell"), call.granted("lock")).map_err(|e| e.to_string())?,
+        ));
     }
     if call.member == "connect-screen" {
         need("screen")?;
@@ -67,7 +75,17 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         *output = Some(new);
         return Ok((map([]), vec![handle]));
     }
-    const FOR_SHELL: [&str; 8] = [
+    if call.member == "unlock" {
+        need("lock")?;
+        desktop.unlock();
+        return Ok((map([]), vec![]));
+    }
+    if call.member == "lock" && call.granted("lock") {
+        desktop.lock()?;
+        return Ok((map([]), vec![]));
+    }
+    const FOR_SHELL: [&str; 9] = [
+        "lock",
         "windows",
         "thumbnail",
         "control",
@@ -79,6 +97,10 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
     ];
     if !FOR_SHELL.contains(&call.member.as_str()) || !call.granted("shell") {
         need("debug")?;
+        const WHILE_LOCKED: [&str; 7] = ["windows", "screenshot", "lock", "pointer", "button", "scroll", "key"];
+        if desktop.is_locked() && !WHILE_LOCKED.contains(&call.member.as_str()) {
+            return Err("the screen is locked".into());
+        }
     }
     let int = |key: &str| {
         let v = call.body.get(key).and_then(Value::int).and_then(|v| i32::try_from(v).ok());
@@ -91,7 +113,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             if call.granted("shell") {
                 desktop.list_seen();
             }
-            let list = desktop.windows().map(|(w, focused)| {
+            let list = desktop.windows(call.granted("shell")).map(|(w, focused)| {
                 map([
                     ("id", (w.id as i64).into()),
                     ("app", desktop.app(w).into()),
@@ -141,6 +163,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             let handle = memory.handle().map_err(|e| e.to_string())?;
             return Ok((map([("width", (w as i64).into()), ("height", (h as i64).into())]), vec![handle]));
         }
+        "lock" => desktop.lock()?,
         "control" => {
             let action = call.body.get("action").and_then(Value::str).ok_or("action must be text")?;
             desktop.control(unsigned("id")?, action)?;
@@ -164,7 +187,13 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             let on = |key: &str| call.body.get(key).and_then(Value::bool).ok_or(format!("{key} must be true or false"));
             let delay = Duration::from_millis(unsigned("hover-delay")?.min(10_000) as u64);
             let hover = Hover { delay, margin: int("hover-margin")?.clamp(0, 1000) };
-            desktop.habits = Habits { swap_escape: on("swap-escape")?, hover: on("hover")?.then_some(hover) };
+            let after = Some(unsigned("lock-after")?).filter(|s| *s > 0).map(|s| Duration::from_secs(s as u64));
+            desktop.habits = Habits {
+                swap_escape: on("swap-escape")?,
+                hover: on("hover")?.then_some(hover),
+                lock_after: after,
+                lock_asleep: on("lock-asleep")?,
+            };
         }
         "pointer" => desktop.move_pointer(int("x")?, int("y")?),
         "button" => match unsigned("button")? {
@@ -245,10 +274,15 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
     let (w, h) = desktop.monitors().around();
     let mut screen = Screen::new(w, h);
     let mut output: Option<Output> = None;
+    let mut naps = bwos::Naps::new()?;
     let mut bus = Bus::connect()?;
     bus.ready()?;
     let mut shown = Instant::now() - FRAME;
     loop {
+        // First, so that nothing else shows on waking up.
+        if naps.just_ended() {
+            desktop.woke_up();
+        }
         while let Some(call) = bus.next_call()? {
             let answer = serve(&call, &mut desktop, &mut screen, &mut output);
             bus.reply(&call, answer)?;
@@ -256,6 +290,7 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
         desktop.select_hovered();
         desktop.watch_panels();
         desktop.go_on_unseen();
+        desktop.watch_idle();
         // Pace drawing like a real display would.
         let pace = |o: &Option<Output>| o.as_ref().map_or(FRAME, Output::pace);
         let is_due = |d: &Desktop, o: &Option<Output>| match o {
@@ -286,10 +321,10 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
         desktop.flush();
         let next = is_due(&desktop, &output).then(|| shown + pace(&output));
         let next = next.into_iter().chain(output.as_ref().and_then(Output::patience)).chain(desktop.selects_at());
-        let next = next.chain(desktop.panels_at()).chain(desktop.unseen_at()).min();
+        let next = next.chain(desktop.panels_at()).chain(desktop.unseen_at()).chain(desktop.locks_at()).min();
         let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));
         let (ids, mut waits): (Vec<u32>, Vec<Wait>) = desktop.sources().map(|(id, s)| (id, Wait::read(s))).unzip();
-        waits.push(Wait::read(bus.source()));
+        waits.extend([Wait::read(bus.source()), Wait::read(&naps)]);
         waits.extend(output.as_ref().map(|o| Wait::read(&o.channel)));
         let ready = wait(&waits, timeout)?;
         let input = output.is_some() && ready[ready.len() - 1];

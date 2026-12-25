@@ -12,6 +12,8 @@
 //! - [`Process`]: a started program.
 //! - [`Library`]: functions from a shared library of ours.
 //! - [`wait`]: sleep until any [`Source`] is ready.
+//! - [`Naps`]: whether the computer was asleep.
+//! - `auth`: whether a password is the user's.
 //! - `console`: the computer's own screen and input, if that feature is on.
 //! - `gpu`: pictures in the memory of graphics cards. A computer may have none.
 //!
@@ -19,6 +21,8 @@
 //! whose protocol is itself tied to a platform get what they need from `unix`,
 //! which nothing else may use.
 
+#[cfg(target_os = "linux")]
+pub mod auth;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

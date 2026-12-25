@@ -1,0 +1,69 @@
+# While the screen is locked, nothing but the lock can be seen or used.
+session: ../sessions/lock.yaml
+steps:
+  - wait-focus: One
+  # Super+L, with a window being dragged and a menu that was open.
+  - key-down: 125
+  - move: [200, 200]
+  - press: left
+  - key: 38
+  - wait-focus: Lock screen
+  - release: left
+  - key-up: 125
+  - wait-no-window: One
+  - expect-screen: locked
+  - refused: {program: compositor, member: unlock, because: needs the lock grant}
+  - refused: {program: compositor, member: thumbnail, id: 1, width: 64, height: 64, because: the screen is locked}
+  - refused: {program: compositor, member: control, id: 1, action: activate, because: the screen is locked}
+  - refused: {program: compositor, member: workspaces, because: the screen is locked}
+  # No launcher, no Alt+Tab, no other workspace, no closing, and a click on the other
+  # monitor doesn't take the keyboard away.
+  - key: 125
+  - key-down: 56
+  - key: 15
+  - key-up: 56
+  - key-down: 125
+  - key: 3
+  - key: 16
+  - key-up: 125
+  - move: [900, 300]
+  - click: left
+  - click: right
+  - wait-focus: Lock screen
+  # What opens now or calls for attention stays behind it.
+  - call: {program: shell, member: notify, title: Secret, text: message, seconds: 60}
+  - pause: 300
+  - key: 1
+  - expect-screen: locked
+  # A wrong password: "bad".
+  - key: 48
+  - key: 30
+  - key: 32
+  - expect-screen: typed
+  - key: 28
+  - expect-screen: checking
+  - pause: 1600
+  - expect-screen: wrong
+  # If the lock ends, the screen stays locked, and it comes back.
+  - call: {program: systemb, member: kill, name: lock}
+  - wait-program: {name: lock, state: ready, starts: 2}
+  - wait-focus: Lock screen
+  - expect-screen: locked
+  - refused: {program: compositor, member: workspaces, because: the screen is locked}
+  # A wrong one, and while that is checked the right one, with a mistake corrected:
+  # "bitrd" without the t, and Enter.
+  - key: 48
+  - key: 28
+  - key: 48
+  - key: 23
+  - key: 20
+  - key: 14
+  - key: 19
+  - key: 32
+  - key: 28
+  - wait-focus: One
+  - wait-no-window: Lock screen
+  - expect-screen: unlocked
+  # By itself after a second, unless something happens.
+  - call: {program: compositor, member: habits, swap-escape: false, hover: false, hover-delay: 0, hover-margin: 0, lock-after: 1, lock-asleep: false}
+  - wait-focus: Lock screen

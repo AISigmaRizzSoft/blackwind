@@ -102,6 +102,7 @@ enum Do {
     /// Take a part off a panel.
     Unplace(usize, usize),
     Edit,
+    Lock,
     AskToLogOut,
     LogOut,
     /// Tell a program that this entry was chosen in the menu of its icon.
@@ -653,6 +654,14 @@ impl Desktop {
                 }
             }),
             Do::Edit => self.open_editor(),
+            Do::Lock => match self.s.call("compositor", "lock", map([])) {
+                Err(e) if e.kind() == ErrorKind::Other => {
+                    eprintln!("shell: can't lock the screen: {e}");
+                    let why = "No program is running that could ask for the password. The session's log may say why.";
+                    self.notify(None, "The screen can't be locked", why, 8)
+                }
+                r => r.map(drop),
+            },
             Do::AskToLogOut => {
                 let entries = vec![("Stay", Do::Nothing), ("Close everything and log out", Do::LogOut)];
                 self.open_menu(self.spot, entries)
@@ -857,6 +866,8 @@ impl Desktop {
             ("hover", s.hover.into()),
             ("hover-delay", s.hover_delay.into()),
             ("hover-margin", s.hover_margin.into()),
+            ("lock-after", (s.lock_after * 60).into()),
+            ("lock-asleep", s.lock_asleep.into()),
         ]);
         soft(self.s.call("compositor", "habits", body)).map(drop)
     }
@@ -1113,7 +1124,7 @@ impl Desktop {
                 News::System(e) => self.system(e)?,
                 News::Call(c) => self.call(c)?,
                 News::Picture { path, size, image } => self.use_wallpaper(path, size, image),
-                News::Pictures(_) | News::Time => {}
+                News::Typed(..) | News::Pictures(_) | News::Time => {}
             }
             self.finish_shots()?;
             self.show_time();

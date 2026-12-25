@@ -3,7 +3,7 @@
 mod monitors;
 mod wallpaper;
 
-use bw_app::settings::{ACCENTS, HOVER_DELAYS, HOVER_MARGINS, TEXT_SIZES};
+use bw_app::settings::{ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES};
 use bw_app::{map, themes, Action, Align, App, Id, News, Press, Settings, SystemEvent, Ui};
 
 const CSS: &str = "
@@ -79,6 +79,8 @@ struct Window {
     hover: Id,
     delay: Slider,
     margin: Slider,
+    lock_after: Slider,
+    lock_asleep: Id,
     wallpaper: wallpaper::Card,
     /// Holds a button for each theme.
     list: Id,
@@ -174,6 +176,12 @@ fn build(ui: &mut Ui) -> Window {
     let about = "At the edges of windows";
     let margin = Slider::new(ui, windows, ("Safe zone", about), HOVER_MARGINS, 2.0);
 
+    let lock = card(ui, page, "Lock screen");
+    let about = "Without a key or the mouse. Not while something is full screen.";
+    let lock_after = Slider::new(ui, lock, ("Lock by itself", about), LOCK_AFTER, 1.0);
+    let lock_asleep = ui.switch(true);
+    line(ui, lock, "Lock after sleep", "When the computer wakes up", lock_asleep);
+
     let wallpaper = wallpaper::Card::new(ui, page);
 
     let theme = card(ui, page, "Theme");
@@ -210,6 +218,8 @@ fn build(ui: &mut Ui) -> Window {
         hover,
         delay,
         margin,
+        lock_after,
+        lock_asleep,
         wallpaper,
         list,
         themes: vec![],
@@ -248,6 +258,11 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     ui.set_on(w.hover, s.hover);
     w.delay.show(ui, s.hover_delay, "ms");
     w.margin.show(ui, s.hover_margin, "px");
+    w.lock_after.show(ui, s.lock_after, "min");
+    if s.lock_after == 0 {
+        ui.set_text(w.lock_after.value, "never");
+    }
+    ui.set_on(w.lock_asleep, s.lock_asleep);
     for slider in [&w.delay, &w.margin] {
         ui.set_visible(slider.row, s.hover);
     }
@@ -323,6 +338,7 @@ fn run() -> std::io::Result<()> {
             Action::Toggled(id, on) if id == w.kana => s.kana = on,
             Action::Toggled(id, on) if id == w.swap_escape => s.swap_escape = on,
             Action::Toggled(id, on) if id == w.hover => s.hover = on,
+            Action::Toggled(id, on) if id == w.lock_asleep => s.lock_asleep = on,
             Action::Toggled(id, on) if id == w.front_ends => s.front_ends = on,
             Action::Toggled(id, _) => {
                 if let Some(i) = w.accents.iter().position(|a| *a == id) {
@@ -356,6 +372,7 @@ fn run() -> std::io::Result<()> {
                     _ if id == w.size.slider => s.text_size = value,
                     _ if id == w.delay.slider => s.hover_delay = value,
                     _ if id == w.margin.slider => s.hover_margin = value,
+                    _ if id == w.lock_after.slider => s.lock_after = value,
                     _ => {}
                 }
             }

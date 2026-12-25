@@ -63,7 +63,7 @@ update. Everything is in `/opt/blackwind`, except the file that greeters look fo
   counts for apps that you open from the launcher afterwards. They use our stand-in for GTK, which
   `install.sh` builds if it finds `libgtk-4-dev` (Debian and Ubuntu), a C compiler and Python. Run it again after
   GTK was updated. Flatpak apps bring their own GTK and stay as they are.
-- There is no lock screen yet, and the screen never turns off by itself.
+- The [lock screen](#lock-screen) is new too. The screen never turns off by itself.
 - If the program that drives the screen crashes, it starts again and your windows are still there.
 - If it returns to the greeter, `~/.local/state/blackwind/session.log` says why.
 - The system's `PATH` stays as it is. systemb adds BlackWind's folder for the programs in its session.
@@ -132,6 +132,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `libs/bw32` | `libbw32.so`: how win32 programs talk to `bw-win32`, for Rust and C |
 | `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications, tray |
 | `shell/settings` | The settings window |
+| `shell/lock` | `bw-lock`, which asks for the password while the screen is locked |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb, with notifications, tray icons and screenshots |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps, and starts them with the front ends if the user wants that |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
@@ -150,10 +151,12 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | Super+1 to 9, Super+0 | Go to that workspace, or to the last one |
 | Super+Ctrl+arrows | Next or previous workspace |
 | Any of these with Shift | Take the window along |
+| Super+L | Lock the screen |
 | Super+left drag, Super+right drag | Move, resize |
 
 A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop,
-`apps` to offer apps for the launcher, `screen` to show the screen and send input, `debug` to watch and control the session. A program with a `launcher`
+`apps` to offer apps for the launcher, `screen` to show the screen and send input, `lock` to unlock the screen,
+`debug` to watch and control the session. A program with a `launcher`
 name isn't started with the session but from the launcher. [`nested.yaml`](sessions/nested.yaml)
 is a complete session. systemb stamps every call with its sender and grants, so programs can't claim others.
 
@@ -175,6 +178,24 @@ Two of them change how all apps are used, whatever they are made with:
 - `hover`: the window under the pointer gets the keyboard, without coming to the front. The pointer has to stay for
   `hover-delay` (ms), and places within `hover-margin` (pixels) of an edge don't count, on either side of it. Nothing
   is selected while a menu, the launcher or Alt+Tab is open or a button is held.
+
+## Lock screen
+
+![A wrong password](testing/scenarios/lock-wrong.png)
+
+Super+L and "Lock screen" in the menu lock it. It also locks when the computer wakes up, unless `lock-asleep` is false,
+and after `lock-after` minutes without a key or the mouse, if that isn't 0. Something in full screen holds that up.
+
+- The compositor does the locking. While locked it shows only the windows of `bw-lock`, and nothing else gets keys, the
+  pointer or what was copied. If `bw-lock` crashes the screen stays locked, and it starts again.
+- Only a program with the `lock` grant can unlock, and `bw-lock` is the only one that has it. Without such a program
+  the screen can't be locked at all.
+- The password is that of your user. PAM checks it with the rules in `/etc/pam.d/login`, or `/etc/pam.d/blackwind` if you
+  make one. Nothing of ours runs as root.
+- Apps go on while it is locked, but draw only once a second.
+- Text consoles aren't part of the lock. Log in on one with Ctrl+Alt+F3 if something is wrong. If you started BlackWind
+  from a console instead of a greeter, whoever goes there finds you logged in.
+- After waking up, the monitor may show the old picture for a moment.
 
 ## Panels
 

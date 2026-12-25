@@ -561,6 +561,7 @@ impl Desktop {
             entries.push(("Settings", Do::Start("settings".into())));
         }
         entries.push(("Edit panels…", Do::Edit));
+        entries.push(("Lock screen", Do::Lock));
         entries.push(("Log out…", Do::AskToLogOut));
         entries
     }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["libs/*", "libs/*/shared", "systemb", "compositor", "screen", "layers/*", "layers/*/shared", "shell/*", "compat/*", "knight/core", "knight/core/engine", "knight/core/shared", "knight/layers/*", "knight/layers/*/shared", "testing"]
+members = ["libs/*", "libs/*/shared", "systemb", "compositor", "screen", "layers/*", "layers/*/shared", "shell/*", "compat/*", "knight/core", "knight/core/engine", "knight/core/shared", "knight/layers/*", "knight/layers/*/shared", "testing", "testing/pam"]
 # These are in C and have their own build.sh.
 exclude = ["knight/layers/gtk4", "compat/wine", "experiments"]
 
