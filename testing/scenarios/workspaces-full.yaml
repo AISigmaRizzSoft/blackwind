@@ -1,0 +1,24 @@
+# A full screen game covers its own workspace only.
+session: ../sessions/workspaces-full.yaml
+steps:
+  - wait-focus: Hello
+  - pause: 300
+  - key: 33
+  - wait-focus: Game
+  - pause: 300
+  - expect-screen: game
+  - key-down: 125
+  - key: 3
+  - key-up: 125
+  - pause: 300
+  - expect-screen: other
+  - key-down: 125
+  - key: 2
+  - key-up: 125
+  - wait-focus: Game
+  - pause: 300
+  - expect-screen: game
+  - key: 1
+  - wait-focus: Hello
+  - pause: 300
+  - expect-screen: window

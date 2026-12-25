@@ -20,4 +20,4 @@ wl-paste -t image/png >"$HOME/copied.png"
 # Width and height, as in every PNG file.
 size=$(od -An -j16 -N8 -tu1 "$HOME/copied.png" | tr -s ' ')
 echo "the size is$size"
-[ "$size" = " 0 0 1 145 0 0 0 221" ]
+[ "$size" = " 0 0 1 145 0 0 1 125" ]

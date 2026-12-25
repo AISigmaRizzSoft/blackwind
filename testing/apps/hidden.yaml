@@ -1,0 +1,17 @@
+# When an app on a workspace that isn't shown opens a dialog, the workspace is marked, and
+# the user stays where they are.
+session: ../sessions/hidden.yaml
+steps:
+  - wait-focus: Hidden
+  - key: 30
+  - key-down: 125
+  - key: 3
+  - key-up: 125
+  - pause: 4500
+  - expect-screen: marked
+  - key-down: 125
+  - key: 2
+  - key-up: 125
+  - wait-focus: Dialog
+  - pause: 300
+  - expect-screen: found

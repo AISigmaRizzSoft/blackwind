@@ -11,7 +11,7 @@ steps:
   - wait-focus: Edit panels
   - expect-screen: editor
   # A second clock, between the button and the windows.
-  - move: [406, 204]
+  - move: [325, 204]
   - press: left
   - move: [300, 500]
   - wait-window: Dragged
@@ -46,15 +46,15 @@ steps:
   - release: left
   - expect-screen: left
   # Undo everything, one after the other.
-  - move: [289, 476]
+  - move: [231, 476]
   - click: left
-  - move: [276, 458]
+  - move: [193, 458]
   - expect-screen: undone
   - click: left
   - click: left
   - expect-screen: undone-all
   # A panel at the top, with parts from the other one.
-  - move: [190, 458]
+  - move: [107, 458]
   - click: left
   - expect-screen: second
   - move: [778, 580]
@@ -64,7 +64,7 @@ steps:
   - move: [700, 300]
   - expect-screen: two
   # Only as long as it needs, in the middle.
-  - move: [505, 326]
+  - move: [565, 326]
   - click: left
   - move: [700, 300]
   - expect-screen: fit

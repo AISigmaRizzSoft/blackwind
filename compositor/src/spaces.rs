@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: MIT
+//! Workspaces. Each monitor has a row of its own, and shows one of them. The last one
+//! is always empty, so that there is one to go to, and others go away when they are
+//! empty and not shown.
+//!
+//! If a monitor goes, its workspaces join those of the main one. They go back when it
+//! returns, with what is on them by then.
+use std::collections::BTreeSet;
+
+struct Space {
+    /// Never used again for another one.
+    id: u32,
+    /// The id of the monitor that it is really from, and whether it was shown there.
+    home: Option<(u32, bool)>,
+}
+
+#[derive(Default)]
+struct Row {
+    list: Vec<Space>,
+    shown: usize,
+}
+
+impl Row {
+    fn remove(&mut self, i: usize) -> Space {
+        if self.shown > i || self.shown + 1 == self.list.len() {
+            self.shown = self.shown.saturating_sub(1);
+        }
+        self.list.remove(i)
+    }
+}
+
+#[derive(Default)]
+pub struct Spaces {
+    /// For each monitor.
+    rows: Vec<Row>,
+    last: u32,
+}
+
+impl Spaces {
+    /// The one that a monitor shows.
+    pub fn shown(&self, monitor: usize) -> u32 {
+        self.rows.get(monitor).map_or(0, |r| r.list[r.shown].id)
+    }
+
+    pub fn is_shown(&self, id: u32) -> bool {
+        self.rows.iter().any(|r| r.list[r.shown].id == id)
+    }
+
+    /// The monitor, and the place in its row.
+    pub fn find(&self, id: u32) -> Option<(usize, usize)> {
+        self.rows.iter().enumerate().find_map(|(m, r)| Some((m, r.list.iter().position(|s| s.id == id)?)))
+    }
+
+    /// Those of a monitor.
+    pub fn row(&self, monitor: usize) -> impl Iterator<Item = u32> + '_ {
+        self.rows.get(monitor).into_iter().flat_map(|r| r.list.iter().map(|s| s.id))
+    }
+
+    /// Whether this one exists and wasn't shown yet.
+    pub fn show(&mut self, monitor: usize, place: usize) -> bool {
+        let Some(row) = self.rows.get_mut(monitor).filter(|r| place < r.list.len() && place != r.shown) else {
+            return false;
+        };
+        row.shown = place;
+        true
+    }
+
+    /// Add and remove empty ones. Says whether it did.
+    pub fn tidy(&mut self, used: &BTreeSet<u32>) -> bool {
+        let mut changed = false;
+        for row in &mut self.rows {
+            for i in (0..row.list.len().saturating_sub(1)).rev() {
+                if i != row.shown && !used.contains(&row.list[i].id) {
+                    row.remove(i);
+                    changed = true;
+                }
+            }
+            let is_empty = |s: &Space| !used.contains(&s.id);
+            match &row.list[..] {
+                [.., s] if is_empty(s) => {
+                    // The one that is shown can be empty too, and is enough then.
+                    if row.list.len() > 1 && is_empty(&row.list[row.list.len() - 2]) {
+                        row.list.pop();
+                        changed = true;
+                    }
+                }
+                _ => {
+                    self.last += 1;
+                    row.list.push(Space { id: self.last, home: None });
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// There are other monitors. These are their ids, the main one first.
+    pub fn arrange(&mut self, old: &[u32], new: &[u32], used: &BTreeSet<u32>) {
+        let mut rows: Vec<(Option<u32>, Row)> =
+            std::mem::take(&mut self.rows).into_iter().enumerate().map(|(i, r)| (old.get(i).copied(), r)).collect();
+        for id in new {
+            let known = rows.iter().position(|(o, _)| *o == Some(*id));
+            let row = match known {
+                Some(i) => rows.remove(i).1,
+                None => {
+                    // What it had when it left.
+                    let mut row = Row::default();
+                    for from in self.rows.iter_mut().chain(rows.iter_mut().map(|(_, r)| r)) {
+                        let mut i = 0;
+                        while i < from.list.len() {
+                            let Some((_, shown)) = from.list[i].home.filter(|h| h.0 == *id) else {
+                                i += 1;
+                                continue;
+                            };
+                            if shown {
+                                row.shown = row.list.len();
+                            }
+                            row.list.push(Space { home: None, ..from.remove(i) });
+                        }
+                    }
+                    row
+                }
+            };
+            self.rows.push(row);
+        }
+        // The rest has lost its monitor.
+        let mut shows_empty = false;
+        for (id, row) in rows {
+            let Row { list, shown } = row;
+            let main = &mut self.rows[0];
+            if main.list.is_empty() {
+                main.shown = list[..shown].iter().filter(|s| used.contains(&s.id)).count();
+                shows_empty = !used.contains(&list[shown].id);
+            }
+            for (i, mut s) in list.into_iter().enumerate().filter(|(_, s)| used.contains(&s.id)) {
+                s.home = s.home.or(id.map(|id| (id, i == shown)));
+                main.list.push(s);
+            }
+        }
+        if let Some(main) = self.rows.first_mut().filter(|_| shows_empty) {
+            // The one that is added now.
+            main.shown = main.list.len();
+        }
+        self.tidy(used);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(s: &Spaces) -> Vec<(Vec<u32>, u32)> {
+        (0..s.rows.len()).map(|m| (s.row(m).collect(), s.shown(m))).collect()
+    }
+
+    #[test]
+    fn empty_ones() {
+        let mut s = Spaces::default();
+        let tidy = |s: &mut Spaces, used: &[u32]| {
+            let used = used.iter().copied().collect();
+            let changed = s.tidy(&used);
+            assert!(!s.tidy(&used));
+            changed
+        };
+        s.arrange(&[], &[7], &BTreeSet::new());
+        assert_eq!(rows(&s), [(vec![1], 1)]);
+        assert!(tidy(&mut s, &[1]));
+        assert!(!s.show(0, 0) && !s.show(0, 2) && !s.show(1, 0) && s.show(0, 1));
+        assert!(!tidy(&mut s, &[1]));
+        assert!(tidy(&mut s, &[1, 2]));
+        assert_eq!(rows(&s), [(vec![1, 2, 3], 2)]);
+        // It stays while it is shown.
+        assert!(tidy(&mut s, &[1]));
+        assert_eq!(rows(&s), [(vec![1, 2], 2)]);
+        assert!(tidy(&mut s, &[1, 2]));
+        assert!(tidy(&mut s, &[2]));
+        assert_eq!(rows(&s), [(vec![2, 4], 2)]);
+        assert!(tidy(&mut s, &[2, 4]));
+        assert!(!tidy(&mut s, &[4, 2]));
+        assert!(!tidy(&mut s, &[4]));
+        assert_eq!(rows(&s), [(vec![2, 4, 5], 2)]);
+        assert!(s.show(0, 1) && tidy(&mut s, &[4]));
+        assert_eq!(rows(&s), [(vec![4, 5], 4)]);
+    }
+
+    #[test]
+    fn monitors_come_and_go() {
+        let mut s = Spaces::default();
+        let mut used = BTreeSet::new();
+        s.arrange(&[], &[7, 8], &used);
+        used.extend([1, 2]);
+        s.tidy(&used);
+        assert!(s.show(1, 1));
+        used.insert(4);
+        s.tidy(&used);
+        assert_eq!(rows(&s), [(vec![1, 3], 1), (vec![2, 4, 5], 4)]);
+        // Another one is the main one.
+        s.arrange(&[7, 8], &[8, 7], &used);
+        assert_eq!(rows(&s), [(vec![2, 4, 5], 4), (vec![1, 3], 1)]);
+        s.arrange(&[8, 7], &[7], &used);
+        assert_eq!(rows(&s), [(vec![1, 2, 4, 6], 1)]);
+        // What was opened meanwhile stays here.
+        s.show(0, 3);
+        used.insert(6);
+        s.arrange(&[7], &[7, 9], &used);
+        s.arrange(&[7, 9], &[7, 8], &used);
+        assert_eq!(rows(&s), [(vec![1, 6, 7], 6), (vec![2, 4, 9], 4)]);
+        // All others.
+        s.arrange(&[7, 8], &[5], &used);
+        assert_eq!(rows(&s), [(vec![1, 6, 2, 4, 10], 6)]);
+    }
+}

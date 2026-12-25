@@ -13,16 +13,17 @@ steps:
   - move: [1085, 480]
   - click: left
   - pause: 1500
-  - move: [250, 200]
+  # From where the panel is, over to the other monitor. How the editor looks depends on
+  # the fonts of the computer, so there is no picture of it.
+  - move: [650, 580]
   - press: left
   - pause: 150
   - move: [400, 300]
   - pause: 150
-  - move: [650, 420]
+  - move: [250, 200]
   - pause: 150
   - release: left
   - pause: 300
-  - expect-screen: editor
   - key-down: 29
   - key: 46
   - key-up: 29

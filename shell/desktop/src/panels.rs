@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The panels: what is on them, how large they are, and where they go.
 use crate::tray::Icon;
-use crate::{Desktop, Do, GAP};
+use crate::Spaces;
+use crate::{map, soft, Desktop, Do, Entry, Info, GAP};
 use bw_app::monitors::id_of;
 use bw_app::panels::{self, Edge, On, Part};
-use bw_app::{Action, Align, Id, Level, Press, Shell};
+use bw_app::{Action, Align, Id, Level, Press, Shell, Ui};
 use std::io::Result;
+use std::rc::Rc;
 
 /// A part of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -46,6 +48,8 @@ pub struct Task {
 pub enum Kind {
     Plain,
     Windows(Vec<Task>),
+    /// A button for each.
+    Workspaces(Vec<Id>),
     /// Buttons, and which icons they have.
     Tray(Vec<(Id, Icon)>),
 }
@@ -100,6 +104,25 @@ fn spread(panels: &[panels::Panel], ids: &[u32]) -> Vec<(usize, usize)> {
     match shown.is_empty() {
         true => (0..panels.len()).map(|i| (i, 0)).collect(),
         false => shown,
+    }
+}
+
+/// Bring the buttons for workspaces up to date.
+fn show_spaces(ui: &mut Ui, row: Id, buttons: &mut Vec<Id>, spaces: Option<&Spaces>) {
+    let Some(spaces) = spaces else { return };
+    while buttons.len() > spaces.all.len() {
+        ui.remove(buttons.pop().unwrap());
+    }
+    for (i, (used, calls)) in spaces.all.iter().enumerate() {
+        if i == buttons.len() {
+            let button = ui.button(&(i + 1).to_string());
+            ui.set_label(button, &format!("Workspace {}", i + 1));
+            ui.add(row, button);
+            buttons.push(button);
+        }
+        for (class, on) in [("shown", i + 1 == spaces.shown), ("empty", !used), ("attention", *calls)] {
+            ui.set_class(buttons[i], class, on);
+        }
     }
 }
 
@@ -206,6 +229,12 @@ impl Desktop {
                 let row = if vertical { ui.column(2.0) } else { ui.row(2.0) };
                 ui.set_class(row, "tray", true);
                 kind = Kind::Tray(vec![]);
+                row
+            }
+            Part::Workspaces => {
+                let row = if vertical { ui.column(2.0) } else { ui.row(2.0) };
+                ui.set_class(row, "workspaces", true);
+                kind = Kind::Workspaces(vec![]);
                 row
             }
             Part::App(id) => {
@@ -323,10 +352,20 @@ impl Desktop {
         let mut sorted = self.windows.clone();
         // In the order they were opened.
         sorted.sort_by_key(|w| w.id);
-        let apps: Vec<_> = sorted.iter().map(|w| self.app_of(w)).collect();
+        sorted.retain(|w| w.shown);
+        let all: Vec<(Info, (String, String))> = sorted.into_iter().map(|w| (w.clone(), self.app_of(&w))).collect();
+        let has_list = |p: &Panel| p.views.iter().any(|v| v.part == Part::Windows);
+        let lists: Vec<usize> = self.panels.iter().filter(|p| has_list(p)).map(|p| p.monitor).collect();
         for p in &mut self.panels {
             let ui = self.s.ui(p.window);
+            // Those on monitors without a list are on every list.
+            let is_mine = |w: &Info| w.monitor == p.monitor || !lists.contains(&w.monitor);
+            let (sorted, apps): (Vec<&Info>, Vec<_>) =
+                all.iter().filter(|(w, _)| is_mine(w)).map(|(w, app)| (w, app)).unzip();
             for v in &mut p.views {
+                if let Kind::Workspaces(buttons) = &mut v.kind {
+                    show_spaces(ui, v.id, buttons, self.spaces.get(p.monitor));
+                }
                 let Kind::Windows(tasks) = &mut v.kind else { continue };
                 tasks.retain(|t| {
                     let keep = sorted.iter().any(|w| w.id == t.window);
@@ -335,7 +374,7 @@ impl Desktop {
                     }
                     keep
                 });
-                for (w, (name, icon)) in sorted.iter().zip(&apps) {
+                for (w, (name, icon)) in sorted.iter().zip(apps.iter().copied()) {
                     let title = if w.title.is_empty() { name } else { &w.title };
                     let (button, label) = match tasks.iter().find(|t| t.window == w.id) {
                         Some(t) => (t.button, t.label),
@@ -464,6 +503,12 @@ impl Desktop {
             return self.tray_clicked(icon, menu, spot);
         }
         for v in &self.panels[panel].views {
+            if let Kind::Workspaces(buttons) = &v.kind {
+                let Some(i) = buttons.iter().position(|b| *b == id).filter(|_| !menu) else { continue };
+                let on = self.panels[panel].monitor as i64;
+                let body = map([("monitor", on.into()), ("workspace", (i as i64 + 1).into())]);
+                return soft(self.s.call("compositor", "show-workspace", body)).map(drop);
+            }
             if let Kind::Windows(tasks) = &v.kind {
                 let Some(t) = tasks.iter().find(|t| t.button == id) else { continue };
                 let Some(w) = self.windows.iter().find(|w| w.id == t.window).cloned() else { return Ok(()) };
@@ -476,9 +521,18 @@ impl Desktop {
                     ("Minimize", Do::Control(w.id, "minimize"))
                 };
                 let size = if w.maximized { "Restore size" } else { "Maximize" };
-                let entries = vec![front, (size, Do::Control(w.id, "maximize")), ("Close", Do::Control(w.id, "close"))];
+                let mut entries = vec![Entry::new(front.0, front.1), Entry::new(size, Do::Control(w.id, "maximize"))];
+                if let Some(spaces) = self.spaces.get(w.monitor) {
+                    let to = |i: usize| Entry {
+                        enabled: i != spaces.shown,
+                        ..Entry::new(&format!("Workspace {i}"), Do::Take(w.id, i))
+                    };
+                    let list = Rc::new((1..=spaces.all.len()).map(to).collect::<Vec<_>>());
+                    entries.push(Entry { more: true, ..Entry::new("Move to", Do::Open(vec![list])) });
+                }
+                entries.push(Entry::new("Close", Do::Control(w.id, "close")));
                 let spot = self.beside(panel, id);
-                return self.open_menu(spot, entries);
+                return self.open_path(spot, vec![Rc::new(entries)]);
             }
         }
         let Some(v) = self.panels[panel].views.iter().find(|v| v.id == id) else { return Ok(()) };

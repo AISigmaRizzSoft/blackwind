@@ -3,7 +3,7 @@ session: ../sessions/everywhere.yaml
 steps:
   - wait-focus: One
   - expect-screen: opened
-  # Both have a list of all windows, and menus open where they were asked for.
+  # Each lists the windows on its monitor, and menus open where they were asked for.
   - move: [1420, 580]
   - click: left
   - wait-focus: Menu
@@ -23,7 +23,7 @@ steps:
   - key: 28
   - wait-focus: Edit panels
   - expect-screen: editing
-  - move: [1050, 181]
+  - move: [990, 181]
   - press: left
   - move: [300, 500]
   - move: [100, 519]

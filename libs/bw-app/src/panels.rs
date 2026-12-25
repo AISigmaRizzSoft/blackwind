@@ -3,7 +3,7 @@
 //!
 //! ```yaml
 //! panels:
-//!   - {edge: bottom, length: full, parts: [launcher, windows, tray, clock, session]}
+//!   - {edge: bottom, length: full, parts: [launcher, workspaces, windows, tray, clock, session]}
 //!   - {edge: left, monitor: all, length: fit, hides: true, parts: [{app: foot}, space]}
 //! ```
 /// More than this isn't a desktop but a mistake.
@@ -49,7 +49,8 @@ impl Edge {
 pub enum Part {
     /// The button that opens the launcher.
     Launcher,
-    /// A button for every window.
+    /// A button for every window that is on this monitor now, and for those on monitors
+    /// without such a list.
     Windows,
     Clock,
     /// Settings, editing the panels, logging out.
@@ -58,19 +59,22 @@ pub enum Part {
     Space,
     /// Small icons of apps that are running, maybe without a window.
     Tray,
+    /// A number for each workspace of the monitor, to go there.
+    Workspaces,
     /// Starts an app, by its id.
     App(String),
 }
 
 impl Part {
     /// Those that need nothing else, with their names in files.
-    pub const PLAIN: [(&str, Part); 6] = [
+    pub const PLAIN: [(&str, Part); 7] = [
         ("launcher", Part::Launcher),
         ("windows", Part::Windows),
         ("clock", Part::Clock),
         ("session", Part::Session),
         ("space", Part::Space),
         ("tray", Part::Tray),
+        ("workspaces", Part::Workspaces),
     ];
 }
 
@@ -116,7 +120,7 @@ pub struct Panel {
 
 /// What a new user gets.
 pub fn standard() -> Vec<Panel> {
-    let parts = vec![Part::Launcher, Part::Windows, Part::Tray, Part::Clock, Part::Session];
+    let parts = vec![Part::Launcher, Part::Workspaces, Part::Windows, Part::Tray, Part::Clock, Part::Session];
     vec![Panel { edge: Edge::Bottom, monitor: On::Main, full: true, hides: false, parts }]
 }
 

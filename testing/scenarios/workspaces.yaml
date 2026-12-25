@@ -1,0 +1,90 @@
+# Workspaces: each monitor has its own, and one more than are used.
+session: ../sessions/workspaces.yaml
+steps:
+  - wait-focus: Two
+  - pause: 300
+  - expect-screen: opened
+  # Super+Shift+2 takes the window along.
+  - key-down: 125
+  - key-down: 42
+  - key: 3
+  - key-up: 42
+  - expect-screen: taken
+  # Super+1. The window there gets the keyboard, and Alt+Tab has only that one.
+  - key: 2
+  - wait-focus: One
+  - key-up: 125
+  - key-down: 56
+  - key: 15
+  - expect-screen: first
+  - key-up: 56
+  # There is no ninth, but Super+0 is the last one.
+  - key-down: 125
+  - key: 10
+  - wait-focus: One
+  - key: 11
+  - key-up: 125
+  - expect-screen: last
+  # Back by two with Ctrl and the arrows, and by a click.
+  - key-down: 125
+  - key-down: 29
+  - key: 105
+  - wait-focus: Two
+  - key: 105
+  - key: 105
+  - wait-focus: One
+  - key-up: 29
+  - key-up: 125
+  # What the user is dragging comes along, and the menu of a window moves it too.
+  - move: [250, 230]
+  - key-down: 125
+  - press: left
+  - wait-drag: One
+  - key: 3
+  - move: [260, 240]
+  - release: left
+  - key-up: 125
+  - pause: 200
+  - expect-screen: along
+  - move: [160, 519]
+  - click: right
+  - wait-focus: Menu
+  - key: 108
+  - key: 108
+  - key: 28
+  - pause: 300
+  - expect-screen: menu
+  - key: 108
+  - key: 28
+  - wait-no-window: Menu
+  - wait-focus: One
+  - expect-screen: moved
+  # To the other monitor, where it is on the workspace that is shown.
+  - move: [250, 230]
+  - key-down: 125
+  - press: left
+  - wait-drag: One
+  - move: [700, 200]
+  - move: [900, 300]
+  - release: left
+  - key-up: 125
+  - pause: 200
+  - expect-screen: over
+  # This one gets the workspaces of a monitor that goes, and gives them back.
+  - call: {program: screen, member: arrange, monitors: [{name: DP-1, row: 0, main: false, on: true}, {name: HDMI-A-1, row: 0, main: true, on: false}]}
+  - pause: 500
+  - expect-screen: without
+  - key-down: 125
+  - key: 11
+  - key: 3
+  - key-up: 125
+  - pause: 200
+  - expect-screen: there
+  - call: {program: screen, member: arrange, monitors: [{name: DP-1, row: 0, main: false, on: true}, {name: HDMI-A-1, row: 0, main: true, on: true}]}
+  - pause: 500
+  - expect-screen: back
+  # Clicked on the panel.
+  - move: [86, 519]
+  - click: left
+  - wait-focus: Two
+  - expect-screen: clicked

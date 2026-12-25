@@ -10,11 +10,15 @@
 //! | Super+Q | Close |
 //! | Super+M | Maximize or restore |
 //! | Super+H | Minimize |
+//! | Super+1 to 9, Super+0 | Go to a workspace of the monitor with the pointer, or to the last one |
+//! | Super+Ctrl+arrows | Next or previous workspace |
+//! | The same with Shift | Take the window along |
 //! | Super alone | Open the launcher, if a shell is running |
 //! | Super+left drag | Move |
 //! | Super+right drag | Resize by the nearest corner |
 use crate::memory::Memory;
 use crate::screen::{over_any, Rect};
+use crate::spaces::Spaces;
 use bwos::gpu::GraphicsMemory;
 use bwos::{Access, Handle, SharedMemory, Source};
 use bwwm::monitors::Monitors;
@@ -46,6 +50,8 @@ const SLIDE_TIME: Duration = Duration::from_millis(140);
 const SLIDE_STEP: Duration = Duration::from_millis(8);
 /// An app that hasn't changed size by now probably won't.
 const RESIZE_TIME: Duration = Duration::from_millis(200);
+/// Apps on workspaces that nobody sees go on this slowly.
+const UNSEEN: Duration = Duration::from_secs(1);
 
 mod key {
     pub const ESCAPE: u32 = 1;
@@ -53,6 +59,11 @@ mod key {
     pub const CAPS_LOCK: u32 = 58;
     pub const H: u32 = 35;
     pub const SHIFT: [u32; 2] = [42, 54];
+    pub const CTRL: [u32; 2] = [29, 97];
+    pub const ONE: u32 = 2;
+    pub const ZERO: u32 = 11;
+    pub const BACK: [u32; 2] = [103, 105];
+    pub const ON: [u32; 2] = [106, 108];
     pub const Q: u32 = 16;
     pub const M: u32 = 50;
     pub const ALT: [u32; 2] = [56, 100];
@@ -80,6 +91,10 @@ pub struct Window {
     /// The geometry, on screen.
     pub rect: Rect,
     pub record: Record,
+    /// Its workspace. Those that belong to another window are where that one is.
+    space: u32,
+    /// It wants to be looked at, but is on a workspace that isn't shown.
+    calls: bool,
     buffer: Rc<Memory>,
     /// The memory of the record's inlay, and its size.
     inlay: Option<(Rc<Memory>, (i32, i32))>,
@@ -191,6 +206,13 @@ impl Default for Look {
     }
 }
 
+pub struct Workspace {
+    /// Whether a window is on it.
+    pub used: bool,
+    /// Whether one of them wants to be looked at.
+    pub calls: bool,
+}
+
 /// How the user likes to work, as the shell says.
 #[derive(Default)]
 pub struct Habits {
@@ -231,8 +253,11 @@ pub struct Desktop {
     focus: Option<Key>,
     /// The layer whose window had the keyboard until it closed, and when that was.
     left: Option<(u32, Instant)>,
-    /// The last window in use on each monitor.
-    used: BTreeMap<usize, Key>,
+    /// The last window in use on each workspace.
+    used: BTreeMap<u32, Key>,
+    spaces: Spaces,
+    /// When apps that nobody sees went on last.
+    unseen: Option<Instant>,
     /// How the user likes to work.
     pub habits: Habits,
     /// The window that the pointer went into last, clear of its edges, and when that
@@ -497,9 +522,14 @@ impl Desktop {
             Request::SetState { window, state } if state & MINIMIZED != 0 => self.minimize((id, window)),
             Request::SetState { window, state } => self.set_state((id, window), state),
             Request::Activate { window } => {
-                // Nobody takes the keyboard from another layer.
-                if self.focus.is_none_or(|f| f.0 == id) && self.find((id, window)).is_some_and(|w| w.is_listed()) {
+                let Some(w) = self.find((id, window)).filter(|w| w.is_listed()) else { return Ok(()) };
+                let elsewhere = self.is_elsewhere(w);
+                // Nobody takes the keyboard from another layer, or the user to another
+                // workspace unless they are using that app.
+                if self.focus.map_or(!elsewhere, |f| f.0 == id) {
                     self.activate((id, window));
+                } else if elsewhere {
+                    self.call_from((id, window));
                 }
             }
             Request::Order { window, order } => self.order((id, window), order),
@@ -792,7 +822,10 @@ impl Desktop {
                 }
             };
             self.last_id += 1;
+            let space = self.spaces.shown(self.monitor_of(rect));
             self.windows.push(Window {
+                space,
+                calls: false,
                 key,
                 id: self.last_id,
                 minimized: false,
@@ -814,7 +847,9 @@ impl Desktop {
                 slid: Instant::now(),
             });
             let passive = self.find(key).is_some_and(|w| w.record.passive);
-            if parent.is_none() && !passive && shell.is_none_or(|s| s.keyboard) {
+            if self.find(key).is_some_and(|w| w.is_listed() && self.is_elsewhere(w)) {
+                self.call_from(key);
+            } else if parent.is_none() && !passive && shell.is_none_or(|s| s.keyboard) {
                 self.set_focus(Some(key));
             }
             self.raise(self.root(key));
@@ -1039,6 +1074,9 @@ impl Desktop {
                 self.send(k, Event::Minimized { window: k.1, minimized: false });
             }
         }
+        let space = self.space_of(key);
+        self.used.insert(space, key);
+        self.show_this(space);
         // In this order, as one that covers the screen stays in front until then.
         self.set_focus(Some(key));
         self.raise(key);
@@ -1046,7 +1084,7 @@ impl Desktop {
 
     /// The ordinary window in front.
     fn top(&self) -> Option<Key> {
-        self.windows.iter().rfind(|w| w.is_listed() && !self.is_minimized(w)).map(|w| w.key)
+        self.windows.iter().rfind(|w| w.is_listed() && !self.is_hidden(w)).map(|w| w.key)
     }
 
     /// The app a window belongs to. For BlackWind's own programs, which are
@@ -1318,8 +1356,8 @@ impl Desktop {
         let window =
             self.focus.and_then(|f| self.leads(f).into_iter().find(|k| self.find(*k).is_some_and(Window::is_listed)));
         let Some(w) = window.and_then(|k| self.find(k)) else { return };
-        let (key, on) = (w.key, self.monitor_of(w.rect));
-        self.used.insert(on, key);
+        let key = w.key;
+        self.used.insert(self.space_of(key), key);
     }
 
     /// The window that the user is busy with on a monitor, or was before going to
@@ -1330,8 +1368,8 @@ impl Desktop {
         if focus.filter(on).is_some_and(|w| w.record.shell.is_some()) {
             return None;
         }
-        let shown = |w: &&Window| w.is_listed() && !self.is_minimized(w) && on(w);
-        let last = self.used.get(&monitor).and_then(|k| self.find(*k)).filter(shown);
+        let shown = |w: &&Window| w.is_listed() && !self.is_hidden(w) && on(w);
+        let last = self.used.get(&self.spaces.shown(monitor)).and_then(|k| self.find(*k)).filter(shown);
         // Otherwise the one in front.
         last.or_else(|| self.windows.iter().rfind(shown)).map(|w| w.key)
     }
@@ -1350,7 +1388,7 @@ impl Desktop {
         let used: Vec<Option<Key>> = (0..self.monitors.all().len()).map(|i| self.used_on(i)).collect();
         let same_app =
             |a: &Window, b: &Window| a.key.0 == b.key.0 && a.record.app == b.record.app && !a.record.app.is_empty();
-        let covers = |w: &&Window| w.state & FULLSCREEN != 0 && !self.is_minimized(w);
+        let covers = |w: &&Window| w.state & FULLSCREEN != 0 && !self.is_hidden(w);
         let full_screens: Vec<&Window> = self.windows.iter().filter(covers).collect();
         let height = |key: Key| {
             let Some(w) = self.find(key) else { return 0 };
@@ -1412,9 +1450,179 @@ impl Desktop {
         self.leads(w.key).into_iter().any(|k| self.find(k).is_some_and(|w| w.minimized))
     }
 
+    /// Whether it is on a workspace that isn't shown.
+    fn is_elsewhere(&self, w: &Window) -> bool {
+        let first = *self.leads(w.key).last().unwrap();
+        self.find(first).is_some_and(|w| w.is_ordinary() && !self.spaces.is_shown(w.space))
+    }
+
+    fn is_hidden(&self, w: &Window) -> bool {
+        self.is_minimized(w) || self.is_elsewhere(w)
+    }
+
     /// Whether the user can't see it, wherever it is.
     fn is_away(&self, w: &Window) -> bool {
-        w.hides() != 0 && w.seen == 0.0 || self.is_minimized(w)
+        w.hides() != 0 && w.seen == 0.0 || self.is_hidden(w)
+    }
+
+    // Workspaces.
+
+    /// The workspace that a window is on, with those that it belongs to.
+    fn space_of(&self, key: Key) -> u32 {
+        self.leads(key).last().and_then(|k| self.find(*k)).map_or(0, |w| w.space)
+    }
+
+    /// Those that a window is on.
+    fn used_spaces(&self) -> BTreeSet<u32> {
+        self.windows.iter().filter(|w| w.is_ordinary()).map(|w| w.space).collect()
+    }
+
+    pub fn is_here(&self, w: &Window) -> bool {
+        !self.is_elsewhere(w)
+    }
+
+    pub fn monitor_with(&self, w: &Window) -> usize {
+        self.monitor_of(w.rect)
+    }
+
+    /// For each monitor which one it shows, and all of them.
+    pub fn workspaces(&mut self) -> Vec<(usize, Vec<Workspace>)> {
+        self.settle_spaces();
+        let one = |id: u32| {
+            let on = || self.windows.iter().filter(|w| w.is_ordinary() && w.space == id);
+            let calls = self.windows.iter().any(|w| w.calls && self.space_of(w.key) == id);
+            Workspace { used: on().next().is_some(), calls }
+        };
+        let place = |m: usize| self.spaces.find(self.spaces.shown(m)).map_or(0, |(_, place)| place);
+        (0..self.monitors.all().len()).map(|m| (place(m), self.spaces.row(m).map(one).collect())).collect()
+    }
+
+    /// Mark a window that the user can't see, so that they can go there.
+    fn call_from(&mut self, key: Key) {
+        if self.find_mut(key).is_some_and(|w| !std::mem::replace(&mut w.calls, true)) {
+            self.changed = true;
+        }
+    }
+
+    /// Put a window on a workspace of its monitor, with all that belongs to it there.
+    fn put_on(&mut self, key: Key, space: u32) {
+        let first = *self.leads(key).last().unwrap();
+        let Some(on) = self.find(first).map(|w| self.monitor_of(w.rect)) else { return };
+        let mine = |w: &Window| self.leads(w.key).contains(&first) && self.monitor_of(w.rect) == on;
+        let flags: Vec<bool> = self.windows.iter().map(mine).collect();
+        self.windows.iter_mut().zip(flags).filter(|(_, mine)| *mine).for_each(|(w, _)| w.space = space);
+        self.changed = true;
+    }
+
+    /// Go to a workspace of a monitor, if there is one at this place.
+    pub fn show_space(&mut self, monitor: usize, place: usize) {
+        self.settle_spaces();
+        let space = self.spaces.row(monitor).nth(place);
+        space.into_iter().for_each(|s| self.show_this(s));
+    }
+
+    fn show_this(&mut self, space: u32) {
+        let Some((monitor, place)) = self.spaces.find(space) else { return };
+        if !self.spaces.show(monitor, place) {
+            return;
+        }
+        // What the user is holding comes along.
+        let held = match self.drag {
+            Some(Drag::Move { window, .. }) => Some(window),
+            _ => None,
+        };
+        let held = held.filter(|k| self.find(*k).is_some_and(|w| self.monitor_of(w.rect) == monitor));
+        if let Some(k) = held {
+            self.put_on(k, self.spaces.shown(monitor));
+        }
+        self.end_cycle(false);
+        let gone: Vec<bool> = self.windows.iter().map(|w| self.is_elsewhere(w)).collect();
+        let menus: Vec<Key> =
+            self.windows.iter().zip(&gone).filter(|(w, gone)| **gone && w.is_popup()).map(|(w, _)| w.key).collect();
+        let calls = |w: &&Window| w.calls && !self.is_hidden(w) && self.monitor_of(w.rect) == monitor;
+        let caller = self.windows.iter().rfind(calls).map(|w| w.key);
+        self.windows.iter_mut().zip(&gone).for_each(|(w, gone)| w.calls &= *gone);
+        menus.into_iter().rev().for_each(|k| self.send(k, Event::Close { window: k.1 }));
+        let is_gone = |d: &Desktop, k: Key| d.find(k).is_none_or(|w| d.is_elsewhere(w));
+        self.grab = self.grab.filter(|k| !is_gone(self, *k));
+        if matches!(self.drag, Some(Drag::Resize { window, .. }) if is_gone(self, window)) {
+            self.end_drag();
+        }
+        if let Some(k) = caller.filter(|_| held.is_none()) {
+            self.raise(k);
+        }
+        self.set_focus(held.or(caller).or_else(|| self.used_on(monitor)));
+        self.restack();
+        self.changed = true;
+    }
+
+    /// Take a window to another workspace of its monitor, and go there too.
+    pub fn take_to_space(&mut self, id: u32, place: usize) -> Result<(), String> {
+        let w = self.windows.iter().find(|w| w.id == id && w.is_ordinary()).ok_or("no such window")?;
+        let (key, monitor) = (w.key, self.monitor_of(w.rect));
+        self.settle_spaces();
+        let Some(space) = self.spaces.row(monitor).nth(place) else { return Ok(()) };
+        self.put_on(key, space);
+        self.activate(key);
+        Ok(())
+    }
+
+    /// Windows that are on another monitor now are on the workspace that it shows. Then
+    /// have as many empty ones as there should be.
+    fn settle_spaces(&mut self) {
+        for i in 0..self.windows.len() {
+            let w = &self.windows[i];
+            if !w.is_ordinary() {
+                continue;
+            }
+            let first = self.leads(w.key).last().and_then(|k| self.find(*k)).filter(|o| o.key != w.key);
+            let first = first.filter(|o| self.monitor_of(o.rect) == self.monitor_of(w.rect)).map(|o| o.space);
+            if let Some(space) = first {
+                self.changed |= w.space != space;
+                self.windows[i].space = space;
+                continue;
+            }
+            if self.is_elsewhere(w) {
+                continue;
+            }
+            // It may be about to go somewhere.
+            let (x, y) = w.place.unwrap_or((w.rect.x, w.rect.y));
+            let on = self.monitor_of(Rect { x, y, ..w.rect });
+            if self.spaces.find(w.space).is_none_or(|(m, _)| m != on) {
+                self.windows[i].space = self.spaces.shown(on);
+                self.changed = true;
+            }
+        }
+        let used = self.used_spaces();
+        self.changed |= self.spaces.tidy(&used);
+        self.used.retain(|s, _| self.spaces.find(*s).is_some());
+    }
+
+    /// When apps on workspaces that aren't shown go on, if any of them waits.
+    pub fn unseen_at(&self) -> Option<Instant> {
+        let waits = |w: &Window| w.presented != Some(w.record.serial) && !self.is_minimized(w) && self.is_elsewhere(w);
+        self.windows.iter().any(waits).then(|| self.unseen.map_or_else(Instant::now, |t| t + UNSEEN))
+    }
+
+    /// They may have more to do than drawing, such as staying connected to a server.
+    pub fn go_on_unseen(&mut self) {
+        if self.unseen_at().is_none_or(|at| at > Instant::now()) {
+            return;
+        }
+        self.unseen = Some(Instant::now());
+        for i in 0..self.windows.len() {
+            let w = &self.windows[i];
+            if self.is_minimized(w) || !self.is_elsewhere(w) {
+                continue;
+            }
+            let (key, serial) = (w.key, w.record.serial);
+            if self.windows[i].presented.replace(serial) != Some(serial) {
+                if let Some(l) = self.layers.get_mut(&key.0) {
+                    // One that has stopped reading is dropped when there is something new.
+                    let _ = l.server.push(Event::Presented { window: key.1, serial });
+                }
+            }
+        }
     }
 
     /// The window under the pointer, or whose edges it is at.
@@ -1802,10 +2010,16 @@ impl Desktop {
     pub fn set_monitors(&mut self, monitors: Monitors, ids: Vec<u32>) {
         if monitors == self.monitors {
             self.ids = ids;
+            if self.spaces.row(0).next().is_none() {
+                self.spaces.arrange(&[], &self.ids, &BTreeSet::new());
+            }
             return;
         }
+        let used = self.used_spaces();
+        self.spaces.arrange(&self.ids, &ids, &used);
+        self.changed = true;
         let old = std::mem::replace(&mut self.monitors, monitors);
-        let old_ids = std::mem::replace(&mut self.ids, ids);
+        self.ids = ids;
         self.dirty = true;
         self.cancel_tap();
         self.pointer = self.monitors.nearest(self.pointer.0, self.pointer.1);
@@ -1816,9 +2030,9 @@ impl Desktop {
         }
         for key in self.windows.iter().filter(|w| w.is_ordinary()).map(|w| w.key).collect::<Vec<_>>() {
             let Some(r) = self.find(key).map(|w| w.rect) else { continue };
-            // Windows stay on their monitor, wherever that is now.
+            // Windows stay on their monitor, wherever that is now, or go with their workspace.
             let from = old.of((r.x, r.y, r.w, r.h));
-            let to = old_ids.get(from).and_then(|id| self.ids.iter().position(|i| i == id));
+            let to = self.find(key).and_then(|w| self.spaces.find(w.space)).map(|(m, _)| m);
             let (was, is) = (old.all()[from].place(), self.monitor(to.unwrap_or(0)));
             let by = (is.x - was.0, is.y - was.1);
             let moved = Rect { x: r.x + by.0, y: r.y + by.1, ..r };
@@ -1843,6 +2057,10 @@ impl Desktop {
             }
         }
         // Maximized ones follow when the free part is known.
+        if self.focus.and_then(|f| self.find(f)).is_some_and(|w| self.is_elsewhere(w)) {
+            self.set_focus(self.top());
+        }
+        self.restack();
     }
 
     /// Alt was let go, or Escape pressed.
@@ -1875,13 +2093,14 @@ impl Desktop {
         match code {
             key::TAB if alt => {
                 let back = key::SHIFT.iter().any(|k| self.keys.contains(k));
-                let (order, at) = self.cycle.get_or_insert_with(|| {
-                    let mut all: Vec<Key> =
-                        self.windows.iter().rev().filter(|w| w.is_listed()).map(|w| w.key).collect();
+                if self.cycle.is_none() {
+                    let here = self.windows.iter().rev().filter(|w| w.is_listed() && !self.is_elsewhere(w));
+                    let mut all: Vec<Key> = here.map(|w| w.key).collect();
                     // The one in use comes first, even if it isn't in front.
                     all.sort_by_key(|k| Some(*k) != self.focus);
-                    (all, 0)
-                });
+                    self.cycle = Some((all, 0));
+                }
+                let Some((order, at)) = &mut self.cycle else { return true };
                 // Some may have closed since.
                 let exists = |k: &Key| self.windows.iter().any(|w| w.key == *k);
                 *at = order.iter().take(*at).filter(|k| exists(k)).count();
@@ -1915,9 +2134,44 @@ impl Desktop {
                     self.minimize(k);
                 }
             }
+            key::ONE..=key::ZERO if sup => self.go(Some((code - key::ONE) as usize), true),
+            _ if sup && self.holds_any(key::CTRL) && key::BACK.contains(&code) => self.go(None, false),
+            _ if sup && self.holds_any(key::CTRL) && key::ON.contains(&code) => self.go(None, true),
             _ => return false,
         }
         true
+    }
+
+    fn holds_any(&self, keys: [u32; 2]) -> bool {
+        keys.iter().any(|k| self.keys.contains(k))
+    }
+
+    /// A shortcut for workspaces: the place of one, where the tenth means the last, or
+    /// else the next or previous one. With Shift the window comes along.
+    fn go(&mut self, to: Option<usize>, on: bool) {
+        let ordinary = |k: &Key| self.find(*k).filter(|w| w.is_ordinary());
+        let takes = self.holds_any(key::SHIFT);
+        let window = self.focus.map(|f| self.root(f)).as_ref().and_then(ordinary).map(|w| (w.id, w.rect));
+        let monitor = match window.filter(|_| takes) {
+            Some((_, r)) => self.monitor_of(r),
+            None if takes => return,
+            None => self.monitors.at(self.pointer.0, self.pointer.1),
+        };
+        self.settle_spaces();
+        let count = self.spaces.row(monitor).count();
+        let now = self.spaces.find(self.spaces.shown(monitor)).map_or(0, |(_, place)| place);
+        let place = match to {
+            Some(9) => count - 1,
+            Some(place) => place,
+            None if on => now + 1,
+            None if now == 0 => return,
+            None => now - 1,
+        };
+        match window.filter(|_| takes) {
+            Some((id, _)) if place != now => drop(self.take_to_space(id, place)),
+            Some(_) => {}
+            None => self.show_space(monitor, place),
+        }
     }
 
     /// Ask windows with this title to close. Returns how many there were.
@@ -2004,6 +2258,7 @@ impl Desktop {
     /// Wake layers that have news.
     pub fn flush(&mut self) {
         self.check_work();
+        self.settle_spaces();
         // Once per look at the list, so a busy app can't flood the shell.
         if self.changed && !self.told && self.has_shell() {
             (self.changed, self.told) = (false, true);

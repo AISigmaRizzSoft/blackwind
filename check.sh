@@ -37,6 +37,11 @@ need xterm xterm xclip
 need clipboard xterm xclip wl-copy
 need flameshot flameshot wl-paste
 need x11-compare Xvfb
+if cc -O2 -Wall -Werror -o target/apps/hidden testing/apps/hidden.c -lX11 2>/dev/null; then
+    need hidden
+else
+    echo "skipped testing/apps/hidden.yaml: needs the headers of X11"
+fi
 if cc -O2 -Wall -Werror -o target/apps/opengl testing/apps/opengl.c -lGL -lX11 2>/dev/null &&
     cc -O2 -Wall -Werror -o target/apps/places testing/apps/places.c -lX11 2>/dev/null; then
     need opengl

@@ -579,6 +579,9 @@ which they load, still does.
   and those always tell the card or the desktop outside that everything is new.
 - Fractional scale, input methods, touch, and window decorations for apps that don't draw their own
 - Tiling
+- An overview of all workspaces, their names, and dragging windows between them. The workspaces themselves came later
+  (`compositor/src/spaces.rs`): each monitor has a row of its own, which only the compositor knows. Layers don't, so
+  for apps a hidden workspace is like being covered. `workspaces*.yaml` and `hidden.yaml` test them.
 
 **Left out of M2b:**
 

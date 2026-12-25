@@ -13,8 +13,8 @@ const LIGHT: &str = "
     @define-color headerbar_bg #ece8f6;
 ";
 
-/// 1: before there was a tray.
-pub const VERSION: i64 = 2;
+/// 1: before there was a tray. 2: before there were workspaces.
+pub const VERSION: i64 = 3;
 
 /// Unknown or wrong entries are ignored, so that old and new versions can
 /// share a file.
@@ -46,8 +46,12 @@ pub fn read_look(s: &mut Settings, y: &Yaml) {
     if let Some(p) = panels::parse(&y["panels"]) {
         s.panels = p;
         // Older files couldn't say whether there should be one.
-        if y["version"].as_i64().unwrap_or(1) < VERSION {
+        let version = y["version"].as_i64().unwrap_or(1);
+        if version < 2 {
             panels::add_tray(&mut s.panels);
+        }
+        if version < 3 {
+            panels::add_workspaces(&mut s.panels);
         }
     }
 }
@@ -155,13 +159,15 @@ mod tests {
         }
         let none = Settings { panels: vec![], ..Default::default() };
         assert_eq!(parse(&write(&none)), none);
-        let some = "version: 2\npanels: [5, {edge: up}, {edge: top, parts: [clock, future, {app: 1}, {app: x}]}]";
+        let some = "version: 3\npanels: [5, {edge: up}, {edge: top, parts: [clock, future, {app: 1}, {app: x}]}]";
         let parts = vec![Part::Clock, Part::App("x".into())];
         assert_eq!(parse(some).panels, [Panel { edge: Edge::Top, monitor: On::Main, full: true, hides: false, parts }]);
         let old = |parts: &str| parse(&format!("panels: [{{edge: left}}, {{edge: top, parts: [{parts}]}}]")).panels;
+        assert_eq!(old("launcher")[1].parts, [Part::Launcher, Part::Workspaces]);
+        assert_eq!(old("clock, session")[0].parts, [Part::Workspaces]);
         assert_eq!(old("clock, session")[1].parts, [Part::Tray, Part::Clock, Part::Session]);
         assert_eq!(old("session, tray")[1].parts, [Part::Session, Part::Tray]);
-        assert_eq!((&old("space")[0].parts[..], old("space")[1].parts.len()), (&[Part::Tray][..], 1));
+        assert_eq!((&old("space")[0].parts[..], old("space")[1].parts.len()), (&[Part::Workspaces, Part::Tray][..], 1));
         let dir = std::env::temp_dir().join(format!("bw-settings-{}", std::process::id()));
         save_in(&s, &dir).unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);

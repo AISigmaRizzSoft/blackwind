@@ -1,0 +1,22 @@
+# For testing/apps/hidden.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":78"]
+    after: [compositor]
+    grants: [layer]
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  app:
+    run: target/apps/hidden
+    after: [x11, shell]
+    env: {DISPLAY: ":78"}

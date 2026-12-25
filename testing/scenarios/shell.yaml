@@ -7,14 +7,14 @@ steps:
   - expect-screen: opened
 
   # Window buttons.
-  - move: [270, 580]
+  - move: [320, 580]
   - click: left
   - wait-focus: One
   - expect-screen: minimized
   - click: left
   - wait-focus: A window with a long title
   - expect-screen: back
-  - move: [120, 580]
+  - move: [172, 580]
   - click: left
   - wait-focus: One
   - click: right

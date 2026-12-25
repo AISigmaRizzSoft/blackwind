@@ -73,12 +73,27 @@ struct Info {
     focused: bool,
     minimized: bool,
     maximized: bool,
+    /// The number of its monitor.
+    monitor: usize,
+    /// It is on a workspace that is shown.
+    shown: bool,
+}
+
+/// The workspaces of a monitor.
+#[derive(Clone, Default, PartialEq)]
+struct Spaces {
+    /// Counted from 1.
+    shown: usize,
+    /// Whether there are windows on each, and one of them wants to be looked at.
+    all: Vec<(bool, bool)>,
 }
 
 /// What an entry of a menu does.
 #[derive(Clone)]
 enum Do {
     Control(u32, &'static str),
+    /// Take a window to a workspace, counted from 1.
+    Take(u32, usize),
     Start(String),
     /// Show this app on the desktop, or don't.
     Pin(String, bool),
@@ -160,6 +175,8 @@ struct Desktop {
     apps: Vec<App>,
     windows: Vec<Info>,
     /// For each monitor.
+    spaces: Vec<Spaces>,
+    /// The same.
     backgrounds: Vec<Background>,
     /// Icons on the desktop.
     pins: Vec<(Id, String)>,
@@ -218,6 +235,7 @@ impl Desktop {
             icons: Icons::default(),
             apps: vec![],
             windows: vec![],
+            spaces: vec![],
             backgrounds: vec![],
             pins: vec![],
             clicked: None,
@@ -277,8 +295,17 @@ impl Desktop {
                 focused: flag(w, "focused"),
                 minimized: flag(w, "minimized"),
                 maximized: flag(w, "maximized"),
+                monitor: number(w, "monitor") as usize,
+                shown: flag(w, "shown"),
             })
             .collect();
+        let Some((rows, _)) = soft(self.s.call("compositor", "workspaces", map([])))? else { return Ok(()) };
+        let one = |s: &Value| (flag(s, "used"), flag(s, "calls"));
+        let row = |r: &Value| Spaces {
+            shown: number(r, "shown") as usize,
+            all: r.get("workspaces").and_then(Value::list).unwrap_or_default().iter().map(one).collect(),
+        };
+        self.spaces = rows.list().unwrap_or_default().iter().map(row).collect();
         Ok(())
     }
 
@@ -601,6 +628,10 @@ impl Desktop {
     fn carry_out(&mut self, what: Do) -> Result<()> {
         match what {
             Do::Control(id, action) => self.control(id, action),
+            Do::Take(id, to) => {
+                let body = map([("id", (id as i64).into()), ("workspace", (to as i64).into())]);
+                soft(self.s.call("compositor", "move-to-workspace", body)).map(drop)
+            }
             Do::Start(id) => self.start(&id),
             Do::Pin(id, on) => self.save_settings(|s| {
                 s.desktop.retain(|a| *a != id);
@@ -698,7 +729,7 @@ impl Desktop {
         let columns = ((self.work[0].w as usize).saturating_sub(60) / (THUMBNAIL.0 as usize + 24)).max(1);
         let rows = (self.work[0].h as usize / (THUMBNAIL.1 as usize + 60)).max(1);
         // The one in use, then those in front, like Alt+Tab goes through them.
-        let mut list: Vec<Info> = self.windows.iter().rev().cloned().collect();
+        let mut list: Vec<Info> = self.windows.iter().rev().filter(|w| w.shown).cloned().collect();
         list.sort_by_key(|w| !w.focused);
         let at = list.iter().position(|w| w.id == id).unwrap_or(0);
         list = list.chunks(columns * rows).nth(at / (columns * rows)).unwrap_or_default().to_vec();

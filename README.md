@@ -147,6 +147,9 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | Super+Q | Close |
 | Super+M | Maximize or restore |
 | Super+H | Minimize |
+| Super+1 to 9, Super+0 | Go to that workspace, or to the last one |
+| Super+Ctrl+arrows | Next or previous workspace |
+| Any of these with Shift | Take the window along |
 | Super+left drag, Super+right drag | Move, resize |
 
 A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop,
@@ -193,16 +196,31 @@ The same as text, where `app` takes an app's id, and `monitor` is `main` (also i
 as `HDMI-A-1`:
 
 ```yaml
-version: 2
+version: 3
 panels:
   - {edge: top, length: full, parts: [session, space, clock, space, tray]}
-  - {edge: bottom, monitor: all, length: fit, hides: true, parts: [launcher, {app: foot}, windows]}
+  - {edge: bottom, monitor: all, length: fit, hides: true, parts: [launcher, workspaces, {app: foot}, windows]}
 ```
 
-The tray has the icons of apps that go on running without a window. Files without `version: 2` are from before there
-was one, so it is added next to the clock. Any program on systemb's bus can put an icon there, with `tray-set`; apps
+The tray has the icons of apps that go on running without a window. Files without a `version` are from before there
+was one, so it is added next to the clock, and those before `version: 3` get the numbers for workspaces. Any program on systemb's bus can put an icon there, with `tray-set`; apps
 for Linux do it over D-Bus (StatusNotifierItem). Not supported yet are the older way over X11 (XEMBED), icons of
 Windows programs, and icons that exist only as SVG, which show the first letter of the app instead.
+
+## Workspaces
+
+![Numbers for workspaces on the panel](testing/scenarios/workspaces-first.png)
+
+Each monitor has its own workspaces, and there is always one empty one at the end. Empty ones in between go away when you
+leave them. The numbers on the panel go to a workspace, and the menu of a window in the window list can move it to
+one. A window that you are dragging comes along too. Shortcuts work on the monitor where the pointer is, those with Shift
+on the one with the window.
+
+Window lists show what is on their monitor now, and the windows of monitors that have no list. Alt+Tab only has the
+windows of workspaces that are shown. An app on another workspace can't take you there:
+its number lights up instead. It also draws only once a second, to save power.
+
+When a monitor is disconnected, the windows on it move to workspaces of the main one, and back when it returns.
 
 ## Screenshots
 

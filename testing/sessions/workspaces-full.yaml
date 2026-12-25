@@ -1,0 +1,24 @@
+# For workspaces-full.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  win32:
+    run: bw-win32
+    args: [win32-full]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  game:
+    run: bw-test-win32
+    args: [Hello]
+    after: [win32, shell]
+    env: {WIN32_DISPLAY: win32-full}

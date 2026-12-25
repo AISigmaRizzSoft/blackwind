@@ -49,6 +49,18 @@ pub(crate) fn add_tray(panels: &mut [Panel]) {
     }
 }
 
+/// After the launcher's button, or at the start.
+pub(crate) fn add_workspaces(panels: &mut [Panel]) {
+    if panels.iter().any(|p| p.parts.contains(&Part::Workspaces)) {
+        return;
+    }
+    let after = |p: &Panel| p.parts.iter().position(|x| *x == Part::Launcher);
+    let (panel, at) = panels.iter().enumerate().find_map(|(i, p)| Some((i, after(p)? + 1))).unwrap_or((0, 0));
+    if let Some(p) = panels.get_mut(panel).filter(|p| p.has_room()) {
+        p.parts.insert(at, Part::Workspaces);
+    }
+}
+
 pub(crate) fn write(panels: &[Panel]) -> String {
     if panels.is_empty() {
         return "panels: []\n".into();

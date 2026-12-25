@@ -16,6 +16,9 @@
 //! - `windows`, `thumbnail {id, width, height}`, `control {id, action}` (need
 //!   `shell` or `debug`): list windows from back to front, look at one, and
 //!   `activate`, `minimize`, `maximize` or `close` it.
+//! - `workspaces`, `show-workspace {monitor, workspace}`, `move-to-workspace {id, workspace}` (need `shell` or
+//!   `debug`): for each monitor which one it shows and what the others are like, go to one, and take a window
+//!   there. Each monitor counts its own from 1.
 //! - `habits {swap-escape, hover, hover-delay, hover-margin}` (needs `shell` or `debug`): how the user likes
 //!   to work. Whether Caps Lock and Escape change places, whether the pointer selects windows without a click,
 //!   after how many ms, and how many pixels around edges don't count.
@@ -27,12 +30,13 @@ mod memory;
 mod output;
 mod pointer;
 mod screen;
+mod spaces;
 
 use bwbus::{map, until_session_ends, Bus, Call, Value};
 use bwos::{wait, Handle, SharedMemory, Wait};
 use bwwm::monitors::{are_possible, Monitors};
 use bwwm::Area;
-use desktop::{Desktop, Habits, Hover};
+use desktop::{Desktop, Habits, Hover, Workspace};
 use output::Output;
 use screen::Screen;
 use std::time::{Duration, Instant};
@@ -63,9 +67,17 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         *output = Some(new);
         return Ok((map([]), vec![handle]));
     }
-    if !matches!(call.member.as_str(), "windows" | "thumbnail" | "control" | "habits" | "screenshot")
-        || !call.granted("shell")
-    {
+    const FOR_SHELL: [&str; 8] = [
+        "windows",
+        "thumbnail",
+        "control",
+        "habits",
+        "screenshot",
+        "workspaces",
+        "show-workspace",
+        "move-to-workspace",
+    ];
+    if !FOR_SHELL.contains(&call.member.as_str()) || !call.granted("shell") {
         need("debug")?;
     }
     let int = |key: &str| {
@@ -94,6 +106,8 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
                     ("popup", w.record.popup.is_some().into()),
                     ("dragged", desktop.is_dragged(w).into()),
                     ("maximized", (w.state != 0).into()),
+                    ("monitor", (desktop.monitor_with(w) as i64).into()),
+                    ("shown", desktop.is_here(w).into()),
                 ])
             });
             return Ok((Value::List(list.collect()), vec![]));
@@ -130,6 +144,21 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         "control" => {
             let action = call.body.get("action").and_then(Value::str).ok_or("action must be text")?;
             desktop.control(unsigned("id")?, action)?;
+        }
+        "workspaces" => {
+            let one = |w: &Workspace| map([("used", w.used.into()), ("calls", w.calls.into())]);
+            let row = |(shown, all): (usize, Vec<Workspace>)| {
+                map([("shown", (shown as i64 + 1).into()), ("workspaces", Value::List(all.iter().map(one).collect()))])
+            };
+            return Ok((Value::List(desktop.workspaces().into_iter().map(row).collect()), vec![]));
+        }
+        "show-workspace" => {
+            let place = (unsigned("workspace")? as usize).checked_sub(1).ok_or("they count from 1")?;
+            desktop.show_space(unsigned("monitor")? as usize, place);
+        }
+        "move-to-workspace" => {
+            let place = (unsigned("workspace")? as usize).checked_sub(1).ok_or("they count from 1")?;
+            desktop.take_to_space(unsigned("id")?, place)?;
         }
         "habits" => {
             let on = |key: &str| call.body.get(key).and_then(Value::bool).ok_or(format!("{key} must be true or false"));
@@ -226,6 +255,7 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
         }
         desktop.select_hovered();
         desktop.watch_panels();
+        desktop.go_on_unseen();
         // Pace drawing like a real display would.
         let pace = |o: &Option<Output>| o.as_ref().map_or(FRAME, Output::pace);
         let is_due = |d: &Desktop, o: &Option<Output>| match o {
@@ -256,7 +286,7 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
         desktop.flush();
         let next = is_due(&desktop, &output).then(|| shown + pace(&output));
         let next = next.into_iter().chain(output.as_ref().and_then(Output::patience)).chain(desktop.selects_at());
-        let next = next.chain(desktop.panels_at()).min();
+        let next = next.chain(desktop.panels_at()).chain(desktop.unseen_at()).min();
         let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));
         let (ids, mut waits): (Vec<u32>, Vec<Wait>) = desktop.sources().map(|(id, s)| (id, Wait::read(s))).unzip();
         waits.push(Wait::read(bus.source()));
