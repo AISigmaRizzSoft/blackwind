@@ -109,6 +109,7 @@ const KnStyle *kg_css(GtkWidget *w) {
     GtkWidgetFields *f = W(w);
     if (!f->styled) {
         kg_css_settle();
+        f->css.size = sizeof f->css;
         kn_style(kg_node(w), &f->css);
         f->styled = 1;
     }
@@ -158,6 +159,7 @@ void kg_restyle(GtkWidget *w) {
         return;
     KnStyle now;
     memset(&now, 0, sizeof now);
+    now.size = sizeof now;
     kn_style(kg_node(w), &now);
     if (!f->styled || sizes_differ(&f->css, &now)) {
         f->css = now;
@@ -1591,7 +1593,7 @@ void gtk_widget_trigger_tooltip_query(GtkWidget *w) {}
 GskRenderNode *kg_widget_node(GtkWidget *w, double scale) {
     GdkTexture *kg_texture_of(cairo_surface_t *);
     GtkWidgetFields *f = W(w);
-    KnPicture p;
+    KnPicture p = {sizeof p};
     if (f->painting || !f->mapped)
         return NULL;
     f->painting = 1;
@@ -1761,7 +1763,7 @@ void kg_paintables_check(KgWindow *window) {
     GList *all = g_list_copy_deep(paintables, (GCopyFunc) g_object_ref, NULL);
     for (GList *i = all; i; i = i->next) {
         GtkWidgetPaintableFields *f = GTK_WIDGET_PAINTABLE_P(i->data);
-        KnPicture p;
+        KnPicture p = {sizeof p};
         if (!f->widget || !W(f->widget)->mapped || kg_window_of(f->widget) != window)
             continue;
         int w = widget_width(i->data), h = widget_height(i->data);

@@ -1,0 +1,23 @@
+[package]
+name = "knight-wayland-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "knight_wayland"
+crate-type = ["cdylib"]
+doc = false
+doctest = false
+
+[dependencies]
+interface = { package = "knight-wayland", path = ".." }
+bw-abi.workspace = true
+bw-app.workspace = true
+bwos.workspace = true
+bwwm.workspace = true
+knight.workspace = true
+stabby.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client", "staging", "unstable"] }

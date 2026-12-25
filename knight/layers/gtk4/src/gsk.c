@@ -1340,7 +1340,7 @@ void kg_node_draw(GskRenderNode *n, cairo_t *c) {
 
 /* What a widget drew, and where. It may be a little larger than the widget. */
 KnPicture kg_picture(GskRenderNode *n, int width, int height) {
-    KnPicture p = {0};
+    KnPicture p = {sizeof p};
     graphene_rect_t b, most = GRAPHENE_RECT_INIT(-128, -128, width + 256, height + 256);
     if (!n || !graphene_rect_intersection(&n->bounds, &most, &b) || b.size.width < 0.1 || b.size.height < 0.1)
         return p;

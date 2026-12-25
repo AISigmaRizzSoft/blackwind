@@ -4,7 +4,6 @@
 //!
 //! As in browsers, a mistake costs the rule or declaration it is in and
 //! nothing else. Mistakes are collected with their line, for theme authors.
-use std::fmt;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,17 +25,7 @@ pub enum Token {
 /// How deep parentheses may be nested. Limits recursion.
 const MAX_DEPTH: usize = 32;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Problem {
-    pub line: u32,
-    pub text: String,
-}
-
-impl fmt::Display for Problem {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "line {}: {}", self.line, self.text)
-    }
-}
+pub use knight::Problem;
 
 /// States a node can be in, for selectors such as `:hover`.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]

@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: MIT
-//! `libknight.so`: the engine and windows for toolkits in C and C++ that stand
-//! in for others. See `knight.h`, which must be the same as this.
+//! `libknight.so` for toolkits in other languages that stand in for others: plain C functions for the engine, and for
+//! windows. See `knight.h`, which must be the same as this.
 //!
-//! Almost everything here is unsafe because C can pass anything. What it does
-//! with that stays in this file. Nothing panics into C.
-mod window;
+//! No compiler checks what comes in here, so all of it is checked in this crate before the engine sees it. What makes
+//! no sense changes nothing, and [`kn_error`] says what was wrong with it. Panics end here too.
+// Most functions of the engine return nothing, and that worked if there was a widget.
+#![allow(clippy::unit_arg)]
+mod check;
 
 use bw_app::settings::Settings;
-use bwos::unix::{fd_of, into_fd};
-use engine::{
-    Action, Cut, Drawing, Fonts, Id, Image, Key, Lines, Modifiers, Origin, Rect, Span, States, Ui, Underline,
-};
+use check::*;
+use engine::{Action, Id, Image, Key, Modifiers, Origin, Rect, States};
+use engine::{Cut, Drawing, Fonts, Lines, Span, Ui, Underline};
+use knight_wayland::{Place, Windows};
 use std::cell::RefCell;
-use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
-use std::os::fd::IntoRawFd;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::path::Path;
-use window::{Dragged, Event, Place, Windows};
+use std::sync::OnceLock;
+use std::thread::ThreadId;
 
-const VERSION: c_int = 1;
+const VERSION: c_int = 2;
+
+/// The most pixels in a row or column. The size in bytes has to fit in 31 bits.
+const MOST: c_int = 16384;
 
 struct Library {
     ui: Ui,
@@ -35,236 +39,247 @@ struct Library {
 thread_local! {
     static LIBRARY: RefCell<Option<Library>> = const { RefCell::new(None) };
 }
+/// The thread that opened it
+static OWNER: OnceLock<ThreadId> = OnceLock::new();
 
-fn with<T>(fail: T, f: impl FnOnce(&mut Library) -> Option<T>) -> T {
-    let run = || LIBRARY.with(|l| f(l.try_borrow_mut().ok()?.as_mut()?));
-    catch_unwind(AssertUnwindSafe(run)).ok().flatten().unwrap_or(fail)
+fn right_thread() -> Checked<()> {
+    match OWNER.get() {
+        Some(o) if *o != std::thread::current().id() => {
+            refuse(THREAD, "the library belongs to the thread that called kn_open")
+        }
+        _ => Ok(()),
+    }
 }
 
-fn windows(f: impl FnOnce(&mut Windows)) {
-    with((), |l| {
-        f(&mut l.windows);
-        Some(())
+fn with<T>(f: impl FnOnce(&mut Library) -> Checked<T>) -> Checked<T> {
+    right_thread()?;
+    let closed = || Refused(CLOSED, "kn_open has to work first".into());
+    let run = |l: &RefCell<Option<Library>>| {
+        let mut l = l.try_borrow_mut().map_err(|_| Refused(BUSY, "it can't be used from this callback".into()))?;
+        f(l.as_mut().ok_or_else(closed)?)
+    };
+    LIBRARY.try_with(run).map_err(|_| closed())?
+}
+
+/// Do something with a widget.
+fn on<T>(node: u64, f: impl FnOnce(&mut Library, Id) -> Checked<T>) -> Checked<T> {
+    with(|l| {
+        let id = widget(l, node)?;
+        f(l, id)
     })
 }
 
-/// Do something with a widget, if there is one.
-fn on<T>(node: u64, fail: T, f: impl FnOnce(&mut Library, Id) -> T) -> T {
-    with(None, |l| {
-        let id = Id::from_number(node).filter(|id| l.ui.exists(*id))?;
-        Some(Some(f(l, id)))
+fn widget(l: &Library, node: u64) -> Checked<Id> {
+    let id = Id::from_number(node).filter(|id| l.ui.exists(*id));
+    id.ok_or_else(|| Refused(NODE, format!("there is no widget {node:#x}, or not anymore")))
+}
+
+/// The same, if it is a text.
+fn label<T>(node: u64, f: impl FnOnce(&mut Library, Id) -> Checked<T>) -> Checked<T> {
+    on(node, |l, id| if l.ui.is_label(id) { f(l, id) } else { refuse(KIND, "the widget isn't a KN_TEXT") })
+}
+
+fn entry<T>(node: u64, f: impl FnOnce(&mut Library, Id) -> Checked<T>) -> Checked<T> {
+    on(node, |l, id| if l.ui.is_entry(id) { f(l, id) } else { refuse(KIND, "the widget isn't a KN_ENTRY") })
+}
+
+/// Do something with all windows.
+fn windows<T>(f: impl FnOnce(&mut Windows) -> T) -> Checked<T> {
+    with(|l| Ok(f(&mut l.windows)))
+}
+
+const NORMAL: c_int = 1;
+const POPUP: c_int = 2;
+const ICON: c_int = 3;
+
+/// A window of one of these kinds
+fn window_of(w: &Windows, window: c_int, kinds: &[c_int]) -> Checked<()> {
+    match w.kind(window) {
+        0 => refuse(WINDOW, format!("there is no window {window}, or not anymore")),
+        k if kinds.contains(&k) => Ok(()),
+        _ => refuse(KIND, format!("window {window} is of another kind")),
+    }
+}
+
+/// Do something with a normal window.
+fn window<T>(number: c_int, f: impl FnOnce(&mut Windows) -> T) -> Checked<T> {
+    with(|l| {
+        window_of(&l.windows, number, &[NORMAL])?;
+        Ok(f(&mut l.windows))
     })
-    .unwrap_or(fail)
 }
 
-/// # Safety
-/// Null, or a text with an end.
-unsafe fn text(from: *const c_char) -> String {
-    if from.is_null() {
-        return String::new();
-    }
-    unsafe { CStr::from_ptr(from) }.to_string_lossy().into_owned()
-}
-
-/// # Safety
-/// So many of them have to be there.
-unsafe fn list<'a, T>(from: *const T, count: c_int) -> &'a [T] {
-    if from.is_null() || count <= 0 {
-        return &[];
-    }
-    unsafe { std::slice::from_raw_parts(from, count as usize) }
-}
-
-/// # Safety
-/// Null, or room for one.
-unsafe fn put<T>(to: *mut T, value: T) {
-    if !to.is_null() {
-        unsafe { to.write(value) }
-    }
-}
-
-fn c_text(text: &str) -> CString {
-    CString::new(text.replace('\0', "")).unwrap_or_default()
-}
-
-fn copy_text(to: &mut [c_char], text: &str) {
-    let mut n = text.len().min(to.len() - 1);
-    while !text.is_char_boundary(n) {
-        n -= 1;
-    }
-    to.fill(0);
-    to.iter_mut().zip(&text.as_bytes()[..n]).for_each(|(t, b)| *t = *b as c_char);
-}
-
-fn open(app: &str) -> std::io::Result<Library> {
+fn open(app: &str) -> Checked<Library> {
     let fonts = match std::env::var_os("KNIGHT_FONTS") {
         Some(folder) => Fonts::in_folder(Path::new(&folder)),
         None => Fonts::installed(),
     };
-    let mut ui = Ui::new(fonts.ok_or_else(|| std::io::Error::other("there are no fonts"))?, app);
+    let mut ui = Ui::new(fonts.ok_or_else(|| Refused(SYSTEM, "there are no fonts".into()))?, app);
     // As other toolkits have it.
     ui.use_font_lines();
     let settings = Settings::load();
     ui.set_css(Origin::App, &settings.css());
     ui.set_css(Origin::Theme, &settings.theme_css());
-    let windows = Windows::open(app)?;
-    Ok(Library {
-        ui,
-        windows,
-        settings,
-        pixels: vec![],
-        picture: None,
-        copied: CString::default(),
-        text: CString::default(),
-    })
+    let windows = Windows::open(app).map_err(|e| Refused(SYSTEM, e.to_string()))?;
+    let (copied, text) = Default::default();
+    Ok(Library { ui, windows, settings, pixels: vec![], picture: None, copied, text })
 }
 
-/// # Safety
-/// See the header for this and all that follow.
+/// Why the last call on this thread failed, or 0.
 #[no_mangle]
-unsafe extern "C" fn kn_open(version: c_int, app: *const c_char) -> c_int {
-    if version != VERSION {
-        eprintln!("libknight: this is version {VERSION}, but the toolkit wants {version}");
-        return -1;
-    }
-    let app = unsafe { text(app) };
-    let run = || {
+pub extern "C" fn kn_error() -> c_int {
+    last().0
+}
+
+#[no_mangle]
+pub extern "C" fn kn_error_text() -> *const c_char {
+    last().1
+}
+
+does! {
+    fn kn_open(version: c_int, app: *const c_char) {
+        if version != VERSION {
+            return refuse(OTHER_VERSION, format!("libknight.so has ABI version {VERSION}, but {version} is needed"));
+        }
+        let app = unsafe { text(app) }?;
+        right_thread()?;
         LIBRARY.with(|l| {
-            let mut l = l.borrow_mut();
+            let mut l = l.try_borrow_mut().map_err(|_| Refused(BUSY, "it is open".into()))?;
             if l.is_none() {
                 *l = Some(open(&app)?);
+                let _ = OWNER.set(std::thread::current().id());
             }
-            Ok::<_, std::io::Error>(())
+            Ok(())
         })
-    };
-    match catch_unwind(AssertUnwindSafe(run)) {
-        Ok(Ok(())) => 0,
-        Ok(Err(e)) => {
-            eprintln!("libknight: {e}");
-            -1
-        }
-        Err(_) => -1,
     }
 }
 
 // Widgets.
 
-#[no_mangle]
-unsafe extern "C" fn kn_node(kind: c_int, name: *const c_char) -> u64 {
-    let name = unsafe { text(name) };
-    with(0, |l| {
-        let id = match kind {
-            0 => l.ui.plain(&name),
-            1 => {
-                let id = l.ui.text("");
-                l.ui.set_lines(id, Lines::default());
-                id
-            }
-            2 => l.ui.entry("", ""),
-            _ => return None,
-        };
-        l.ui.set_name(id, &name);
-        Some(id.number())
-    })
-}
+gives! {
+    fn kn_node(kind: c_int, name: *const c_char) -> u64, or 0 => {
+        let name = unsafe { text(name) }?;
+        with(|l| {
+            let id = match kind {
+                0 => l.ui.plain(&name),
+                1 => {
+                    let id = l.ui.text("");
+                    l.ui.set_lines(id, Lines::default());
+                    id
+                }
+                2 => l.ui.entry("", ""),
+                _ => return refuse(VALUE, format!("{kind} is no kind of widget")),
+            };
+            l.ui.set_name(id, &name);
+            Ok(id.number())
+        })
+    }
 
-#[no_mangle]
-extern "C" fn kn_free(node: u64) {
-    on(node, (), |l, id| l.ui.remove(id))
-}
-
-#[no_mangle]
-extern "C" fn kn_insert(parent: u64, child: u64, at: c_int) {
-    on(parent, (), |l, p| {
-        let Some(c) = Id::from_number(child).filter(|c| l.ui.exists(*c)) else { return };
-        // Not into itself.
-        if l.ui.top(p) == c {
-            return;
-        }
-        l.ui.detach(c);
-        l.ui.add_at(p, c, usize::try_from(at).unwrap_or(usize::MAX));
-    })
-}
-
-#[no_mangle]
-extern "C" fn kn_detach(node: u64) {
-    on(node, (), |l, id| l.ui.detach(id))
-}
-
-#[no_mangle]
-unsafe extern "C" fn kn_set_name(node: u64, name: *const c_char) {
-    let name = unsafe { text(name) };
-    on(node, (), |l, id| l.ui.set_name(id, &name))
-}
-
-#[no_mangle]
-unsafe extern "C" fn kn_set_id(node: u64, name: *const c_char) {
-    let name = unsafe { text(name) };
-    on(node, (), |l, id| l.ui.set_css_id(id, &name))
-}
-
-#[no_mangle]
-unsafe extern "C" fn kn_set_class(node: u64, name: *const c_char, set: c_int) {
-    let name = unsafe { text(name) };
-    on(node, (), |l, id| l.ui.set_class(id, &name, set != 0))
-}
-
-#[no_mangle]
-extern "C" fn kn_set_states(node: u64, states: c_uint) {
-    on(node, (), |l, id| l.ui.set_states(id, States(states as u16)))
-}
-
-#[no_mangle]
-extern "C" fn kn_set_visible(node: u64, visible: c_int) {
-    on(node, (), |l, id| l.ui.set_visible(id, visible != 0))
-}
-
-#[no_mangle]
-extern "C" fn kn_set_elsewhere(node: u64, on_: c_int) {
-    on(node, (), |l, id| l.ui.set_elsewhere(id, on_ != 0))
-}
-
-#[no_mangle]
-unsafe extern "C" fn kn_paint(node: u64, scale: f64, to: *mut CPicture) {
-    let found = on(node, CPicture::NONE, |l, id| {
-        let Some(d) = l.ui.picture(id, scale.clamp(0.01, 16.0) as f32) else { return CPicture::NONE };
-        let (width, height) = (d.image.width() as c_int, d.image.height() as c_int);
-        let image = l.picture.insert(d.image);
-        CPicture { x: d.x as c_int, y: d.y as c_int, width, height, pixels: image.pixels().as_ptr() }
-    });
-    unsafe { *to = found };
-}
-
-#[no_mangle]
-extern "C" fn kn_set_opacity(node: u64, opacity: f64) {
-    on(node, (), |l, id| l.ui.set_opacity(id, opacity as f32))
-}
-
-#[no_mangle]
-extern "C" fn kn_set_clip(node: u64, clip: c_int) {
-    on(node, (), |l, id| l.ui.set_clip(id, clip != 0))
-}
-
-#[no_mangle]
-extern "C" fn kn_put(node: u64, x: f64, y: f64, w: f64, h: f64) {
-    let at = Rect { x: x as f32, y: y as f32, w: w.max(0.0) as f32, h: h.max(0.0) as f32 };
-    on(node, (), |l, id| l.ui.put(id, at))
+    fn kn_at(top: u64, x: f64, y: f64, skip: Option<Skip>, data: *mut c_void) -> u64, or 0 => {
+        let [x, y] = numbers([x, y])?;
+        let skip = |id: Id| skip.is_some_and(|f| unsafe { f(id.number(), data) } != 0);
+        on(top, |l, id| {
+            l.ui.settle(id);
+            Ok(l.ui.at(id, x, y, &skip).map_or(0, Id::number))
+        })
+    }
 }
 
 type Skip = unsafe extern "C" fn(u64, *mut c_void) -> c_int;
 
-#[no_mangle]
-unsafe extern "C" fn kn_at(top: u64, x: f64, y: f64, skip: Option<Skip>, data: *mut c_void) -> u64 {
-    let skip = |id: Id| skip.is_some_and(|f| unsafe { f(id.number(), data) } != 0);
-    on(top, 0, |l, id| {
-        l.ui.settle(id);
-        l.ui.at(id, x as f32, y as f32, &skip).map_or(0, Id::number)
-    })
+does! {
+    fn kn_free(node: u64) {
+        if node == 0 {
+            return Ok(());
+        }
+        on(node, |l, id| Ok(l.ui.remove(id)))
+    }
+
+    fn kn_insert(parent: u64, child: u64, at: c_int) {
+        range("the place", at, -1..=c_int::MAX)?;
+        on(parent, |l, p| {
+            let c = widget(l, child)?;
+            let mut above = Some(p);
+            while let Some(a) = above {
+                if a == c {
+                    return refuse(VALUE, "a widget can't be in itself");
+                }
+                above = l.ui.parent(a);
+            }
+            l.ui.detach(c);
+            l.ui.add_at(p, c, usize::try_from(at).unwrap_or(usize::MAX));
+            Ok(())
+        })
+    }
+
+    fn kn_detach(node: u64) {
+        on(node, |l, id| Ok(l.ui.detach(id)))
+    }
+
+    fn kn_set_name(node: u64, name: *const c_char) {
+        let name = unsafe { text(name) }?;
+        on(node, |l, id| Ok(l.ui.set_name(id, &name)))
+    }
+
+    fn kn_set_id(node: u64, name: *const c_char) {
+        let name = unsafe { text(name) }?;
+        on(node, |l, id| Ok(l.ui.set_css_id(id, &name)))
+    }
+
+    fn kn_set_class(node: u64, name: *const c_char, set: c_int) {
+        let name = unsafe { text(name) }?;
+        on(node, |l, id| Ok(l.ui.set_class(id, &name, set != 0)))
+    }
+
+    fn kn_set_states(node: u64, states: c_uint) {
+        bits("the states", states, 1023)?;
+        on(node, |l, id| Ok(l.ui.set_states(id, States(states as u16))))
+    }
+
+    fn kn_set_visible(node: u64, visible: c_int) {
+        on(node, |l, id| Ok(l.ui.set_visible(id, visible != 0)))
+    }
+
+    fn kn_set_elsewhere(node: u64, elsewhere: c_int) {
+        on(node, |l, id| Ok(l.ui.set_elsewhere(id, elsewhere != 0)))
+    }
+
+    fn kn_paint(node: u64, scale: f64, to: *mut CPicture) {
+        let to = unsafe { room(to) }?;
+        *to = CPicture::NONE;
+        let [scale] = numbers([scale])?;
+        if scale <= 0.0 {
+            return refuse(VALUE, "the scale has to be more than 0");
+        }
+        on(node, |l, id| {
+            if let Some(d) = l.ui.picture(id, scale.clamp(0.01, 16.0)) {
+                let (width, height) = (d.image.width() as c_int, d.image.height() as c_int);
+                let image = l.picture.insert(d.image);
+                (to.x, to.y, to.width, to.height) = (d.x as c_int, d.y as c_int, width, height);
+                to.pixels = image.pixels().as_ptr();
+            }
+            Ok(())
+        })
+    }
+
+    fn kn_set_opacity(node: u64, opacity: f64) {
+        let [opacity] = numbers([opacity])?;
+        on(node, |l, id| Ok(l.ui.set_opacity(id, opacity)))
+    }
+
+    fn kn_set_clip(node: u64, clip: c_int) {
+        on(node, |l, id| Ok(l.ui.set_clip(id, clip != 0)))
+    }
+
+    fn kn_put(node: u64, x: f64, y: f64, w: f64, h: f64) {
+        let [x, y, w, h] = numbers([x, y, w, h])?;
+        on(node, |l, id| Ok(l.ui.put(id, Rect { x, y, w: w.max(0.0), h: h.max(0.0) })))
+    }
 }
 
 // Styles.
 
-#[repr(C)]
+sized! { "KnStyle"
 struct CStyle {
     margin: [f32; 4],
     border: [f32; 4],
@@ -283,23 +298,42 @@ struct CStyle {
     italic: c_int,
     font: [c_char; 64],
 }
+}
 
-#[no_mangle]
-unsafe extern "C" fn kn_style(node: u64, to: *mut CStyle) {
-    let Some(to) = (unsafe { to.as_mut() }) else { return };
-    // All zeros is fine for it.
-    *to = unsafe { std::mem::zeroed() };
-    on(node, (), |l, id| {
-        let s = l.ui.style(id);
-        (to.margin, to.border, to.padding) = (s.margin.0, s.border.0, s.padding.0);
-        (to.min_width, to.min_height) = (s.min_width, s.min_height);
-        (to.gap, to.icon_size) = (s.gap, s.icon_size);
-        to.icon_style = s.icon_symbolic.map_or(0, |on| if on { 1 } else { 2 });
-        (to.font_size, to.line_height, to.opacity) = (s.font_size, s.line_height, s.opacity);
-        (to.color, to.background) = (color(s.color), color(s.background));
-        (to.weight, to.italic) = (s.font_weight as c_int, s.italic as c_int);
-        copy_text(&mut to.font, s.font_family.first().map_or("", |f| f));
-    })
+does! {
+    fn kn_style(node: u64, to: *mut CStyle) {
+        let to = unsafe { room(to) }?;
+        on(node, |l, id| {
+            let s = l.ui.style(id);
+            (to.margin, to.border, to.padding) = (s.margin.0, s.border.0, s.padding.0);
+            (to.min_width, to.min_height) = (s.min_width, s.min_height);
+            (to.gap, to.icon_size) = (s.gap, s.icon_size);
+            to.icon_style = s.icon_symbolic.map_or(0, |on| if on { 1 } else { 2 });
+            (to.font_size, to.line_height, to.opacity) = (s.font_size, s.line_height, s.opacity);
+            (to.color, to.background) = (color(s.color), color(s.background));
+            (to.weight, to.italic) = (s.font_weight as c_int, s.italic as c_int);
+            copy_text(&mut to.font, s.font_family.first().map_or("", |f| f));
+            Ok(())
+        })
+    }
+
+    fn kn_set_css(level: c_int, css: *const c_char, say: Option<Say>, data: *mut c_void) {
+        let css = unsafe { text(css) }?;
+        range("the level", level, 0..=u16::MAX as c_int)?;
+        let (before, problems) = with(|l| {
+            if level > 0 {
+                return Ok((0, l.ui.set_css(Origin::Extra(level as u16), &css)));
+            }
+            let own = l.settings.css();
+            Ok((own.lines().count() as c_int, l.ui.set_css(Origin::App, &(own + &css))))
+        })?;
+        // Not while something is borrowed, since this may call us.
+        for p in say.iter().flat_map(|_| &problems) {
+            let text = c_text(&p.text);
+            say.inspect(|say| unsafe { say(p.line as c_int - before, text.as_ptr(), data) });
+        }
+        Ok(())
+    }
 }
 
 fn color(c: engine::style::Color) -> u32 {
@@ -309,39 +343,23 @@ fn color(c: engine::style::Color) -> u32 {
 
 type Say = unsafe extern "C" fn(c_int, *const c_char, *mut c_void);
 
-#[no_mangle]
-unsafe extern "C" fn kn_set_css(level: c_int, css: *const c_char, say: Option<Say>, data: *mut c_void) {
-    let css = unsafe { text(css) };
-    let (before, problems) = with((0, vec![]), |l| {
-        if level > 0 {
-            return Some((0, l.ui.set_css(Origin::Extra(level as u16), &css)));
-        }
-        let own = l.settings.css();
-        Some((own.lines().count() as c_int, l.ui.set_css(Origin::App, &(own + &css))))
-    });
-    // Not while something is borrowed, since this may call us.
-    for p in say.iter().flat_map(|_| &problems) {
-        let text = c_text(&p.text);
-        say.inspect(|say| unsafe { say(p.line as c_int - before, text.as_ptr(), data) });
+gives! {
+    fn kn_color(name: *const c_char, to: *mut u32) -> c_int, or 0 => {
+        let name = unsafe { text(name) }?;
+        let to = unsafe { place(to) }?;
+        let found = with(|l| Ok(l.ui.named_color(&name)))?;
+        found.into_iter().for_each(|c| *to = color(c));
+        Ok(found.is_some() as c_int)
     }
-}
 
-#[no_mangle]
-unsafe extern "C" fn kn_color(name: *const c_char, to: *mut u32) -> c_int {
-    let name = unsafe { text(name) };
-    let Some(found) = with(None, |l| Some(l.ui.named_color(&name))) else { return 0 };
-    unsafe { *to = color(found) };
-    1
-}
-
-#[no_mangle]
-extern "C" fn kn_is_dark() -> c_int {
-    with(1, |l| Some(l.settings.dark as c_int))
+    fn kn_is_dark() -> c_int, or 1 => {
+        with(|l| Ok(l.settings.dark as c_int))
+    }
 }
 
 // Pictures.
 
-#[repr(C)]
+sized! { "KnPicture"
 struct CPicture {
     x: c_int,
     y: c_int,
@@ -349,43 +367,54 @@ struct CPicture {
     height: c_int,
     pixels: *const u32,
 }
+}
 
 impl CPicture {
-    const NONE: CPicture = CPicture { x: 0, y: 0, width: 0, height: 0, pixels: std::ptr::null() };
+    const NONE: CPicture =
+        CPicture { size: size_of::<CPicture>() as u32, x: 0, y: 0, width: 0, height: 0, pixels: std::ptr::null() };
 
-    unsafe fn copy(&self) -> Option<Image> {
-        let count = self.width.max(0).checked_mul(self.height.max(0))?;
-        let pixels = unsafe { list(self.pixels, count) }.to_vec();
-        Image::new(self.width.max(0) as usize, self.height.max(0) as usize, pixels)
+    /// None if it is empty.
+    unsafe fn copy(&self) -> Checked<Option<Image>> {
+        for v in [self.width, self.height] {
+            range("the size of a picture", v, 0..=c_int::MAX)?;
+        }
+        let Some(count) = self.width.checked_mul(self.height) else {
+            return refuse(VALUE, "the picture is too large");
+        };
+        let pixels = unsafe { list(self.pixels, count) }?.to_vec();
+        Ok(Image::new(self.width as usize, self.height as usize, pixels))
     }
 }
 
 type Find = unsafe extern "C" fn(*const c_char, *mut CPicture, *mut c_void) -> c_int;
 
-#[no_mangle]
-extern "C" fn kn_set_picture_source(find: Option<Find>, data: *mut c_void) {
-    let Some(find) = find else { return };
-    with((), |l| {
-        l.ui.set_picture_source(move |url| {
+does! {
+    fn kn_set_picture_source(find: Option<Find>, data: *mut c_void) {
+        let Some(find) = find else { return refuse(NULL, "there is no function") };
+        let ask = move |url: &str| {
             let (url, mut to) = (c_text(url), CPicture::NONE);
             let found = unsafe { find(url.as_ptr(), &mut to, data) } != 0;
-            found.then(|| unsafe { to.copy() })?
-        });
-        Some(())
-    })
-}
+            // Nobody waits for an answer here.
+            let copy = || run("the function of kn_set_picture_source", |_| None, || unsafe { given(&to)?.copy() });
+            found.then(copy)?
+        };
+        with(|l| Ok(l.ui.set_picture_source(ask)))
+    }
 
-#[no_mangle]
-unsafe extern "C" fn kn_set_pictures(node: u64, below: *const CPicture, nb: c_int, above: *const CPicture, na: c_int) {
-    let read = |p: &CPicture| Some(Drawing { image: unsafe { p.copy() }?, x: p.x as f32, y: p.y as f32 });
-    let below = unsafe { list(below, nb) }.iter().filter_map(read).collect();
-    let above = unsafe { list(above, na) }.iter().filter_map(read).collect();
-    on(node, (), |l, id| l.ui.set_drawings(id, below, above))
+    fn kn_set_pictures(node: u64, below: *const CPicture, nb: c_int, above: *const CPicture, na: c_int) {
+        let read = |p: &CPicture| -> Checked<Option<Drawing>> {
+            let image = unsafe { p.copy() }?;
+            Ok(image.map(|image| Drawing { image, x: p.x as f32, y: p.y as f32 }))
+        };
+        let all = |of: *const CPicture, n| -> Checked<Vec<Drawing>> { unsafe { sized_list(of, n) }?.iter().filter_map(|p| read(p).transpose()).collect() };
+        let (below, above) = (all(below, nb)?, all(above, na)?);
+        on(node, |l, id| Ok(l.ui.set_drawings(id, below, above)))
+    }
 }
 
 // Text.
 
-#[repr(C)]
+sized! { "KnLines"
 struct CLines {
     wrap: c_int,
     anywhere: c_int,
@@ -395,8 +424,9 @@ struct CLines {
     y: f32,
     justify: f32,
 }
+}
 
-#[repr(C)]
+sized! { "KnSpan"
 struct CSpan {
     start: c_int,
     end: c_int,
@@ -414,125 +444,119 @@ struct CSpan {
     background: u32,
     family: *const c_char,
 }
-
-#[no_mangle]
-unsafe extern "C" fn kn_set_text(node: u64, new: *const c_char) {
-    let new = unsafe { text(new) };
-    on(node, (), |l, id| l.ui.set_text(id, &new))
 }
 
-#[no_mangle]
-unsafe extern "C" fn kn_set_lines(node: u64, how: *const CLines) {
-    let Some(h) = (unsafe { how.as_ref() }) else { return };
-    let cut = match h.cut {
-        1 => Cut::Start,
-        2 => Cut::Middle,
-        3 => Cut::End,
-        _ => Cut::Nothing,
-    };
-    let (wrap, anywhere, most) = (h.wrap != 0, h.anywhere != 0, h.most.max(0) as usize);
-    on(node, (), |l, id| l.ui.set_lines(id, Lines { wrap, anywhere, cut, most, at: (h.x, h.y), justify: h.justify }))
+impl CSpan {
+    unsafe fn read(&self) -> Checked<Span> {
+        range("the start", self.start, 0..=c_int::MAX)?;
+        range("the end", self.end, self.start..=c_int::MAX)?;
+        range("the weight", self.weight, -1..=1000)?;
+        range("italic", self.italic, -1..=1)?;
+        let [rise, spacing, high, scale] = finite([self.rise, self.spacing, self.high, self.scale])?;
+        Ok(Span {
+            range: self.start as usize..self.end as usize,
+            weight: u16::try_from(self.weight).ok(),
+            italic: (self.italic >= 0).then_some(self.italic > 0),
+            family: match self.family.is_null() {
+                true => vec![],
+                false => unsafe { text(self.family) }?.split(',').map(|n| n.trim().to_string()).collect(),
+            },
+            underline: match self.underline {
+                0 => Underline::No,
+                1 => Underline::Single,
+                2 => Underline::Double,
+                3 => Underline::Low,
+                4 => Underline::Wave,
+                n => return refuse(VALUE, format!("{n} is no kind of line")),
+            },
+            underline_color: (self.underline_color != 0).then_some(self.underline_color),
+            strike: self.strike != 0,
+            overline: self.overline != 0,
+            rise,
+            spacing,
+            high: (high > 0.0).then_some(high),
+            scale: (scale > 0.0).then_some(scale),
+            color: (self.color != 0).then_some(self.color),
+            background: (self.background != 0).then_some(self.background),
+        })
+    }
 }
 
-#[no_mangle]
-unsafe extern "C" fn kn_set_spans(node: u64, spans: *const CSpan, count: c_int) {
-    let read = |s: &CSpan| Span {
-        range: s.start.max(0) as usize..s.end.max(s.start).max(0) as usize,
-        weight: u16::try_from(s.weight).ok(),
-        italic: (s.italic >= 0).then_some(s.italic > 0),
-        family: match s.family.is_null() {
-            true => vec![],
-            false => unsafe { text(s.family) }.split(',').map(|n| n.trim().to_string()).collect(),
-        },
-        underline: match s.underline {
-            1 => Underline::Single,
-            2 => Underline::Double,
-            3 => Underline::Low,
-            4 => Underline::Wave,
-            _ => Underline::No,
-        },
-        underline_color: (s.underline_color != 0).then_some(s.underline_color),
-        strike: s.strike != 0,
-        overline: s.overline != 0,
-        rise: s.rise,
-        spacing: s.spacing,
-        high: (s.high > 0.0).then_some(s.high),
-        scale: (s.scale > 0.0).then_some(s.scale),
-        color: (s.color != 0).then_some(s.color),
-        background: (s.background != 0).then_some(s.background),
-    };
-    let spans = unsafe { list(spans, count) }.iter().map(read).collect();
-    on(node, (), |l, id| l.ui.set_spans(id, spans))
+does! {
+    fn kn_set_text(node: u64, new: *const c_char) {
+        let new = unsafe { text(new) }?;
+        on(node, |l, id| {
+            if !l.ui.is_label(id) && !l.ui.is_entry(id) {
+                return refuse(KIND, "the widget has no text");
+            }
+            Ok(l.ui.set_text(id, &new))
+        })
+    }
+
+    fn kn_set_lines(node: u64, how: *const CLines) {
+        let h = unsafe { given(how) }?;
+        let cut = match h.cut {
+            0 => Cut::Nothing,
+            1 => Cut::Start,
+            2 => Cut::Middle,
+            3 => Cut::End,
+            n => return refuse(VALUE, format!("{n} is no way to cut a text")),
+        };
+        range("the most lines", h.most, 0..=c_int::MAX)?;
+        let [x, y, justify] = finite([h.x, h.y, h.justify])?;
+        let (wrap, anywhere, most) = (h.wrap != 0, h.anywhere != 0, h.most as usize);
+        label(node, |l, id| Ok(l.ui.set_lines(id, Lines { wrap, anywhere, cut, most, at: (x, y), justify })))
+    }
+
+    fn kn_set_spans(node: u64, spans: *const CSpan, count: c_int) {
+        let spans = unsafe { sized_list(spans, count) }?;
+        let spans = spans.iter().map(|s| unsafe { s.read() }).collect::<Checked<_>>()?;
+        label(node, |l, id| Ok(l.ui.set_spans(id, spans)))
+    }
+
+    fn kn_text_widths(node: u64, word: *mut f32, all: *mut f32) {
+        let (word, all) = unsafe { (word.as_mut(), all.as_mut()) };
+        let (w, a) = label(node, |l, id| Ok(l.ui.text_widths(id)))?;
+        put(word, w);
+        put(all, a);
+        Ok(())
+    }
+
+    fn kn_text_size(node: u64, width: f32, w: *mut f32, h: *mut f32, baseline: *mut f32) {
+        let [width] = finite([width])?;
+        let (w, h, baseline) = unsafe { (w.as_mut(), h.as_mut(), baseline.as_mut()) };
+        let (x, y, b) = label(node, |l, id| Ok(l.ui.text_size(id, (width >= 0.0).then_some(width))))?;
+        put(w, x);
+        put(h, y);
+        put(baseline, b);
+        Ok(())
+    }
+
+    fn kn_line(node: u64, height: *mut f32, baseline: *mut f32) {
+        let (height, baseline) = unsafe { (height.as_mut(), baseline.as_mut()) };
+        let (h, b) = on(node, |l, id| Ok(l.ui.line_height(id)))?;
+        put(height, h);
+        put(baseline, b);
+        Ok(())
+    }
 }
 
-#[no_mangle]
-unsafe extern "C" fn kn_text_widths(node: u64, word: *mut f32, all: *mut f32) {
-    let (w, a) = on(node, (0.0, 0.0), |l, id| l.ui.text_widths(id));
-    unsafe { (put(word, w), put(all, a)) };
-}
+gives! {
+    fn kn_width_of(node: u64, what: *const c_char) -> f32, or 0.0 => {
+        let what = unsafe { text(what) }?;
+        on(node, |l, id| Ok(l.ui.width_of(id, &what)))
+    }
 
-#[no_mangle]
-unsafe extern "C" fn kn_text_size(node: u64, width: f32, w: *mut f32, h: *mut f32, baseline: *mut f32) {
-    let width = (width >= 0.0).then_some(width);
-    let (x, y, b) = on(node, (0.0, 0.0, 0.0), |l, id| l.ui.text_size(id, width));
-    unsafe { (put(w, x), put(h, y), put(baseline, b)) };
-}
-
-#[no_mangle]
-unsafe extern "C" fn kn_width_of(node: u64, what: *const c_char) -> f32 {
-    let what = unsafe { text(what) };
-    on(node, 0.0, |l, id| l.ui.width_of(id, &what))
-}
-
-#[no_mangle]
-unsafe extern "C" fn kn_line(node: u64, height: *mut f32, baseline: *mut f32) {
-    let (h, b) = on(node, (0.0, 0.0), |l, id| l.ui.line_height(id));
-    unsafe { (put(height, h), put(baseline, b)) };
-}
-
-#[no_mangle]
-extern "C" fn kn_text_at(node: u64, x: f64, y: f64) -> c_int {
-    on(node, 0, |l, id| {
-        l.ui.settle(l.ui.top(id));
-        l.ui.text_at(id, x as f32, y as f32) as c_int
-    })
+    fn kn_text_at(node: u64, x: f64, y: f64) -> c_int, or 0 => {
+        let [x, y] = numbers([x, y])?;
+        label(node, |l, id| {
+            l.ui.settle(l.ui.top(id));
+            Ok(l.ui.text_at(id, x, y) as c_int)
+        })
+    }
 }
 
 // Entries.
-
-const LETTER: c_int = 0x100;
-
-const KEYS: [Key; 14] = [
-    Key::Tab,
-    Key::Enter,
-    Key::Escape,
-    Key::Space,
-    Key::Backspace,
-    Key::Delete,
-    Key::Left,
-    Key::Right,
-    Key::Up,
-    Key::Down,
-    Key::Home,
-    Key::End,
-    Key::PageUp,
-    Key::PageDown,
-];
-
-fn key_number(key: Option<Key>) -> c_int {
-    match key {
-        None => 0,
-        Some(Key::Letter(c)) => LETTER + c as c_int,
-        Some(k) => KEYS.iter().position(|x| *x == k).map_or(0, |i| i as c_int + 1),
-    }
-}
-
-fn key_of(number: c_int) -> Option<Key> {
-    if number >= LETTER {
-        return char::from_u32((number - LETTER) as u32).map(Key::Letter);
-    }
-    KEYS.get(usize::try_from(number - 1).ok()?).copied()
-}
 
 /// What the entry wants, as in the header.
 fn wishes(l: &mut Library) -> c_int {
@@ -552,102 +576,109 @@ fn wishes(l: &mut Library) -> c_int {
     out
 }
 
-#[no_mangle]
-extern "C" fn kn_focus_entry(node: u64) {
-    with((), |l| {
-        let id = Id::from_number(node).filter(|id| l.ui.exists(*id));
-        l.ui.focus_entry(id);
-        Some(())
-    })
-}
-
-#[no_mangle]
-extern "C" fn kn_entry_key(node: u64, key: c_int, modifiers: c_uint) -> c_int {
-    let Some(key) = key_of(key) else { return -1 };
-    let is = |bit| modifiers & bit != 0;
-    let modifiers = Modifiers { shift: is(1), ctrl: is(4), alt: is(8) };
-    on(node, -1, |l, id| {
-        let used = l.ui.entry_key(id, key, modifiers);
-        let wishes = wishes(l);
-        if used || wishes != 0 {
-            wishes
-        } else {
-            -1
+does! {
+    fn kn_focus_entry(node: u64) {
+        if node == 0 {
+            return with(|l| Ok(l.ui.focus_entry(None)));
         }
-    })
+        entry(node, |l, id| Ok(l.ui.focus_entry(Some(id))))
+    }
+
+    fn kn_select(node: u64, from: c_int, to: c_int) {
+        for end in [from, to] {
+            range("the place", end, -1..=c_int::MAX)?;
+        }
+        let end = |i: c_int| usize::try_from(i).unwrap_or(usize::MAX);
+        entry(node, |l, id| Ok(l.ui.select(id, end(from), end(to))))
+    }
+
+    fn kn_selection(node: u64, from: *mut c_int, to: *mut c_int) {
+        let (from, to) = unsafe { (from.as_mut(), to.as_mut()) };
+        let (f, t) = entry(node, |l, id| Ok(l.ui.selection(id)))?;
+        put(from, f as c_int);
+        put(to, t as c_int);
+        Ok(())
+    }
+
+    fn kn_set_placeholder(node: u64, what: *const c_char) {
+        let what = unsafe { text(what) }?;
+        entry(node, |l, id| Ok(l.ui.set_placeholder(id, &what)))
+    }
+
+    fn kn_set_hidden(node: u64, with: *const c_char) {
+        let with = if with.is_null() { None } else { Some(unsafe { text(with) }?) };
+        let with = match with.as_deref().map(|t| (t.chars().next(), t.chars().count())) {
+            None => None,
+            Some((Some(c), 1)) => Some(c),
+            _ => return refuse(VALUE, "it has to be one character"),
+        };
+        entry(node, |l, id| Ok(l.ui.set_hidden(id, with)))
+    }
+
+    fn kn_caret(node: u64, at: *mut [f32; 4]) {
+        let at = unsafe { place(at) }?;
+        let r = entry(node, |l, id| {
+            l.ui.settle(l.ui.top(id));
+            Ok(l.ui.caret(id))
+        })?;
+        *at = [r.x, r.y, r.w, r.h];
+        Ok(())
+    }
 }
 
-#[no_mangle]
-unsafe extern "C" fn kn_entry_type(node: u64, what: *const c_char) -> c_int {
-    let what = unsafe { text(what) };
-    on(node, 0, |l, id| {
-        l.ui.entry_type(id, &what);
-        wishes(l)
-    })
-}
+gives! {
+    fn kn_entry_key(node: u64, key: c_int, modifiers: c_uint) -> c_int, or -1 => {
+        bits("the modifiers", modifiers, 255)?;
+        let key = match u32::try_from(key).ok().map(|k| (k, Key::from_number(k))) {
+            Some((0, _)) => None,
+            Some((_, Some(key))) => Some(key),
+            _ => return refuse(VALUE, format!("{key} is no key")),
+        };
+        let is = |bit| modifiers & bit != 0;
+        let modifiers = Modifiers { shift: is(1), ctrl: is(4), alt: is(8) };
+        entry(node, |l, id| {
+            let Some(key) = key else { return Ok(-1) };
+            let used = l.ui.entry_key(id, key, modifiers);
+            let wishes = wishes(l);
+            Ok(if used || wishes != 0 { wishes } else { -1 })
+        })
+    }
 
-#[no_mangle]
-extern "C" fn kn_text(node: u64) -> *const c_char {
-    on(node, c"".as_ptr(), |l, id| {
-        l.text = c_text(l.ui.text_of(id));
-        l.text.as_ptr()
-    })
-}
+    fn kn_entry_type(node: u64, what: *const c_char) -> c_int, or 0 => {
+        let what = unsafe { text(what) }?;
+        entry(node, |l, id| {
+            l.ui.entry_type(id, &what);
+            Ok(wishes(l))
+        })
+    }
 
-#[no_mangle]
-extern "C" fn kn_copied() -> *const c_char {
-    with(c"".as_ptr(), |l| Some(l.copied.as_ptr()))
-}
+    fn kn_text(node: u64) -> *const c_char, or c"".as_ptr() => {
+        on(node, |l, id| {
+            l.text = c_text(l.ui.text_of(id));
+            Ok(l.text.as_ptr())
+        })
+    }
 
-#[no_mangle]
-extern "C" fn kn_entry_at(node: u64, x: f64) -> c_int {
-    on(node, 0, |l, id| {
-        l.ui.settle(l.ui.top(id));
-        l.ui.entry_at(id, x as f32) as c_int
-    })
-}
+    fn kn_copied() -> *const c_char, or c"".as_ptr() => {
+        with(|l| Ok(l.copied.as_ptr()))
+    }
 
-#[no_mangle]
-extern "C" fn kn_select(node: u64, from: c_int, to: c_int) {
-    let end = |i: c_int| usize::try_from(i).unwrap_or(usize::MAX);
-    on(node, (), |l, id| l.ui.select(id, end(from), end(to)))
-}
+    fn kn_entry_at(node: u64, x: f64) -> c_int, or 0 => {
+        let [x] = numbers([x])?;
+        entry(node, |l, id| {
+            l.ui.settle(l.ui.top(id));
+            Ok(l.ui.entry_at(id, x) as c_int)
+        })
+    }
 
-#[no_mangle]
-unsafe extern "C" fn kn_selection(node: u64, from: *mut c_int, to: *mut c_int) {
-    let (f, t) = on(node, (0, 0), |l, id| l.ui.selection(id));
-    unsafe { (put(from, f as c_int), put(to, t as c_int)) };
-}
-
-#[no_mangle]
-unsafe extern "C" fn kn_set_placeholder(node: u64, what: *const c_char) {
-    let what = unsafe { text(what) };
-    on(node, (), |l, id| l.ui.set_placeholder(id, &what))
-}
-
-#[no_mangle]
-unsafe extern "C" fn kn_set_hidden(node: u64, with: *const c_char) {
-    let with = unsafe { text(with) }.chars().next();
-    on(node, (), |l, id| l.ui.set_hidden(id, with))
-}
-
-#[no_mangle]
-extern "C" fn kn_entry_width(node: u64) -> f32 {
-    on(node, 0.0, |l, id| l.ui.entry_width(id))
-}
-
-#[no_mangle]
-unsafe extern "C" fn kn_caret(node: u64, at: *mut [f32; 4]) {
-    let r = on(node, Rect::default(), |l, id| {
-        l.ui.settle(l.ui.top(id));
-        l.ui.caret(id)
-    });
-    unsafe { put(at, [r.x, r.y, r.w, r.h]) };
+    fn kn_entry_width(node: u64) -> f32, or 0.0 => {
+        entry(node, |l, id| Ok(l.ui.entry_width(id)))
+    }
 }
 
 // Windows.
 
-#[repr(C)]
+sized! { "KnPlace"
 struct CPlace {
     x: c_int,
     y: c_int,
@@ -661,118 +692,154 @@ struct CPlace {
     flip_y: c_int,
     grab: c_int,
 }
-
-#[no_mangle]
-unsafe extern "C" fn kn_window(title: *const c_char) -> c_int {
-    let title = unsafe { text(title) };
-    with(0, |l| Some(l.windows.window(&title)))
 }
 
 impl CPlace {
-    fn place(&self) -> Place {
-        Place {
-            at: (self.x, self.y),
-            size: (self.width, self.height),
+    fn read(&self, width: c_int, height: c_int) -> Checked<Place> {
+        for sides in [self.anchor, self.gravity] {
+            bits("the sides", sides as c_uint, 15)?;
+        }
+        for v in [self.width, self.height] {
+            range("the size", v, 0..=c_int::MAX)?;
+        }
+        for v in [width, height] {
+            range("the size of the popup", v, 1..=MOST)?;
+        }
+        Ok(Place {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
             anchor: self.anchor,
             gravity: self.gravity,
-            offset: (self.dx, self.dy),
-            flip: (self.flip_x != 0, self.flip_y != 0),
+            dx: self.dx,
+            dy: self.dy,
+            flip_x: self.flip_x != 0,
+            flip_y: self.flip_y != 0,
             grab: self.grab != 0,
-        }
+        })
     }
 }
 
-#[no_mangle]
-unsafe extern "C" fn kn_popup(parent: c_int, place: *const CPlace, width: c_int, height: c_int) -> c_int {
-    let Some(p) = (unsafe { place.as_ref() }) else { return 0 };
-    with(0, |l| l.windows.popup(parent, &p.place(), (width, height)))
-}
+gives! {
+    fn kn_window(title: *const c_char) -> c_int, or 0 => {
+        let title = unsafe { text(title) }?;
+        windows(|w| w.window(&title))
+    }
 
-#[no_mangle]
-unsafe extern "C" fn kn_popup_move(window: c_int, place: *const CPlace, width: c_int, height: c_int) -> c_int {
-    let Some(p) = (unsafe { place.as_ref() }) else { return 0 };
-    with(0, |l| Some(l.windows.move_popup(window, &p.place(), (width, height)) as c_int))
-}
+    fn kn_popup(parent: c_int, place: *const CPlace, width: c_int, height: c_int) -> c_int, or 0 => {
+        let place = unsafe { given(place) }?.read(width, height)?;
+        with(|l| {
+            window_of(&l.windows, parent, &[NORMAL, POPUP])?;
+            let opened = l.windows.popup(parent, place, width, height);
+            opened.ok_or_else(|| Refused(SYSTEM, "the desktop has no popups for it".into()))
+        })
+    }
 
-#[no_mangle]
-extern "C" fn kn_close(window: c_int) {
-    windows(|w| w.close(window))
-}
+    fn kn_popup_move(popup: c_int, place: *const CPlace, width: c_int, height: c_int) -> c_int, or 0 => {
+        let place = unsafe { given(place) }?.read(width, height)?;
+        with(|l| {
+            window_of(&l.windows, popup, &[POPUP])?;
+            Ok(l.windows.move_popup(popup, place, width, height) as c_int)
+        })
+    }
 
-#[no_mangle]
-unsafe extern "C" fn kn_set_title(window: c_int, title: *const c_char) {
-    let title = unsafe { text(title) };
-    windows(|w| w.set_title(window, &title))
-}
-
-#[no_mangle]
-extern "C" fn kn_set_parent(window: c_int, parent: c_int) {
-    windows(|w| w.set_parent(window, parent))
-}
-
-#[no_mangle]
-extern "C" fn kn_set_limits(window: c_int, min_width: c_int, min_height: c_int, max_width: c_int, max_height: c_int) {
-    let fit = |w: c_int, h: c_int| (w.max(0), h.max(0));
-    windows(|w| w.set_limits(window, fit(min_width, min_height), fit(max_width, max_height)))
-}
-
-#[no_mangle]
-extern "C" fn kn_set_state(window: c_int, state: c_int, set: c_int) {
-    windows(|w| w.set_state(window, state, set != 0))
-}
-
-#[no_mangle]
-extern "C" fn kn_minimize(window: c_int) {
-    windows(|w| w.minimize(window))
-}
-
-#[no_mangle]
-extern "C" fn kn_start_move(window: c_int) {
-    windows(|w| w.start_move(window))
-}
-
-#[no_mangle]
-extern "C" fn kn_start_resize(window: c_int, sides: c_int) {
-    windows(|w| w.start_resize(window, sides))
-}
-
-#[no_mangle]
-extern "C" fn kn_draw(window: c_int, top: u64, width: c_int, height: c_int) -> c_int {
-    // No screen is larger, and the size in bytes has to fit in 31 bits.
-    let size = |v: c_int| u32::try_from(v).ok().filter(|v| (1..=16384).contains(v));
-    let (Some(w), Some(h)) = (size(width), size(height)) else { return 0 };
-    on(top, 0, |l, id| {
-        if !l.windows.is_ready(window) {
-            return 0;
+    fn kn_draw(window: c_int, top: u64, width: c_int, height: c_int) -> c_int, or 0 => {
+        for v in [width, height] {
+            range("the size", v, 1..=MOST)?;
         }
-        l.ui.settle(id);
-        l.pixels.clear();
-        l.pixels.resize((w * h) as usize, 0);
-        l.ui.paint_tree(id, &mut l.pixels, w as usize, 1.0);
-        match l.windows.show(window, (w, h), &l.pixels) {
-            Ok(()) => 1,
-            Err(e) => {
-                eprintln!("libknight: can't draw: {e}");
-                0
+        on(top, |l, id| {
+            window_of(&l.windows, window, &[NORMAL, POPUP, ICON])?;
+            if !l.windows.is_ready(window) {
+                return Ok(0);
             }
+            let (w, h) = (width as u32, height as u32);
+            l.ui.settle(id);
+            l.pixels.clear();
+            l.pixels.resize((w * h) as usize, 0);
+            l.ui.paint_tree(id, &mut l.pixels, w as usize, 1.0);
+            let shown = l.windows.show(window, (w, h), &l.pixels);
+            shown.map(|_| 1).map_err(|e| Refused(SYSTEM, format!("can't draw: {e}")))
+        })
+    }
+}
+
+does! {
+    fn kn_close(window: c_int) {
+        if window == 0 {
+            return Ok(());
         }
-    })
-}
+        with(|l| {
+            window_of(&l.windows, window, &[NORMAL, POPUP, ICON])?;
+            Ok(l.windows.close(window))
+        })
+    }
 
-#[no_mangle]
-extern "C" fn kn_want_frame(window: c_int) {
-    windows(|w| w.want_frame(window))
-}
+    fn kn_set_title(number: c_int, title: *const c_char) {
+        let title = unsafe { text(title) }?;
+        window(number, |w| w.set_title(number, &title))
+    }
 
-#[no_mangle]
-unsafe extern "C" fn kn_set_cursor(name: *const c_char) {
-    let name = unsafe { text(name) };
-    windows(|w| w.set_cursor(&name))
+    fn kn_set_parent(number: c_int, parent: c_int) {
+        with(|l| {
+            window_of(&l.windows, number, &[NORMAL])?;
+            if parent != 0 {
+                window_of(&l.windows, parent, &[NORMAL])?;
+            }
+            if parent == number {
+                return refuse(VALUE, "a window can't be its own parent");
+            }
+            Ok(l.windows.set_parent(number, parent))
+        })
+    }
+
+    fn kn_set_limits(number: c_int, min_width: c_int, min_height: c_int, max_width: c_int, max_height: c_int) {
+        for v in [min_width, min_height, max_width, max_height] {
+            range("the limit", v, 0..=c_int::MAX)?;
+        }
+        if (max_width != 0 && max_width < min_width) || (max_height != 0 && max_height < min_height) {
+            return refuse(VALUE, "the most is less than the least");
+        }
+        window(number, |w| w.set_limits(number, (min_width, min_height), (max_width, max_height)))
+    }
+
+    fn kn_set_state(number: c_int, state: c_int, set: c_int) {
+        range("the state", state, 1..=2)?;
+        window(number, |w| w.set_state(number, state, set != 0))
+    }
+
+    fn kn_minimize(number: c_int) {
+        window(number, |w| w.minimize(number))
+    }
+
+    fn kn_start_move(number: c_int) {
+        window(number, |w| w.start_move(number))
+    }
+
+    fn kn_start_resize(number: c_int, sides: c_int) {
+        bits("the sides", sides as c_uint, 15)?;
+        if sides == 0 || sides & 3 == 3 || sides & 12 == 12 {
+            return refuse(VALUE, "it has to be a side or a corner");
+        }
+        window(number, |w| w.start_resize(number, sides))
+    }
+
+    fn kn_want_frame(window: c_int) {
+        with(|l| {
+            window_of(&l.windows, window, &[NORMAL, POPUP, ICON])?;
+            Ok(l.windows.want_frame(window))
+        })
+    }
+
+    fn kn_set_cursor(name: *const c_char) {
+        let name = unsafe { text(name) }?;
+        windows(|w| w.set_cursor(&name))
+    }
 }
 
 // Events.
 
-#[repr(C)]
+sized! { "KnEvent"
 struct CEvent {
     kind: c_int,
     window: c_int,
@@ -792,180 +859,136 @@ struct CEvent {
     fd: c_int,
     text: [c_char; 128],
 }
-
-#[no_mangle]
-extern "C" fn kn_fd() -> c_int {
-    with(-1, |l| Some(fd_of(&l.windows.watch())))
 }
 
-#[no_mangle]
-extern "C" fn kn_timeout() -> c_int {
-    // Rounded up, or it would wait for nothing a few times.
-    with(-1, |l| l.windows.timeout().map(|t| t.as_micros().div_ceil(1000) as c_int))
+gives! {
+    fn kn_fd() -> c_int, or -1 => {
+        windows(|w| w.source() as c_int)
+    }
+
+    fn kn_timeout() -> c_int, or -1 => {
+        windows(|w| w.timeout().unwrap_or(-1))
+    }
+
+    fn kn_next(to: *mut CEvent) -> c_int, or 0 => {
+        let to = unsafe { room(to) }?;
+        to.fd = -1;
+        let Some(e) = windows(|w| w.next())? else { return Ok(0) };
+        (to.kind, to.window, to.time, to.modifiers) = (e.kind, e.window, e.time, e.modifiers);
+        (to.x, to.y, to.width, to.height, to.state) = (e.x, e.y, e.width, e.height, e.state);
+        (to.button, to.down, to.precise) = (e.button, e.down, e.precise);
+        (to.code, to.symbol, to.key, to.fd) = (e.code, e.symbol, e.key, e.handle as c_int);
+        copy_text(&mut to.text, &e.text);
+        Ok(1)
+    }
 }
 
-#[no_mangle]
-unsafe extern "C" fn kn_next(to: *mut CEvent) -> c_int {
-    let Some(to) = (unsafe { to.as_mut() }) else { return 0 };
-    // All zeros is fine for it.
-    *to = unsafe { std::mem::zeroed() };
-    to.fd = -1;
-    with(0, |l| {
-        let e = l.windows.next()?;
-        to.modifiers = l.windows.modifiers();
-        match e {
-            Event::Pointer { window, at, time } => {
-                (to.kind, to.window, (to.x, to.y), to.time) = (1, window, at, time);
-            }
-            Event::PointerLeft { window } => (to.kind, to.window) = (2, window),
-            Event::Button { window, at, time, button, down } => {
-                (to.kind, to.window, (to.x, to.y), to.time) = (3, window, at, time);
-                (to.button, to.down) = (button, down as c_int);
-            }
-            Event::Scroll { window, by, time, precise } => {
-                (to.kind, to.window, (to.x, to.y), to.time) = (4, window, by, time);
-                to.precise = precise as c_int;
-            }
-            Event::Key { window, time, code, down, modifiers, stroke } => {
-                (to.kind, to.window, to.time, to.code) = (5, window, time, code as c_int);
-                (to.down, to.modifiers, to.symbol) = (down as c_int, modifiers, stroke.symbol as c_int);
-                to.key = key_number(stroke.key);
-                copy_text(&mut to.text, &stroke.text);
-            }
-            Event::Keys { window, here } => (to.kind, to.window, to.down) = (6, window, here as c_int),
-            Event::Configure { window, size, state } => {
-                (to.kind, to.window, (to.width, to.height), to.state) = (7, window, size, state);
-            }
-            Event::Placed { window, at, size } => {
-                (to.kind, to.window, (to.width, to.height)) = (8, window, size);
-                (to.x, to.y) = (at.0 as f64, at.1 as f64);
-            }
-            Event::Closed { window } => (to.kind, to.window) = (9, window),
-            Event::Frame { window } => (to.kind, to.window) = (10, window),
-            Event::Clipboard => to.kind = 11,
-            Event::Send { format, to: fd, dragged } => {
-                (to.kind, to.fd, to.down) = (12, fd.into_raw_fd(), dragged as c_int);
-                copy_text(&mut to.text, &format);
-            }
-            Event::Lost => to.kind = 13,
-            Event::Gone => to.kind = 14,
-            Event::Over { window, at, time, new } => {
-                (to.kind, to.window, (to.x, to.y), to.time) = (15, window, at, time);
-                to.down = new as c_int;
-            }
-            Event::OverLeft { window } => (to.kind, to.window) = (16, window),
-            Event::Dropped { window } => (to.kind, to.window) = (17, window),
-            Event::Dragged(how) => {
-                (to.kind, to.state) = match how {
-                    Dragged::Over(action) => (18, action as c_int),
-                    Dragged::Dropped => (19, 0),
-                    Dragged::Done => (20, 1),
-                    Dragged::Cancelled => (20, 0),
-                }
-            }
-        }
-        Some(1)
-    })
+does! {
+    fn kn_flush() {
+        windows(|w| w.flush())
+    }
+
+    fn kn_copy(formats: *const *const c_char, count: c_int) {
+        let formats = unsafe { texts(formats, count) }?;
+        windows(|w| w.copy(formats))
+    }
 }
 
-#[no_mangle]
-extern "C" fn kn_flush() {
-    windows(|w| w.flush())
-}
-
-// Clipboard.
-
-#[no_mangle]
-unsafe extern "C" fn kn_copy(formats: *const *const c_char, count: c_int) {
-    let formats: Vec<String> = unsafe { list(formats, count) }.iter().map(|f| unsafe { text(*f) }).collect();
-    windows(|w| w.copy(&formats))
-}
-
-#[repr(C)]
-struct KnScreen {
+sized! { "KnScreen"
+struct CScreen {
     place: [c_int; 4],
     real: [c_int; 2],
     rate: c_int,
     scale: c_int,
     name: [c_char; 32],
 }
-
-#[no_mangle]
-unsafe extern "C" fn kn_screens(out: *mut KnScreen, most: c_int) -> c_int {
-    with(0, |l| {
-        let all: Vec<_> = l.windows.screens().cloned().collect();
-        for (i, s) in all.iter().enumerate().take(if out.is_null() { 0 } else { most.max(0) as usize }) {
-            let (w, h) = (s.size.0 / s.scale, s.size.1 / s.scale);
-            let mut name = [0; 32];
-            copy_text(&mut name, &s.name);
-            let (place, real) = ([s.at.0, s.at.1, w, h], [s.real.0, s.real.1]);
-            unsafe { out.add(i).write(KnScreen { place, real, rate: s.rate, scale: s.scale, name }) };
-        }
-        Some(all.len() as c_int)
-    })
 }
 
-#[no_mangle]
-unsafe extern "C" fn kn_formats(buffer: *mut c_char, size: c_int) -> c_int {
-    let all = with(String::new(), |l| Some(l.windows.formats().join("\n")));
-    if !buffer.is_null() && size > 0 {
+/// Put as much of a list as fits there, and return how long all of it is.
+unsafe fn lines(all: Vec<String>, buffer: *mut c_char, size: c_int) -> Checked<c_int> {
+    let all = all.join("\n");
+    range("the size", size, 0..=c_int::MAX)?;
+    if size > 0 {
+        unsafe { place(buffer) }?;
         copy_text(unsafe { std::slice::from_raw_parts_mut(buffer, size as usize) }, &all);
     }
-    all.len() as c_int
+    Ok(all.len() as c_int)
 }
 
-#[no_mangle]
-unsafe extern "C" fn kn_paste(format: *const c_char) -> c_int {
-    let format = unsafe { text(format) };
-    with(-1, |l| l.windows.paste(&format).map(into_fd))
+gives! {
+    fn kn_screens(out: *mut CScreen, most: c_int) -> c_int, or 0 => {
+        range("the number", most, 0..=c_int::MAX)?;
+        let all = windows(|w| w.screens())?;
+        for (i, s) in all.iter().enumerate().take(most as usize) {
+            let to = unsafe { room(out.wrapping_add(i)) }?;
+            to.place = [s.x, s.y, s.width, s.height];
+            to.real = [s.real_width, s.real_height];
+            (to.rate, to.scale) = (s.rate, s.scale);
+            copy_text(&mut to.name, &s.name);
+        }
+        Ok(all.len() as c_int)
+    }
+
+    fn kn_formats(buffer: *mut c_char, size: c_int) -> c_int, or 0 => {
+        let all = windows(|w| w.formats())?;
+        unsafe { lines(all, buffer, size) }
+    }
+
+    fn kn_paste(format: *const c_char) -> c_int, or -1 => {
+        let format = unsafe { text(format) }?;
+        Ok(windows(|w| w.paste(&format))?.map_or(-1, |h| h.into_number() as c_int))
+    }
 }
 
 // Dragging.
 
-#[no_mangle]
-extern "C" fn kn_drag_icon(x: c_int, y: c_int) -> c_int {
-    with(0, |l| Some(l.windows.icon((x, y))))
-}
+const ACTIONS: c_uint = 7;
 
-#[no_mangle]
-unsafe extern "C" fn kn_drag(
-    from: c_int,
-    icon: c_int,
-    formats: *const *const c_char,
-    count: c_int,
-    actions: c_int,
-) -> c_int {
-    let formats: Vec<String> = unsafe { list(formats, count) }.iter().map(|f| unsafe { text(*f) }).collect();
-    with(0, |l| Some(l.windows.drag(from, icon, &formats, actions as u32) as c_int))
-}
-
-#[no_mangle]
-unsafe extern "C" fn kn_drag_formats(buffer: *mut c_char, size: c_int) -> c_int {
-    let all = with(String::new(), |l| Some(l.windows.drag_formats().join("\n")));
-    if !buffer.is_null() && size > 0 {
-        copy_text(unsafe { std::slice::from_raw_parts_mut(buffer, size as usize) }, &all);
+gives! {
+    fn kn_drag_icon(x: c_int, y: c_int) -> c_int, or 0 => {
+        windows(|w| w.icon(x, y))
     }
-    all.len() as c_int
+
+    fn kn_drag(from: c_int, icon: c_int, formats: *const *const c_char, count: c_int, actions: c_int) -> c_int, or 0 => {
+        let formats = unsafe { texts(formats, count) }?;
+        bits("the actions", actions as c_uint, ACTIONS)?;
+        with(|l| {
+            window_of(&l.windows, from, &[NORMAL, POPUP])?;
+            if icon != 0 {
+                window_of(&l.windows, icon, &[ICON])?;
+            }
+            Ok(l.windows.drag(from, icon, formats, actions as u32) as c_int)
+        })
+    }
+
+    fn kn_drag_formats(buffer: *mut c_char, size: c_int) -> c_int, or 0 => {
+        let all = windows(|w| w.drag_formats())?;
+        unsafe { lines(all, buffer, size) }
+    }
+
+    fn kn_drag_read(format: *const c_char) -> c_int, or -1 => {
+        let format = unsafe { text(format) }?;
+        Ok(windows(|w| w.drag_read(&format))?.map_or(-1, |h| h.into_number() as c_int))
+    }
 }
 
-#[no_mangle]
-unsafe extern "C" fn kn_drag_answer(format: *const c_char, actions: c_int, best: c_int) {
-    let format = (!format.is_null()).then(|| unsafe { text(format) });
-    windows(|w| w.drag_answer(format.as_deref(), actions as u32, best as u32))
-}
+does! {
+    fn kn_drag_answer(format: *const c_char, actions: c_int, best: c_int) {
+        let format = if format.is_null() { None } else { Some(unsafe { text(format) }?) };
+        for a in [actions, best] {
+            bits("the actions", a as c_uint, ACTIONS)?;
+        }
+        windows(|w| w.drag_answer(format, actions as u32, best as u32))
+    }
 
-#[no_mangle]
-unsafe extern "C" fn kn_drag_read(format: *const c_char) -> c_int {
-    let format = unsafe { text(format) };
-    with(-1, |l| l.windows.drag_read(&format).map(into_fd))
-}
+    fn kn_drag_finish(taken: c_int) {
+        windows(|w| w.drag_finish(taken != 0))
+    }
 
-#[no_mangle]
-extern "C" fn kn_drag_finish(taken: c_int) {
-    windows(|w| w.drag_finish(taken != 0))
-}
-
-#[no_mangle]
-extern "C" fn kn_set_hotspot(icon: c_int, x: c_int, y: c_int) {
-    windows(|w| w.set_hotspot(icon, (x, y)))
+    fn kn_set_hotspot(icon: c_int, x: c_int, y: c_int) {
+        with(|l| {
+            window_of(&l.windows, icon, &[ICON])?;
+            Ok(l.windows.set_hotspot(icon, x, y))
+        })
+    }
 }

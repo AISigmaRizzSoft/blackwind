@@ -6,80 +6,10 @@ use crate::input::Action;
 use crate::style::{Origin, Style, Styles};
 use crate::text::Fonts;
 use cosmic_text::Buffer;
+pub use knight::{Align, Id, Image, Press, Rect};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-
-/// Names a widget. Stays valid until the widget is removed, and is never
-/// reused after that.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-pub struct Id {
-    pub(crate) index: u32,
-    pub(crate) age: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct Rect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-impl Rect {
-    pub fn contains(&self, x: f32, y: f32) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
-    }
-
-    /// Smaller by this much at the top, right, bottom and left.
-    pub fn shrink(&self, [t, r, b, l]: [f32; 4]) -> Rect {
-        Rect { x: self.x + l, y: self.y + t, w: (self.w - l - r).max(0.0), h: (self.h - t - b).max(0.0) }
-    }
-
-    /// The smallest one around both.
-    pub fn around(&self, o: &Rect) -> Rect {
-        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
-        let (r, b) = ((self.x + self.w).max(o.x + o.w), (self.y + self.h).max(o.y + o.h));
-        Rect { x, y, w: r - x, h: b - y }
-    }
-
-    pub fn overlap(&self, o: &Rect) -> Rect {
-        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
-        let (r, b) = ((self.x + self.w).min(o.x + o.w), (self.y + self.h).min(o.y + o.h));
-        Rect { x, y, w: (r - x).max(0.0), h: (b - y).max(0.0) }
-    }
-}
-
-impl Id {
-    /// For other languages. Never 0.
-    pub fn number(self) -> u64 {
-        (self.age as u64) << 32 | (self.index as u64 + 1)
-    }
-
-    pub fn from_number(n: u64) -> Option<Id> {
-        Some(Id { index: (n as u32).checked_sub(1)?, age: (n >> 32) as u32 })
-    }
-}
-
-/// What to do with space a widget doesn't need.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Align {
-    #[default]
-    Fill,
-    Start,
-    Center,
-    End,
-}
-
-/// What pressing a button does.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Press {
-    Click,
-    /// Stays down until pressed again.
-    Toggle,
-    /// Like toggle, but lets go of the others with the same parent.
-    Radio,
-}
 
 /// The text being edited in an entry.
 #[derive(Default)]
@@ -95,44 +25,6 @@ pub(crate) struct Field {
     pub scroll: f32,
     /// What to show for each character of a password.
     pub hidden: Option<char>,
-}
-
-/// Pixels from the top left, 0xAARRGGBB with colors premultiplied. Copies share
-/// them.
-#[derive(Clone, PartialEq)]
-pub struct Image {
-    pub(crate) width: usize,
-    pub(crate) pixels: Rc<Vec<u32>>,
-}
-
-impl Image {
-    /// None if the number of pixels doesn't fit.
-    pub fn new(width: usize, height: usize, pixels: Vec<u32>) -> Option<Image> {
-        let good = width > 0 && height > 0 && width.checked_mul(height) == Some(pixels.len());
-        good.then(|| Image { width, pixels: Rc::new(pixels) })
-    }
-
-    /// 0xAARRGGBB, premultiplied, row by row.
-    pub fn pixels(&self) -> &[u32] {
-        &self.pixels
-    }
-
-    pub fn width(&self) -> usize {
-        self.width
-    }
-    pub fn height(&self) -> usize {
-        self.pixels.len() / self.width
-    }
-
-    /// The same, enlarged or shrunk to cover this many pixels exactly. Drawing
-    /// one that has the right size already is much faster.
-    pub fn covering(&self, width: usize, height: usize) -> Image {
-        let (width, height) = (width.max(1), height.max(1));
-        let mut pixels = vec![0; width * height];
-        let area = Rect { x: 0.0, y: 0.0, w: width as f32, h: height as f32 };
-        crate::paint::draw_covering(&mut pixels, width, area, self);
-        Image { width, pixels: Rc::new(pixels) }
-    }
 }
 
 pub(crate) enum Kind {

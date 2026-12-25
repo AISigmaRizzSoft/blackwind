@@ -261,7 +261,7 @@ static int find_picture(const char *url, KnPicture *to, void *data) {
             guint a = n > 3 ? p[3] : 255;
             pixels[(gsize) y * w + x] = a << 24 | (p[0] * a + 127) / 255 << 16 | (p[1] * a + 127) / 255 << 8 | (p[2] * a + 127) / 255;
         }
-    *to = (KnPicture) {0, 0, w, h, pixels};
+    *to = (KnPicture) {sizeof(KnPicture), 0, 0, w, h, pixels};
     g_object_unref(b);
     return TRUE;
 }

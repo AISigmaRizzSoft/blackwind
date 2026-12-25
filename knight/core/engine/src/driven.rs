@@ -95,6 +95,15 @@ pub struct Drawing {
 }
 
 impl Ui {
+    /// Whether it is a text that isn't edited.
+    pub fn is_label(&self, id: Id) -> bool {
+        matches!(self.node(id).kind, Kind::Label { .. })
+    }
+
+    pub fn is_entry(&self, id: Id) -> bool {
+        matches!(self.node(id).kind, Kind::Entry(_))
+    }
+
     /// Something to draw a tree of its own in, or a part of one.
     pub fn plain(&mut self, name: &str) -> Id {
         let id = self.column(0.0);
@@ -421,7 +430,7 @@ mod tests {
     use crate::Fonts;
 
     fn ui() -> Ui {
-        Ui::new(Fonts::in_folder(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testing/fonts").as_ref()).unwrap(), "x")
+        Ui::new(Fonts::in_folder(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../testing/fonts").as_ref()).unwrap(), "x")
     }
 
     fn at(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -454,8 +463,8 @@ mod tests {
         ui.put(red, Rect { x: 10.0, y: 5.0, w: 3.0, h: 4.0 });
         let p = ui.picture(red, 1.0).unwrap();
         let red_ones = |pixels: &[u32]| pixels.iter().filter(|p| **p == 0xffff0000).count();
-        assert_eq!(red_ones(&p.image.pixels), 12);
-        assert_eq!(p.image.pixels[(-p.y) as usize * p.image.width + (-p.x) as usize], 0xffff0000);
+        assert_eq!(red_ones(p.image.pixels()), 12);
+        assert_eq!(p.image.pixels()[(-p.y) as usize * p.image.width() + (-p.x) as usize], 0xffff0000);
         // Then it isn't drawn with the others.
         let mut pixels = vec![0; 400];
         for (on, count) in [(false, 12), (true, 0)] {
@@ -464,7 +473,7 @@ mod tests {
             ui.paint_tree(top, &mut pixels, 20, 1.0);
             assert_eq!(red_ones(&pixels), count);
         }
-        assert!(ui.picture(red, 1.0).is_some_and(|p| red_ones(&p.image.pixels) == 12));
+        assert!(ui.picture(red, 1.0).is_some_and(|p| red_ones(p.image.pixels()) == 12));
     }
 
     #[test]

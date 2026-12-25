@@ -113,8 +113,9 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `libs/bwbus` | Messages and client for systemb's bus. `shared` in it is the library itself, `libbwbus.so` |
 | `libs/bwwm` | Shared memory protocol between compositor and interface layers |
 | `libs/bw-app` | Connects the engine to a window, the keyboard and the user's settings |
-| `knight/core` | libknight's engine: widgets, CSS, layout, text, drawing, input, accessibility |
-| `knight/layers/c` | `libknight.so`: the engine for C and C++, with windows on Wayland |
+| `knight/core` | libknight for our own programs. `engine` in it has the widgets, CSS, layout, text, drawing, input and accessibility, and `shared` makes `libknight.so` of it |
+| `knight/layers/c` | The part of `libknight.so` for toolkits in other languages: plain C functions that check everything |
+| `knight/layers/wayland` | `libknight_wayland.so`: windows for those toolkits |
 | `knight/layers/gtk4` | A stand-in for GTK 4 that draws with `libknight.so` (being written) |
 | `systemb` | Session broker |
 | `compositor` | Windows, focus, input, drawing |
@@ -178,7 +179,7 @@ This format is provisional: a specification for themes is being designed, and wi
 ## Making a window
 
 [`shell/settings`](shell/settings/src/main.rs) shows how. The look is CSS: colors and widgets are in
-[`base.css`](knight/core/src/base.css), and the user can override anything in
+[`base.css`](knight/core/engine/src/base.css), and the user can override anything in
 `~/.config/blackwind/theme.css`. For example:
 
 ```css

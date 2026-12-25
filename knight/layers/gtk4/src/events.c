@@ -690,12 +690,12 @@ static gboolean show_tip(gpointer data) {
             continue;
         }
         float tw, th, base;
-        KnStyle s, t;
+        KnStyle s = {sizeof s}, t = {sizeof t};
         tip_node = kn_node(KN_BOX, "tooltip");
         tip_text = kn_node(KN_TEXT, "label");
         kn_insert(tip_node, tip_text, 0);
         kn_set_text(tip_text, text);
-        kn_set_lines(tip_text, &(KnLines) {.wrap = 1});
+        kn_set_lines(tip_text, &(KnLines) {sizeof(KnLines), .wrap = 1});
         kn_style(tip_node, &s);
         kn_style(tip_text, &t);
         kn_text_size(tip_text, 400, &tw, &th, &base);
@@ -703,7 +703,7 @@ static gboolean show_tip(gpointer data) {
         int width = ceil(iw + kg_side(&s, 1) + kg_side(&s, 3)), height = ceil(ih + kg_side(&s, 0) + kg_side(&s, 2));
         kn_put(tip_text, kg_side(&s, 3), kg_side(&s, 0), iw, ih);
         kn_put(tip_node, 0, 0, width, height);
-        KnPlace p = {px, py, 1, 1, KN_BOTTOM, KN_BOTTOM, 0, 20, 0, 1, 0};
+        KnPlace p = {sizeof p, px, py, 1, 1, KN_BOTTOM, KN_BOTTOM, 0, 20, 0, 1, 0};
         tip_window = kn_popup(over->number, &p, width, height);
         tip_for = w;
         g_free(text);

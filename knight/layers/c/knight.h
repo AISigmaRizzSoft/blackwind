@@ -3,7 +3,15 @@
  * windows. The toolkit decides where things go and what input means.
  *
  * Everything belongs to the thread that called kn_open. Text is UTF-8, positions
- * in it are bytes, and lengths are in pixels. Strings are copied. */
+ * in it are bytes, and lengths are in pixels. Strings are copied.
+ *
+ * What makes no sense changes nothing and is an error. Functions with nothing to
+ * tell return 0, or one of KN_ERR_... if they failed. The others return what they
+ * do when there is nothing, which is 0 or "" unless it says something else here.
+ * kn_error tells which of the two it was.
+ *
+ * The first field of each struct is its size: KnLines lines = {sizeof lines, ...}.
+ * That goes for those that are filled in here too, and for all in a list. */
 #pragma once
 #include <stdint.h>
 #ifdef __cplusplus
@@ -11,12 +19,33 @@ extern "C" {
 #endif
 
 /* Goes up when something here changes that is not only an addition. */
-#define KN_VERSION 1
+#define KN_VERSION 2
 
-/* Connect to the desktop. 0 if that worked. */
+enum {
+    KN_ERR_CLOSED = -101,   /* kn_open has to work first */
+    KN_ERR_VERSION = -102,  /* this library is of another version */
+    KN_ERR_THREAD = -103,   /* only the thread that called kn_open can use it */
+    KN_ERR_BUSY = -104,     /* called from a callback that may not */
+    KN_ERR_NULL = -105,     /* something is missing */
+    KN_ERR_SIZE = -106,     /* a struct has the wrong size */
+    KN_ERR_TEXT = -107,     /* a text isn't UTF-8 */
+    KN_ERR_VALUE = -108,    /* a number that means nothing or can't be */
+    KN_ERR_NODE = -109,     /* there is no such widget */
+    KN_ERR_WINDOW = -110,   /* there is no such window */
+    KN_ERR_KIND = -111,     /* the widget or window is of another kind */
+    KN_ERR_SYSTEM = -112,   /* the desktop or system can't do it */
+    KN_ERR_BROKEN = -113,   /* something is wrong in this library */
+};
+/* Why the last call from this thread failed, or 0 if it didn't. */
+int kn_error(void);
+/* The same in words, for the last call that failed, until the next one does. */
+const char *kn_error_text(void);
+
+/* Connect to the desktop. version is KN_VERSION. Nothing else works before this. */
 int kn_open(int version, const char *app);
 
 typedef struct {
+    uint32_t size;
     int x, y, width, height;
     int real_width, real_height; /* in millimetres, or 0 */
     int rate;                    /* in thousandths of a hertz, or 0 */
@@ -34,18 +63,18 @@ enum { KN_HOVER = 1, KN_ACTIVE = 2, KN_FOCUS = 4, KN_FOCUS_VISIBLE = 8, KN_FOCUS
        KN_CHECKED = 64, KN_BACKDROP = 128, KN_INDETERMINATE = 256, KN_DROP = 512 };
 
 KnNode kn_node(int kind, const char *name); /* not in anything yet */
-void kn_free(KnNode); /* and all that is in it */
-void kn_insert(KnNode parent, KnNode child, int at); /* -1 for the end */
-void kn_detach(KnNode);
-void kn_set_name(KnNode, const char *name);
-void kn_set_id(KnNode, const char *id);
-void kn_set_class(KnNode, const char *name, int on);
-void kn_set_states(KnNode, unsigned states);
-void kn_set_visible(KnNode, int on);
-void kn_set_opacity(KnNode, double opacity);
-void kn_set_clip(KnNode, int on); /* cut off what is outside */
+int kn_free(KnNode); /* and all that is in it. 0 is fine. */
+int kn_insert(KnNode parent, KnNode child, int at); /* -1 for the end */
+int kn_detach(KnNode);
+int kn_set_name(KnNode, const char *name);
+int kn_set_id(KnNode, const char *id);
+int kn_set_class(KnNode, const char *name, int on);
+int kn_set_states(KnNode, unsigned states);
+int kn_set_visible(KnNode, int on);
+int kn_set_opacity(KnNode, double opacity);
+int kn_set_clip(KnNode, int on); /* cut off what is outside */
 /* The box inside of the margin, from the corner of what it is in. */
-void kn_put(KnNode, double x, double y, double w, double h);
+int kn_put(KnNode, double x, double y, double w, double h); /* negative sizes are 0 */
 /* The innermost one at a point, or 0. If skip says yes, it and all in it don't count.
  * It must not call anything here. */
 KnNode kn_at(KnNode top, double x, double y, int (*skip)(KnNode, void *), void *data);
@@ -53,6 +82,7 @@ KnNode kn_at(KnNode top, double x, double y, int (*skip)(KnNode, void *), void *
 /* ---- Styles ---- */
 
 typedef struct {
+    uint32_t size;
     float margin[4], border[4], padding[4]; /* top, right, bottom, left */
     float min_width, min_height;
     float gap[2];    /* between the widgets in it, across and down */
@@ -65,35 +95,37 @@ typedef struct {
     int weight, italic;
     char font[64]; /* the first family that is wanted */
 } KnStyle;
-void kn_style(KnNode, KnStyle *);
+int kn_style(KnNode, KnStyle *);
 /* Style sheets of the toolkit and app, on top of the usual look. The theme comes
  * after it. Any rule of a higher level wins over all of the lower ones, and each level
  * has one style sheet. For each problem, say is called with the line and what it is. */
-void kn_set_css(int level, const char *css, void (*say)(int line, const char *problem, void *), void *data);
+int kn_set_css(int level, const char *css, void (*say)(int line, const char *problem, void *), void *data);
 int kn_color(const char *name, uint32_t *color); /* from @define-color; 0 if there is none */
-int kn_is_dark(void);
+int kn_is_dark(void); /* 1 if it can't tell */
 
 /* ---- Pictures ---- */
 
 typedef struct {
+    uint32_t size;
     int x, y, width, height; /* from the corner of the widget */
     const uint32_t *pixels;  /* 0xAARRGGBB, premultiplied, width * height of them */
 } KnPicture;
 /* What to draw below and above the widgets in one. Pixels are copied. */
-void kn_set_pictures(KnNode, const KnPicture *below, int n_below, const KnPicture *above, int n_above);
+int kn_set_pictures(KnNode, const KnPicture *below, int n_below, const KnPicture *above, int n_above);
 
 /* Find the pictures that style sheets name. It may not use this library, and pixels are copied. */
 typedef int (*KnFind)(const char *url, KnPicture *, void *data);
-void kn_set_picture_source(KnFind, void *data);
-/* A widget with all that is in it, at a scale. Pixels are there until the next call. */
-void kn_paint(KnNode, double scale, KnPicture *);
+int kn_set_picture_source(KnFind, void *data);
+/* A widget with all that is in it, at a scale from 0.01 to 16. Pixels are there until the next call. */
+int kn_paint(KnNode, double scale, KnPicture *);
 /* Don't draw it with the rest, as something else has a picture of it. */
-void kn_set_elsewhere(KnNode, int on);
+int kn_set_elsewhere(KnNode, int on);
 
 /* ---- Text ---- */
 
 enum { KN_CUT_NOTHING, KN_CUT_START, KN_CUT_MIDDLE, KN_CUT_END };
 typedef struct {
+    uint32_t size;
     int wrap;
     int anywhere; /* also in the middle of words, if one is too long */
     int cut;
@@ -103,6 +135,7 @@ typedef struct {
 } KnLines;
 enum { KN_LINE_NONE, KN_LINE_SINGLE, KN_LINE_DOUBLE, KN_LINE_LOW, KN_LINE_WAVE };
 typedef struct {
+    uint32_t size;
     int start, end;
     int weight, italic; /* -1 for like the rest */
     int underline, strike, overline; /* the first is one of KN_LINE_… */
@@ -114,13 +147,13 @@ typedef struct {
     uint32_t background; /* 0 for none */
     const char *family;  /* names with "," between them, or NULL */
 } KnSpan;
-void kn_set_text(KnNode, const char *text);
-void kn_set_lines(KnNode, const KnLines *);
-void kn_set_spans(KnNode, const KnSpan *, int count);
-void kn_text_widths(KnNode, float *longest_word, float *all);
-void kn_text_size(KnNode, float width, float *w, float *h, float *baseline); /* any width if negative */
+int kn_set_text(KnNode, const char *text);
+int kn_set_lines(KnNode, const KnLines *);
+int kn_set_spans(KnNode, const KnSpan *, int count);
+int kn_text_widths(KnNode, float *longest_word, float *all);
+int kn_text_size(KnNode, float width, float *w, float *h, float *baseline); /* any width if negative */
 float kn_width_of(KnNode, const char *text);
-void kn_line(KnNode, float *height, float *baseline);
+int kn_line(KnNode, float *height, float *baseline);
 int kn_text_at(KnNode, double x, double y); /* from the corner of the content */
 
 /* ---- Entries ---- */
@@ -132,24 +165,25 @@ enum { KN_SHIFT = 1, KN_LOCK = 2, KN_CTRL = 4, KN_ALT = 8, KN_SUPER = 64 };
 /* What an entry wants after a key or text. */
 enum { KN_CHANGED = 1, KN_SUBMITTED = 2, KN_COPY = 4, KN_PASTE = 8 };
 
-void kn_focus_entry(KnNode); /* or 0. Only this one shows a cursor. */
+int kn_focus_entry(KnNode); /* or 0. Only this one shows a cursor. */
 int kn_entry_key(KnNode, int key, unsigned modifiers); /* -1 if it means nothing there */
 int kn_entry_type(KnNode, const char *text);
 const char *kn_text(KnNode); /* until the next call */
 const char *kn_copied(void); /* what KN_COPY is about */
 int kn_entry_at(KnNode, double x); /* across the window */
-void kn_select(KnNode, int from, int to);
-void kn_selection(KnNode, int *from, int *to);
-void kn_set_placeholder(KnNode, const char *text);
-void kn_set_hidden(KnNode, const char *with); /* one character, or NULL */
+int kn_select(KnNode, int from, int to); /* -1 for the end */
+int kn_selection(KnNode, int *from, int *to);
+int kn_set_placeholder(KnNode, const char *text);
+int kn_set_hidden(KnNode, const char *with); /* one character, or NULL */
 float kn_entry_width(KnNode);
-void kn_caret(KnNode, float at[4]); /* x, y, width and height in the window */
+int kn_caret(KnNode, float at[4]); /* x, y, width and height in the window */
 
 /* ---- Windows ---- */
 
 enum { KN_MAXIMIZED = 1, KN_FULLSCREEN = 2, KN_RESIZING = 4, KN_ACTIVATED = 8 };
 enum { KN_TOP = 1, KN_BOTTOM = 2, KN_LEFT = 4, KN_RIGHT = 8 };
 typedef struct {
+    uint32_t size;
     int x, y, width, height; /* what it belongs to, in the parent */
     int anchor, gravity;     /* sides of that, and where to go from there */
     int dx, dy;
@@ -162,22 +196,22 @@ int kn_window(const char *title);
 int kn_popup(int parent, const KnPlace *, int width, int height); /* 0 if it can't */
 /* Another place and size, which KN_PLACED confirms. If 0, close it and open another. */
 int kn_popup_move(int popup, const KnPlace *, int width, int height);
-void kn_close(int window);
-void kn_set_title(int window, const char *title);
-void kn_set_parent(int window, int parent); /* or 0 */
-void kn_set_limits(int window, int min_width, int min_height, int max_width, int max_height); /* 0 for none */
+int kn_close(int window); /* 0 is fine */
+int kn_set_title(int window, const char *title);
+int kn_set_parent(int window, int parent); /* or 0 */
+int kn_set_limits(int window, int min_width, int min_height, int max_width, int max_height); /* 0 for none */
 /* KN_MAXIMIZED or KN_FULLSCREEN */
-void kn_set_state(int window, int state, int on);
-void kn_minimize(int window);
+int kn_set_state(int window, int state, int on);
+int kn_minimize(int window);
 /* While the button is down. The desktop does the rest. */
-void kn_start_move(int window);
-void kn_start_resize(int window, int sides);
-/* Show this tree. 1 if it did, 0 if it has to wait for KN_CONFIGURE or KN_FRAME. */
+int kn_start_move(int window);
+int kn_start_resize(int window, int sides);
+/* Show this tree. 1 if it did, 0 if it has to wait for KN_CONFIGURE or KN_FRAME. At most 16384 pixels each way. */
 int kn_draw(int window, KnNode top, int width, int height);
 /* KN_FRAME will come at the right time for the next picture. */
-void kn_want_frame(int window);
+int kn_want_frame(int window);
 /* CSS names, such as "default", "text", "pointer" and "none". */
-void kn_set_cursor(const char *name);
+int kn_set_cursor(const char *name);
 
 enum {
     KN_POINTER = 1, /* moved, or came in */
@@ -202,6 +236,7 @@ enum {
     KN_DRAG_DONE,   /* somebody took it if state isn't 0 */
 };
 typedef struct {
+    uint32_t size;
     int kind, window;
     double x, y;
     uint32_t time; /* in milliseconds */
@@ -215,14 +250,14 @@ typedef struct {
 
 /* For an event loop: wait until this can be read, or for so many milliseconds if
  * it isn't -1, and then call kn_next until it returns 0. kn_flush before waiting. */
-int kn_fd(void);
+int kn_fd(void); /* or -1 */
 int kn_timeout(void);
 int kn_next(KnEvent *);
-void kn_flush(void);
+int kn_flush(void);
 
 /* ---- Clipboard ---- */
 
-void kn_copy(const char *const *formats, int count); /* none to clear it */
+int kn_copy(const char *const *formats, int count); /* none to clear it */
 int kn_formats(char *buffer, int size); /* a line for each, with what others have copied; returns the length */
 int kn_paste(const char *format); /* a file descriptor to read from without waiting, or -1 */
 
@@ -232,16 +267,16 @@ enum { KN_DRAG_COPY = 1, KN_DRAG_MOVE = 2, KN_DRAG_ASK = 4 };
 /* A window for a picture that moves with the pointer, which is at x and y in it.
  * kn_draw into it at any time after kn_drag, and kn_close it. */
 int kn_drag_icon(int x, int y);
-void kn_set_hotspot(int icon, int x, int y);
+int kn_set_hotspot(int icon, int x, int y);
 /* While a button is down in this window. After this only KN_DRAG... come until it was let go. */
 int kn_drag(int window, int icon, const char *const *formats, int count, int actions);
 /* What is dragged over one of our windows, or was dropped there: like kn_formats and kn_paste */
 int kn_drag_formats(char *buffer, int size);
 int kn_drag_read(const char *format);
 /* Answer each KN_OVER: a format that is wanted, or NULL, and what could be done */
-void kn_drag_answer(const char *format, int actions, int best);
+int kn_drag_answer(const char *format, int actions, int best);
 /* After KN_DROPPED, once everything has been read */
-void kn_drag_finish(int taken);
+int kn_drag_finish(int taken);
 
 #ifdef __cplusplus
 }

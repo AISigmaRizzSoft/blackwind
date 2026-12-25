@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Using the engine from outside, with events only.
-use knight::accesskit::{self, ActionData, ActionRequest, NodeId, TreeId};
-use knight::*;
+use knight_engine::accesskit::{self, ActionData, ActionRequest, NodeId, TreeId};
+use knight_engine::*;
 use std::path::Path;
 
 fn ui() -> Ui {
-    Ui::new(Fonts::in_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fonts")).unwrap(), "Test")
+    Ui::new(Fonts::in_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testing/fonts")).unwrap(), "Test")
 }
 
 fn click(ui: &mut Ui, x: f32, y: f32) {

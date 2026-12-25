@@ -817,7 +817,7 @@ static KnPlace popover_place(GtkPopover *p, int width) {
     const KnStyle *s = kg_css(in->widget);
     r.origin.x += kg_side(s, 3);
     r.origin.y += kg_side(s, 0);
-    KnPlace at = {floorf(r.origin.x), floorf(r.origin.y), MAX(1, ceilf(r.size.width)), MAX(1, ceilf(r.size.height)),
+    KnPlace at = {sizeof at, floorf(r.origin.x), floorf(r.origin.y), MAX(1, ceilf(r.size.width)), MAX(1, ceilf(r.size.height)),
                   0, 0, P(p)->dx, P(p)->dy, 1, 1, P(p)->autohide};
     switch (P(p)->position) {
     case GTK_POS_TOP:

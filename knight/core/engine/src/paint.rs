@@ -9,7 +9,16 @@ use crate::tree::{Id, Image, Kind, Rect, Ui};
 use cosmic_text::{Buffer, Cursor};
 
 /// Draw an image so that it covers this area.
-pub(crate) fn draw_covering(pixels: &mut [u32], width: usize, area: Rect, image: &Image) {
+/// A picture, enlarged or shrunk to cover this many pixels exactly.
+pub fn cover(image: &Image, width: usize, height: usize) -> Image {
+    let (width, height) = (width.max(1), height.max(1));
+    let mut pixels = vec![0; width * height];
+    let area = Rect { x: 0.0, y: 0.0, w: width as f32, h: height as f32 };
+    draw_covering(&mut pixels, width, area, image);
+    Image::new(width, height, pixels).expect("as many pixels as it has")
+}
+
+fn draw_covering(pixels: &mut [u32], width: usize, area: Rect, image: &Image) {
     let height = pixels.len() / width;
     let mut canvas = Canvas { pixels, width: width as i32, height: height as i32, scale: 1.0 };
     canvas.image(area, &Style::default(), image, true, area);
@@ -341,9 +350,9 @@ impl Canvas<'_> {
         let width = self.width as usize;
         let (x0, x1) = (edge(part.x, self.width), edge(part.x + part.w, self.width));
         for y in edge(part.y, self.height)..edge(part.y + part.h, self.height) {
-            let row = (y as f32 - at.y) as usize * image.width;
+            let row = (y as f32 - at.y) as usize * image.width();
             for x in x0..x1 {
-                let p = image.pixels[row + (x as f32 - at.x) as usize];
+                let p = image.pixels()[row + (x as f32 - at.x) as usize];
                 let to = &mut self.pixels[y * width + x];
                 *to = if p >> 24 == 255 { p } else { over(p, *to) };
             }
@@ -366,7 +375,7 @@ impl Canvas<'_> {
                 },
                 Picture::Gradient(_) => None,
             };
-            let own = image.as_ref().map(|i| (i.width as f32 * self.scale, i.height() as f32 * self.scale));
+            let own = image.as_ref().map(|i| (i.width() as f32 * self.scale, i.height() as f32 * self.scale));
             let size = (!b.sizes.is_empty()).then(|| b.sizes[i % b.sizes.len()]);
             let whole = (area.w, area.h);
             let fitted = |cover: bool| {
@@ -418,9 +427,9 @@ impl Canvas<'_> {
                     }
                 }
                 (_, Some(image)) => {
-                    let (sx, sy) = (image.width as f32 / w, image.height() as f32 / h);
+                    let (sx, sy) = (image.width() as f32 / w, image.height() as f32 / h);
                     self.fill(r, radius, inside, |a, b| {
-                        image.near((a - x).rem_euclid(w) * sx, (b - y).rem_euclid(h) * sy, sx, sy)
+                        near(image, (a - x).rem_euclid(w) * sx, (b - y).rem_euclid(h) * sy, sx, sy)
                     });
                 }
                 _ => {}
@@ -430,7 +439,7 @@ impl Canvas<'_> {
 
     fn image(&mut self, area: Rect, style: &Style, image: &Image, cover: bool, clip: Rect) {
         let area = self.scaled(area);
-        let (iw, ih) = (image.width as f32, image.height() as f32);
+        let (iw, ih) = (image.width() as f32, image.height() as f32);
         let (across, down) = (area.w / iw, area.h / ih);
         let scale = if cover { across.max(down) } else { across.min(down) };
         if scale <= 0.0 {
@@ -454,7 +463,7 @@ impl Canvas<'_> {
                     let at = |v: f32, n: usize| v + (n as f32 + 0.5) / samples as f32 - 0.5;
                     let sx = ((at(x, i) - r.x) * step).clamp(0.0, iw - 1.0) as usize;
                     let sy = ((at(y, j) - r.y) * step).clamp(0.0, ih - 1.0) as usize;
-                    let p = image.pixels[sy * image.width + sx];
+                    let p = image.pixels()[sy * image.width() + sx];
                     [16, 8, 0, 24].iter().zip(&mut sum).for_each(|(s, v)| *v += (p >> s & 255) as f32);
                 }
             }
@@ -470,7 +479,7 @@ impl Canvas<'_> {
     fn drawings(&mut self, list: &[Drawing], (x, y): (f32, f32), clip: Rect) {
         for d in list {
             // They have as many pixels as they need.
-            let (w, h) = (d.image.width as f32 / self.scale, d.image.height() as f32 / self.scale);
+            let (w, h) = (d.image.width() as f32 / self.scale, d.image.height() as f32 / self.scale);
             let at = Rect { x: x + d.x, y: y + d.y, w, h };
             self.image(at, &Style::default(), &d.image, false, clip);
         }
@@ -582,23 +591,21 @@ impl Canvas<'_> {
     }
 }
 
-impl Image {
-    /// The color around a point, averaged over what a pixel covers.
-    fn near(&self, x: f32, y: f32, sx: f32, sy: f32) -> Color {
-        let n = |s: f32| (s.ceil() as usize).clamp(if s == 1.0 { 1 } else { 2 }, 6);
-        let (nx, ny, mut sum) = (n(sx), n(sy), [0.0; 4]);
-        for j in 0..ny {
-            for i in 0..nx {
-                let at = |v: f32, i: usize, n: usize, s: f32, size: usize| {
-                    ((v + ((i as f32 + 0.5) / n as f32 - 0.5) * s).max(0.0) as usize).min(size - 1)
-                };
-                let p = self.pixels[at(y, j, ny, sy, self.height()) * self.width + at(x, i, nx, sx, self.width)];
-                [16, 8, 0, 24].iter().zip(&mut sum).for_each(|(s, v)| *v += (p >> s & 255) as f32);
-            }
+/// The color around a point, averaged over what a pixel covers.
+fn near(of: &Image, x: f32, y: f32, sx: f32, sy: f32) -> Color {
+    let n = |s: f32| (s.ceil() as usize).clamp(if s == 1.0 { 1 } else { 2 }, 6);
+    let (nx, ny, mut sum) = (n(sx), n(sy), [0.0; 4]);
+    for j in 0..ny {
+        for i in 0..nx {
+            let at = |v: f32, i: usize, n: usize, s: f32, size: usize| {
+                ((v + ((i as f32 + 0.5) / n as f32 - 0.5) * s).max(0.0) as usize).min(size - 1)
+            };
+            let p = of.pixels()[at(y, j, ny, sy, of.height()) * of.width() + at(x, i, nx, sx, of.width())];
+            [16, 8, 0, 24].iter().zip(&mut sum).for_each(|(s, v)| *v += (p >> s & 255) as f32);
         }
-        let a = sum[3].max(0.01);
-        Color([sum[0] / a, sum[1] / a, sum[2] / a, sum[3] / ((nx * ny) as f32 * 255.0)].map(|v| v.min(1.0)))
     }
+    let a = sum[3].max(0.01);
+    Color([sum[0] / a, sum[1] / a, sum[2] / a, sum[3] / ((nx * ny) as f32 * 255.0)].map(|v| v.min(1.0)))
 }
 
 impl Ui {
@@ -652,7 +659,7 @@ impl Ui {
         let mut all = n.rect.shrink([-more; 4]);
         if !n.clip {
             for d in n.below.iter().chain(&n.above) {
-                let (w, h) = (d.image.width as f32 / scale, d.image.height() as f32 / scale);
+                let (w, h) = (d.image.width() as f32 / scale, d.image.height() as f32 / scale);
                 all = all.around(&Rect { x: n.rect.x + d.x, y: n.rect.y + d.y, w, h });
             }
             all = n.children.iter().fold(all, |all, c| all.around(&self.reach(*c, scale)));
@@ -816,10 +823,10 @@ mod tests {
         let image = Image::new(2, 1, vec![red, 0x80000080]).unwrap();
         assert!(Image::new(2, 2, vec![0; 3]).is_none() && Image::new(0, 0, vec![]).is_none());
         // Twice as large, and what is too wide is cut off on both sides.
-        let c = image.covering(2, 2);
-        assert_eq!((c.width, c.height()), (2, 2));
-        let c = image.covering(4, 2);
-        assert_eq!((c.pixels[0], c.pixels[4]), (red, red));
+        let c = cover(&image, 2, 2);
+        assert_eq!((c.width(), c.height()), (2, 2));
+        let c = cover(&image, 4, 2);
+        assert_eq!((c.pixels()[0], c.pixels()[4]), (red, red));
         // Half see-through blue on white.
         assert_eq!(over(0x80000080, 0xffffffff), 0xff7f7fff);
         assert_eq!(over(0, 0x12345678), 0x12345678);

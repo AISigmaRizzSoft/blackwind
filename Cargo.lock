@@ -532,9 +532,8 @@ dependencies = [
 name = "knight"
 version = "0.1.0"
 dependencies = [
- "accesskit",
- "cosmic-text",
- "unicode-linebreak",
+ "bw-abi",
+ "stabby",
 ]
 
 [[package]]
@@ -542,9 +541,51 @@ name = "knight-c"
 version = "0.1.0"
 dependencies = [
  "bw-app",
+ "knight-engine",
+ "knight-wayland",
+]
+
+[[package]]
+name = "knight-engine"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "cosmic-text",
+ "knight",
+ "unicode-linebreak",
+]
+
+[[package]]
+name = "knight-shared"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "knight",
+ "knight-c",
+ "knight-engine",
+ "stabby",
+]
+
+[[package]]
+name = "knight-wayland"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "bwos",
+ "stabby",
+]
+
+[[package]]
+name = "knight-wayland-shared"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "bw-app",
  "bwos",
  "bwwm",
  "knight",
+ "knight-wayland",
+ "stabby",
  "wayland-client",
  "wayland-protocols",
 ]

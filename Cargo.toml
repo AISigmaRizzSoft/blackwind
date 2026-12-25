@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["libs/*", "libs/*/shared", "systemb", "compositor", "screen", "layers/*", "shell/*", "compat/*", "knight/core", "knight/layers/*", "testing"]
+members = ["libs/*", "libs/*/shared", "systemb", "compositor", "screen", "layers/*", "shell/*", "compat/*", "knight/core", "knight/core/engine", "knight/core/shared", "knight/layers/*", "knight/layers/*/shared", "testing"]
 # These are in C and have their own build.sh.
 exclude = ["knight/layers/gtk4", "compat/wine", "experiments"]
 
@@ -19,6 +19,9 @@ bw32 = { path = "libs/bw32" }
 bw-app = { path = "libs/bw-app" }
 bw-native = { path = "layers/native" }
 knight = { path = "knight/core" }
+knight-engine = { path = "knight/core/engine" }
+knight-c = { path = "knight/layers/c" }
+knight-wayland = { path = "knight/layers/wayland" }
 accesskit = "0.25"
 drm = "0.15"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }

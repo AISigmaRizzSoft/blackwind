@@ -493,7 +493,20 @@ GTK layer until it is done.
    - `testing/libraries.sh` starts a real program without the library, with a broken one, with one that isn't ours and
      with another version.
 2. The same for `knight/core`. Its Wayland client moves to a library of its own, and `knight/layers/c` becomes
-   the checked `extern "C"` side of `libknight.so`. Check that no other file contains the engine.
+   the checked `extern "C"` side of `libknight.so`. Check that no other file contains the engine. **Done 2026-12-25:**
+   - `knight/core` is the interface crate, `knight/core/engine` the engine, and `knight/core/shared` makes
+     `libknight.so` of that and `knight/layers/c`. Programs didn't change. `testing/libraries.sh` makes sure that the
+     engine is in no other file.
+   - `knight/layers/wayland` is the Wayland client. `libknight.so` loads it when a toolkit calls `kn_open`, so windows
+     on something else could take its place.
+   - An interface crate lists the functions of an object once. `bw_abi::table!` and `bw_abi::serve!` make both sides
+     from that list, so they can't differ.
+   - `knight.h` is version 2. Every struct starts with its size, functions return an error or have `kn_error`, and
+     `kn_error_text` says it in words. Each kind of error is also printed once. `testing/apps/knight-wrong.h` calls
+     every function wrongly, and `check.sh` fails if one is missing there. All 109 demos of GTK run without an error.
+   - Not in the interface for our own programs yet, as none uses it: accessibility, and layout by a toolkit.
+   - Found on the way, and older than this: GNOME's terminal (`kgx`) shows no text with our GTK. It did on
+     2026-12-24. To be fixed before or with the file that it is about.
 3. The other libraries.
 4. `gtk-shared` and `gtk4` in Rust. The C is replaced one file at a time in the same `libgtk-4.so.1`, so that it always
    runs, and the generator writes Rust. Each file is done when the comparison with stock GTK is no worse than before.
@@ -611,7 +624,7 @@ libs/bwbus       messages and client for the systemb bus
 libs/bwwm        shared memory protocol, used by layers and compositor
 libs/bw32        protocol between win32 programs and their layer
 libs/tasklet     tasklet runtime and build step
-knight/core      libknight's engine, a shared library
+knight/core      libknight.so: interface crate, engine, and the library itself
 knight/layers/   what puts the engine in front of others: gtk-shared for all versions of GTK, gtk4 on
                  that, later qt6 (being changed to this, see the next work item in section 5)
 systemb/         session broker

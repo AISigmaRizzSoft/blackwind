@@ -23,6 +23,11 @@ need() {
     done
     apps="$apps testing/apps/$scenario.yaml"
 }
+# Each function has to be called wrongly too.
+for f in $(grep -oE '\bkn_[a-z_]+\(' knight/layers/c/knight.h | sort -u); do
+    case $f in kn_error*) continue ;; esac
+    grep -q "REFUSED(.*\b$f" testing/apps/knight-wrong.h || { echo "testing/apps/knight-wrong.h: nothing calls $f)"; exit 1; }
+done
 cc -O2 -Wall -Werror -o target/apps/knight testing/apps/knight.c -Ltarget/debug -lknight -Wl,-rpath,'$ORIGIN/../debug'
 need knight
 need foot foot wl-copy

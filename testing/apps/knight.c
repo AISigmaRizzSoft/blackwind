@@ -17,6 +17,8 @@ static void check(int good, const char *what) {
     }
 }
 
+#include "knight-wrong.h"
+
 static void problem(int line, const char *what, void *data) {
     check(line == 4 && *what, "a problem in the style sheet has the wrong line");
     ++*(int *)data;
@@ -28,7 +30,7 @@ static void lay_out(void) {
     float w, h, base, y = 8;
     KnNode all[] = {title, text, entry, secret};
     for (int i = 0; i < 4; i++) {
-        KnStyle s;
+        KnStyle s = {sizeof s};
         kn_style(all[i], &s);
         float side = s.padding[1] + s.padding[3] + s.border[1] + s.border[3];
         if (i < 2)
@@ -58,7 +60,7 @@ static void paste(void) {
     kn_flush();
     // Ours, so we have to answer.
     for (;;) {
-        KnEvent e;
+        KnEvent e = {sizeof e};
         while (kn_next(&e))
             if (e.kind == KN_SEND) {
                 check(!strcmp(e.text, "text/plain;charset=utf-8"), "it wants another format");
@@ -102,7 +104,7 @@ static void press(const KnEvent *e) {
         kn_close(popup);
         popup = 0;
     } else if (e->button == 3) {
-        KnPlace p = {e->x, e->y, 1, 1, KN_BOTTOM | KN_RIGHT, KN_BOTTOM | KN_RIGHT, 0, 0, 1, 1, 1};
+        KnPlace p = {sizeof p, e->x, e->y, 1, 1, KN_BOTTOM | KN_RIGHT, KN_BOTTOM | KN_RIGHT, 0, 0, 1, 1, 1};
         popup = kn_popup(window, &p, 160, 40);
         check(popup, "no popup");
     } else if (kn_at(top, e->x, e->y, 0, 0) == entry) {
@@ -114,10 +116,10 @@ static void press(const KnEvent *e) {
 }
 
 int main(void) {
-    check(kn_open(KN_VERSION + 1, "x") < 0, "took a wrong version");
-    check(!kn_node(KN_BOX, "x"), "made a widget before it was open");
+    use_it_closed();
     if (kn_open(KN_VERSION, "knight-test"))
         return 1;
+    use_it_wrong();
     int problems = 0;
     kn_set_css(1, "text.fancy { color: #ff8800 }\n.title { font-weight: bold; padding: 6px }\n"
                "box { background: #4040a0; border-radius: 6px }\nbox { color: }\n"
@@ -139,13 +141,13 @@ int main(void) {
     kn_insert(box, top, -1); // Makes no sense and does nothing.
     kn_set_class(title, "title", 1);
     kn_set_text(title, "libknight");
-    kn_set_lines(title, &(KnLines){.x = 0.5});
+    kn_set_lines(title, &(KnLines){sizeof(KnLines), .x = 0.5});
     const char *words = "Text with bold and orange words, that is long enough to go on in another line.";
     kn_set_text(text, words);
-    kn_set_lines(text, &(KnLines){.wrap = 1});
-    KnSpan spans[] = {{.start = 10, .end = 14, .weight = 700, .italic = -1, .underline = KN_LINE_DOUBLE},
-                      {.start = 19, .end = 25, .weight = -1, .italic = 1, .scale = 1.2, .color = 0xffff8800},
-                      {.start = 26, .end = 31, .weight = -1, .italic = -1, .rise = 0.3, .underline = KN_LINE_WAVE}};
+    kn_set_lines(text, &(KnLines){sizeof(KnLines), .wrap = 1});
+    KnSpan spans[] = {{sizeof(KnSpan), .start = 10, .end = 14, .weight = 700, .italic = -1, .underline = KN_LINE_DOUBLE},
+                      {sizeof(KnSpan), .start = 19, .end = 25, .weight = -1, .italic = 1, .scale = 1.2, .color = 0xffff8800},
+                      {sizeof(KnSpan), .start = 26, .end = 31, .weight = -1, .italic = -1, .rise = 0.3, .underline = KN_LINE_WAVE}};
     kn_set_spans(text, spans, 3);
     kn_set_placeholder(entry, "Type here");
     kn_set_hidden(secret, "•");
@@ -154,7 +156,7 @@ int main(void) {
     uint32_t pixels[24 * 24];
     for (int i = 0; i < 24 * 24; i++)
         pixels[i] = (i / 24 + i % 24) / 4 % 2 ? 0xffffffff : 0x80800000;
-    kn_set_pictures(box, 0, 0, &(KnPicture){18, 8, 24, 24, pixels}, 1);
+    kn_set_pictures(box, 0, 0, &(KnPicture){sizeof(KnPicture), 18, 8, 24, 24, pixels}, 1);
     kn_set_opacity(box, 0.8);
 
     menu = kn_node(KN_BOX, "popover");
@@ -176,7 +178,7 @@ int main(void) {
     kn_set_limits(window, 300, 200, 0, 0);
     dirty = 1;
     for (;;) {
-        KnEvent e;
+        KnEvent e = {sizeof e};
         kn_flush();
         poll(&(struct pollfd){.fd = kn_fd(), .events = POLLIN}, 1, kn_timeout());
         while (kn_next(&e)) {

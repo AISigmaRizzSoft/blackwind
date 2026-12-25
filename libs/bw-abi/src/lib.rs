@@ -4,6 +4,9 @@
 //! A shared library is two crates. The interface crate has the types that cross over and a struct of functions, its
 //! [`Library`]. The other one fills in those functions and exports them with [`export!`]. Programs only depend on
 //! the interface crate, which calls [`load`].
+mod wire;
+pub use wire::{Lent, Wired};
+
 use std::ffi::c_void;
 use std::io::{Error, ErrorKind};
 

@@ -1,0 +1,19 @@
+[package]
+name = "knight-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "knight"
+crate-type = ["cdylib"]
+doc = false
+doctest = false
+
+[dependencies]
+interface = { package = "knight", path = ".." }
+bw-abi.workspace = true
+knight-c.workspace = true
+knight-engine.workspace = true
+stabby.workspace = true

@@ -113,7 +113,7 @@ GArray *kg_spans_of(PangoAttrList *attrs, float font_size) {
     if (!i)
         return out;
     do {
-        KnSpan s = {.weight = -1, .italic = -1};
+        KnSpan s = {sizeof s, .weight = -1, .italic = -1};
         pango_attr_iterator_range(i, &s.start, &s.end);
         GSList *all = pango_attr_iterator_get_attrs(i);
         double scale = 1;
@@ -252,7 +252,7 @@ static void show_spans(GtkLabel *l) {
     uint32_t accent = 0;
     for (guint i = 0; f->links && i < f->links->len; i++) {
         const Link *k = &g_array_index(f->links, Link, i);
-        KnSpan s = {.start = k->start, .end = k->end, .weight = -1, .italic = -1};
+        KnSpan s = {sizeof s, .start = k->start, .end = k->end, .weight = -1, .italic = -1};
         if (kn_color("accent_color", &accent))
             s.color = accent;
         if ((int) i == f->link && gtk_widget_has_visible_focus(GTK_WIDGET(l)))
@@ -260,7 +260,7 @@ static void show_spans(GtkLabel *l) {
         g_array_prepend_val(spans, s);
     }
     if (f->sel_from != f->sel_to && f->selectable) {
-        KnSpan s = {.weight = -1, .italic = -1};
+        KnSpan s = {sizeof s, .weight = -1, .italic = -1};
         s.start = bytes_in(f->shown, MIN(f->sel_from, f->sel_to));
         s.end = bytes_in(f->shown, MAX(f->sel_from, f->sel_to));
         if (kn_color("accent_bg_color", &accent))
@@ -275,7 +275,7 @@ static void show_spans(GtkLabel *l) {
 
 static void show_lines(GtkLabel *l) {
     GtkLabelFields *f = F(l);
-    KnLines n = {f->wrap && !f->single_line_mode, f->wrap_mode != PANGO_WRAP_WORD, KN_CUT_NOTHING, 0, f->xalign, f->yalign};
+    KnLines n = {sizeof n, f->wrap && !f->single_line_mode, f->wrap_mode != PANGO_WRAP_WORD, KN_CUT_NOTHING, 0, f->xalign, f->yalign};
     static const int cuts[] = {KN_CUT_NOTHING, KN_CUT_START, KN_CUT_MIDDLE, KN_CUT_END};
     n.cut = cuts[f->ellipsize];
     n.most = f->single_line_mode ? 1 : f->ellipsize || f->lines > 0 ? (f->wrap ? MAX(f->lines, 0) : 1) : 0;
@@ -828,7 +828,7 @@ static void inscription_show(GtkInscription *l) {
     GtkInscriptionFields *f = I(l);
     KnNode n = kg_node(GTK_WIDGET(l));
     static const int cuts[] = {KN_CUT_NOTHING, KN_CUT_START, KN_CUT_MIDDLE, KN_CUT_END};
-    KnLines s = {TRUE, f->wrap_mode != PANGO_WRAP_WORD, cuts[f->text_overflow], MAX(1, MAX(f->min_lines, f->nat_lines)),
+    KnLines s = {sizeof s, TRUE, f->wrap_mode != PANGO_WRAP_WORD, cuts[f->text_overflow], MAX(1, MAX(f->min_lines, f->nat_lines)),
                  f->xalign, f->yalign, f->xalign};
     kn_set_text(n, f->text ? f->text : "");
     kn_set_lines(n, &s);

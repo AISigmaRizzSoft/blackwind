@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! How long the engine takes. Run with --release.
-use knight::*;
+use knight_engine::*;
 use std::time::Instant;
 
 fn main() {

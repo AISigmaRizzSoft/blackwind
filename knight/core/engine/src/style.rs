@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What CSS declarations mean, and which ones win.
 use crate::css::{self, split, trim, Declaration, Element, Problem, Sheet, Token};
+pub use knight::Origin;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -799,19 +800,6 @@ fn copy(name: &str, from: &Style, to: &mut Style) -> Option<()> {
         _ => return None,
     }
     Some(())
-}
-
-/// Who wrote a style sheet. Later ones win.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Origin {
-    /// The look that comes with the engine.
-    Base,
-    /// What an app wants, or the toolkit that it is made with.
-    App,
-    /// More style sheets of an app, where any rule of a later one wins over all earlier ones.
-    Extra(u16),
-    /// The user's theme, which has the last word.
-    Theme,
 }
 
 /// The styles of all nodes that have the same parent style and match the same

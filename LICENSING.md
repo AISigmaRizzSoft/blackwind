@@ -5,7 +5,7 @@ contain or derive from the originals, so they keep the originals' licences.
 
 | Part | Licence |
 |---|---|
-| Everything not listed below, including the libknight engine and `libknight.so` | MIT |
+| Everything not listed below, including the libknight engine, `libknight.so` and `libknight_wayland.so` | MIT |
 | GTK4 and libadwaita replacements (`knight/layers/gtk4`) | LGPL-2.1-or-later |
 | Qt6 replacements (QtGui, QtWidgets) | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only |
 | Driver for Wine (`compat/wine`) | LGPL-2.1-or-later |

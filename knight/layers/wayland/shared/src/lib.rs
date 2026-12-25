@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! Windows of apps with libknight, on Wayland. The compositor takes no
+//! `libknight_wayland.so`: windows of apps with libknight, on Wayland. The compositor takes no
 //! connections from apps, so like all others they go through the Wayland layer.
 //! This also makes them work on other desktops.
+#![recursion_limit = "512"]
+use bw_abi::Outcome;
 use bw_app::keyboard::Keyboard;
 use bwos::unix::Watch;
 use bwos::{Handle, Pipe, SharedMemory};
 use bwwm::changes::difference;
 use bwwm::Area;
+use interface::abi::{Functions, WindowFunctions};
+use interface::Place;
+use stabby::string::String as SString;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
@@ -45,8 +50,8 @@ use wayland_protocols::xdg::shell::client::{
     xdg_wm_base::{self, XdgWmBase},
 };
 
-pub const MAXIMIZED: i32 = 1;
-pub const FULLSCREEN: i32 = 2;
+const MAXIMIZED: i32 = 1;
+const FULLSCREEN: i32 = 2;
 const RESIZING: i32 = 4;
 const ACTIVATED: i32 = 8;
 
@@ -57,7 +62,7 @@ fn failed(e: impl std::fmt::Display) -> Error {
     Error::other(format!("Wayland: {e}"))
 }
 
-pub enum Event {
+enum Event {
     Pointer {
         window: i32,
         at: (f64, f64),
@@ -134,22 +139,12 @@ pub enum Event {
 }
 
 /// How it goes with what we drag.
-pub enum Dragged {
+enum Dragged {
     /// It would be this action if it were dropped here, or 0.
     Over(u32),
     Dropped,
     Done,
     Cancelled,
-}
-
-pub struct Place {
-    pub at: (i32, i32),
-    pub size: (i32, i32),
-    pub anchor: i32,
-    pub gravity: i32,
-    pub offset: (i32, i32),
-    pub flip: (bool, bool),
-    pub grab: bool,
 }
 
 enum Role {
@@ -226,16 +221,16 @@ struct State {
 
 /// Where it is and how large in what positions are in, in millimetres, in thousandths of a hertz, and its name.
 #[derive(Clone, Default)]
-pub struct Screen {
-    pub at: (i32, i32),
-    pub size: (i32, i32),
-    pub real: (i32, i32),
-    pub rate: i32,
-    pub scale: i32,
-    pub name: String,
+struct Screen {
+    at: (i32, i32),
+    size: (i32, i32),
+    real: (i32, i32),
+    rate: i32,
+    scale: i32,
+    name: String,
 }
 
-pub struct Windows {
+struct Windows {
     connection: Connection,
     queue: EventQueue<State>,
     compositor: WlCompositor,
@@ -277,7 +272,7 @@ impl State {
 }
 
 impl Windows {
-    pub fn open(app: &str) -> Result<Windows> {
+    fn open(app: &str) -> Result<Windows> {
         let connection = Connection::connect_to_env().map_err(failed)?;
         let (globals, mut queue) = registry_queue_init::<State>(&connection).map_err(failed)?;
         let qh = queue.handle();
@@ -345,7 +340,7 @@ impl Windows {
         self.last
     }
 
-    pub fn window(&mut self, title: &str) -> i32 {
+    fn window(&mut self, title: &str) -> i32 {
         let qh = self.queue.handle();
         let surface = self.compositor.create_surface(&qh, ());
         let shell = self.state.base.get_xdg_surface(&surface, &qh, ());
@@ -355,10 +350,11 @@ impl Windows {
         self.add(surface, Some(shell), Role::Window(top), (0, 0))
     }
 
-    pub fn popup(&mut self, parent: i32, p: &Place, size: (i32, i32)) -> Option<i32> {
+    fn popup(&mut self, parent: i32, p: Place, width: i32, height: i32) -> Option<i32> {
+        let size = (width, height);
         let qh = self.queue.handle();
         let parent = self.state.windows.get(&parent)?.shell.clone()?;
-        let how = self.positioner(p, size);
+        let how = self.positioner(&p, size);
         let surface = self.compositor.create_surface(&qh, ());
         let shell = self.state.base.get_xdg_surface(&surface, &qh, ());
         let popup = shell.get_popup(Some(&parent), &how, &qh, ());
@@ -370,12 +366,12 @@ impl Windows {
     }
 
     /// Gives an open popup another place and size, unless it has to be opened again for that.
-    pub fn move_popup(&mut self, window: i32, p: &Place, size: (i32, i32)) -> bool {
+    fn move_popup(&mut self, window: i32, p: Place, width: i32, height: i32) -> bool {
         let Some(Role::Popup(popup)) = self.state.windows.get(&window).map(|w| &w.role) else { return false };
         if popup.version() < xdg_popup::REQ_REPOSITION_SINCE {
             return false;
         }
-        let how = self.positioner(p, size);
+        let how = self.positioner(&p, (width, height));
         popup.reposition(&how, 0);
         how.destroy();
         true
@@ -385,7 +381,7 @@ impl Windows {
         let qh = self.queue.handle();
         let how: XdgPositioner = self.state.base.create_positioner(&qh, ());
         how.set_size(size.0.max(1), size.1.max(1));
-        how.set_anchor_rect(p.at.0, p.at.1, p.size.0.max(1), p.size.1.max(1));
+        how.set_anchor_rect(p.x, p.y, p.width.max(1), p.height.max(1));
         let sides = SIDES.map(|s| p.anchor & s != 0);
         how.set_anchor(match sides {
             [true, _, true, _] => Anchor::TopLeft,
@@ -409,15 +405,23 @@ impl Windows {
             [.., true] => Gravity::Right,
             _ => Gravity::None,
         });
-        how.set_offset(p.offset.0, p.offset.1);
+        how.set_offset(p.dx, p.dy);
         let mut adjust = ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY;
-        adjust.set(ConstraintAdjustment::FlipX, p.flip.0);
-        adjust.set(ConstraintAdjustment::FlipY, p.flip.1);
+        adjust.set(ConstraintAdjustment::FlipX, p.flip_x);
+        adjust.set(ConstraintAdjustment::FlipY, p.flip_y);
         how.set_constraint_adjustment(adjust);
         how
     }
 
-    pub fn close(&mut self, window: i32) {
+    fn kind(&self, window: i32) -> i32 {
+        self.state.windows.get(&window).map_or(0, |w| match w.role {
+            Role::Window(_) => 1,
+            Role::Popup(_) => 2,
+            Role::Icon => 3,
+        })
+    }
+
+    fn close(&mut self, window: i32) {
         let Some(w) = self.state.windows.remove(&window) else { return };
         match w.role {
             Role::Window(t) => t.destroy(),
@@ -440,22 +444,22 @@ impl Windows {
         }
     }
 
-    pub fn set_title(&self, window: i32, title: &str) {
+    fn set_title(&self, window: i32, title: &str) {
         self.top(window).inspect(|t| t.set_title(title.into()));
     }
 
-    pub fn set_parent(&self, window: i32, parent: i32) {
+    fn set_parent(&self, window: i32, parent: i32) {
         self.top(window).inspect(|t| t.set_parent(self.top(parent)));
     }
 
-    pub fn set_limits(&self, window: i32, least: (i32, i32), most: (i32, i32)) {
+    fn set_limits(&self, window: i32, least: (i32, i32), most: (i32, i32)) {
         if let Some(t) = self.top(window) {
             t.set_min_size(least.0, least.1);
             t.set_max_size(most.0, most.1);
         }
     }
 
-    pub fn set_state(&self, window: i32, state: i32, on: bool) {
+    fn set_state(&self, window: i32, state: i32, on: bool) {
         let Some(t) = self.top(window) else { return };
         match (state, on) {
             (MAXIMIZED, true) => t.set_maximized(),
@@ -466,21 +470,21 @@ impl Windows {
         }
     }
 
-    pub fn minimize(&self, window: i32) {
+    fn minimize(&self, window: i32) {
         self.top(window).inspect(|t| t.set_minimized());
     }
 
-    pub fn start_move(&self, window: i32) {
+    fn start_move(&self, window: i32) {
         self.top(window).inspect(|t| t._move(&self.state.seat, self.state.serial));
     }
 
-    pub fn start_resize(&self, window: i32, sides: i32) {
+    fn start_resize(&self, window: i32, sides: i32) {
         // The numbers are the same.
         let edge = ResizeEdge::try_from(sides as u32).unwrap_or(ResizeEdge::None);
         self.top(window).inspect(|t| t.resize(&self.state.seat, self.state.serial, edge));
     }
 
-    pub fn set_cursor(&mut self, name: &str) {
+    fn set_cursor(&mut self, name: &str) {
         let hidden = name == "none";
         let shape = match name {
             "help" => Shape::Help,
@@ -519,11 +523,11 @@ impl Windows {
     // Pictures.
 
     /// Whether it can have another picture now.
-    pub fn is_ready(&self, window: i32) -> bool {
+    fn is_ready(&self, window: i32) -> bool {
         self.state.windows.get(&window).is_some_and(|w| w.configured && !w.waiting)
     }
 
-    pub fn show(&mut self, window: i32, size: (u32, u32), pixels: &[u32]) -> Result<()> {
+    fn show(&mut self, window: i32, size: (u32, u32), pixels: &[u32]) -> Result<()> {
         let qh = self.queue.handle();
         let s = &mut self.state;
         let Some(w) = s.windows.get_mut(&window) else { return Ok(()) };
@@ -589,7 +593,7 @@ impl Windows {
         Ok(())
     }
 
-    pub fn want_frame(&mut self, window: i32) {
+    fn want_frame(&mut self, window: i32) {
         let qh = self.queue.handle();
         if let Some(w) = self.state.windows.get_mut(&window).filter(|w| w.configured && !w.waiting) {
             w.surface.frame(&qh, window);
@@ -600,7 +604,12 @@ impl Windows {
 
     // Events.
 
-    pub fn next(&mut self) -> Option<Event> {
+    fn next(&mut self) -> Option<interface::Event> {
+        let e = self.next_event()?;
+        Some(flat(e, self.modifiers()))
+    }
+
+    fn next_event(&mut self) -> Option<Event> {
         loop {
             if let Some(e) = self.state.events.pop_front() {
                 return Some(e);
@@ -641,7 +650,7 @@ impl Windows {
         Ok(self.queue.dispatch_pending(&mut self.state).map_err(failed)? > 0)
     }
 
-    pub fn flush(&mut self) {
+    fn flush(&mut self) {
         // If there is too much, the rest goes out the next time.
         if let Err(WaylandError::Io(e)) = self.connection.flush() {
             if e.kind() != ErrorKind::WouldBlock && !std::mem::replace(&mut self.gone, true) {
@@ -650,24 +659,26 @@ impl Windows {
         }
     }
 
-    pub fn watch(&self) -> Watch<impl AsFd + '_> {
-        Watch(self.connection.as_fd())
+    fn source(&self) -> i64 {
+        bwos::number_of(&Watch(self.connection.as_fd()))
     }
 
-    pub fn timeout(&self) -> Option<Duration> {
+    fn timeout(&self) -> Option<i32> {
         if !self.state.events.is_empty() {
-            return Some(Duration::ZERO);
+            return Some(0);
         }
-        self.state.held.map(|(_, at)| at.saturating_duration_since(Instant::now()))
+        // Rounded up, or it would wait for nothing a few times.
+        let left = |at: Instant| at.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000) as i32;
+        self.state.held.map(|(_, at)| left(at))
     }
 
-    pub fn modifiers(&self) -> u32 {
+    fn modifiers(&self) -> u32 {
         self.state.layout.as_ref().map_or(0, Keyboard::mask)
     }
 
     // Clipboard.
 
-    pub fn copy(&mut self, formats: &[String]) {
+    fn copy(&mut self, formats: Vec<String>) {
         let qh = self.queue.handle();
         let Some((manager, device)) = &self.state.clipboard else { return };
         let source = (!formats.is_empty()).then(|| manager.create_data_source(&qh, ()));
@@ -680,17 +691,29 @@ impl Windows {
         }
     }
 
-    pub fn screens(&self) -> impl Iterator<Item = &Screen> {
-        self.state.screens.iter().map(|s| &s.1).filter(|s| s.size.0 > 0)
+    fn screens(&self) -> Vec<interface::Screen> {
+        let known = self.state.screens.iter().map(|s| &s.1).filter(|s| s.size.0 > 0);
+        let flat = |s: &Screen| interface::Screen {
+            name: s.name.as_str().into(),
+            x: s.at.0,
+            y: s.at.1,
+            width: s.size.0 / s.scale,
+            height: s.size.1 / s.scale,
+            real_width: s.real.0,
+            real_height: s.real.1,
+            rate: s.rate,
+            scale: s.scale,
+        };
+        known.map(flat).collect()
     }
 
-    pub fn formats(&self) -> &[String] {
+    fn formats(&self) -> Vec<String> {
         let offer = self.state.offers.iter().find(|(o, _)| Some(o) == self.state.offer.as_ref());
-        offer.map_or(&[], |(_, f)| f)
+        offer.map_or(vec![], |(_, f)| f.clone())
     }
 
     /// Where what was copied can be read, once the other app has sent it.
-    pub fn paste(&mut self, format: &str) -> Option<Handle> {
+    fn paste(&mut self, format: &str) -> Option<Handle> {
         let offer = self.state.offer.as_ref()?;
         let (from, to): (Pipe, Pipe) = bwos::pipe().ok()?;
         let to: OwnedFd = to.into_handle().into();
@@ -702,7 +725,8 @@ impl Windows {
     // Dragging.
 
     /// Something to draw what is dragged in.
-    pub fn icon(&mut self, hot: (i32, i32)) -> i32 {
+    fn icon(&mut self, x: i32, y: i32) -> i32 {
+        let hot = (x, y);
         let surface = self.compositor.create_surface(&self.queue.handle(), ());
         let n = self.add(surface, None, Role::Icon, (0, 0));
         let w = self.state.windows.get_mut(&n).unwrap();
@@ -710,14 +734,15 @@ impl Windows {
         n
     }
 
-    pub fn set_hotspot(&mut self, icon: i32, hot: (i32, i32)) {
+    fn set_hotspot(&mut self, icon: i32, x: i32, y: i32) {
+        let hot = (x, y);
         if let Some(w) = self.state.windows.get_mut(&icon) {
             (w.moved, w.hot) = ((w.moved.0 + hot.0 - w.hot.0, w.moved.1 + hot.1 - w.hot.1), hot);
         }
     }
 
     /// Only while a button is down, and the pointer isn't ours until it is dropped.
-    pub fn drag(&mut self, from: i32, icon: i32, formats: &[String], actions: u32) -> bool {
+    fn drag(&mut self, from: i32, icon: i32, formats: Vec<String>, actions: u32) -> bool {
         let qh = self.queue.handle();
         let s = &mut self.state;
         let Some(((manager, device), window)) = s.clipboard.as_ref().zip(s.windows.get(&from)) else { return false };
@@ -738,21 +763,21 @@ impl Windows {
         self.state.dropped.as_ref().or(self.state.over_us.as_ref().map(|o| &o.1))
     }
 
-    pub fn drag_formats(&self) -> &[String] {
+    fn drag_formats(&self) -> Vec<String> {
         let offer = self.state.offers.iter().find(|(o, _)| Some(o) == self.visitor());
-        offer.map_or(&[], |(_, f)| f)
+        offer.map_or(vec![], |(_, f)| f.clone())
     }
 
     /// Whether what is over a window could be dropped there, and what for.
-    pub fn drag_answer(&self, format: Option<&str>, actions: u32, best: u32) {
+    fn drag_answer(&self, format: Option<String>, actions: u32, best: u32) {
         let Some((_, offer, serial)) = &self.state.over_us else { return };
-        offer.accept(*serial, format.map(Into::into));
+        offer.accept(*serial, format);
         if offer.version() >= 3 {
             offer.set_actions(DndAction::from_bits_truncate(actions), DndAction::from_bits_truncate(best));
         }
     }
 
-    pub fn drag_read(&mut self, format: &str) -> Option<Handle> {
+    fn drag_read(&mut self, format: &str) -> Option<Handle> {
         let offer = self.visitor()?.clone();
         let (from, to): (Pipe, Pipe) = bwos::pipe().ok()?;
         let to: OwnedFd = to.into_handle().into();
@@ -762,13 +787,86 @@ impl Windows {
     }
 
     /// Everything that was dropped has been read, or it isn't wanted.
-    pub fn drag_finish(&mut self, taken: bool) {
+    fn drag_finish(&mut self, taken: bool) {
         let Some(offer) = self.state.dropped.take() else { return };
         if taken && offer.version() >= 3 {
             offer.finish();
         }
         self.state.forget(&offer);
     }
+}
+
+/// The numbers are those in the header.
+fn flat(e: Event, modifiers: u32) -> interface::Event {
+    let new = |kind, window| interface::Event { kind, window, modifiers, handle: -1, ..Default::default() };
+    match e {
+        Event::Pointer { window, at: (x, y), time } => interface::Event { x, y, time, ..new(1, window) },
+        Event::PointerLeft { window } => new(2, window),
+        Event::Button { window, at: (x, y), time, button, down } => {
+            interface::Event { x, y, time, button, down: down as i32, ..new(3, window) }
+        }
+        Event::Scroll { window, by: (x, y), time, precise } => {
+            interface::Event { x, y, time, precise: precise as i32, ..new(4, window) }
+        }
+        Event::Key { window, time, code, down, modifiers, stroke } => interface::Event {
+            time,
+            modifiers,
+            down: down as i32,
+            code: code as i32,
+            symbol: stroke.symbol as i32,
+            key: stroke.key.map_or(0, |k| k.number() as i32),
+            text: stroke.text.as_str().into(),
+            ..new(5, window)
+        },
+        Event::Keys { window, here } => interface::Event { down: here as i32, ..new(6, window) },
+        Event::Configure { window, size: (width, height), state } => {
+            interface::Event { width, height, state, ..new(7, window) }
+        }
+        Event::Placed { window, at, size: (width, height) } => {
+            interface::Event { x: at.0 as f64, y: at.1 as f64, width, height, ..new(8, window) }
+        }
+        Event::Closed { window } => new(9, window),
+        Event::Frame { window } => new(10, window),
+        Event::Clipboard => new(11, 0),
+        Event::Send { format, to, dragged } => interface::Event {
+            handle: Handle::from(to).into_number(),
+            down: dragged as i32,
+            text: format.as_str().into(),
+            ..new(12, 0)
+        },
+        Event::Lost => new(13, 0),
+        Event::Gone => new(14, 0),
+        Event::Over { window, at: (x, y), time, new: first } => {
+            interface::Event { x, y, time, down: first as i32, ..new(15, window) }
+        }
+        Event::OverLeft { window } => new(16, window),
+        Event::Dropped { window } => new(17, window),
+        Event::Dragged(Dragged::Over(action)) => interface::Event { state: action as i32, ..new(18, 0) },
+        Event::Dragged(Dragged::Dropped) => new(19, 0),
+        Event::Dragged(Dragged::Done) => interface::Event { state: 1, ..new(20, 0) },
+        Event::Dragged(Dragged::Cancelled) => new(20, 0),
+    }
+}
+
+bw_abi::export!(
+    Functions,
+    Functions { open, close, show, windows: interface::window_functions!([bw_abi::serve] Windows) }
+);
+
+extern "C" fn open(app: SString) -> Outcome<*mut ()> {
+    Windows::open(&app).map(|w| Box::into_raw(Box::new(w)).cast()).into()
+}
+
+extern "C" fn close(raw: *mut ()) {
+    // SAFETY: `open` made it, and it isn't used again.
+    drop(unsafe { Box::<Windows>::from_raw(raw.cast()) })
+}
+
+extern "C" fn show(raw: *mut (), window: i32, w: u32, h: u32, pixels: *const (), length: u64) -> Outcome<bool> {
+    // SAFETY: the interface crate made these from borrowed things.
+    let (windows, pixels) =
+        unsafe { (&mut *raw.cast::<Windows>(), std::slice::from_raw_parts(pixels.cast::<u32>(), length as usize)) };
+    windows.show(window, (w, h), pixels).map(|_| true).into()
 }
 
 type Q = QueueHandle<State>;

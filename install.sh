@@ -35,7 +35,7 @@ for p in systemb $programs; do
     [ -x "target/release/$p" ] || fail "target/release/$p is missing"
 done
 
-libraries=$(sed -n 's/^ *const NAME: .*"\(.*\)";$/\1/p' libs/*/src/abi.rs)
+libraries=$(sed -n 's/^ *const NAME: .*"\(.*\)";$/\1/p' libs/*/src/abi.rs knight/core/src/abi.rs knight/layers/*/src/abi.rs)
 for l in $libraries; do
     [ -f "target/release/lib$l.so" ] || fail "target/release/lib$l.so is missing"
 done

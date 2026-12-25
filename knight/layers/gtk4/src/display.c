@@ -58,7 +58,7 @@ static KgWindow *by_number(int number) {
 
 static gboolean dispatch(GSource *s, GSourceFunc f, gpointer data) {
     gboolean kg_tip_event(const KnEvent *);
-    KnEvent e;
+    KnEvent e = {sizeof e};
     while (kn_next(&e)) {
         if (kg_tip_event(&e))
             continue;
@@ -295,9 +295,11 @@ GdkClipboard *gdk_display_get_primary_clipboard(GdkDisplay *d) {
 /* What they are like now. Some screens don't say. */
 static void read_monitors(void) {
     KnScreen all[16];
+    for (int i = 0; i < G_N_ELEMENTS(all); i++)
+        all[i].size = sizeof *all;
     int n = CLAMP(kn_screens(all, G_N_ELEMENTS(all)), 0, (int) G_N_ELEMENTS(all));
     if (!n) {
-        all[0] = (KnScreen) {0, 0, 1920, 1080, 0, 0, 60000, 1, "Screen-1"};
+        all[0] = (KnScreen) {sizeof(KnScreen), 0, 0, 1920, 1080, 0, 0, 60000, 1, "Screen-1"};
         n = 1;
     }
     for (int i = 0; i < n; i++) {
