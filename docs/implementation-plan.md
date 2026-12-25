@@ -435,6 +435,8 @@ flowchart LR
 | **M8, done** | Native win32 layer and its Wine driver | A win32 program with owned dialogs, menus and a custom title bar behaves as on Windows, without an X11 or Wayland layer in the session |
 
 M5 is what makes BlackWind BlackWind. M4 is what makes it usable. Keeping them separate means a slow
+Smaller things that were asked for are in the [work queue](work-queue.md).
+
 M5 never blocks having a working desktop. M8 depends only on M4, so it can come before M5 to M7.
 
 ### Next work item: shared libraries, and GTK in Rust
