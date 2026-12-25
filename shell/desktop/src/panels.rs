@@ -63,6 +63,9 @@ pub struct Panel {
     pub window: u32,
     pub edge: Edge,
     full: bool,
+    hides: bool,
+    /// Shows all the time while the user edits it.
+    held: bool,
     pub area: Area,
     /// Holds the parts.
     pub bar: Id,
@@ -92,7 +95,16 @@ impl Desktop {
                 let window = self.s.open("Panel", 1, 1)?;
                 let bar = self.s.ui(window).root();
                 let (edge, area) = (panel.edge, Area::default());
-                self.panels.push(Panel { window, edge, full: true, area, bar, views: vec![] });
+                self.panels.push(Panel {
+                    window,
+                    edge,
+                    full: true,
+                    hides: false,
+                    held: false,
+                    area,
+                    bar,
+                    views: vec![],
+                });
             }
             let window = self.panels[i].window;
             let vertical = panel.edge.is_vertical();
@@ -117,7 +129,11 @@ impl Desktop {
             ui.add(root, bar);
             let parts = panel.parts.iter().cloned().enumerate();
             let views = parts.filter_map(|(at, part)| self.view(window, bar, at, part, vertical, panel.full)).collect();
-            self.panels[i] = Panel { bar, views, edge: panel.edge, full: panel.full, ..self.panels[i] };
+            let bw_app::panels::Panel { edge, full, hides, .. } = *panel;
+            // Something else than where it is may be different.
+            let same = (hides, editing) == (self.panels[i].hides, self.panels[i].held);
+            let area = if same { self.panels[i].area } else { Area::default() };
+            self.panels[i] = Panel { window, edge, full, hides, held: editing, area, bar, views };
         }
         self.show_time();
         self.show_tasks()?;
@@ -191,9 +207,15 @@ impl Desktop {
     pub fn arrange(&mut self) -> Result<()> {
         let Area { w: sw, h: sh, .. } = self.screen;
         let mut free = self.screen;
-        let (long, short): (Vec<usize>, Vec<usize>) = (0..self.panels.len()).partition(|i| self.panels[*i].full);
-        for i in long.into_iter().chain(short) {
-            let Panel { window, edge, full, .. } = self.panels[i];
+        // Those that hide go on top of windows, next to the ones that stay.
+        let mut work = None;
+        let mut order: Vec<usize> = (0..self.panels.len()).collect();
+        order.sort_by_key(|i| (self.panels[*i].hides, !self.panels[*i].full));
+        for i in order {
+            let Panel { window, edge, full, hides, held, .. } = self.panels[i];
+            if hides {
+                work.get_or_insert(free);
+            }
             let vertical = edge.is_vertical();
             self.fit_tasks(i, if vertical { free.h } else { free.w });
             let (_, (w, h)) = self.s.ui(window).wanted_size();
@@ -224,10 +246,13 @@ impl Desktop {
             let area = Area { x, y, w, h };
             if std::mem::replace(&mut self.panels[i].area, area) != area {
                 self.s.resize(window, w as u32, h as u32)?;
-                self.s.place(window, Shell { level: Level::Panel, x, y, keyboard: false })?;
+                let hides = if hides { edge.bit() } else { 0 };
+                self.s.place(window, Shell { level: Level::Panel, x, y, keyboard: false, hides, held })?;
             }
         }
-        if std::mem::replace(&mut self.work, free) != free {
+        self.clear = free;
+        let work = work.unwrap_or(free);
+        if std::mem::replace(&mut self.work, work) != work {
             self.show_icons();
             self.place_toasts()?;
         }
@@ -368,7 +393,7 @@ impl Desktop {
             Spot::Beside(_, a) => (a.x, a.y),
         };
         let work = match self.monitors.at(near.0, near.1) {
-            0 => self.work,
+            0 => self.clear,
             // It has no panels.
             i => Area::from(self.monitors.all()[i].place()),
         };

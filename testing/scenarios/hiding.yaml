@@ -1,0 +1,76 @@
+# Panels that hide until the pointer is at their edge.
+session: ../sessions/hiding.yaml
+steps:
+  - wait-focus: Settings
+  - move: [300, 300]
+  - expect-screen: hidden
+  # Windows get all of the monitor.
+  - key-down: 125
+  - key: 50
+  - key-up: 125
+  - expect-screen: maximized
+  # Close to the edge isn't enough.
+  - move: [300, 597]
+  - pause: 400
+  - expect-screen: maximized
+  - move: [300, 599]
+  - expect-screen: shown
+  # It stays while its menu is open, wherever the pointer is.
+  - move: [778, 580]
+  - click: left
+  - wait-focus: Menu
+  - move: [300, 200]
+  - pause: 700
+  - expect-screen: menu
+  - key: 1
+  - wait-no-window: Menu
+  - pause: 500
+  - expect-screen: maximized
+  # Going to the other monitor doesn't bring the one in between, but stopping does.
+  - move: [798, 300]
+  - pause: 50
+  - move: [900, 300]
+  - pause: 400
+  - expect-screen: maximized
+  - move: [798, 300]
+  - pause: 200
+  - expect-screen: between
+  - move: [900, 300]
+  - pause: 500
+  - expect-screen: maximized
+  # Not with a button held.
+  - move: [300, 300]
+  - press: left
+  - move: [300, 599]
+  - pause: 400
+  - expect-screen: maximized
+  - release: left
+  - pause: 200
+  - expect-screen: shown
+  - move: [300, 300]
+  - pause: 500
+  - expect-screen: maximized
+  # The launcher brings the one with its button.
+  - key: 125
+  - wait-focus: Launcher
+  - expect-screen: launcher
+  - key: 1
+  - wait-no-window: Launcher
+  - pause: 500
+  - expect-screen: maximized
+  # Changing the panels shows them all. The first one stays from now on, so windows
+  # get less.
+  - move: [300, 599]
+  - pause: 300
+  - move: [778, 580]
+  - click: left
+  - wait-focus: Menu
+  - key: 28
+  - wait-focus: Edit panels
+  - expect-screen: editing
+  - move: [615, 354]
+  - click: left
+  - key: 1
+  - wait-no-window: Edit panels
+  - pause: 500
+  - expect-screen: one-stays

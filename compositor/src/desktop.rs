@@ -34,6 +34,16 @@ const GRIP: i32 = 8;
 /// And how far from a corner two of them are taken together.
 const CORNER: i32 = 18;
 const MIN_SIZE: i32 = 40;
+/// For panels that hide: how long the pointer has to be at the edge, and the same for
+/// an edge to another monitor, where being this near is enough.
+const SHOW_DELAY: Duration = Duration::from_millis(120);
+const PASSING_DELAY: Duration = Duration::from_millis(300);
+const PASSING_EDGE: i32 = 3;
+/// They go again after the pointer was this far away for a while.
+const LEAVE: i32 = 12;
+const HIDE_DELAY: Duration = Duration::from_millis(400);
+const SLIDE_TIME: Duration = Duration::from_millis(140);
+const SLIDE_STEP: Duration = Duration::from_millis(8);
 /// An app that hasn't changed size by now probably won't.
 const RESIZE_TIME: Duration = Duration::from_millis(200);
 
@@ -87,6 +97,12 @@ pub struct Window {
     told: Option<(i32, i32)>,
     /// Size to ask for next.
     want: Option<(i32, i32)>,
+    /// A panel that hides: whether it should show, when that changes, how much of it
+    /// shows, and since when that is so.
+    shows: bool,
+    turns: Option<Instant>,
+    seen: f32,
+    slid: Instant,
 }
 
 /// A window as it should be on screen now, or its inlay.
@@ -268,6 +284,21 @@ impl Window {
         self.is_ordinary() && !self.record.passive
     }
 
+    /// The edge that it hides behind, or 0.
+    fn hides(&self) -> u32 {
+        self.record.shell.filter(|s| s.level == Level::Panel).map_or(0, |s| s.hides)
+    }
+
+    /// How far it has to go to be behind its edge.
+    fn outwards(&self) -> (i32, i32) {
+        match self.hides() {
+            TOP => (0, -self.rect.h),
+            LEFT => (-self.rect.w, 0),
+            RIGHT => (self.rect.w, 0),
+            _ => (0, self.rect.h),
+        }
+    }
+
     /// Where all its pixels go, shadows included.
     fn pixels(&self) -> Rect {
         let (r, g) = (self.rect, self.record.geometry);
@@ -321,6 +352,18 @@ impl Window {
         let r = &self.rect;
         let grown = |by: i32| Rect { x: r.x - by, y: r.y - by, w: r.w + 2 * by, h: r.h + 2 * by };
         grown(far).contains(x, y) && !grown(-far).contains(x, y)
+    }
+
+    /// Whether the user has clearly left it.
+    fn is_far(&self, (x, y): (i32, i32)) -> bool {
+        let r = &self.rect;
+        !Rect { x: r.x - LEAVE, y: r.y - LEAVE, w: r.w + 2 * LEAVE, h: r.h + 2 * LEAVE }.contains(x, y)
+    }
+
+    /// Whether something else is as near as menus are to what they are about.
+    fn is_beside(&self, o: Rect) -> bool {
+        let r = &self.rect;
+        r.x < o.x + o.w + LEAVE && o.x < r.x + r.w + LEAVE && r.y < o.y + o.h + LEAVE && o.y < r.y + r.h + LEAVE
     }
 
     fn takes(&self, x: i32, y: i32) -> bool {
@@ -758,6 +801,10 @@ impl Desktop {
                 asked: None,
                 told: None,
                 want: None,
+                shows: false,
+                turns: None,
+                seen: 0.0,
+                slid: Instant::now(),
             });
             let passive = self.find(key).is_some_and(|w| w.record.passive);
             if parent.is_none() && !passive && shell.is_none_or(|s| s.keyboard) {
@@ -874,8 +921,10 @@ impl Desktop {
     /// the edge free that its long side is on.
     fn work(&self, monitor: usize) -> Rect {
         let Rect { x: sx, y: sy, w: sw, h: sh } = self.monitor(monitor);
-        let is_panel =
-            |w: &&Window| w.record.shell.is_some_and(|s| s.level == Level::Panel) && self.monitor_of(w.rect) == monitor;
+        let is_panel = |w: &&Window| {
+            w.record.shell.is_some_and(|s| s.level == Level::Panel && s.hides == 0)
+                && self.monitor_of(w.rect) == monitor
+        };
         let mut panels: Vec<Rect> = self.windows.iter().filter(is_panel).map(|w| w.rect).collect();
         // One this thick isn't a panel.
         panels.retain(|r| if r.w >= r.h { r.h < sh / 2 } else { r.w < sw / 2 });
@@ -1340,12 +1389,17 @@ impl Desktop {
         self.leads(w.key).into_iter().any(|k| self.find(k).is_some_and(|w| w.minimized))
     }
 
+    /// Whether the user can't see it, wherever it is.
+    fn is_away(&self, w: &Window) -> bool {
+        w.hides() != 0 && w.seen == 0.0 || self.is_minimized(w)
+    }
+
     /// The window under the pointer, or whose edges it is at.
     fn under_pointer(&self) -> Option<(Key, u32)> {
         let (x, y) = self.pointer;
         let at = |w: &Window| {
             let edges = if w.takes(x, y) { 0 } else { w.edges(x, y) };
-            ((edges != 0 || w.takes(x, y)) && !self.is_minimized(w)).then_some((w.key, edges))
+            ((edges != 0 || w.takes(x, y)) && !self.is_away(w)).then_some((w.key, edges))
         };
         self.windows.iter().rev().find_map(at)
     }
@@ -1470,6 +1524,101 @@ impl Desktop {
                 self.set_focus(to);
             }
         }
+    }
+
+    /// Whether nothing is behind the edge of a panel, so that the pointer stops there
+    /// and the panel can slide out of sight.
+    fn is_outside(&self, w: &Window) -> bool {
+        let ((dx, dy), r, on) = (w.outwards(), w.rect, self.monitor(self.monitor_of(w.rect)));
+        let at_edge = match w.hides() {
+            TOP => r.y <= on.y,
+            LEFT => r.x <= on.x,
+            RIGHT => r.x + r.w >= on.x + on.w,
+            _ => r.y + r.h >= on.y + on.h,
+        };
+        let (x, y) = (r.x + dx, r.y + dy);
+        let meets = |i: usize| {
+            let m = self.monitor(i);
+            x < m.x + m.w && x + r.w > m.x && y < m.y + m.h && y + r.h > m.y
+        };
+        at_edge && !(0..self.monitors.all().len()).any(meets)
+    }
+
+    /// Show and hide the panels that do so by themselves.
+    pub fn watch_panels(&mut self) {
+        let now = Instant::now();
+        let idle = self.buttons == 0 && self.drag.is_none() && !self.is_carrying();
+        let on = self.monitors.at(self.pointer.0, self.pointer.1);
+        // Whether it should show, and how soon. Those at the same edge go together.
+        let mut wishes: BTreeMap<(usize, u32), Duration> = BTreeMap::new();
+        for w in self.windows.iter().filter(|w| w.hides() != 0) {
+            let (r, monitor) = (w.rect, self.monitor_of(w.rect));
+            let (x, y) = self.pointer;
+            let away = match w.hides() {
+                TOP => y - r.y,
+                LEFT => x - r.x,
+                RIGHT => r.x + r.w - 1 - x,
+                _ => r.y + r.h - 1 - y,
+            };
+            // The pointer doesn't stop at an edge to another monitor. It has to stay near
+            // it, so that just going there doesn't bring the panel.
+            let (room, delay) = if self.is_outside(w) { (0, SHOW_DELAY) } else { (PASSING_EDGE, PASSING_DELAY) };
+            // A menu keeps those that show, and brings the one that it is next to.
+            let is_menu = |o: &Window| {
+                let menu = o.record.shell.is_some_and(|s| s.level == Level::Overlay && s.keyboard);
+                menu && self.monitor_of(o.rect) == monitor && (w.shows || w.is_beside(o.rect))
+            };
+            let held = w.record.shell.is_some_and(|s| s.held) || self.grab == Some(w.key);
+            let here = on == monitor;
+            let stays = here && w.shows && !w.is_far(self.pointer);
+            let wish = if held || stays || self.windows.iter().any(is_menu) {
+                Duration::ZERO
+            } else if here && idle && (0..=room).contains(&away) {
+                delay
+            } else {
+                continue;
+            };
+            let old = wishes.entry((monitor, w.hides())).or_insert(wish);
+            *old = wish.min(*old);
+        }
+        for i in 0..self.windows.len() {
+            let w = &self.windows[i];
+            if w.hides() == 0 {
+                let w = &mut self.windows[i];
+                (w.shows, w.turns, w.seen) = (true, None, 1.0);
+                continue;
+            }
+            let wish = wishes.get(&(self.monitor_of(w.rect), w.hides())).copied();
+            let slides = self.is_outside(w);
+            let w = &mut self.windows[i];
+            if wish.is_some() == w.shows {
+                w.turns = None;
+            } else {
+                let at = now + wish.unwrap_or(HIDE_DELAY);
+                let at = w.turns.map_or(at, |t| t.min(at));
+                w.turns = Some(at).filter(|at| *at > now);
+                if w.turns.is_none() {
+                    (w.shows, w.slid) = (!w.shows, now);
+                }
+            }
+            let goal = if w.shows { 1.0 } else { 0.0 };
+            if w.seen != goal {
+                let step = if slides { (now - w.slid).as_secs_f32() / SLIDE_TIME.as_secs_f32() } else { 1.0 };
+                w.seen += (goal - w.seen).clamp(-step, step);
+                w.slid = now;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// When to look at the panels again if nothing else happens.
+    pub fn panels_at(&self) -> Option<Instant> {
+        let hiding = self.windows.iter().filter(|w| w.hides() != 0);
+        let next = |w: &Window| match w.seen == if w.shows { 1.0 } else { 0.0 } {
+            true => w.turns,
+            false => Some(w.slid + SLIDE_STEP),
+        };
+        hiding.filter_map(next).min()
     }
 
     pub fn press_button(&mut self, button: u32, pressed: bool) {
@@ -1773,8 +1922,17 @@ impl Desktop {
 
     /// The same, just to look at it.
     pub fn parts(&self) -> Vec<Part> {
-        let shown = self.windows.iter().filter(|w| !self.is_minimized(w));
-        shown.flat_map(Window::parts).collect()
+        let shown = self.windows.iter().filter(|w| !self.is_away(w));
+        let moved = |w: &Window| {
+            let mut parts = w.parts();
+            if w.hides() != 0 && w.seen < 1.0 {
+                let (dx, dy) = w.outwards();
+                let far = |by: i32| (by as f32 * (1.0 - w.seen)).round() as i32;
+                parts.iter_mut().for_each(|p| (p.rect.x, p.rect.y) = (p.rect.x + far(dx), p.rect.y + far(dy)));
+            }
+            parts
+        };
+        shown.flat_map(moved).collect()
     }
 
     /// The same for one window, even if it is hidden.

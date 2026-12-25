@@ -76,7 +76,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 5;
+    const MAJOR: u32 = 6;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -103,6 +103,7 @@ pub struct Bar {
     parts: SVec<Item>,
     edge: u8,
     full: bool,
+    hides: bool,
 }
 
 /// [`Settings`]
@@ -135,7 +136,7 @@ impl Wired for Panel {
                 Item { text: SString::new(), kind: kind as u8 }
             }
         };
-        Bar { parts: v.parts.iter().map(item).collect(), edge: v.edge as u8, full: v.full }
+        Bar { parts: v.parts.iter().map(item).collect(), edge: v.edge as u8, full: v.full, hides: v.hides }
     }
     fn keep(w: Bar) -> Panel {
         let part = |i: &Item| match Part::PLAIN.get(i.kind as usize) {
@@ -143,7 +144,7 @@ impl Wired for Panel {
             None => Part::App(i.text.to_string()),
         };
         let edge = Edge::ALL.into_iter().find(|e| *e as u8 == w.edge).expect("a panel from a library has an edge");
-        Panel { edge, full: w.full, parts: w.parts.iter().map(part).collect() }
+        Panel { edge, full: w.full, hides: w.hides, parts: w.parts.iter().map(part).collect() }
     }
 }
 

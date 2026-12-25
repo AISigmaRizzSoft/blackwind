@@ -31,7 +31,7 @@ fn records_round_trip() {
         input: area(20),
         popup,
         owner: None,
-        shell: Some(Shell { level: Level::Overlay, x: -3, y: 4, keyboard: true }),
+        shell: Some(Shell { level: Level::Overlay, x: -3, y: 4, keyboard: true, hides: 9, held: true }),
         place: Some(Place { x: -5, y: 6, count: 7 }),
         passive: true,
         above: true,

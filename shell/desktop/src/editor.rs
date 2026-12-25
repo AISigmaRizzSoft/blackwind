@@ -28,6 +28,7 @@ struct Widgets {
     panel: Id,
     edges: [Id; 4],
     full: Id,
+    hides: Id,
     remove_panel: Id,
     part: Id,
     earlier: Id,
@@ -151,6 +152,11 @@ fn build(ui: &mut Ui) -> (Vec<(Id, Part)>, Widgets) {
     ui.add(second, full);
     let remove_panel = ui.button("Remove panel");
     ui.add(second, remove_panel);
+    let (hiding, about) = line(ui, card);
+    ui.set_text(about, "Hide until the pointer is at the edge");
+    let hides = ui.switch(false);
+    ui.set_label(hides, "Hide until the pointer is at the edge");
+    ui.add(hiding, hides);
     let (third, part) = line(ui, card);
     let [earlier, later, remove_part] = buttons(ui, third, ["Earlier", "Later", "Remove"]);
 
@@ -168,6 +174,7 @@ fn build(ui: &mut Ui) -> (Vec<(Id, Part)>, Widgets) {
         panel,
         edges,
         full,
+        hides,
         remove_panel,
         part,
         earlier,
@@ -219,6 +226,7 @@ impl Desktop {
             ui.set_text(e.w.panel, &format!("{} panel", name_of_edge(p.edge)));
             ui.set_on(e.w.edges[Edge::ALL.iter().position(|x| *x == p.edge).unwrap()], true);
             ui.set_on(e.w.full, p.full);
+            ui.set_on(e.w.hides, p.hides);
         }
         let app = |id: &String| self.apps.iter().find(|a| a.id == *id).map(|a| a.name.as_str());
         let name = match part {
@@ -236,11 +244,14 @@ impl Desktop {
         ui.set_enabled(e.w.reset, panels != panels::standard());
         let (_, (w, h)) = ui.wanted_size();
         let (w, h) = (w as i32, h as i32);
-        let work = self.work;
-        let area = Area { x: work.x + (work.w - w) / 2, y: work.y + (work.h - h) / 2, w, h };
+        let room = self.clear;
+        let area = Area { x: room.x + (room.w - w) / 2, y: room.y + (room.h - h) / 2, w, h };
         if std::mem::replace(&mut e.area, area) != area {
             self.s.resize(e.window, w as u32, h as u32)?;
-            self.s.place(e.window, Shell { level: Level::Overlay, x: area.x, y: area.y, keyboard: true })?;
+            self.s.place(
+                e.window,
+                Shell { level: Level::Overlay, x: area.x, y: area.y, keyboard: true, hides: 0, held: false },
+            )?;
         }
         for (i, p) in self.panels.iter().enumerate() {
             let ui = self.s.ui(p.window);
@@ -297,6 +308,11 @@ impl Desktop {
                     p.full = on;
                 }
             }),
+            Action::Toggled(id, on) if id == e.w.hides => self.change(|all| {
+                if let Some(p) = all.get_mut(panel) {
+                    p.hides = on;
+                }
+            }),
             Action::Toggled(id, _) => {
                 let Some(i) = e.w.edges.iter().position(|b| *b == id) else { return Ok(()) };
                 self.change(|all| {
@@ -319,7 +335,7 @@ impl Desktop {
                 let used = |e: &Edge| self.panels.iter().any(|p| p.edge == *e);
                 let edge = Edge::ALL.into_iter().find(|e| !used(e)).unwrap_or(Edge::Top);
                 self.select(self.panels.len(), None);
-                self.change(|all| all.push(Panel { edge, full: true, parts: vec![] }))
+                self.change(|all| all.push(Panel { edge, full: true, hides: false, parts: vec![] }))
             }
             Action::Clicked(id) if id == e.w.remove_panel => {
                 e.selected.1 = None;
@@ -451,7 +467,7 @@ impl Desktop {
         };
         let on = Area::from(self.monitors.all()[self.monitors.at(x, y)].place());
         let (x, y) = (beside(x, w, on.x, on.right()), beside(y, h, on.y, on.bottom()));
-        self.s.place(d.ghost, Shell { level: Level::Overlay, x, y, keyboard: false })
+        self.s.place(d.ghost, Shell { level: Level::Overlay, x, y, keyboard: false, hides: 0, held: false })
     }
 
     fn nearest_edge(&self, x: i32, y: i32) -> Edge {

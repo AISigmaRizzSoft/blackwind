@@ -91,6 +91,9 @@ pub mod wire {
     pub const INLAY: u32 = 512;
     pub const INLAY_ALPHA: u32 = 1024;
     pub const GRIP: u32 = 2048;
+    /// The edge is in the four bits from here.
+    pub const HIDES_AT: u32 = 12;
+    pub const HELD: u32 = 1 << 16;
 
     pub const COMMIT: u32 = 1;
     pub const ATTACH: u32 = 2;
@@ -266,9 +269,14 @@ pub struct Shell {
     /// Position of its geometry on screen.
     pub x: i32,
     pub y: i32,
+    /// For a panel: the edge that it hides behind until the pointer is there, such as
+    /// [`TOP`]. Windows can use its place then. 0 if it always shows.
+    pub hides: u32,
     pub level: Level,
     /// Takes the keyboard when it opens. Others never get it.
     pub keyboard: bool,
+    /// It hides later, and shows for now.
+    pub held: bool,
 }
 
 /// Where an app puts one of its own windows. Most leave that to the compositor,
@@ -625,7 +633,9 @@ impl Record {
     #[doc(hidden)]
     pub fn pack(&self) -> [u32; RECORD] {
         let mut out = [0; RECORD];
-        let shell = self.shell.map_or(0, |s| SHELL | (s.keyboard as u32 * KEYBOARD));
+        let shell = self.shell.map_or(0, |s| {
+            SHELL | (s.keyboard as u32 * KEYBOARD) | (s.hides & 15) << HIDES_AT | (s.held as u32 * HELD)
+        });
         out[1] = USED
             | (self.alpha as u32 * ALPHA)
             | (self.popup.is_some() as u32 * POPUP)
@@ -653,7 +663,8 @@ impl Record {
         let head = [self.width, self.height, self.buffer, self.serial, title, p.parent, p.x as u32, p.y as u32];
         let areas = [self.geometry, self.input].into_iter().flat_map(|a| [a.x, a.y, a.w, a.h]);
         out[2..].iter_mut().zip(head.into_iter().chain(areas)).for_each(|(o, w)| *o = w);
-        let s = self.shell.unwrap_or(Shell { level: Level::Desktop, x: 0, y: 0, keyboard: false });
+        let s =
+            self.shell.unwrap_or(Shell { level: Level::Desktop, x: 0, y: 0, keyboard: false, hides: 0, held: false });
         let at = self.place.unwrap_or(Place { x: 0, y: 0, count: 0 });
         let inlay = self.inlay.map_or([0; 3], |i| [i.buffer, i.x, i.y]);
         let c = self.changed;
@@ -682,6 +693,8 @@ impl Record {
             x: x as i32,
             y: y as i32,
             keyboard: copy[1] & KEYBOARD != 0,
+            hides: copy[1] >> HIDES_AT & 15,
+            held: copy[1] & HELD != 0,
         };
         let area = |i: usize| Area { x: copy[i], y: copy[i + 1], w: copy[i + 2], h: copy[i + 3] };
         let popup = Popup { parent: copy[7], x: copy[8] as i32, y: copy[9] as i32 };

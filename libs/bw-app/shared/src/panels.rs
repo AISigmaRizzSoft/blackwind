@@ -25,7 +25,12 @@ pub(crate) fn parse(y: &Yaml) -> Option<Vec<Panel>> {
         let edge = Edge::ALL.into_iter().find(|e| y["edge"].as_str() == Some(e.name()))?;
         let parts = y["parts"].as_vec().map(Vec::as_slice).unwrap_or_default();
         let parts = parts.iter().filter_map(parse_part).take(MAX_PARTS).collect();
-        Some(Panel { edge, full: y["length"].as_str() != Some("fit"), parts })
+        Some(Panel {
+            edge,
+            full: y["length"].as_str() != Some("fit"),
+            hides: y["hides"].as_bool() == Some(true),
+            parts,
+        })
     };
     Some(y.as_vec()?.iter().filter_map(panel).take(MAX_PANELS).collect())
 }
@@ -50,7 +55,8 @@ pub(crate) fn write(panels: &[Panel]) -> String {
     let line = |p: &Panel| {
         let parts: Vec<String> = p.parts.iter().map(write_part).collect();
         let length = if p.full { "full" } else { "fit" };
-        format!("  - {{edge: {}, length: {length}, parts: [{}]}}\n", p.edge.name(), parts.join(", "))
+        let hides = if p.hides { "hides: true, " } else { "" };
+        format!("  - {{edge: {}, length: {length}, {hides}parts: [{}]}}\n", p.edge.name(), parts.join(", "))
     };
     "panels:\n".to_string() + &panels.iter().map(line).collect::<String>()
 }

@@ -1,0 +1,28 @@
+# For hiding.yaml. One panel is at the edge between the monitors.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600", "300x600"]
+    essential: true
+  shell:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_CONFIG_HOME/blackwind"
+        cat >"$XDG_CONFIG_HOME/blackwind/settings.yaml" <<END
+        version: 2
+        panels:
+          - {edge: bottom, length: full, hides: true, parts: [launcher, windows, clock, session]}
+          - {edge: right, length: fit, hides: true, parts: [clock, session]}
+        END
+        exec bw-shell --clock "Thu 24 Dec  09:41"
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  settings:
+    run: bw-settings
+    after: [shell]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}

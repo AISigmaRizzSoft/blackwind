@@ -223,6 +223,7 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
             bus.reply(&call, answer)?;
         }
         desktop.select_hovered();
+        desktop.watch_panels();
         // Pace drawing like a real display would.
         let pace = |o: &Option<Output>| o.as_ref().map_or(FRAME, Output::pace);
         let is_due = |d: &Desktop, o: &Option<Output>| match o {
@@ -252,7 +253,8 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
         }
         desktop.flush();
         let next = is_due(&desktop, &output).then(|| shown + pace(&output));
-        let next = next.into_iter().chain(output.as_ref().and_then(Output::patience)).chain(desktop.selects_at()).min();
+        let next = next.into_iter().chain(output.as_ref().and_then(Output::patience)).chain(desktop.selects_at());
+        let next = next.chain(desktop.panels_at()).min();
         let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));
         let (ids, mut waits): (Vec<u32>, Vec<Wait>) = desktop.sources().map(|(id, s)| (id, Wait::read(s))).unzip();
         waits.push(Wait::read(bus.source()));

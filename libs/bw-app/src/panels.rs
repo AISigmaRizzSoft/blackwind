@@ -4,7 +4,7 @@
 //! ```yaml
 //! panels:
 //!   - {edge: bottom, length: full, parts: [launcher, windows, tray, clock, session]}
-//!   - {edge: left, length: fit, parts: [{app: foot}, space]}
+//!   - {edge: left, length: fit, hides: true, parts: [{app: foot}, space]}
 //! ```
 /// More than this isn't a desktop but a mistake.
 pub const MAX_PANELS: usize = 8;
@@ -27,6 +27,16 @@ impl Edge {
             Edge::Bottom => "bottom",
             Edge::Left => "left",
             Edge::Right => "right",
+        }
+    }
+
+    /// As the compositor has it.
+    pub fn bit(self) -> u32 {
+        match self {
+            Edge::Top => bw_native::TOP,
+            Edge::Bottom => bw_native::BOTTOM,
+            Edge::Left => bw_native::LEFT,
+            Edge::Right => bw_native::RIGHT,
         }
     }
 
@@ -69,13 +79,15 @@ pub struct Panel {
     pub edge: Edge,
     /// Along the whole edge, or only as long as its parts need, in the middle.
     pub full: bool,
+    /// Only shows while the pointer is at its edge. Windows get its place.
+    pub hides: bool,
     pub parts: Vec<Part>,
 }
 
 /// What a new user gets.
 pub fn standard() -> Vec<Panel> {
     let parts = vec![Part::Launcher, Part::Windows, Part::Tray, Part::Clock, Part::Session];
-    vec![Panel { edge: Edge::Bottom, full: true, parts }]
+    vec![Panel { edge: Edge::Bottom, full: true, hides: false, parts }]
 }
 
 pub fn has_room(panels: &[Panel]) -> bool {

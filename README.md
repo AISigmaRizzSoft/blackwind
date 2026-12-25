@@ -179,13 +179,19 @@ Two of them change how all apps are used, whatever they are made with:
 
 Right click the desktop, or open the ⋮ menu, and choose *Edit panels*. Drag parts onto a panel, between panels,
 or off them. Drag a panel to another edge. Every change can be undone. There can be up to 8 panels, along a
-whole edge or only as long as they need. The same as text, where `app` takes an app's id:
+whole edge or only as long as they need.
+
+A panel can also hide until the pointer rests at its edge for a moment. Windows get its place then. It stays while
+one of its menus is open, and the launcher brings it too. Between two monitors, where the pointer doesn't stop, it
+takes a little longer to appear, so that just passing by doesn't bring it.
+
+The same as text, where `app` takes an app's id:
 
 ```yaml
 version: 2
 panels:
   - {edge: top, length: full, parts: [session, space, clock, space, tray]}
-  - {edge: bottom, length: fit, parts: [launcher, {app: foot}, windows]}
+  - {edge: bottom, length: fit, hides: true, parts: [launcher, {app: foot}, windows]}
 ```
 
 The tray has the icons of apps that go on running without a window. Files without `version: 2` are from before there

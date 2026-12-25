@@ -163,12 +163,13 @@ struct Desktop {
     pins: Vec<(Id, String)>,
     /// The last one clicked, for double clicks.
     clicked: Option<(Id, Instant)>,
-    /// The file with the user's own picture. None if it has to be read.
     /// The picture that was asked for, and whether it can be shown.
     wallpaper: Option<(String, bool)>,
     panels: Vec<Panel>,
-    /// What they leave free.
+    /// What they leave to windows.
     work: Area,
+    /// The same without those that hide, for what must not be behind one.
+    clear: Area,
     editor: Option<Editor>,
     launcher: Option<Launcher>,
     menu: Option<Menu>,
@@ -220,6 +221,7 @@ impl Desktop {
             wallpaper: None,
             panels: vec![],
             work: screen,
+            clear: screen,
             editor: None,
             launcher: None,
             menu: None,
@@ -306,7 +308,10 @@ impl Desktop {
             if old != Area::default() && (old.w, old.h) != (area.w, area.h) {
                 self.s.resize(window, w, h)?;
             }
-            self.s.place(window, Shell { level: Level::Desktop, x: area.x, y: area.y, keyboard: false })?;
+            self.s.place(
+                window,
+                Shell { level: Level::Desktop, x: area.x, y: area.y, keyboard: false, hides: 0, held: false },
+            )?;
             self.backgrounds[i].area = area;
         }
         // Read the picture again, for the right sizes.
@@ -405,7 +410,7 @@ impl Desktop {
     fn open_launcher(&mut self, by: Option<Spot>) -> Result<()> {
         self.close_menu()?;
         self.read_apps()?;
-        let height = 440.min((self.work.h - 2 * GAP).max(100) as u32);
+        let height = 440.min((self.clear.h - 2 * GAP).max(100) as u32);
         let width = 380.min(self.screen.w as u32);
         let button = self
             .panels
@@ -419,7 +424,7 @@ impl Desktop {
             None => (self.work.x + (self.work.w - w) / 2, self.work.y + (self.work.h - h) / 2),
         };
         let window = self.s.open("Launcher", width, height)?;
-        self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true })?;
+        self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true, hides: 0, held: false })?;
         let ui = self.s.ui(window);
         let root = ui.root();
         ui.set_class(root, "launcher", true);
@@ -572,12 +577,12 @@ impl Desktop {
         ui.add(scroll, page);
         ui.add(ui.root(), scroll);
         let (_, (w, h)) = ui.wanted_size();
-        let h = h.min((self.work.h - 2 * GAP).max(100) as f32);
+        let h = h.min((self.clear.h - 2 * GAP).max(100) as f32);
         ui.focus(list.first().map(|e| e.0));
         let w = w.max(150.0);
         self.s.resize(window, w as u32, h as u32)?;
         let (x, y) = self.corner(spot, (w as i32, h as i32));
-        self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true })?;
+        self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true, hides: 0, held: false })?;
         self.menu = Some(Menu { window, entries: list });
         self.spot = spot;
         Ok(())
@@ -725,7 +730,7 @@ impl Desktop {
         let (_, (w, h)) = self.s.ui(window).wanted_size();
         self.s.resize(window, w as u32, h as u32)?;
         let (x, y) = (self.work.x + (self.work.w - w as i32) / 2, self.work.y + (self.work.h - h as i32) / 2);
-        self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: false })?;
+        self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: false, hides: 0, held: false })?;
         self.switcher = Some(Switcher { window, tiles });
         Ok(())
     }
@@ -777,7 +782,7 @@ impl Desktop {
         for t in &self.toasts {
             let (w, h) = self.s.size(t.window);
             let x = self.work.right() - w as i32 - GAP;
-            self.s.place(t.window, Shell { level: Level::Overlay, x, y, keyboard: false })?;
+            self.s.place(t.window, Shell { level: Level::Overlay, x, y, keyboard: false, hides: 0, held: false })?;
             y += h as i32 + GAP;
         }
         Ok(())
