@@ -716,7 +716,8 @@ impl Server {
     /// Where the compositor has put a window.
     pub fn moved_top(&mut self, id: u32, x: i32, y: i32) {
         let w = self.windows.get_mut(&id).unwrap();
-        let Some(top) = w.top.as_ref().filter(|t| t.parent.is_none()) else { return };
+        // One that starts maximized was somewhere else before the compositor knew that.
+        let Some(top) = w.top.as_ref().filter(|t| t.parent.is_none() && t.begins.is_none()) else { return };
         let geometry = top.geometry(w.w, w.h);
         let (left, title, ..) = top.added();
         let new = (x - geometry.x0 + left, y - geometry.y0 + title);

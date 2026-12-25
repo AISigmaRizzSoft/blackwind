@@ -1082,6 +1082,7 @@ impl Desktop {
         }
         // Answer even if a request is outstanding; the states changed.
         w.asked = None;
+        w.told = None;
         self.ask(key);
         self.restack();
     }
@@ -1808,7 +1809,9 @@ impl Desktop {
         let shown: Vec<bool> = self.windows.iter().map(|w| !self.is_minimized(w)).collect();
         for (w, _) in self.windows.iter_mut().zip(shown).filter(|(_, s)| *s) {
             let at = (w.rect.x, w.rect.y);
-            if !w.is_popup() && w.told.replace(at) != Some(at) {
+            // One that is about to be somewhere else says so then. Wine takes a wrong place
+            // to mean that a window isn't maximized any more.
+            if !w.is_popup() && w.place.is_none() && w.told.replace(at) != Some(at) {
                 news.push((w.key, Event::Moved { window: w.key.1, x: at.0, y: at.1 }));
             }
         }
