@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Puts scenes together, for programs that show the screen. See
 //! [`Input::Compose`](crate::output::Input::Compose).
-use crate::abi;
+use crate::{abi, Area};
 use bw_abi::Wired;
 use bwos::gpu::{GraphicsMemory, Layout, RenderDevice};
 use bwos::Handle;
@@ -23,7 +23,8 @@ macro_rules! card_functions {
         $($then)*! {
         $($real,)? CardFunctions, Card, $crate::abi::functions().card;
         fn name[&]() -> String;
-        fn make_canvases[&mut](size: (u32, u32)) -> std::io::Result<()>;
+        /// Some for each of these monitors.
+        fn make_canvases[&mut](monitors: [$crate::Area]) -> std::io::Result<()>;
         /// The memory of a canvas. None after the last one, or if the processor draws.
         fn canvas[&](number: usize) -> std::io::Result<Option<$crate::scene::Shared>>;
         /// For the messages that are about memory. Others do nothing.
@@ -32,10 +33,15 @@ macro_rules! card_functions {
         fn set_scene[&mut](number: u32, pictures: [$crate::output::Picture]) -> ();
         /// The number of the scene that would be drawn next. It won't be any more.
         fn take_scene[&mut]() -> Option<u32>;
-        /// Draw the next scene, if there is one and room for it. Returns on which canvas.
+        /// Draw the next scene, if there is one and room for it. Returns on which canvas. For a single monitor.
         fn draw[&mut]() -> std::io::Result<Option<usize>>;
-        /// The number of the scene that was drawn last, once, for when it can be seen.
-        fn take_drawn[&mut]() -> Option<u32>;
+        /// Take the next scene, if there is one, for all monitors to show from now on. Returns its number.
+        fn take[&mut]() -> std::io::Result<Option<u32>>;
+        /// Draw the scene that was taken last for this monitor, if that shows something else and there is room.
+        fn draw_for[&mut](monitor: usize) -> std::io::Result<Option<usize>>;
+        /// The number of the scene that was drawn last for a monitor, once, for when it can be seen. The same if
+        /// there was nothing to draw, as the monitor shows it already.
+        fn take_drawn[&mut](monitor: usize) -> Option<u32>;
         /// This canvas isn't being shown any more.
         fn give_back[&mut](canvas: usize) -> ();
         /// What is on a canvas. Waits for the card, so this is for tests.
@@ -93,8 +99,13 @@ impl Card {
 
     /// Something new to draw on. What was drawn before is gone.
     pub fn resize(&mut self, size: (u32, u32)) -> Result<()> {
+        self.arrange(&[Area { x: 0, y: 0, w: size.0, h: size.1 }])
+    }
+
+    /// The same for several monitors. The canvases come in the same order, [`FRAMES`](crate::output::FRAMES) for each.
+    pub fn arrange(&mut self, monitors: &[Area]) -> Result<()> {
         self.canvases.clear();
-        self.make_canvases(size)?;
+        self.make_canvases(monitors)?;
         self.find_canvases()
     }
 }

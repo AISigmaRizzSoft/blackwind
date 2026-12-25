@@ -13,6 +13,7 @@ use bw_abi::{Keepsake, Wired};
 use bwbus::{map, Bus};
 use bwos::gpu::GraphicsMemory;
 use bwos::{wait, Elsewhere, Handle, Source, Wait};
+pub use bwwm::monitors;
 pub use bwwm::{
     Area, Event, Inlay, Kind, Level, Order, Paste, Place, Popup, Record, Shape, Shell, MAXIMIZED, MAX_SIZE,
 };

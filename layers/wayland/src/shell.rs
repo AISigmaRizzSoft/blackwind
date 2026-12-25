@@ -3,10 +3,11 @@
 use crate::gpu::Pixels;
 use crate::positioner::Placement;
 use crate::surface::{Rect, Role};
-use crate::{Id, State};
+use crate::{output, Id, State};
 use bwos::gpu::GraphicsMemory;
 use bwos::SharedMemory;
 use bwwm::changes::{catch_up, difference, write};
+use bwwm::monitors::{Monitor, Place};
 use bwwm::{
     Area, Popup, Record, FULLSCREEN, MAXIMIZED, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_WINDOWS, MINIMIZED, RESIZING,
 };
@@ -98,6 +99,8 @@ pub struct Window {
     pub area: Rect,
     /// Where the geometry of a toplevel is on screen.
     pub at: (i32, i32),
+    /// The monitors that it was told to be on, each as a bit.
+    on: u32,
 }
 
 const NOWHERE: Rect = Rect { x: 0, y: 0, w: 0, h: 0 };
@@ -128,6 +131,7 @@ impl Window {
             waiting: vec![],
             area: NOWHERE,
             at: (0, 0),
+            on: 0,
         }
     }
 
@@ -218,9 +222,49 @@ impl State {
         w.redraw = true;
         self.slots.insert(slot, (owner, Some(id)));
         let surface = &self.surfaces[&id].resource;
-        for o in self.outputs.iter().filter(|o| o.id().same_client_as(&surface.id())) {
-            surface.enter(o);
+        output::tell(&self.outputs, surface, 0, self.monitors_of(id));
+        self.windows.get_mut(&id).unwrap().on = self.monitors_of(id);
+    }
+
+    /// Where a window is, without its shadow.
+    fn place_of(&self, id: Id) -> Place {
+        let (x, y) = self.origin(id);
+        let size = self.windows.get(&id).map(|w| w.geometry.unwrap_or(w.area));
+        size.map_or((x, y, 0, 0), |s| (x, y, s.w, s.h))
+    }
+
+    /// The monitors that show some of it, each as a bit. The nearest one if none does.
+    fn monitors_of(&self, id: Id) -> u32 {
+        let (x, y, w, h) = self.place_of(id);
+        let shows = |m: &Monitor| {
+            let (mx, my, mw, mh) = m.place();
+            x < mx + mw && y < my + mh && x.saturating_add(w) > mx && y.saturating_add(h) > my
+        };
+        let bits = self.monitors.all().iter().enumerate().map(|(i, m)| (shows(m) as u32) << i).sum();
+        if bits == 0 {
+            1 << self.monitors.of((x, y, w, h))
+        } else {
+            bits
         }
+    }
+
+    /// Tell windows that are on other monitors now.
+    pub fn look_where(&mut self) {
+        let shown: Vec<(Id, u32)> =
+            self.windows.iter().filter(|w| w.1.slot.is_some()).map(|w| (*w.0, w.1.on)).collect();
+        for (id, was) in shown {
+            let is = self.monitors_of(id);
+            if is != was {
+                output::tell(&self.outputs, &self.surfaces[&id].resource, was, is);
+                self.windows.get_mut(&id).unwrap().on = is;
+            }
+        }
+    }
+
+    /// The monitor that has most of a window.
+    fn monitor_of(&self, id: Id) -> Rect {
+        let (x, y, w, h) = self.monitors.all()[self.monitors.of(self.place_of(id))].place();
+        Rect { x, y, w, h }
     }
 
     /// Take a window off the screen, along with popups on it.
@@ -306,7 +350,7 @@ impl State {
     }
 
     fn send_configure(&mut self, id: Id) {
-        let (serial, focused, screen) = (self.serial(), self.has_focus(id), self.screen);
+        let (serial, focused, on) = (self.serial(), self.has_focus(id), self.monitor_of(id));
         let Some(w) = self.windows.get(&id) else { return };
         match &w.kind {
             Kind::None => return,
@@ -318,10 +362,10 @@ impl State {
                     (focused, Mark::Activated),
                 ];
                 let marks = marks.iter().filter(|(on, _)| *on).flat_map(|(_, m)| (*m as u32).to_ne_bytes());
-                let (width, height) = if *state != 0 { (screen.0 as i32, screen.1 as i32) } else { *size };
+                let (width, height) = if *state != 0 { (on.w, on.h) } else { *size };
                 if resource.version() >= 4 {
                     // Apps that remember a larger size should shrink to fit.
-                    resource.configure_bounds(screen.0 as i32, screen.1 as i32);
+                    resource.configure_bounds(on.w, on.h);
                 }
                 resource.configure(width, height, marks.collect());
             }
@@ -407,6 +451,8 @@ impl State {
             // An earlier one may have taken this one down.
             if self.windows.get(&id).is_some_and(Window::is_due) && self.unfinished(id).is_empty() {
                 self.draw(id);
+                // It may be larger now.
+                self.look_where();
             }
         }
         for w in self.windows.values_mut().filter(|w| w.serial > 0) {
@@ -623,7 +669,10 @@ impl Dispatch<XdgSurface, Id> for State {
                     resizing: false,
                     size: (0, 0),
                 };
-                state.windows.get_mut(id).unwrap().kind = kind;
+                let (x, y, ..) = state.monitors.main().place();
+                let w = state.windows.get_mut(id).unwrap();
+                // Until it is somewhere.
+                (w.kind, w.at) = (kind, (x, y));
             }
             xdg_surface::Request::GetPopup { id: new, parent, positioner } => {
                 let popup = init.init(new, *id);
@@ -637,7 +686,7 @@ impl Dispatch<XdgSurface, Id> for State {
                 let Some(placement) = placement(&positioner) else {
                     return resource.post_error(xdg_wm_base::Error::InvalidPositioner, "positioner is incomplete");
                 };
-                let rect = placement.place(state.origin(parent), state.screen);
+                let rect = placement.place(state.origin(parent), state.monitor_of(parent));
                 state.windows.get_mut(id).unwrap().kind =
                     Kind::Popup { resource: popup, parent, placement, rect, grab: false };
             }
@@ -753,8 +802,7 @@ impl Dispatch<XdgPopup, Id> for State {
         _: &mut DataInit<'_, Self>,
     ) {
         let Some(Kind::Popup { parent, .. }) = state.windows.get(id).map(|w| &w.kind) else { return };
-        let origin = state.origin(*parent);
-        let screen = state.screen;
+        let (origin, on) = (state.origin(*parent), state.monitor_of(*parent));
         let Some(Kind::Popup { placement: current, rect, grab, .. }) = state.windows.get_mut(id).map(|w| &mut w.kind)
         else {
             return;
@@ -769,7 +817,7 @@ impl Dispatch<XdgPopup, Id> for State {
                     return resource.post_error(xdg_wm_base::Error::InvalidPositioner, "positioner is incomplete");
                 };
                 *current = new;
-                *rect = new.place(origin, screen);
+                *rect = new.place(origin, on);
                 resource.repositioned(token);
                 state.send_configure(*id);
             }

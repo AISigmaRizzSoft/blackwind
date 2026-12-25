@@ -1,0 +1,29 @@
+# Two monitors, and the part of Settings that says where they are.
+session: ../sessions/monitors.yaml
+steps:
+  - wait-focus: Settings
+  - expect-screen: opened
+  # Drag the left one to the right of the other. A bar shows where it goes.
+  - move: [250, 230]
+  - press: left
+  - move: [400, 235]
+  - move: [470, 235]
+  - expect-screen: dragged
+  # The window stays on its monitor, which is now on the right.
+  - release: left
+  - expect-screen: swapped
+  # The other one becomes the main one.
+  - move: [1058, 253]
+  - click: left
+  - move: [1317, 427]
+  - click: left
+  - expect-screen: main
+  # Down, below this one.
+  - move: [1322, 372]
+  - click: left
+  - expect-screen: below
+  # The keyboard is on its tile now, since the arrow can't be used any more.
+  # Up again.
+  - key: 15
+  - key: 57
+  - expect-screen: keyboard

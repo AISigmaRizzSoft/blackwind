@@ -7,8 +7,8 @@ programs:
     args: ["1280x720"]
     essential: true
   # The screen, keyboard and mouse. If it crashes, the windows stay. If it can't
-  # go on, neither can the session. With several monitors, choose one here:
-  # args: [HDMI-A-1]
+  # go on, neither can the session. It uses all monitors, and Settings says where
+  # they are. To use only some of them: args: [HDMI-A-1]
   screen:
     run: bw-screen
     after: [compositor]

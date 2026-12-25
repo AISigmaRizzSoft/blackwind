@@ -14,6 +14,12 @@ pub struct Area {
     pub h: i32,
 }
 
+impl From<bw_app::monitors::Place> for Area {
+    fn from((x, y, w, h): bw_app::monitors::Place) -> Area {
+        Area { x, y, w, h }
+    }
+}
+
 impl Area {
     pub fn right(&self) -> i32 {
         self.x + self.w
@@ -174,8 +180,8 @@ impl Desktop {
     /// Give every panel its size and place. The first ones get the corners, and
     /// short ones never cut anything off the long ones.
     pub fn arrange(&mut self) -> Result<()> {
-        let (sw, sh) = (self.screen.0 as i32, self.screen.1 as i32);
-        let mut free = Area { x: 0, y: 0, w: sw, h: sh };
+        let Area { w: sw, h: sh, .. } = self.screen;
+        let mut free = self.screen;
         let (long, short): (Vec<usize>, Vec<usize>) = (0..self.panels.len()).partition(|i| self.panels[*i].full);
         for i in long.into_iter().chain(short) {
             let Panel { window, edge, full, .. } = self.panels[i];
@@ -348,7 +354,15 @@ impl Desktop {
 
     /// The top left corner for something of this size, as near as it fits.
     pub fn corner(&self, spot: Spot, (w, h): (i32, i32)) -> (i32, i32) {
-        let work = self.work;
+        let near = match spot {
+            Spot::Above(x, y) => (x, y),
+            Spot::Beside(_, a) => (a.x, a.y),
+        };
+        let work = match self.monitors.at(near.0, near.1) {
+            0 => self.work,
+            // It has no panels.
+            i => Area::from(self.monitors.all()[i].place()),
+        };
         let (x, y) = match spot {
             Spot::Above(x, y) => (x, y - h),
             Spot::Beside(Edge::Bottom, a) => (a.x, a.y - GAP - h),

@@ -1,0 +1,23 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x480+560+0", "560x400+0+50"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  win32:
+    run: bw-win32
+    args: [fullscreen-test]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  game:
+    run: testing/apps/windows.sh
+    args: [target/windows/fullscreen.exe]
+    after: [win32, shell]
+    env: {WIN32_DISPLAY: fullscreen-test}

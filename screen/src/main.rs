@@ -2,24 +2,38 @@
 //! Shows a BlackWind session on the computer's own screen, and gives it the
 //! keyboard and mouse.
 //!
-//!     bw-screen [MONITOR] [/dev/dri/renderD128] [--draw-pointer]
+//!     bw-screen [MONITOR]... [/dev/dri/renderD128] [--draw-pointer]
 //!
-//! MONITOR is a name such as `HDMI-A-1`, for when there are several. Only one is
-//! used. The graphics card that it is connected to puts the windows together if it
-//! can, or another one if said so. With `/dev/null` none does. The compositor
-//! knows nothing of all this, see [`bwwm::output`]. If this crashes and starts
-//! again, all windows are still there.
+//! It uses all monitors that are connected to one graphics card, or only those with
+//! the names that are given, such as `HDMI-A-1`. The user decides where they are, see
+//! [`arrange`]. Each shows new pictures as fast as it can by itself.
+//!
+//! That graphics card puts the windows together if it can, or another one if said
+//! so. With `/dev/null` none does. The compositor knows nothing of all this, see
+//! [`bwwm::output`]. If this crashes and starts again, all windows are still there.
 //!
 //! The graphics card also shows the pointer over everything else, so that moving it
 //! draws nothing. If that goes wrong, `--draw-pointer` makes it a part of the picture.
 //!
 //! Ctrl+Alt+F1 to F12 go to other sessions and text consoles.
-use bwbus::{map, until_session_ends, Bus};
-use bwos::console::{Console, Event, Pointer};
+//!
+//! Bus methods, which need `layer`:
+//!
+//! - `monitors`: lists those that are connected from left to right, each with `name`,
+//!   `width`, `height`, `row`, `main` and `on`. Rows go from top to bottom.
+//! - `arrange {monitors}`: changes and remembers that. The list is the same, but
+//!   needs no sizes. Answers like `monitors`.
+mod arrange;
+
+use arrange::{id_of, Arrangement, Real};
+use bwbus::{map, until_session_ends, Bus, Call, Value};
+use bwos::console::{Console, Event, Found, Pointer};
 use bwos::gpu::RenderDevice;
 use bwos::{wait, Access, Channel, SharedMemory, Wait};
-use bwwm::output::{encode, next_whole, possible, Input, Show, FRAMES};
+use bwwm::monitors::Monitors;
+use bwwm::output::{encode, next_whole, Input, Show, FRAMES};
 use bwwm::scene::Card;
+use bwwm::Area;
 use std::io::{Error, Result};
 use std::path::Path;
 
@@ -42,11 +56,11 @@ struct Devices {
     keys: Vec<u32>,
     buttons: Vec<u32>,
     at: (f64, f64),
-    /// Until then the pointer is in the middle.
+    /// Until then the pointer is in the middle of the main one.
     moved: bool,
     /// Less than a whole step of scrolling.
     rest: (f64, f64),
-    size: (u32, u32),
+    monitors: Monitors,
 }
 
 /// What to do about an event.
@@ -57,12 +71,18 @@ enum Do {
 }
 
 impl Devices {
-    fn resize(&mut self, size: (u32, u32)) -> Input {
+    fn arrange(&mut self, monitors: Monitors) -> Input {
+        self.monitors = monitors;
         if !self.moved {
-            self.at = (size.0 as f64 / 2.0, size.1 as f64 / 2.0);
+            self.at = self.on_main(0.5, 0.5);
         }
-        self.size = size;
         self.move_to(self.at)
+    }
+
+    /// From 0 to 1 across it.
+    fn on_main(&self, x: f64, y: f64) -> (f64, f64) {
+        let (left, top, w, h) = self.monitors.main().place();
+        (left as f64 + x * (w - 1) as f64, top as f64 + y * (h - 1) as f64)
     }
 
     fn place(&self) -> (i32, i32) {
@@ -75,8 +95,12 @@ impl Devices {
     }
 
     fn move_to(&mut self, (x, y): (f64, f64)) -> Input {
-        let end = |size: u32| size.saturating_sub(1) as f64;
-        self.at = (x.clamp(0.0, end(self.size.0)), y.clamp(0.0, end(self.size.1)));
+        let whole = (x.floor() as i32, y.floor() as i32);
+        let near = self.monitors.nearest(whole.0, whole.1);
+        // Beside all of them it stays on the same one, and goes on along its edge.
+        let (nx, ny) = if near == whole { near } else { self.monitors.on(self.place(), whole) };
+        let one = |wanted: f64, whole: i32, near: i32| if whole == near { wanted } else { near as f64 };
+        self.at = (one(x, whole.0, nx), one(y, whole.1, ny));
         self.pointer()
     }
 
@@ -112,7 +136,7 @@ impl Devices {
             }
             Event::MoveTo { x, y } => {
                 self.moved = true;
-                let new = self.move_to((x * self.size.0 as f64, y * self.size.1 as f64));
+                let new = self.move_to(self.on_main(x, y));
                 send(new)
             }
             Event::Button { button, pressed } => {
@@ -153,12 +177,44 @@ struct Memory {
     pixels: SharedMemory,
 }
 
+/// A monitor that shows a part of the desktop.
+struct View {
+    /// Which one the console says it is.
+    number: usize,
+    area: Area,
+    /// The canvas that can be seen, and the one that is about to be.
+    front: Option<usize>,
+    coming: Option<usize>,
+}
+
+fn real(m: &Found) -> Real<'_> {
+    (&m.name, m.size)
+}
+
+fn answer(call: &Call, console: &mut Console, arrangement: &mut Arrangement) -> std::result::Result<Value, String> {
+    if !call.granted("layer") {
+        return Err("needs the layer grant".into());
+    }
+    match call.member.as_str() {
+        "monitors" => {}
+        "arrange" => {
+            let new = arrangement.change(&call.body)?;
+            new.save().map_err(|e| format!("can't save where the monitors are: {e}"))?;
+            *arrangement = new;
+            console.set_off(arrangement.off()).map_err(|e| e.to_string())?;
+        }
+        m => return Err(format!("screen has no method {m}")),
+    }
+    Ok(arrangement.list(&console.found().iter().map(real).collect::<Vec<_>>()))
+}
+
 fn run() -> Result<()> {
     let mut bus = Bus::connect()?;
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let draw_pointer = args.iter().position(|a| a == "--draw-pointer").map(|i| args.remove(i)).is_some();
     let device = args.pop_if(|a| a.starts_with('/'));
-    let mut console = Console::open(args.pop())?;
+    let mut arrangement = Arrangement::load();
+    let mut console = Console::open(args, arrangement.off())?;
     let (_, handles) = bus.call("compositor", "connect-screen", map([]), &[])?;
     let handle = handles.into_iter().next().ok_or_else(|| Error::other("the compositor sent no channel"))?;
     let channel = Channel::from_handle(handle);
@@ -170,15 +226,9 @@ fn run() -> Result<()> {
     let offer = |console: &Console, own: bool| {
         send(Input::OwnPointer { largest: if own { console.largest_pointer() } else { 0 } })
     };
-    offer(&console, own_pointer)?;
     // Frames that nobody has seen yet, and the first time everything is there.
     let mut waiting: Vec<(u32, u32)> = vec![];
     let mut is_ready = false;
-    let fit = |console: &Console, now: Option<(u32, u32)>| match console.size().map(|(w, h)| possible(w, h)) {
-        Some((width, height)) if now != Some((width, height)) => send(Input::Size { width, height }),
-        _ => Ok(()),
-    };
-    fit(&console, None)?;
 
     let device = device.map_or_else(|| console.render_device(), |d| RenderDevice::at(Path::new(&d)));
     let mut card = match device.and_then(|d| Card::new(d, true)) {
@@ -197,9 +247,10 @@ fn run() -> Result<()> {
         *card = None;
         send(Input::Compose { scenes: false })
     };
-    // The canvas on the monitor, and the one that is about to be.
-    let (mut front, mut coming): (Option<usize>, Option<usize>) = (None, None);
+    let mut views: Vec<View> = vec![];
     let mut is_moved = false;
+    // The monitors may be others, or elsewhere.
+    let mut is_arranged = false;
     loop {
         // First, since everything else can take longer.
         if std::mem::take(&mut is_moved) {
@@ -210,28 +261,44 @@ fn run() -> Result<()> {
                 offer(&console, own_pointer)?;
             }
         }
+        if !std::mem::replace(&mut is_arranged, true) {
+            let monitors = console.monitors();
+            let placed = arrangement.place(&monitors.iter().map(real).collect::<Vec<_>>());
+            views = placed.iter().map(|&(number, area)| View { number, area, front: None, coming: None }).collect();
+            // Without any, the desktop stays as it was.
+            if !views.is_empty() {
+                let areas: Vec<Area> = views.iter().map(|v| v.area).collect();
+                for (i, v) in views.iter().enumerate() {
+                    let id = id_of(&monitors[v.number].name);
+                    send(Input::Monitor { id, number: i as u32, count: views.len() as u32, area: v.area })?;
+                    // If this fails, moving the pointer will as well.
+                    let _ = console.set_place(v.number, (v.area.x as i32, v.area.y as i32));
+                }
+                send(devices.arrange(Monitors::new(&areas)))?;
+                is_moved = true;
+                let is_whole = views.iter().all(|v| monitors[v.number].size == (v.area.w, v.area.h));
+                let made = card.as_mut().map(|c| match is_whole {
+                    true => c.arrange(&areas),
+                    false => Err(Error::other("a monitor is too large")),
+                });
+                if let Some(Err(e)) = made {
+                    lose(&mut card, e)?;
+                }
+            }
+            offer(&console, own_pointer)?;
+            if is_moved {
+                continue;
+            }
+        }
         while let Some((message, handle, pictures)) = next_whole::<Show>(&channel)? {
             match message {
                 Show::Memory { number, width, height } => {
                     let handle = handle.ok_or_else(|| Error::other("the compositor sent no memory"))?;
                     let pixels = SharedMemory::open(handle, Access::ReadOnly)?;
-                    if pixels.words() < (width * height * FRAMES) as usize {
+                    if pixels.words() < width as usize * height as usize * FRAMES as usize {
                         return Err(Error::other("the compositor sent too little memory"));
                     }
                     memory = Some(Memory { number, size: (width, height), pixels });
-                    send(devices.resize((width, height)))?;
-                    // If that fails, it will the next time as well.
-                    let _ = console.move_pointer(devices.place());
-                    if let Some(c) = &mut card {
-                        // Nobody will see this one, but the desktop waits for it.
-                        if let Some(scene) = c.take_drawn() {
-                            send(Input::Shown { scene })?;
-                        }
-                        (front, coming) = (None, None);
-                        if let Err(e) = c.resize((width, height)) {
-                            lose(&mut card, e)?;
-                        }
-                    }
                 }
                 Show::Pointer { width, height, hot } => {
                     let look = handle.map(|h| -> Result<Pointer> {
@@ -244,6 +311,7 @@ fn run() -> Result<()> {
                     if let Err(e) = console.set_pointer(look.as_ref().filter(|_| own_pointer)) {
                         eprintln!("screen: the graphics card doesn't show the pointer: {e}");
                         own_pointer = false;
+                        let _ = console.set_pointer(None);
                         offer(&console, own_pointer)?;
                     }
                 }
@@ -258,41 +326,56 @@ fn run() -> Result<()> {
                 }
             }
         }
-        if let Some(c) = card.as_mut().filter(|_| console.can_show()) {
-            if let Some(scene) = c.take_drawn() {
-                send(Input::Shown { scene })?;
-                if let Some(old) = std::mem::replace(&mut front, coming.take()) {
-                    c.give_back(old);
-                }
-            }
-            let (has, needs) = (memory.as_ref().map(|m| m.size), console.size());
-            let result = if has == needs {
-                c.draw().and_then(|canvas| {
-                    let Some(i) = canvas else { return Ok(()) };
-                    coming = Some(i);
-                    console.show_drawn(c.canvases.get(i).ok_or(std::io::ErrorKind::Unsupported)?)?;
-                    if !std::mem::replace(&mut is_ready, true) {
-                        bus.ready()?;
+        if let Some(c) = card.as_mut() {
+            let mut compose = || -> Result<()> {
+                for (i, v) in views.iter_mut().enumerate().filter(|(_, v)| console.can_show(v.number)) {
+                    if let Some(new) = v.coming.take() {
+                        v.front.replace(new).into_iter().for_each(|old| c.give_back(old));
                     }
-                    Ok(())
-                })
-            } else if needs.is_some_and(|(w, h)| possible(w, h) != (w, h)) {
-                Err(Error::other("the monitor is too large"))
-            } else {
-                // There will be one with the right size.
-                c.take_scene().map_or(Ok(()), |scene| send(Input::Shown { scene }))
+                    if let Some(scene) = c.take_drawn(i) {
+                        send(Input::Seen { monitor: i as u32, scene })?;
+                    }
+                }
+                // Without a monitor that is ready it waits, and so do apps.
+                if views.iter().any(|v| console.can_show(v.number)) {
+                    if let Some(scene) = c.take()? {
+                        send(Input::Taken { scene })?;
+                    }
+                }
+                for (i, v) in views.iter_mut().enumerate() {
+                    if !console.can_show(v.number) {
+                        continue;
+                    }
+                    if let Some(canvas) = c.draw_for(i)? {
+                        v.coming = Some(canvas);
+                        console.show_drawn(v.number, c.canvases.get(canvas).ok_or(std::io::ErrorKind::Unsupported)?)?;
+                        if !std::mem::replace(&mut is_ready, true) {
+                            bus.ready()?;
+                        }
+                    } else if let Some(scene) = c.take_drawn(i) {
+                        // It shows that already.
+                        send(Input::Seen { monitor: i as u32, scene })?;
+                    }
+                }
+                Ok(())
             };
-            if let Err(e) = result {
+            if let Err(e) = compose() {
                 lose(&mut card, e)?;
             }
         }
         // Only the last one matters. Without a screen it waits, and the
         // compositor stops drawing when it has no more frames.
-        if console.can_show() {
+        if !views.is_empty() && views.iter().all(|v| console.can_show(v.number)) {
             for (i, (number, frame)) in waiting.iter().enumerate() {
                 if let Some(m) = memory.as_ref().filter(|m| m.number == *number && i + 1 == waiting.len()) {
-                    let start = *frame as usize * (m.size.0 * m.size.1) as usize;
-                    console.show(&m.pixels, start, m.size)?;
+                    let (width, height) = (m.size.0 as usize, m.size.1);
+                    let first = *frame as usize * width * height as usize;
+                    // It may be from before the monitors were elsewhere.
+                    let fits = |a: Area| a.x + a.w <= m.size.0 && a.y + a.h <= height;
+                    for View { number, area: a, .. } in views.iter().filter(|v| fits(v.area)) {
+                        let start = first + a.y as usize * width + a.x as usize;
+                        console.show(*number, &m.pixels, start, width, (a.w, a.h))?;
+                    }
                 }
                 send(Input::Done { memory: *number, frame: *frame })?;
             }
@@ -306,14 +389,13 @@ fn run() -> Result<()> {
         waits.extend(sources.iter().map(|s| Wait::read(s)));
         wait(&waits, None)?;
         while let Some(call) = bus.next_call()? {
-            bus.reply(&call, Err("no methods here".into()))?;
+            let result = answer(&call, &mut console, &mut arrangement);
+            is_arranged &= call.member != "arrange" || result.is_err();
+            bus.reply(&call, result.map(|v| (v, vec![])))?;
         }
         for event in console.events()? {
             is_moved = true;
-            if event == Event::Screen {
-                fit(&console, memory.as_ref().map(|m| m.size))?;
-                offer(&console, own_pointer)?;
-            }
+            is_arranged &= event != Event::Screen;
             for what in devices.event(event) {
                 match what {
                     Do::Send(input) => send(input)?,
@@ -337,8 +419,8 @@ mod tests {
 
     fn devices() -> Devices {
         let mut d = Devices::default();
-        d.resize((1280, 720));
-        assert_eq!(d.resize((800, 600)), Input::Pointer { x: 400, y: 300 });
+        d.arrange(Monitors::one(1280, 720));
+        assert_eq!(d.arrange(Monitors::one(801, 601)), Input::Pointer { x: 400, y: 300 });
         d
     }
 
@@ -351,9 +433,21 @@ mod tests {
         let mut d = devices();
         assert_eq!(d.event(Event::Move { x: 0.4, y: 0.0 }), []);
         assert_eq!(d.event(Event::Move { x: 0.7, y: 0.0 }), [Do::Send(Input::Pointer { x: 401, y: 300 })]);
-        assert_eq!(d.event(Event::Move { x: 1e9, y: -1e9 }), [Do::Send(Input::Pointer { x: 799, y: 0 })]);
-        assert_eq!(d.event(Event::MoveTo { x: 0.5, y: 1.0 }), [Do::Send(Input::Pointer { x: 400, y: 599 })]);
-        assert_eq!(d.resize((320, 200)), Input::Pointer { x: 319, y: 199 });
+        assert_eq!(d.event(Event::Move { x: 1e9, y: -1e9 }), [Do::Send(Input::Pointer { x: 800, y: 0 })]);
+        assert_eq!(d.event(Event::MoveTo { x: 0.5, y: 1.0 }), [Do::Send(Input::Pointer { x: 400, y: 600 })]);
+        assert_eq!(d.arrange(Monitors::one(320, 200)), Input::Pointer { x: 319, y: 199 });
+    }
+
+    #[test]
+    fn from_monitor_to_monitor() {
+        let mut d = Devices::default();
+        // The main one is on the right, and larger.
+        let areas = [Area { x: 101, y: 0, w: 201, h: 201 }, Area { x: 0, y: 50, w: 101, h: 101 }];
+        assert_eq!(d.arrange(Monitors::new(&areas)), Input::Pointer { x: 201, y: 100 });
+        assert_eq!(d.event(Event::Move { x: -150.5, y: 0.0 }), [Do::Send(Input::Pointer { x: 50, y: 100 })]);
+        // Not where there is nothing, but on along the edge.
+        assert_eq!(d.event(Event::Move { x: 10.0, y: -99.0 }), [Do::Send(Input::Pointer { x: 60, y: 50 })]);
+        assert_eq!(d.event(Event::MoveTo { x: 0.0, y: 1.0 }), [Do::Send(Input::Pointer { x: 101, y: 200 })]);
     }
 
     #[test]

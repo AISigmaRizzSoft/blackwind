@@ -7,8 +7,8 @@ Ubuntu 24.04:
     testing/vm/screen.py [FOLDER]
 
 It logs in at a greeter, uses the keyboard and mouse, changes to a text console and
-back, stops bw-screen, unplugs the monitor, changes its size, and logs out. Pictures
-of the monitor go to FOLDER, or else target/vm/pictures.
+back, stops bw-screen, unplugs the monitor, changes its size, plugs in another one and
+arranges them in Settings, and logs out. Pictures of them go to FOLDER, or else target/vm/pictures.
 
 Needs qemu-system-x86_64, Python, and the network once: the image (about 600 MB) stays
 in target/vm. No root. Being allowed to use /dev/kvm makes it about ten times faster.
@@ -98,12 +98,13 @@ class Machine:
         kind = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg,thread=multi", "-cpu", "Nehalem"]
         self.process = subprocess.Popen(
             ["qemu-system-x86_64", *kind, "-smp", "3", "-m", "2G", "-vga", "none"]
-            + ["-device", "virtio-gpu-pci,xres=1024,yres=768", "-device", "virtio-keyboard-pci"]
+            + ["-device", "virtio-gpu-pci,id=gpu,max_outputs=2,xres=1024,yres=768", "-device", "virtio-keyboard-pci"]
             + ["-device", "virtio-mouse-pci", "-nic", "user,model=virtio-net-pci"]
             + ["-drive", f"file={disk},if=virtio,cache=unsafe"]
             + ["-drive", f"driver=vvfat,dir={folder}/seed,label=CIDATA,if=virtio,readonly=on"]
             + ["-virtfs", f"local,path={folder}/share,mount_tag=share,security_model=none,readonly=on"]
-            + ["-vnc", f"unix:{folder}/vnc", "-qmp", f"unix:{folder}/qmp,server,nowait"]
+            + ["-vnc", f"unix:{folder}/vnc,display=gpu,head=0", "-vnc", f"unix:{folder}/vnc-2,display=gpu,head=1"]
+            + ["-qmp", f"unix:{folder}/qmp,server,nowait"]
             + ["-chardev", f"socket,id=s,path={folder}/serial,server=on,wait=off,logfile={CACHE}/serial.log"]
             + ["-serial", "chardev:s"]
         )
@@ -171,25 +172,27 @@ class Machine:
         for down in True, False:
             self.events({"type": "btn", "data": {"down": down, "button": button}})
 
-    def picture(self, name):
-        """What the monitor shows: its size, and the color at a place."""
+    def picture(self, name, monitor=0):
+        """What a monitor shows: its size, and the color at a place."""
         file = self.folder / "picture"
-        self.qmp("screendump", filename=str(file))
+        which = {"device": "gpu", "head": monitor}
+        self.qmp("screendump", filename=str(file), **which)
         data = file.read_bytes()
         if name:
-            self.qmp("screendump", filename=str(PICTURES / f"{name}.png"), format="png")
+            self.qmp("screendump", filename=str(PICTURES / f"{name}.png"), format="png", **which)
         size, start = re.match(rb"P6\n(\d+) (\d+)\n255\n", data), 0
         w, h, start = int(size[1]), int(size[2]), size.end()
         return (w, h), lambda x, y: tuple(data[start + (y % h * w + x % w) * 3 :][:3])
 
-    def shows_desktop(self, size, name=None):
+    def shows_desktop(self, size, name=None, monitor=0):
         """The Apps button is at the bottom left."""
-        now, color = self.picture(name)
+        now, color = self.picture(name, monitor)
         return now == size and max(abs(a - b) for a, b in zip(color(12, -20), ACCENT)) < 8
 
-    def resize(self, w, h):
-        """Ask for another size like a viewer would, so that the monitor changes."""
-        s = self.connect("vnc")
+    def resize(self, w, h, vnc="vnc"):
+        """Ask for another size like a viewer would, so that the monitor changes. The
+        second one is there as soon as it has a size."""
+        s = self.connect(vnc)
         read = lambda n: s.recv(n, socket.MSG_WAITALL)
         read(12)
         s.sendall(b"RFB 003.008\n")
@@ -281,7 +284,49 @@ def test(m):
     until(lambda: m.shows_desktop(large, "large"), "the monitor has another size")
     typed("five", "typing after that")
     assert number() == old, "bw-screen didn't survive that"
+
+    second = (800, 600)
+    other = m.resize(*second, "vnc-2")
+    # The same wallpaper, which isn't one color, but no panel.
+    until(lambda: (p := m.picture("second", 1))[0] == second and p[1](9, 9) != p[1](-9, -9), "a second monitor")
+    assert m.shows_desktop(large) and not m.shows_desktop(second, monitor=1)
+    typed("six", "typing after that")
+    # They are next to each other, with their middles at the same height.
+    m.move(-3000, -3000)
+    until(lambda: pointer(m) == (-7, -2), "the pointer is on the first one")
+    m.move(3000, -3000)
+    until(lambda: (p := pointer(m)) and p[0] > 700, "and on the second one, to the right of it")
+    m.key("meta_l")
+    time.sleep(2)
+    m.type("settings")
+    time.sleep(2)
+    m.key("ret")
+    until(lambda: m.root("pgrep -x bw-settings"), "Settings opens")
+    time.sleep(3 if KVM else 9)
+    m.picture("settings")
+    m.picture("settings-second", 1)
+    # The second tile, and the arrow to the left.
+    for name in "tab", "tab", "tab", "spc", "tab", "spc":
+        m.key(name)
+        time.sleep(0.5)
+    saved = lambda: m.root("cat /home/me/.config/blackwind/monitors.yaml")
+    until(lambda: re.search('Virtual-2.*\n.*Virtual-1', saved()), "Settings puts it to the left")
+    # The keyboard is on its tile now. The other tile, three arrows, and the switch
+    # that makes it the main one.
+    for name in "tab", "tab", "tab", "tab", "tab", "spc":
+        m.key(name)
+        time.sleep(0.5)
+    until(lambda: m.shows_desktop(second, "main-second", 1), "it is the main one, with the panel")
+    until(lambda: m.picture("main-first")[0] == large and not m.shows_desktop(large), "which isn't on the other any more")
+    until(lambda: number() == old, "bw-screen is still the same")
+    m.key("meta_l", "q")
+    until(lambda: not m.root("pgrep -x bw-settings"), "Settings closes")
+    cable = "/sys/class/drm/card*-Virtual-2/status"
+    m.root(f"echo off | tee {cable}; udevadm trigger -c change /sys/class/drm/card?; sleep 1")
+    until(lambda: m.shows_desktop(large), "without the second one the panel is on the first again")
+    typed("seven", "typing after that")
     viewer.close()
+    other.close()
 
     # The top left corner, where no window is. The point is a little inside.
     m.move(-3000, -3000)

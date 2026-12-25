@@ -6,11 +6,14 @@ use crate::region::{Rect, Region};
 use crate::server::*;
 use crate::surface::{bits_per_pixel, read_image, stride, write_image, write_planes};
 use bwos::unix::SystemVMemory;
+use bwwm::monitors::Place;
 use std::rc::Rc;
 use x11rb_protocol::protocol::shape::{SK, SO};
 use x11rb_protocol::protocol::xproto::{ClipOrdering, ImageFormat, Rectangle};
 use x11rb_protocol::protocol::Request as R;
-use x11rb_protocol::protocol::{bigreq, randr, render, res, shape, shm, xc_misc, xf86vidmode as vidmode, xfixes};
+use x11rb_protocol::protocol::{
+    bigreq, randr, render, res, shape, shm, xc_misc, xf86vidmode as vidmode, xfixes, xinerama,
+};
 
 /// More questions than this in one request make no sense.
 const MAX_ASKED: usize = 256;
@@ -20,11 +23,11 @@ const BAD_OUTPUT: u8 = RANDR.error;
 const BAD_CRTC: u8 = RANDR.error + 1;
 const BAD_MODE: u8 = RANDR.error + 2;
 const BAD_PROVIDER: u8 = RANDR.error + 3;
-/// There is one screen, whose parts have these numbers.
+/// The parts of the main monitor have these numbers, and others follow in steps.
 const OUTPUT: u32 = 0x40;
 const CRTC: u32 = 0x41;
 const MODE: u32 = 0x42;
-const OUTPUT_NAME: &str = "BlackWind-1";
+const STEP: u32 = 4;
 /// Rectangles in a region that an app makes.
 const MAX_PARTS: usize = 20_000;
 
@@ -32,11 +35,31 @@ fn rect(r: &Rectangle) -> Rect {
     Rect::new(r.x as i32, r.y as i32, r.width as i32, r.height as i32)
 }
 
-fn check_crtc(id: u32) -> Res {
-    if id == CRTC {
-        Ok(())
-    } else {
-        Err(Fail(BAD_CRTC, id))
+fn millimeters(pixels: u16) -> u32 {
+    (pixels as f32 * 25.4 / 96.0).round() as u32
+}
+
+/// A monitor in the numbers of X11: place and size.
+fn short((x, y, w, h): Place) -> (i16, i16, u16, u16) {
+    (x as i16, y as i16, w as u16, h as u16)
+}
+
+fn output_name(monitor: usize) -> String {
+    format!("BlackWind-{}", monitor + 1)
+}
+
+fn mode(monitor: usize, place: Place) -> randr::ModeInfo {
+    let (_, _, width, height) = short(place);
+    randr::ModeInfo {
+        id: MODE + monitor as u32 * STEP,
+        width,
+        height,
+        // Sixty times a second.
+        dot_clock: width as u32 * height as u32 * 60,
+        htotal: width,
+        vtotal: height,
+        name_len: format!("{width}x{height}").len() as u16,
+        ..Default::default()
     }
 }
 
@@ -535,22 +558,22 @@ impl Server {
 
     // Screens.
 
+    /// Which monitor this is a part of.
+    fn monitor(&self, id: u32, first: u32, error: u8) -> Result<usize, Fail> {
+        let from = id.checked_sub(first).filter(|n| n % STEP == 0).map(|n| (n / STEP) as usize);
+        from.filter(|n| *n < self.monitors.all().len()).ok_or(Fail(error, id))
+    }
+
+    fn check_crtc(&self, id: u32) -> Res {
+        self.monitor(id, CRTC, BAD_CRTC).map(drop)
+    }
+
     fn screens(&mut self, c: u32, request: R) -> Res {
         let time = 1;
         let (w, h) = (self.screen.0 as u16, self.screen.1 as u16);
-        let mm = |p: u16| (p as f32 * 25.4 / 96.0).round() as u32;
-        let mode = randr::ModeInfo {
-            id: MODE,
-            width: w,
-            height: h,
-            // Sixty times a second.
-            dot_clock: w as u32 * h as u32 * 60,
-            htotal: w,
-            vtotal: h,
-            name_len: format!("{w}x{h}").len() as u16,
-            ..Default::default()
-        };
-        let names = format!("{w}x{h}").into_bytes();
+        let places: Vec<Place> = self.monitors.all().iter().map(|m| m.place()).collect();
+        let numbers = |first: u32| (0..places.len() as u32).map(|i| first + i * STEP).collect::<Vec<_>>();
+        let mm = millimeters;
         match request {
             R::RandrQueryVersion(_) => {
                 self.reply(c, randr::QueryVersionReply { sequence: 0, length: 0, major_version: 1, minor_version: 5 });
@@ -598,58 +621,61 @@ impl Server {
                     length: 0,
                     timestamp: time,
                     config_timestamp: time,
-                    crtcs: vec![CRTC],
-                    outputs: vec![OUTPUT],
-                    modes: vec![mode],
-                    names,
+                    crtcs: numbers(CRTC),
+                    outputs: numbers(OUTPUT),
+                    modes: places.iter().enumerate().map(|(i, p)| mode(i, *p)).collect(),
+                    names: places.iter().flat_map(|p| format!("{}x{}", p.2, p.3).into_bytes()).collect(),
                 };
                 self.reply(c, r);
             }
-            R::RandrGetOutputInfo(r) if r.output == OUTPUT => {
+            R::RandrGetOutputInfo(r) => {
+                let i = self.monitor(r.output, OUTPUT, BAD_OUTPUT)?;
+                let (_, _, w, h) = short(places[i]);
                 let r = randr::GetOutputInfoReply {
                     status: randr::SetConfig::SUCCESS,
                     sequence: 0,
                     length: 0,
                     timestamp: time,
-                    crtc: CRTC,
+                    crtc: CRTC + i as u32 * STEP,
                     mm_width: mm(w),
                     mm_height: mm(h),
                     connection: randr::Connection::CONNECTED,
                     subpixel_order: render::SubPixel::UNKNOWN,
                     num_preferred: 1,
-                    crtcs: vec![CRTC],
-                    modes: vec![MODE],
+                    crtcs: vec![CRTC + i as u32 * STEP],
+                    modes: vec![MODE + i as u32 * STEP],
                     clones: vec![],
-                    name: OUTPUT_NAME.into(),
+                    name: output_name(i).into(),
                 };
                 self.reply(c, r);
             }
-            R::RandrGetOutputInfo(r) => return Err(Fail(BAD_OUTPUT, r.output)),
             R::RandrListOutputProperties(_) => {
                 self.reply(c, randr::ListOutputPropertiesReply { sequence: 0, length: 0, atoms: vec![] });
             }
             R::RandrGetOutputProperty(_) => {
                 self.reply(c, randr::GetOutputPropertyReply::default());
             }
-            R::RandrGetCrtcInfo(r) if r.crtc == CRTC => {
+            R::RandrGetCrtcInfo(r) => {
+                let i = self.monitor(r.crtc, CRTC, BAD_CRTC)?;
+                let (x, y, width, height) = short(places[i]);
+                let output = OUTPUT + i as u32 * STEP;
                 let r = randr::GetCrtcInfoReply {
                     status: randr::SetConfig::SUCCESS,
                     sequence: 0,
                     length: 0,
                     timestamp: time,
-                    x: 0,
-                    y: 0,
-                    width: w,
-                    height: h,
-                    mode: MODE,
+                    x,
+                    y,
+                    width,
+                    height,
+                    mode: MODE + i as u32 * STEP,
                     rotation: randr::Rotation::ROTATE0,
                     rotations: randr::Rotation::ROTATE0,
-                    outputs: vec![OUTPUT],
-                    possible: vec![OUTPUT],
+                    outputs: vec![output],
+                    possible: vec![output],
                 };
                 self.reply(c, r);
             }
-            R::RandrGetCrtcInfo(r) => return Err(Fail(BAD_CRTC, r.crtc)),
             R::RandrGetCrtcGammaSize(_) => {
                 self.reply(c, randr::GetCrtcGammaSizeReply { sequence: 0, length: 0, size: 0 });
             }
@@ -660,19 +686,23 @@ impl Server {
                 self.reply(c, randr::GetProvidersReply { sequence: 0, length: 0, timestamp: time, providers: vec![] });
             }
             R::RandrGetMonitors(_) => {
-                let monitor = randr::MonitorInfo {
-                    name: self.atom(OUTPUT_NAME),
-                    primary: true,
-                    automatic: true,
-                    x: 0,
-                    y: 0,
-                    width: w,
-                    height: h,
-                    width_in_millimeters: mm(w),
-                    height_in_millimeters: mm(h),
-                    outputs: vec![OUTPUT],
+                let mut one = |(i, p): (usize, &Place)| {
+                    let (x, y, width, height) = short(*p);
+                    randr::MonitorInfo {
+                        name: self.atom(&output_name(i)),
+                        primary: i == 0,
+                        automatic: true,
+                        x,
+                        y,
+                        width,
+                        height,
+                        width_in_millimeters: mm(width),
+                        height_in_millimeters: mm(height),
+                        outputs: vec![OUTPUT + i as u32 * STEP],
+                    }
                 };
-                let (n_outputs, monitors) = (1, vec![monitor]);
+                let monitors: Vec<_> = places.iter().enumerate().map(&mut one).collect();
+                let n_outputs = monitors.len() as u32;
                 self.reply(c, randr::GetMonitorsReply { sequence: 0, length: 0, timestamp: time, n_outputs, monitors });
             }
             // The screen isn't theirs to change. Many apps don't expect errors, so
@@ -691,19 +721,21 @@ impl Server {
                 self.reply(c, r);
             }
             R::RandrSetCrtcConfig(r) => {
-                check_crtc(r.crtc)?;
-                let same = (r.mode, r.x, r.y, u16::from(r.rotation)) == (MODE, 0, 0, 1) && r.outputs[..] == [OUTPUT];
+                let i = self.monitor(r.crtc, CRTC, BAD_CRTC)?;
+                let (more, (x, y, ..)) = (i as u32 * STEP, short(places[i]));
+                let same = (r.mode, r.x, r.y, u16::from(r.rotation)) == (MODE + more, x, y, 1)
+                    && r.outputs[..] == [OUTPUT + more];
                 let status = if same { randr::SetConfig::SUCCESS } else { randr::SetConfig::FAILED };
                 self.reply(c, randr::SetCrtcConfigReply { status, sequence: 0, length: 0, timestamp: time });
             }
             R::RandrSetPanning(r) => {
-                check_crtc(r.crtc)?;
+                self.check_crtc(r.crtc)?;
                 let status = randr::SetConfig::FAILED;
                 self.reply(c, randr::SetPanningReply { status, sequence: 0, length: 0, timestamp: time });
             }
             R::RandrSetScreenSize(_) | R::RandrSetOutputPrimary(_) => {}
-            R::RandrSetCrtcTransform(r) => check_crtc(r.crtc)?,
-            R::RandrSetCrtcGamma(r) => check_crtc(r.crtc)?,
+            R::RandrSetCrtcTransform(r) => self.check_crtc(r.crtc)?,
+            R::RandrSetCrtcGamma(r) => self.check_crtc(r.crtc)?,
             R::RandrCreateMode(_)
             | R::RandrConfigureOutputProperty(_)
             | R::RandrChangeOutputProperty(_)
@@ -713,12 +745,13 @@ impl Server {
             R::RandrDestroyMode(randr::DestroyModeRequest { mode })
             | R::RandrAddOutputMode(randr::AddOutputModeRequest { mode, .. })
             | R::RandrDeleteOutputMode(randr::DeleteOutputModeRequest { mode, .. }) => {
-                return Err(if mode == MODE { Fail(BAD_ACCESS, mode) } else { Fail(BAD_MODE, mode) });
+                self.monitor(mode, MODE, BAD_MODE)?;
+                return Err(Fail(BAD_ACCESS, mode));
             }
 
             // Pixels go to the screen as they are.
             R::RandrGetCrtcTransform(r) => {
-                check_crtc(r.crtc)?;
+                self.check_crtc(r.crtc)?;
                 let one = 1 << 16;
                 let same = render::Transform { matrix11: one, matrix22: one, matrix33: one, ..Default::default() };
                 let r = randr::GetCrtcTransformReply {
@@ -729,11 +762,11 @@ impl Server {
                 self.reply(c, r);
             }
             R::RandrGetCrtcGamma(r) => {
-                check_crtc(r.crtc)?;
+                self.check_crtc(r.crtc)?;
                 self.reply(c, randr::GetCrtcGammaReply::default());
             }
             R::RandrGetPanning(r) => {
-                check_crtc(r.crtc)?;
+                self.check_crtc(r.crtc)?;
                 self.reply(c, randr::GetPanningReply { timestamp: time, ..Default::default() });
             }
             R::RandrQueryOutputProperty(r) => return Err(Fail(BAD_NAME, r.property)),
@@ -750,6 +783,40 @@ impl Server {
             }
             R::RandrConfigureProviderProperty(r) => return Err(Fail(BAD_PROVIDER, r.provider)),
             R::RandrChangeProviderProperty(r) => return Err(Fail(BAD_PROVIDER, r.provider)),
+
+            // What there was before that.
+            R::XineramaQueryVersion(_) => {
+                self.reply(c, xinerama::QueryVersionReply { sequence: 0, length: 0, major: 1, minor: 1 });
+            }
+            R::XineramaIsActive(_) => {
+                self.reply(c, xinerama::IsActiveReply { sequence: 0, length: 0, state: (places.len() > 1) as u32 });
+            }
+            R::XineramaGetState(r) => {
+                self.window(r.window)?;
+                let state = (places.len() > 1) as u8;
+                self.reply(c, xinerama::GetStateReply { state, sequence: 0, length: 0, window: r.window });
+            }
+            R::XineramaGetScreenCount(r) => {
+                self.window(r.window)?;
+                let screen_count = places.len() as u8;
+                self.reply(c, xinerama::GetScreenCountReply { screen_count, sequence: 0, length: 0, window: r.window });
+            }
+            R::XineramaGetScreenSize(r) => {
+                self.window(r.window)?;
+                let place = places.get(r.screen as usize).ok_or(Fail(BAD_MATCH, r.screen))?;
+                let (width, height) = (place.2 as u32, place.3 as u32);
+                let (window, screen) = (r.window, r.screen);
+                self.reply(c, xinerama::GetScreenSizeReply { sequence: 0, length: 0, width, height, window, screen });
+            }
+            // Apps take the first one for the main one.
+            R::XineramaQueryScreens(_) => {
+                let one = |p: &Place| {
+                    let (x_org, y_org, width, height) = short(*p);
+                    xinerama::ScreenInfo { x_org, y_org, width, height }
+                };
+                let screen_info = places.iter().filter(|_| places.len() > 1).map(one).collect();
+                self.reply(c, xinerama::QueryScreensReply { sequence: 0, length: 0, screen_info });
+            }
             r => return self.video_mode(c, r),
         }
         Ok(())
@@ -758,7 +825,8 @@ impl Server {
     /// What there was before RANDR. Mesa still asks this for the refresh rate,
     /// and Chromium asks Mesa for each picture.
     fn video_mode(&mut self, c: u32, request: R) -> Res {
-        let (w, h) = (self.screen.0 as u16, self.screen.1 as u16);
+        // It knows only one monitor.
+        let (_, _, w, h) = short(self.monitors.main().place());
         // Sixty times a second, without a rest: the clock counts thousands.
         let htotal = w.next_multiple_of(50);
         let dotclock = (htotal as u32 * h as u32 * 60).div_ceil(1000);
@@ -864,7 +932,7 @@ impl Server {
 
     pub fn screen_changed(&mut self) {
         let (w, h) = (self.screen.0 as u16, self.screen.1 as u16);
-        let mm = |p: u16| (p as f32 * 25.4 / 96.0).round() as u16;
+        let mm = |p: u16| millimeters(p) as u16;
         let time = self.time();
         for (c, window) in self.screen_watchers.clone() {
             let e = randr::ScreenChangeNotifyEvent {

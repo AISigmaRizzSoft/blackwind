@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 /* Goes up when something here changes that is not only an addition. */
-#define BW32_VERSION 1
+#define BW32_VERSION 2
 
 struct bw32_rect
 {
@@ -34,7 +34,8 @@ struct bw32_state
 enum bw32_kind
 {
     BW32_NOTHING,      /* something new that this doesn't know */
-    BW32_SCREEN,       /* x and y are its size, rect the part without panels */
+    BW32_SCREEN,       /* The main monitor, which begins at 0, 0: x and y are its size, rect the
+                        * part without panels. number says how many others there are. */
     BW32_KEYBOARD,     /* bw32_type and the others know of it already */
     BW32_FOCUS,        /* on */
     BW32_POINTER_MOVE, /* x, y */
@@ -52,6 +53,11 @@ enum bw32_kind
     BW32_WANTED,       /* text is the format, fd where to write it */
 };
 
+struct bw32_monitor
+{
+    struct bw32_rect area, work;
+};
+
 struct bw32_notice
 {
     uint32_t size;
@@ -62,6 +68,7 @@ struct bw32_notice
     uint32_t on, number, scan, edges;
     int fd; /* yours to close, or -1 */
     char text[4096];
+    struct bw32_monitor others[15];
 };
 
 /* Edges of a window. */

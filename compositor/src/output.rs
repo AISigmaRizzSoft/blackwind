@@ -5,6 +5,7 @@ use crate::desktop::{Desktop, Drawn, Look, Part};
 use crate::memory::Memory;
 use crate::screen::Screen;
 use bwos::{Channel, Handle, SharedMemory};
+use bwwm::monitors::{are_possible, Monitors};
 use bwwm::output::{encode, encode_scene, next, possible, Input, Picture, Show, FRAMES, MAX_PICTURES};
 use bwwm::Area;
 use std::io::{Error, ErrorKind, Result};
@@ -27,6 +28,9 @@ pub struct Output {
     memory: SharedMemory,
     number: u32,
     size: (i32, i32),
+    /// Those that the program is just telling us about, with their ids.
+    coming: (Vec<Area>, Vec<u32>),
+    monitors: Monitors,
     free: Vec<u32>,
     /// Whether the pointer is on it.
     pointer: bool,
@@ -49,12 +53,30 @@ struct Scenes {
     /// Memory that the program has, by number.
     buffers: Vec<(u32, Rc<Memory>)>,
     last_buffer: u32,
-    /// The scene that nobody has seen yet, and since when.
-    waiting: Option<(u32, Vec<Drawn>, Instant)>,
+    /// The scene that the program hasn't taken yet, and since when.
+    sent: Option<(u32, Instant)>,
+    /// Pictures that nobody has seen yet.
+    waiting: Vec<Waiting>,
     pointer: Option<Pointer>,
     /// What the last one had, and whether another one would have been the same.
     pictures: Vec<Picture>,
     is_same: bool,
+}
+
+/// A picture of a window that its app wants to know about.
+struct Waiting {
+    drawn: Drawn,
+    scene: u32,
+    /// The monitor that has to show that scene. None if nobody will see a
+    /// difference, so that the app just shouldn't be too fast.
+    on: Option<u32>,
+    since: Instant,
+}
+
+impl Waiting {
+    fn patience(&self) -> Instant {
+        self.since + if self.on.is_some() { UNSEEN } else { FRAME }
+    }
 }
 
 /// What to send, with a handle.
@@ -91,19 +113,26 @@ struct Pointer {
     hot: (u32, u32),
 }
 
+/// Whether a scene is this one, or came before it.
+fn is_in(scene: u32, last: u32) -> bool {
+    last.wrapping_sub(scene) < 1 << 31
+}
+
 fn memory(screen: &Screen) -> Result<SharedMemory> {
     SharedMemory::create((screen.w * screen.h) as usize * 4 * FRAMES as usize)
 }
 
 impl Output {
     /// Also returns the program's end.
-    pub fn new(screen: &Screen) -> Result<(Output, Handle)> {
+    pub fn new(screen: &Screen, monitors: &Monitors) -> Result<(Output, Handle)> {
         let (channel, theirs) = Channel::pair()?;
         let mut o = Output {
             channel,
             memory: memory(screen)?,
             number: 0,
             size: (screen.w, screen.h),
+            coming: Default::default(),
+            monitors: monitors.clone(),
             free: vec![],
             pointer: false,
             largest: 0,
@@ -136,7 +165,7 @@ impl Output {
     /// Do what the program says.
     pub fn read(&mut self, desktop: &mut Desktop, screen: &mut Screen) -> Result<()> {
         // Only the last of several counts.
-        let mut size = None;
+        let mut monitors = None;
         for _ in 0..TURN {
             let Some((input, _)) = next::<Input>(&self.channel)? else { break };
             match input {
@@ -145,10 +174,26 @@ impl Output {
                         self.free.push(frame);
                     }
                 }
-                Input::Size { width, height } => size = Some((width, height)),
+                Input::Size { width, height } => {
+                    let (w, h) = possible(width, height);
+                    monitors = Some((vec![Area { x: 0, y: 0, w, h }], vec![0]));
+                }
+                Input::Monitor { id, number, count, area } => {
+                    let (areas, ids) = &mut self.coming;
+                    areas.truncate(number as usize);
+                    ids.truncate(number as usize);
+                    areas.push(area);
+                    ids.push(id);
+                    if !are_possible(areas) {
+                        return Err(Error::new(ErrorKind::InvalidData, "impossible monitors"));
+                    }
+                    if areas.len() >= count as usize {
+                        monitors = Some(std::mem::take(&mut self.coming));
+                    }
+                }
                 Input::Pointer { x, y } => {
                     self.pointer = true;
-                    desktop.move_pointer(x, y, screen);
+                    desktop.move_pointer(x, y);
                 }
                 Input::PointerAway => {
                     self.pointer = false;
@@ -160,34 +205,58 @@ impl Output {
                 Input::Key { code, pressed } => desktop.press_key(code, pressed),
                 Input::KeysAway => desktop.release_keys(),
                 Input::Compose { scenes } => {
-                    self.seen(desktop, None);
+                    self.seen(desktop, |_| true);
                     self.scenes = scenes.then(Scenes::default);
                     desktop.set_direct(scenes);
                     self.old = true;
                 }
                 Input::OwnPointer { largest } => (self.largest, self.told, self.theirs) = (largest, None, false),
-                Input::Shown { scene } => self.seen(desktop, Some(scene)),
+                Input::Shown { scene } => {
+                    self.taken(scene);
+                    self.seen(desktop, |w| is_in(w.scene, scene));
+                }
+                Input::Taken { scene } => self.taken(scene),
+                Input::Seen { monitor, scene } => {
+                    self.seen(desktop, |w| w.on == Some(monitor) && is_in(w.scene, scene));
+                }
             }
         }
-        if let Some((w, h)) = size {
-            let (w, h) = possible(w, h);
-            let (w, h) = (w as i32, h as i32);
+        if let Some((areas, ids)) = monitors {
+            let new = Monitors::new(&areas);
+            let (w, h) = new.around();
+            if new != self.monitors {
+                // Their numbers may mean others now.
+                self.seen(desktop, |_| true);
+                self.monitors = new.clone();
+            }
+            // One that is new shows nothing yet.
+            self.old = true;
             if (w, h) != self.size {
                 *screen = Screen::new(w, h);
-                desktop.resize(w, h);
                 (self.size, self.memory) = ((w, h), memory(screen)?);
                 self.introduce()?;
             }
+            // Even if they are the same, these are their ids from now on.
+            desktop.set_monitors(new, ids);
         }
         Ok(())
     }
 
-    /// The program has shown this scene, or won't show any more.
-    fn seen(&mut self, desktop: &mut Desktop, scene: Option<u32>) {
-        let Some(s) = &mut self.scenes else { return };
-        if let Some((_, drawn, _)) = s.waiting.take_if(|w| scene.is_none_or(|n| n == w.0)) {
-            desktop.shown(&drawn);
+    /// The program has this scene, and can have the next one.
+    fn taken(&mut self, scene: u32) {
+        if let Some(s) = &mut self.scenes {
+            s.sent.take_if(|s| is_in(s.0, scene));
         }
+    }
+
+    /// Nobody has to wait for these any more.
+    fn seen(&mut self, desktop: &mut Desktop, which: impl Fn(&Waiting) -> bool) {
+        let Some(s) = &mut self.scenes else { return };
+        let (seen, mut left): (Vec<_>, Vec<_>) = std::mem::take(&mut s.waiting).into_iter().partition(which);
+        // One that is older than what can be seen now, on another monitor, is history.
+        left.retain(|w| !seen.iter().any(|n| n.drawn.0 == w.drawn.0 && is_in(w.scene, n.scene)));
+        s.waiting = left;
+        desktop.shown(&seen.into_iter().map(|w| w.drawn).collect::<Vec<_>>());
     }
 
     pub fn takes_scenes(&self) -> bool {
@@ -205,14 +274,19 @@ impl Output {
 
     /// When to stop waiting for the program to show something.
     pub fn patience(&self) -> Option<Instant> {
-        self.scenes.as_ref()?.waiting.as_ref().map(|w| w.2 + UNSEEN)
+        let s = self.scenes.as_ref()?;
+        s.waiting.iter().map(Waiting::patience).chain(s.sent.map(|s| s.1 + UNSEEN)).min()
     }
 
     /// Let apps go on that nobody sees.
     pub fn go_on(&mut self, desktop: &mut Desktop) {
-        let waiting = self.scenes.as_mut().and_then(|s| s.waiting.as_mut());
-        if let Some((_, drawn, since)) = waiting.filter(|w| w.2.elapsed() >= UNSEEN) {
-            (*drawn, *since) = (vec![], Instant::now());
+        let now = Instant::now();
+        if self.scenes.as_ref().is_some_and(|s| s.waiting.iter().any(|w| w.patience() <= now)) {
+            self.seen(desktop, |w| w.patience() <= now);
+        }
+        let sent = self.scenes.as_mut().and_then(|s| s.sent.as_mut());
+        if let Some((_, since)) = sent.filter(|s| s.1 + UNSEEN <= now) {
+            *since = now;
             desktop.shown(&desktop.parts().iter().map(|p| p.drawn()).collect::<Vec<_>>());
         }
     }
@@ -248,7 +322,7 @@ impl Output {
     /// Whether there is something new to see and a frame to put it in.
     pub fn is_due(&self, desktop: &Desktop) -> bool {
         let can = match &self.scenes {
-            Some(s) => s.waiting.is_none(),
+            Some(s) => s.sent.is_none(),
             None => !self.free.is_empty(),
         };
         let new = self.old || self.takes_scenes() && desktop.needs_drawing();
@@ -306,12 +380,27 @@ impl Output {
         pictures.drain(..pictures.len().saturating_sub(MAX_PICTURES));
         // Nobody would see a difference. Apps may go on.
         s.is_same = !is_first && pictures == s.pictures;
+        let new = parts.iter().filter(|p| !s.waiting.iter().any(|w| w.drawn == p.drawn()));
         if s.is_same {
-            desktop.shown(&parts.iter().map(|p| p.drawn()).collect::<Vec<_>>());
+            desktop.shown(&new.map(|p| p.drawn()).collect::<Vec<_>>());
             return self.say(messages);
         }
         s.last = s.last.wrapping_add(1);
-        s.waiting = Some((s.last, parts.iter().map(|p| p.drawn()).collect(), Instant::now()));
+        let now = Instant::now();
+        s.sent = Some((s.last, now));
+        // Monitors aren't equally fast, so apps go by the one that they are on.
+        let differs = |m: &bwwm::monitors::Monitor| {
+            let on = |list: &[Picture]| list.iter().filter(|p| p.is_on(m.area)).copied().collect::<Vec<_>>();
+            is_first || on(&pictures) != on(&s.pictures)
+        };
+        let differs: Vec<bool> = self.monitors.all().iter().map(differs).collect();
+        let new = new.map(|p| {
+            let on = self.monitors.showing((p.rect.x, p.rect.y, p.rect.w, p.rect.h));
+            let on = on.filter(|m| differs[*m]).map(|m| m as u32);
+            Waiting { drawn: p.drawn(), scene: s.last, on, since: now }
+        });
+        let new: Vec<_> = new.collect();
+        s.waiting.extend(new);
         messages.push((encode_scene(s.last, &pictures), None));
         s.pictures = pictures;
         self.say(messages)

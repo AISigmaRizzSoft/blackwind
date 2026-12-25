@@ -9,6 +9,7 @@ use crate::window::Window;
 pub use bw_app::titlebar::Look;
 use bw_app::titlebar::{Button, TitleBar, Used};
 use bw_native::{Order, Place, Popup, MAXIMIZED, MAX_SIZE};
+use bwwm::monitors::{self, Monitors};
 use bwwm::{Area, BOTTOM, FULLSCREEN, LEFT, MINIMIZED, RIGHT, TOP};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -197,14 +198,22 @@ impl Server {
     }
 
     /// Where windows go when they are maximized.
-    pub fn show_workspace(&mut self, area: [u32; 4]) {
+    pub fn show_workspace(&mut self) {
+        // There can be only one, so it is around those of all monitors.
+        let all: Vec<_> = self.coming.all().iter().map(|m| m.work()).collect();
+        let start = |f: fn(&monitors::Place) -> i32| all.iter().map(f).min().unwrap_or(0);
+        let end = |f: fn(&monitors::Place) -> i32| all.iter().map(f).max().unwrap_or(0);
+        let (x, y) = (start(|p| p.0), start(|p| p.1));
+        let area = [x, y, end(|p| p.0 + p.2) - x, end(|p| p.1 + p.3) - y].map(|v| v as u32);
         self.set_numbers(ROOT, "_NET_WORKAREA", "CARDINAL", &area);
     }
 
-    pub fn resize_screen(&mut self, w: u32, h: u32) {
-        self.screen = (w, h);
+    pub fn use_monitors(&mut self, monitors: Monitors) {
+        self.monitors = monitors;
+        let (w, h) = self.monitors.around();
+        self.screen = (w as u32, h as u32);
         let root = self.windows.get_mut(&ROOT).unwrap();
-        (root.w, root.h) = (w as i32, h as i32);
+        (root.w, root.h) = (w, h);
         self.show_screen();
         self.tell_configured(ROOT);
         self.screen_changed();
@@ -411,7 +420,7 @@ impl Server {
         };
         top.extents = self.read_extents(id);
         self.windows.get_mut(&id).unwrap().top = Some(top);
-        if self.has_own_place(id) {
+        if self.has_own_place(id) || state & FULLSCREEN != 0 && self.has_own_monitor(id) {
             let w = &self.windows[&id];
             let (x, y) = (w.x, w.y);
             self.place_top(id, x, y);
@@ -587,6 +596,13 @@ impl Server {
         let framed = w.top.as_ref().is_some_and(|t| t.frame.is_some());
         let said = self.numbers(id, "WM_NORMAL_HINTS").and_then(|h| h.first().copied()).unwrap_or(0);
         said & BY_USER != 0 || said & BY_PROGRAM != 0 && !framed
+    }
+
+    /// Whether a window that starts full screen says on which monitor. It may still
+    /// be tiny. 0, 0 is also where windows are if nobody has said anything.
+    fn has_own_monitor(&self, id: u32) -> bool {
+        let w = &self.windows[&id];
+        !w.free && (w.x, w.y) != (0, 0)
     }
 
     /// An app puts one of its windows somewhere, counted as in X11.

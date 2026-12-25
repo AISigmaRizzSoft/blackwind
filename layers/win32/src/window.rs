@@ -130,20 +130,25 @@ impl Window {
         }
     }
 
+    /// The monitor that it covers, if it is one that does so.
+    pub fn full(&self, view: &View) -> Option<Rect> {
+        view.covered(&self.state.window).filter(|_| !self.has_caption() && !self.has(style::MINIMIZE))
+    }
+
     pub fn is_full(&self, view: &View) -> bool {
-        self.state.window.covers(&view.all()) && !self.has_caption() && !self.has(style::MINIMIZE)
+        self.full(view).is_some()
     }
 
     pub fn fit(&self, view: &View) -> Fit {
         let (s, side) = (&self.state, self.side());
         let (w, c) = (&s.window, &s.client);
-        if self.is_full(view) {
-            return Fit { visible: view.all(), bar: Rect::default(), grip: 0 };
+        if let Some(visible) = self.full(view) {
+            return Fit { visible, bar: Rect::default(), grip: 0 };
         }
         let mut v = *w;
         if self.has(style::MAXIMIZE) {
             // The borders are off the screen, unless the program did it itself.
-            let work = &view.work;
+            let work = &view.monitor(w).work;
             v.left += (work.left - w.left).clamp(0, side);
             v.top += (work.top - w.top).clamp(0, side);
             v.right -= (w.right - work.right).clamp(0, side);
@@ -277,7 +282,7 @@ impl Layer {
     pub fn set_window(&mut self, program: Id, key: Key, mut state: State) -> Result<(), String> {
         (state.window, state.client) = (sane(&state.window), sane(&state.client));
         (state.frame_top, state.frame_side) = (state.frame_top.min(200), state.frame_side.min(100));
-        let view = self.sessions[&key.0].view;
+        let view = self.sessions[&key.0].view.clone();
         if let Some(w) = self.windows.get(&key) {
             if w.program != program {
                 return Err("it changed a window of another program".into());
@@ -513,7 +518,7 @@ impl Layer {
 
     pub fn configured(&mut self, slot: u32, size: (u32, u32), state: u32) {
         let Some(key) = self.slots.get(&slot).copied() else { return };
-        let view = self.sessions[&key.0].view;
+        let view = self.sessions[&key.0].view.clone();
         let w = self.windows.get_mut(&key).unwrap();
         // It wants an answer even if nothing changed.
         w.dirty = true;
@@ -526,7 +531,7 @@ impl Layer {
             return;
         }
         if w.level & MAXIMIZED != 0 {
-            let (work, side) = (view.work, w.side());
+            let (work, side) = (view.monitor(&w.known).work, w.side());
             let rect = Rect::new(work.left - side, work.top - side, work.width() + 2 * side, work.height() + 2 * side);
             return self.configure(key, rect, Show::Maximized, 0);
         }
@@ -554,7 +559,7 @@ impl Layer {
 
     pub fn moved(&mut self, slot: u32, x: i32, y: i32) {
         let Some(key) = self.slots.get(&slot).copied() else { return };
-        let view = self.sessions[&key.0].view;
+        let view = self.sessions[&key.0].view.clone();
         let w = self.windows.get_mut(&key).unwrap();
         // The program has moved it since, or it can't be moved.
         if w.placing || w.level != 0 || w.has(style::MAXIMIZE) || w.parent.is_some() {
@@ -643,7 +648,7 @@ impl Layer {
         if let Some(at) = w.odd.map(|t| t + PATIENCE).filter(|at| *at > Instant::now()) {
             return Some(at);
         }
-        let view = self.sessions[&key.0].view;
+        let view = self.sessions[&key.0].view.clone();
         let fit = w.fit(&view);
         let full = w.is_full(&view);
         if w.slot.is_none() {
@@ -664,7 +669,8 @@ impl Layer {
             let p = &self.windows[&parent];
             let slot = p.slot.filter(|_| p.committed)?;
             let (above, mine) = (p.fit(&view).visible, fit.visible);
-            let corner = if p.is_full(&view) { (0, 0) } else { view.onto_real(above.left, above.top) };
+            let letterbox = p.is_full(&view) && view.mode.is_some();
+            let corner = if letterbox { view.origin } else { view.onto_real(above.left, above.top) };
             let at = view.onto_real(mine.left, mine.top);
             popup = Some(Popup { parent: slot, x: at.0 - corner.0, y: at.1 - corner.1 });
         }
@@ -691,10 +697,10 @@ impl Layer {
         let mut grip = fit.grip;
         let (left, top) = view.onto_real(fit.visible.left, fit.visible.top);
         if full && view.mode.is_some() {
-            let mut all = Picture::new(self.screen.0, self.screen.1);
+            let mut all = Picture::new(view.real.0, view.real.1);
             all.pixels.fill(OPAQUE);
             let (x, y) = view.corner;
-            all.draw_scaled(&picture, x, y, self.screen.0 - 2 * x, self.screen.1 - 2 * y);
+            all.draw_scaled(&picture, x, y, view.real.0 - 2 * x, view.real.1 - 2 * y);
             picture = all;
         } else if view.scale != 1.0 {
             let side = |v: usize| view.grow(v as i32).clamp(1, MAX_SIZE as i32);

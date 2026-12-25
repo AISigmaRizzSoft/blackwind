@@ -62,7 +62,9 @@ if testing/apps/windows.sh --prepare; then
     need windows-clipboard wl-copy
     if [ -f target/windows/fullscreen.exe ]; then
         need fullscreen-win32
+        need monitors-win32
         [ -z "$wine" ] || need fullscreen-x11
+        [ -z "$wine" ] || need monitors-x11
     fi
     [ ! -f target/wine-driver/i386-unix/winebw.so ] || [ ! -f target/windows/windows-i686.exe ] || need windows-32bit
 else

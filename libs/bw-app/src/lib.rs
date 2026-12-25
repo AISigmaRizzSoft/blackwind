@@ -19,9 +19,11 @@ pub mod settings;
 pub mod themes;
 pub mod titlebar;
 
+pub use bw_native::monitors;
+pub use bw_native::monitors::Monitors;
 pub use bw_native::{Event as SystemEvent, Level, Shell};
 pub use bwbus::{map, Call, Value};
-pub use knight::{Action, Align, Id, Image, Key, Press, Ui};
+pub use knight::{Action, Align, Id, Image, Key, Origin, Press, Ui};
 pub use settings::Settings;
 use std::collections::BTreeMap;
 use std::io::Result;
@@ -144,15 +146,25 @@ impl App {
 
     /// Wait until the user does something. None if they closed the window.
     pub fn next_action(&mut self) -> Result<Option<Action>> {
+        loop {
+            match self.next_news()? {
+                News::Action(_, a) => return Ok(Some(a)),
+                News::Close(_) => return Ok(None),
+                _ => {}
+            }
+        }
+    }
+
+    /// Wait until anything happens but a call, for programs that want to know more
+    /// than what the user does.
+    pub fn next_news(&mut self) -> Result<News> {
         if !std::mem::replace(&mut self.ready, true) {
             self.session.ready()?;
         }
         loop {
             match self.session.next(None)? {
-                News::Action(_, a) => return Ok(Some(a)),
-                News::Close(_) => return Ok(None),
                 News::Call(call) => self.session.reply(&call, Err("no methods here".into()))?,
-                _ => {}
+                news => return Ok(news),
             }
         }
     }

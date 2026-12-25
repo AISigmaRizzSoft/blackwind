@@ -40,6 +40,7 @@ use bwbus::{until_session_ends, Bus};
 use bwos::gpu::RenderDevice;
 use bwos::unix::{peer, user, Watch};
 use bwos::{wait, Wait};
+use bwwm::monitors::Monitors;
 use client::Client;
 use input::Input;
 use knight::Fonts;
@@ -68,12 +69,18 @@ impl Server {
     /// Handle something from the compositor.
     fn happened(&mut self, event: Event) {
         let slot = match event {
-            Event::Screen { width, height } => return self.resize_screen(width, height),
-            Event::WindowsChanged | Event::Switch { .. } | Event::Launcher => return,
+            Event::Monitor { .. } => {
+                if self.coming.hear(&event) {
+                    self.use_monitors(self.coming.clone());
+                }
+                return;
+            }
+            Event::Screen { .. } | Event::WindowsChanged | Event::Switch { .. } | Event::Launcher => return,
             Event::Presented { .. } | Event::Removed { .. } | Event::Settled { .. } => return,
             Event::Direct { direct } => return self.set_direct(direct),
-            Event::Workspace { x, y, width, height } => {
-                return self.show_workspace([x as u32, y as u32, width, height])
+            Event::Workspace { .. } => {
+                self.coming.hear(&event);
+                return self.show_workspace();
             }
             Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),
             Event::Cancelled { kind, source } => return self.cancelled(kind, source),
@@ -215,13 +222,14 @@ fn run() -> Result<()> {
     };
     let mut bus = Bus::connect()?;
     let mut display = Display::open(&mut bus)?;
-    let screen = loop {
+    let mut monitors = Monitors::default();
+    loop {
         match display.next_event()? {
-            Some(Event::Screen { width, height }) => break (width, height),
-            Some(_) => {}
+            Some(Event::Screen { .. }) => break,
+            Some(event) => drop(monitors.hear(&event)),
             None => display.wait(&bus)?,
         }
-    };
+    }
     let fonts = match std::env::var_os("KNIGHT_FONTS") {
         Some(folder) => Fonts::in_folder(Path::new(&folder)),
         None => Fonts::installed(),
@@ -232,7 +240,7 @@ fn run() -> Result<()> {
         Ok(d) => eprintln!("x11: apps draw with {}", d.path().display()),
         Err(e) => eprintln!("x11: apps draw without the graphics card: {e}"),
     }
-    let mut server = Server::new(display, screen, Input::new()?, look, device.ok());
+    let mut server = Server::new(display, monitors, Input::new()?, look, device.ok());
     let listener = Watch(listen(&socket_path(name)?)?);
     bus.ready()?;
 

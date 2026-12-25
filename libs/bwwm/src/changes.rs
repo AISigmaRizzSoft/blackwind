@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What has to be drawn again, so that nothing else is.
 use crate::output::Picture;
+use crate::Area;
 use bwos::paint::Place;
 
 /// Parts of the screen that look different now.
@@ -58,6 +59,14 @@ impl Changes {
 impl Picture {
     pub fn place(&self) -> Place {
         Place { x: self.x, y: self.y, width: self.width, height: self.height }
+    }
+
+    /// Whether a monitor there shows any of it.
+    pub fn is_on(&self, a: Area) -> bool {
+        let meets = |at: i32, size: u32, from: u32, room: u32| {
+            (at as i64) < from as i64 + room as i64 && at as i64 + size as i64 > from as i64
+        };
+        meets(self.x, self.width, a.x, a.w) && meets(self.y, self.height, a.y, a.h)
     }
 
     /// Whether only [`Picture::changed`] is different from that version.

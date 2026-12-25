@@ -1,0 +1,25 @@
+# Windows on two monitors, with the main one on the right.
+session: ../sessions/two-monitors.yaml
+steps:
+  - wait-window: Native
+  - wait-focus: Wayland
+  - expect-screen: opened
+  # Maximized on this one, where no panel is.
+  - key-down: 125
+  - key: 50
+  - expect-screen: maximized
+  - key: 50
+  - key-up: 125
+  - expect-screen: opened
+  # Taken over to the main one, and maximized above the panel.
+  - move: [300, 215]
+  - press: left
+  - wait-drag: Wayland
+  - move: [500, 220]
+  - expect-screen: between
+  - move: [900, 130]
+  - release: left
+  - key-down: 125
+  - key: 50
+  - key-up: 125
+  - expect-screen: main

@@ -1,0 +1,16 @@
+# A game goes to full screen in two ways, on the main one of two monitors. That
+# one is on the right, and the pointer is on the left.
+session: ../sessions/monitors-x11.yaml
+steps:
+  - wait-focus: Adventure
+  - expect-screen: window
+  - key: 64
+  - expect-screen: covers
+  - key: 64
+  - expect-screen: window
+  - key: 63
+  - expect-screen: full
+  - key: 63
+  - expect-screen: window
+  - key: 1
+  - wait-program: {name: game, state: exited, code: 0}

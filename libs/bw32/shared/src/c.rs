@@ -7,7 +7,9 @@ use crate::client::Client;
 use crate::keyboard::{for_char, type_key};
 use bwos::unix::{from_fd, into_fd, is_open};
 use interface::keyboard::DEAD;
-use interface::{Drag, Frame, Held, Keys, Layered, Notice, Pointer, Rect, Request, Show, State, Typed, MAX_RECTS};
+use interface::{
+    Drag, Frame, Held, Keys, Layered, Notice, Pointer, Rect, Request, Show, State, Typed, MAX_OTHERS, MAX_RECTS,
+};
 use std::collections::BTreeSet;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -15,7 +17,7 @@ use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
 /// `BW32_VERSION`
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Must be the same as in the header.
 #[repr(C)]
@@ -53,6 +55,12 @@ struct CState {
 }
 
 #[repr(C)]
+struct CMonitor {
+    area: CRect,
+    work: CRect,
+}
+
+#[repr(C)]
 struct CNotice {
     size: u32,
     kind: u32,
@@ -68,6 +76,7 @@ struct CNotice {
     edges: u32,
     fd: c_int,
     text: [c_char; 4096],
+    others: [CMonitor; MAX_OTHERS],
 }
 
 struct Shared {
@@ -199,7 +208,11 @@ unsafe extern "C" fn bw32_next(at: *const c_void, to: *mut CNotice, time: c_int)
         };
         match notice {
             Notice::Welcome { .. } => {}
-            Notice::Screen { width, height, real, work } => {
+            Notice::Screen { width, height, real, work, others } => {
+                to.number = others.len() as u32;
+                for (to, m) in to.others.iter_mut().zip(others) {
+                    *to = CMonitor { area: m.area.into(), work: m.work.into() };
+                }
                 (to.kind, to.x, to.y, to.rect) = (1, width as i32, height as i32, work.into());
                 (to.real_width, to.real_height) = real;
             }
@@ -446,7 +459,7 @@ mod tests {
     /// The header says the same as this file.
     #[test]
     fn sizes() {
-        assert_eq!((size_of::<CState>(), size_of::<CNotice>()), (60, 64 + 4096));
+        assert_eq!((size_of::<CState>(), size_of::<CNotice>()), (60, 64 + 4096 + 15 * 32));
     }
 
     #[test]

@@ -1,0 +1,18 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    essential: true
+  screen:
+    run: bw-test-monitors
+    args: ["DP-1=640x480", "HDMI-A-1=800x600"]
+    after: [compositor]
+    grants: [screen]
+    essential: true
+  settings:
+    run: bw-settings
+    after: [compositor, screen]
+    grants: [layer]
+    env:
+      KNIGHT_FONTS: testing/fonts
+      LANG: C.UTF-8

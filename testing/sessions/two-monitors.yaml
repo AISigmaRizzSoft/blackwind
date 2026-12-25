@@ -1,0 +1,28 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    # The main one is on the right.
+    args: ["640x480+560+0", "560x400+0+50"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  native:
+    run: bw-test-window
+    args: [Native]
+    after: [shell]
+    grants: [layer]
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [native]
+    grants: [layer]
+  wayland-window:
+    run: bw-test-wayland
+    args: [Wayland]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}

@@ -41,7 +41,7 @@ pub enum Event {
         x: f64,
         y: f64,
     },
-    /// Something that points at places did, from 0 to 1 across the screen.
+    /// Something that points at places did, from 0 to 1 across a monitor.
     MoveTo {
         x: f64,
         y: f64,
@@ -60,7 +60,7 @@ pub enum Event {
     Away,
     /// This one has them again.
     Back,
-    /// [`Console::size`] may be different.
+    /// [`Console::monitors`] may be different, and what they show is gone.
     Screen,
 }
 
@@ -155,6 +155,7 @@ impl Buffer for Drawn {
 
 /// Two frames for a monitor, one of which can be seen, unless something else draws.
 struct Monitor {
+    name: String,
     connector: connector::Handle,
     crtc: crtc::Handle,
     mode: Mode,
@@ -168,40 +169,114 @@ struct Monitor {
     old: Vec<framebuffer::Handle>,
     /// The last change can't be seen yet.
     changing: bool,
-    pointer: Option<DumbBuffer>,
+    pointer: Option<Arrow>,
+    /// Its place on the whole screen.
+    at: (i32, i32),
+}
+
+/// The pointer in the card's memory.
+struct Arrow {
+    buffer: DumbBuffer,
+    size: (i32, i32),
+    hot: (i32, i32),
+    /// Whether it is on this monitor.
+    seen: bool,
 }
 
 /// A monitor and what to show on it, before anything is set up.
-type Choice = (connector::Handle, crtc::Handle, Mode);
+#[derive(Clone, PartialEq)]
+struct Choice {
+    name: String,
+    connector: connector::Handle,
+    crtc: crtc::Handle,
+    mode: Mode,
+}
+
+/// A monitor that is connected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// Such as `HDMI-A-1`.
+    pub name: String,
+    /// The size that it likes best.
+    pub size: (u32, u32),
+}
+
+fn size_of_mode(mode: &Mode) -> (u32, u32) {
+    (mode.size().0 as u32, mode.size().1 as u32)
+}
+
+/// Give each a different one of those that it can have, the first ones first, and
+/// as many as possible. It likes what comes first in its list best.
+fn share_out<T: Copy + PartialEq>(can: &[Vec<T>]) -> Vec<Option<T>> {
+    fn find<T: Copy + PartialEq>(can: &[Vec<T>], i: usize, has: &mut [Option<T>], tried: &mut Vec<T>) -> bool {
+        for c in &can[i] {
+            if tried.contains(c) {
+                continue;
+            }
+            tried.push(*c);
+            // The one that has it may be fine with another one.
+            let owner = has.iter().position(|h| *h == Some(*c));
+            if owner.is_none_or(|o| find(can, o, has, tried)) {
+                has[i] = Some(*c);
+                return true;
+            }
+        }
+        false
+    }
+    let mut has = vec![None; can.len()];
+    for i in 0..can.len() {
+        find(can, i, &mut has, &mut vec![]);
+    }
+    has
+}
 
 pub fn name_of(c: &connector::Info) -> String {
     format!("{}-{}", c.interface().as_str(), c.interface_id())
 }
 
 impl Card {
-    /// The monitor with this name, or else the first that is connected.
-    fn choose(&self, wanted: Option<&str>) -> Result<Option<Choice>> {
-        let all = self.resource_handles()?;
+    /// The monitors that are connected.
+    fn find(&self) -> Result<Vec<(Found, connector::Info, Mode)>> {
         let mut found = vec![];
-        for c in all.connectors() {
+        for c in self.resource_handles()?.connectors() {
             let c = self.get_connector(*c, true)?;
-            if c.state() == connector::State::Connected && !c.modes().is_empty() {
-                found.push(c);
+            if c.state() != connector::State::Connected || c.modes().is_empty() {
+                continue;
             }
-        }
-        found.sort_by_key(|c| Some(name_of(c).as_str()) != wanted);
-        for c in found {
             let preferred = c.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED));
             let mode = *preferred.unwrap_or(&c.modes()[0]);
+            found.push((Found { name: name_of(&c), size: size_of_mode(&mode) }, c, mode));
+        }
+        Ok(found)
+    }
+
+    /// How to show something on these. The card may not be able to do it for all.
+    fn choose<'a>(&self, wanted: impl Iterator<Item = &'a (Found, connector::Info, Mode)>) -> Result<Vec<Choice>> {
+        let all = self.resource_handles()?;
+        let wanted: Vec<_> = wanted.collect();
+        let can = |c: &connector::Info| {
             // The one it uses already avoids a flicker.
             let current = c.current_encoder().and_then(|e| self.get_encoder(e).ok()).and_then(|e| e.crtc());
             let possible = c.encoders().iter().filter_map(|e| self.get_encoder(*e).ok());
-            let first = possible.flat_map(|e| all.filter_crtcs(e.possible_crtcs())).next();
-            if let Some(crtc) = current.or(first) {
-                return Ok(Some((c.handle(), crtc, mode)));
+            let mut list: Vec<_> = current.into_iter().collect();
+            for crtc in possible.flat_map(|e| all.filter_crtcs(e.possible_crtcs())) {
+                if !list.contains(&crtc) {
+                    list.push(crtc);
+                }
+            }
+            list
+        };
+        let shared = share_out(&wanted.iter().map(|w| can(&w.1)).collect::<Vec<_>>());
+        let mut choices = vec![];
+        for ((found, connector, mode), crtc) in wanted.into_iter().zip(shared) {
+            match crtc {
+                Some(crtc) => {
+                    choices.push(Choice { name: found.name.clone(), connector: connector.handle(), crtc, mode: *mode })
+                }
+                None => eprintln!("{}: the graphics card can't show something on so many monitors", found.name),
             }
         }
-        Ok(None)
+        Ok(choices)
     }
 
     fn frame(&self, size: (u32, u32)) -> Result<Frame> {
@@ -229,12 +304,14 @@ impl Card {
         }
     }
 
-    fn start(&self, (connector, crtc, mode): Choice) -> Result<Monitor> {
-        let size = (mode.size().0 as u32, mode.size().1 as u32);
+    fn start(&self, choice: Choice) -> Result<Monitor> {
+        let Choice { name, connector, crtc, mode } = choice;
+        let size = size_of_mode(&mode);
         let first = self.frame(size)?;
         let showing = first.id;
         let frames = vec![first];
         let mut m = Monitor {
+            name,
             connector,
             crtc,
             mode,
@@ -245,6 +322,7 @@ impl Card {
             old: vec![],
             changing: false,
             pointer: None,
+            at: (0, 0),
         };
         match self.frame(size).map(|f| m.frames.push(f)).and_then(|_| self.light(&m)) {
             Ok(()) => {
@@ -259,13 +337,17 @@ impl Card {
         }
     }
 
-    /// Turn on this monitor, and no other.
-    fn light(&self, m: &Monitor) -> Result<()> {
+    /// Turn off all that aren't among these.
+    fn dark(&self, except: &[crtc::Handle]) -> Result<()> {
         for c in self.resource_handles()?.crtcs() {
-            if *c != m.crtc && self.get_crtc(*c)?.mode().is_some() {
+            if !except.contains(c) && self.get_crtc(*c)?.mode().is_some() {
                 self.set_crtc(*c, None, (0, 0), &[], None)?;
             }
         }
+        Ok(())
+    }
+
+    fn light(&self, m: &Monitor) -> Result<()> {
         self.set_crtc(m.crtc, Some(m.showing), (0, 0), &[m.connector], Some(m.mode))
     }
 
@@ -304,7 +386,7 @@ impl Card {
     fn point(&self, m: &mut Monitor, look: Option<&Pointer>) -> Result<()> {
         let Some(p) = look else {
             self.set_cursor(m.crtc, None::<&DumbBuffer>)?;
-            m.pointer.take().map(|b| self.destroy_dumb_buffer(b));
+            m.pointer.take().map(|a| self.destroy_dumb_buffer(a.buffer));
             return Ok(());
         };
         let side = self.largest_pointer();
@@ -323,19 +405,45 @@ impl Card {
                 row.chunks_mut(4).zip(from).for_each(|(to, p)| to.copy_from_slice(&p.to_le_bytes()));
             }
             drop(to);
+            // Even if it isn't there now, to know whether this works.
             self.set_cursor2(m.crtc, Some(&buffer), (p.hot.0 as i32, p.hot.1 as i32))
         })();
         let old = match result {
-            Ok(()) => m.pointer.replace(buffer),
+            Ok(()) => {
+                let (size, hot) = ((p.width as i32, p.height as i32), (p.hot.0 as i32, p.hot.1 as i32));
+                m.pointer.replace(Arrow { buffer, size, hot, seen: true }).map(|a| a.buffer)
+            }
             Err(_) => Some(buffer),
         };
         old.map(|b| self.destroy_dumb_buffer(b));
         result
     }
 
+    /// Move the pointer to this place on the whole screen, if any of it is on this
+    /// monitor.
+    #[allow(deprecated)]
+    fn place(&self, m: &mut Monitor, to: (i32, i32)) -> Result<()> {
+        let (w, h) = size_of_mode(&m.mode);
+        let Some(a) = &mut m.pointer else { return Ok(()) };
+        let (x, y) = (to.0 - m.at.0 - a.hot.0, to.1 - m.at.1 - a.hot.1);
+        let seen = x > -a.size.0 && y > -a.size.1 && x < w as i32 && y < h as i32;
+        if std::mem::replace(&mut a.seen, seen) != seen {
+            // First where, so that it isn't at the old place for a moment.
+            if seen {
+                self.move_cursor(m.crtc, (x, y))?;
+                return self.set_cursor2(m.crtc, Some(&a.buffer), a.hot);
+            }
+            return self.set_cursor(m.crtc, None::<&DumbBuffer>);
+        }
+        if seen {
+            self.move_cursor(m.crtc, (x, y))?;
+        }
+        Ok(())
+    }
+
     fn stop(&self, mut m: Monitor) {
         let _ = self.point(&mut m, None);
-        m.pointer.take().map(|b| self.destroy_dumb_buffer(b));
+        m.pointer.take().map(|a| self.destroy_dumb_buffer(a.buffer));
         m.old.into_iter().chain(m.drawn).for_each(|id| drop(self.destroy_framebuffer(id)));
         for f in m.frames {
             let _ = self.destroy_framebuffer(f.id);
@@ -362,17 +470,23 @@ pub struct Console {
     input: Libinput,
     changes: udev::MonitorSocket,
     card: Option<Card>,
-    monitor: Option<Monitor>,
-    wanted: Option<String>,
-    /// The corner of the pointer relative to where it points, and where that is.
-    hot: (i32, i32),
+    /// Those that show something.
+    monitors: Vec<Monitor>,
+    /// All that are connected.
+    found: Vec<Found>,
+    /// If any of these is connected, others aren't used.
+    only: Vec<String>,
+    /// These are, but nobody wants to look at them.
+    off: Vec<String>,
+    /// Where the pointer is on the whole screen.
     at: (i32, i32),
 }
 
 impl Console {
-    /// Take the screen and input. If there are several monitors, use the one with
-    /// this name, such as `HDMI-A-1`. There may be none yet.
-    pub fn open(monitor: Option<String>) -> Result<Console> {
+    /// Take the screen and input. Names of monitors, such as `HDMI-A-1`, say which
+    /// ones to use: only these if one of them is there, and not those that are off.
+    /// There may be none yet.
+    pub fn open(only: Vec<String>, off: Vec<String>) -> Result<Console> {
         let turns = Rc::new(RefCell::new(vec![]));
         let heard = turns.clone();
         let mut seat = Seat::open(move |_, e| heard.borrow_mut().push(e))
@@ -397,40 +511,73 @@ impl Console {
             input,
             changes,
             card: None,
-            monitor: None,
-            wanted: monitor,
-            hot: (0, 0),
+            monitors: vec![],
+            found: vec![],
+            only,
+            off,
             at: (0, 0),
         };
-        c.find_monitor()?;
+        c.find_monitors()?;
         if c.card.is_none() {
             return Err(Error::new(ErrorKind::NotFound, "there is no graphics card that can show something"));
         }
         Ok(c)
     }
 
-    /// Of the monitor, in pixels. None if there is no monitor.
-    pub fn size(&self) -> Option<(u32, u32)> {
-        self.monitor.as_ref().map(|m| (m.mode.size().0 as u32, m.mode.size().1 as u32))
+    /// Those that show something. Others count them in this order, until
+    /// [`Event::Screen`].
+    pub fn monitors(&self) -> Vec<Found> {
+        self.monitors.iter().map(|m| Found { name: m.name.clone(), size: size_of_mode(&m.mode) }).collect()
+    }
+
+    /// All that are connected.
+    pub fn found(&self) -> &[Found] {
+        &self.found
+    }
+
+    /// Turn off the monitors with these names, and turn on the rest. If that would be
+    /// none, all of them stay on. True if that changed something, like
+    /// [`Event::Screen`].
+    pub fn set_off(&mut self, off: Vec<String>) -> Result<bool> {
+        self.off = off;
+        // Otherwise it happens when it is our turn again.
+        Ok(self.here && self.find_monitors()?)
+    }
+
+    /// Where a monitor is on the whole screen, for the pointer.
+    pub fn set_place(&mut self, monitor: usize, at: (i32, i32)) -> Result<()> {
+        if let Some(m) = self.monitors.get_mut(monitor) {
+            m.at = at;
+        }
+        self.place_pointer()
     }
 
     /// Whether [`Console::show`] would show something now.
-    pub fn can_show(&self) -> bool {
-        self.here && self.monitor.as_ref().is_some_and(|m| !m.changing)
+    pub fn can_show(&self, monitor: usize) -> bool {
+        self.here && self.monitors.get(monitor).is_some_and(|m| !m.changing)
     }
 
-    /// Show a picture of this size that begins at a word of the memory. It is a
-    /// copy. What doesn't fit isn't shown.
-    pub fn show(&mut self, memory: &SharedMemory, start: usize, (w, h): (u32, u32)) -> Result<()> {
-        let (true, Some(card), Some(m)) = (self.can_show(), &self.card, &mut self.monitor) else { return Ok(()) };
+    /// Show a part of a picture that begins at a word of the memory and has rows of
+    /// this length. It is a copy. What doesn't fit isn't shown.
+    pub fn show(
+        &mut self,
+        monitor: usize,
+        memory: &SharedMemory,
+        start: usize,
+        stride: usize,
+        (w, h): (u32, u32),
+    ) -> Result<()> {
+        let true = self.can_show(monitor) else { return Ok(()) };
+        let (Some(card), Some(m)) = (&self.card, self.monitors.get_mut(monitor)) else { return Ok(()) };
         let next = 1 - m.seen;
         let frame = &mut m.frames[next];
         let pitch = frame.buffer.pitch() as usize;
-        let (across, down) = (w.min(m.mode.size().0 as u32) as usize, h.min(m.mode.size().1 as u32) as usize);
+        let size = size_of_mode(&m.mode);
+        let (across, down) = (w.min(size.0) as usize, h.min(size.1) as usize);
         for (y, row) in frame.pixels.chunks_mut(pitch).take(down).enumerate() {
             // Memory of a graphics card starts at a page, and rows at a pixel.
             let (_, row, _) = unsafe { row.align_to_mut::<u32>() };
-            memory.copy_out(start + y * w as usize, &mut row[..across]);
+            memory.copy_out(start + y * stride, &mut row[..across]);
         }
         let id = frame.id;
         if card.change(m, id, false)? {
@@ -442,8 +589,9 @@ impl Console {
     /// Show memory of the graphics card as it is, which has the monitor's size.
     /// The card may still be drawing there. Nothing should change there until
     /// something else is shown, and that is when [`Console::can_show`] again.
-    pub fn show_drawn(&mut self, memory: &GraphicsMemory) -> Result<()> {
-        let (true, Some(card), Some(m)) = (self.can_show(), &self.card, &mut self.monitor) else { return Ok(()) };
+    pub fn show_drawn(&mut self, monitor: usize, memory: &GraphicsMemory) -> Result<()> {
+        let true = self.can_show(monitor) else { return Ok(()) };
+        let (Some(card), Some(m)) = (&self.card, self.monitors.get_mut(monitor)) else { return Ok(()) };
         let handle = card.prime_fd_to_buffer(memory.raw_handle().as_fd())?;
         // The framebuffer keeps the memory.
         let id = card.add_framebuffer(&Drawn(handle, memory.layout()), 24, 32);
@@ -459,15 +607,17 @@ impl Console {
     /// The longest side of a pointer for [`Console::set_pointer`]. Zero if there
     /// can't be one now.
     pub fn largest_pointer(&self) -> u32 {
-        self.card.as_ref().filter(|_| self.monitor.is_some()).map_or(0, Card::largest_pointer)
+        self.card.as_ref().filter(|_| !self.monitors.is_empty()).map_or(0, Card::largest_pointer)
     }
 
     /// Let the graphics card show a pointer over everything else, or none. It is
     /// gone after [`Event::Screen`]. Does nothing if it isn't our turn.
     pub fn set_pointer(&mut self, look: Option<&Pointer>) -> Result<()> {
-        let (true, Some(card), Some(m)) = (self.here, &self.card, &mut self.monitor) else { return Ok(()) };
-        self.hot = look.map_or((0, 0), |p| (p.hot.0 as i32, p.hot.1 as i32));
-        not_lost(card.point(m, look))?;
+        if let (true, Some(card)) = (self.here, &self.card) {
+            for m in &mut self.monitors {
+                not_lost(card.point(m, look))?;
+            }
+        }
         self.place_pointer()
     }
 
@@ -479,17 +629,16 @@ impl Console {
         self.place_pointer()
     }
 
-    #[allow(deprecated)]
-    fn place_pointer(&self) -> Result<()> {
-        match (&self.card, &self.monitor) {
-            (Some(card), Some(m)) if self.here && m.pointer.is_some() => {
-                not_lost(card.move_cursor(m.crtc, (self.at.0 - self.hot.0, self.at.1 - self.hot.1)))
+    fn place_pointer(&mut self) -> Result<()> {
+        if let (true, Some(card)) = (self.here, &self.card) {
+            for m in &mut self.monitors {
+                not_lost(card.place(m, self.at))?;
             }
-            _ => Ok(()),
         }
+        Ok(())
     }
 
-    /// The graphics card that the monitor is connected to, for drawing.
+    /// The graphics card that the monitors are connected to, for drawing.
     pub fn render_device(&self) -> Result<RenderDevice> {
         let card = self.card.as_ref().ok_or(ErrorKind::NotFound)?;
         let number = std::fs::File::from(card.0.try_clone()?).metadata()?.rdev();
@@ -525,8 +674,8 @@ impl Console {
                     self.here = false;
                     self.input.suspend();
                     // Text consoles don't know of it. This may be too late.
-                    if let (Some(card), Some(m)) = (&self.card, &mut self.monitor) {
-                        let _ = card.point(m, None);
+                    if let Some(card) = &self.card {
+                        self.monitors.iter_mut().for_each(|m| drop(card.point(m, None)));
                     }
                     let _ = self.devices.borrow_mut().seat.disable();
                     events.push(Event::Away);
@@ -534,30 +683,29 @@ impl Console {
                 SeatEvent::Enable => {
                     self.here = true;
                     self.input.resume().map_err(|_| Error::other("can't use keyboards and mice again"))?;
-                    if let (Some(card), Some(m)) = (&self.card, &mut self.monitor) {
-                        card.changed(m);
+                    if let Some(card) = &self.card {
+                        self.monitors.iter_mut().for_each(|m| card.changed(m));
                     }
-                    // Monitors may have come and gone.
-                    if !self.find_monitor()? {
-                        if let (Some(card), Some(m)) = (&self.card, &self.monitor) {
-                            card.light(m)?;
-                        }
+                    // Monitors may have come and gone, and the others show something else.
+                    self.find_monitors()?;
+                    if let Some(card) = &self.card {
+                        card.dark(&self.monitors.iter().map(|m| m.crtc).collect::<Vec<_>>())?;
+                        self.monitors.iter().try_for_each(|m| card.light(m))?;
                     }
                     events.extend([Event::Back, Event::Screen]);
                 }
             }
         }
-        if let (Some(card), Some(m)) = (&self.card, &mut self.monitor) {
+        if let Some(card) = &self.card {
             if crate::wait(&[Wait::read(&Fd(card.0.as_raw_fd()))], Some(Duration::ZERO))?[0] {
                 for e in card.receive_events()? {
-                    if matches!(e, drm::control::Event::PageFlip(f) if f.crtc == m.crtc) {
-                        card.changed(m);
-                    }
+                    let drm::control::Event::PageFlip(f) = e else { continue };
+                    self.monitors.iter_mut().filter(|m| m.crtc == f.crtc).for_each(|m| card.changed(m));
                 }
             }
         }
         // All of them at once, since there are several for one cable.
-        if self.changes.iter().count() > 0 && self.here && self.find_monitor()? {
+        if self.changes.iter().count() > 0 && self.here && self.find_monitors()? {
             events.push(Event::Screen);
         }
         self.input.dispatch()?;
@@ -567,57 +715,102 @@ impl Console {
         Ok(events)
     }
 
-    /// Use the right monitor. True if that is another one now, or another size.
-    fn find_monitor(&mut self) -> Result<bool> {
+    fn is_wanted(&self, found: &[(Found, connector::Info, Mode)]) -> Vec<bool> {
+        let only = found.iter().any(|f| self.only.contains(&f.0.name));
+        let may = |f: &Found| !only || self.only.contains(&f.name);
+        let on = |f: &Found| may(f) && !self.off.contains(&f.name);
+        // Somebody has to see how to turn them on again.
+        let any = found.iter().any(|f| on(&f.0));
+        found.iter().map(|f| if any { on(&f.0) } else { may(&f.0) }).collect()
+    }
+
+    /// Use the right monitors. True if something is different now.
+    fn find_monitors(&mut self) -> Result<bool> {
         if let Some(card) = &self.card {
-            let choice = card.choose(self.wanted.as_deref());
-            if let Ok(Some(new)) = choice {
-                if self.monitor.as_ref().is_some_and(|m| (m.connector, m.mode) == (new.0, new.2)) {
-                    return Ok(false);
-                }
-                let old = self.monitor.take();
-                self.monitor = Some(card.start(new)?);
-                old.into_iter().for_each(|m| card.stop(m));
-                return Ok(true);
+            let found = card.find().unwrap_or_default();
+            if !found.is_empty() {
+                let wanted = self.is_wanted(&found);
+                return self.use_monitors(found, wanted);
             }
         }
-        // Another card may have one.
-        let mut cards: Vec<PathBuf> =
+        // Another card may have some.
+        let mut paths: Vec<PathBuf> =
             std::fs::read_dir("/dev/dri").map(|all| all.flatten().map(|f| f.path()).collect()).unwrap_or_default();
-        cards.retain(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"card")));
-        cards.sort();
-        let had = self.monitor.is_some();
+        paths.retain(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"card")));
+        paths.sort();
+        let had = !self.found.is_empty();
         self.let_go();
-        let mut spare = None;
-        for path in cards {
+        let mut cards = vec![];
+        for path in paths {
             let Ok(fd) = self.devices.borrow_mut().open(&path) else { continue };
             let card = Card(fd);
-            match card.choose(self.wanted.as_deref()) {
-                Ok(Some(new)) => match card.start(new) {
-                    Ok(m) => {
-                        (self.card, self.monitor) = (Some(card), Some(m));
-                        break;
-                    }
-                    Err(e) => {
-                        eprintln!("{}: {e}", path.display());
-                        self.devices.borrow_mut().close(card.0);
-                    }
-                },
-                // It has places for monitors, but none is there.
-                Ok(None) if spare.is_none() => spare = Some(card),
-                _ => self.devices.borrow_mut().close(card.0),
+            match card.find() {
+                Ok(found) => cards.push((path, card, found)),
+                // It only draws.
+                Err(_) => self.devices.borrow_mut().close(card.0),
             }
         }
-        match self.card {
-            None => self.card = spare,
-            Some(_) => spare.into_iter().for_each(|c| self.devices.borrow_mut().close(c.0)),
+        // The one with the most monitors, or else one that has places for them.
+        cards.sort_by_key(|c| std::cmp::Reverse(c.2.len()));
+        for (path, card, found) in cards {
+            if self.found.is_empty() {
+                self.let_go();
+                let wanted = self.is_wanted(&found);
+                self.card = Some(card);
+                if let Err(e) = self.use_monitors(found, wanted) {
+                    eprintln!("{}: {e}", path.display());
+                    self.let_go();
+                }
+                continue;
+            }
+            for f in found {
+                eprintln!("{}: not used, since it is connected to another graphics card", f.0.name);
+            }
+            self.devices.borrow_mut().close(card.0);
         }
-        Ok(had || self.monitor.is_some())
+        Ok(had || !self.found.is_empty())
+    }
+
+    /// Show something on those that are wanted.
+    fn use_monitors(&mut self, found: Vec<(Found, connector::Info, Mode)>, wanted: Vec<bool>) -> Result<bool> {
+        let Some(card) = &self.card else { return Ok(false) };
+        let choices = card.choose(found.iter().zip(wanted).filter(|(_, w)| *w).map(|(f, _)| f))?;
+        let found: Vec<Found> = found.into_iter().map(|f| f.0).collect();
+        let is_same = |m: &Monitor, c: &Choice| (m.connector, m.crtc, m.mode) == (c.connector, c.crtc, c.mode);
+        let same =
+            self.monitors.len() == choices.len() && self.monitors.iter().zip(&choices).all(|(m, c)| is_same(m, c));
+        if same {
+            return Ok(std::mem::replace(&mut self.found, found.clone()) != found);
+        }
+        card.dark(&choices.iter().map(|c| c.crtc).collect::<Vec<_>>())?;
+        let mut old = std::mem::take(&mut self.monitors);
+        let mut wrong = None;
+        for c in choices {
+            if let Some(i) = old.iter().position(|m| is_same(m, &c)) {
+                self.monitors.push(old.swap_remove(i));
+                continue;
+            }
+            let name = c.name.clone();
+            match card.start(c) {
+                Ok(m) => self.monitors.push(m),
+                // The others may still work.
+                Err(e) => wrong = Some(other(&name, e)),
+            }
+        }
+        old.into_iter().for_each(|m| card.stop(m));
+        match wrong {
+            Some(e) if self.monitors.is_empty() => return Err(e),
+            Some(e) => eprintln!("{e}"),
+            None => {}
+        }
+        self.found = found;
+        Ok(true)
     }
 
     fn let_go(&mut self) {
         if let Some(card) = self.card.take() {
-            self.monitor.take().into_iter().for_each(|m| card.stop(m));
+            self.monitors.drain(..).for_each(|m| card.stop(m));
+            self.found.clear();
             self.devices.borrow_mut().close(card.0);
         }
     }
@@ -670,5 +863,20 @@ fn translate(event: input::Event, to: &mut Vec<Event>) {
             _ => {}
         },
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share_out;
+
+    #[test]
+    fn everyone_gets_one() {
+        assert_eq!(share_out(&[vec![1, 2], vec![1]]), [Some(2), Some(1)]);
+        assert_eq!(share_out(&[vec![1, 2, 3], vec![1, 2], vec![1]]), [Some(3), Some(2), Some(1)]);
+        assert_eq!(share_out(&[vec![2, 1], vec![1, 2]]), [Some(2), Some(1)]);
+        // Too many, so the last one is left out.
+        assert_eq!(share_out(&[vec![1, 2], vec![2, 1], vec![1, 2]]), [Some(1), Some(2), None]);
+        assert_eq!(share_out::<u8>(&[vec![]]), [None]);
     }
 }

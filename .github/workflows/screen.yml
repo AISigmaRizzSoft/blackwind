@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [screen/**, libs/bwos/**, libs/bwwm/src/output.rs, compositor/src/output.rs, sessions/**, testing/vm/**, .github/workflows/screen.yml]
+    paths: [screen/**, libs/bwos/**, libs/bwwm/**, compositor/**, shell/settings/**, sessions/**, testing/vm/**, .github/workflows/screen.yml]
 permissions:
   contents: read
 jobs:

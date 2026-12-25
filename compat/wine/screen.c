@@ -19,6 +19,10 @@ static const WCHAR session_high[] = { 'B','l','a','c','k','W','i','n','d','H','i
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static SIZE current, real;
 static RECT work;
+/* The monitors besides that one. */
+static struct bw32_monitor others[15];
+static unsigned int other_count;
+static BOOL new_others;
 /* What Wine knows is old. */
 static BOOL outdated = TRUE;
 /* Only in the process that has the desktop's window, which is an explorer.exe. */
@@ -44,6 +48,9 @@ void on_screen( const struct bw32_notice *notice )
     real.cx = notice->real_width;
     real.cy = notice->real_height;
     SetRect( &work, notice->rect.left, notice->rect.top, notice->rect.right, notice->rect.bottom );
+    if (other_count != notice->number || memcmp( others, notice->others, sizeof(others) )) new_others = TRUE;
+    other_count = notice->number;
+    memcpy( others, notice->others, sizeof(others) );
     pthread_mutex_unlock( &mutex );
     if (desktop) NtUserPostMessage( desktop, WM_BW_SCREEN, 0, 0 );
 }
@@ -67,7 +74,8 @@ void screen_changed(void)
     NtUserGetMonitorInfo( NtUserMonitorFromWindow( 0, MONITOR_DEFAULTTOPRIMARY ), &info );
     pthread_mutex_lock( &mutex );
     size = current;
-    new_size = info.rcMonitor.right != size.cx || info.rcMonitor.bottom != size.cy;
+    new_size = new_others || info.rcMonitor.right != size.cx || info.rcMonitor.bottom != size.cy;
+    new_others = FALSE;
     new_work = !EqualRect( &info.rcWork, &work );
     if (new_size || new_work) outdated = TRUE;
     pthread_mutex_unlock( &mutex );
@@ -98,7 +106,7 @@ LRESULT BW_DesktopWindowProc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
     return NtUserMessageCall( hwnd, msg, wp, lp, 0, NtUserDefWindowProc, FALSE );
 }
 
-static void add_modes( const struct gdi_device_manager *manager, void *param, SIZE size, BOOL is_current )
+static void add_modes( const struct gdi_device_manager *manager, void *param, SIZE size, POINT at, BOOL is_current )
 {
     DEVMODEW mode = { .dmSize = sizeof(mode) };
 
@@ -107,6 +115,8 @@ static void add_modes( const struct gdi_device_manager *manager, void *param, SI
     mode.dmPelsWidth = size.cx;
     mode.dmPelsHeight = size.cy;
     mode.dmDisplayFrequency = 60;
+    mode.dmPosition.x = at.x;
+    mode.dmPosition.y = at.y;
     /* The layer always gets 32 bits. Fewer are there for old programs that insist. */
     for (mode.dmBitsPerPel = 8; mode.dmBitsPerPel <= 32; mode.dmBitsPerPel *= 2)
     {
@@ -123,6 +133,9 @@ BOOL BW_UpdateDisplayDevices( const struct gdi_device_manager *manager, BOOL for
     struct gdi_gpu gpu = { 0 };
     struct gdi_adapter adapter = { 0 };
     struct gdi_monitor monitor = { 0 };
+    struct bw32_monitor more[ARRAY_SIZE(others)];
+    static const POINT origin;
+    unsigned int count;
     SIZE now, most;
     BOOL has_current = FALSE;
     unsigned int i;
@@ -137,6 +150,8 @@ BOOL BW_UpdateDisplayDevices( const struct gdi_device_manager *manager, BOOL for
     now = current;
     most = real;
     monitor.rc_work = work;
+    count = other_count;
+    memcpy( more, others, sizeof(more) );
     pthread_mutex_unlock( &mutex );
 
     memcpy( gpu.name, name, sizeof(name) );
@@ -154,21 +169,41 @@ BOOL BW_UpdateDisplayDevices( const struct gdi_device_manager *manager, BOOL for
         if (sizes[i].cx > most.cx || sizes[i].cy > most.cy) continue;
         if (sizes[i].cx == most.cx && sizes[i].cy == most.cy) continue;
         has_current |= is_current;
-        add_modes( manager, param, sizes[i], is_current );
+        add_modes( manager, param, sizes[i], origin, is_current );
     }
-    if (!has_current && (now.cx != most.cx || now.cy != most.cy)) add_modes( manager, param, now, TRUE );
-    add_modes( manager, param, most, now.cx == most.cx && now.cy == most.cy );
+    if (!has_current && (now.cx != most.cx || now.cy != most.cy)) add_modes( manager, param, now, origin, TRUE );
+    add_modes( manager, param, most, origin, now.cx == most.cx && now.cy == most.cy );
+
+    /* The size of these stays as it is. */
+    for (i = 0; i < count; i++)
+    {
+        const struct bw32_rect *area = &more[i].area, *free = &more[i].work;
+        SIZE size = { area->right - area->left, area->bottom - area->top };
+        POINT at = { area->left, area->top };
+
+        adapter.id = i + 1;
+        adapter.state_flags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+        manager->add_adapter( &adapter, param );
+        SetRect( &monitor.rc_monitor, area->left, area->top, area->right, area->bottom );
+        SetRect( &monitor.rc_work, free->left, free->top, free->right, free->bottom );
+        manager->add_monitor( &monitor, param );
+        add_modes( manager, param, size, at, TRUE );
+    }
     return TRUE;
 }
 
 LONG BW_ChangeDisplaySettings( LPDEVMODEW displays, LPCWSTR primary, HWND hwnd, DWORD flags, LPVOID lparam )
 {
-    UINT width = displays->dmPelsWidth, height = displays->dmPelsHeight;
+    UINT width, height;
     BOOL is_real;
 
     /* When it starts, it asks for what was last stored, whichever screen that was on. */
     if (is_explorer) return DISP_CHANGE_SUCCESSFUL;
-    /* There is only one, and it stays on. */
+    /* Only the main one can change, which is at 0, 0, and all of them stay on. */
+    while (displays->dmSize && (displays->dmPosition.x || displays->dmPosition.y || !displays->dmPelsWidth))
+        displays = (DEVMODEW *)((char *)(displays + 1) + displays->dmDriverExtra);
+    width = displays->dmPelsWidth;
+    height = displays->dmPelsHeight;
     if (!displays->dmSize || !width || !height) return DISP_CHANGE_SUCCESSFUL;
 
     TRACE( "%ux%u\n", width, height );
@@ -180,6 +215,8 @@ LONG BW_ChangeDisplaySettings( LPDEVMODEW displays, LPCWSTR primary, HWND hwnd, 
         current.cx = width;
         current.cy = height;
         SetRect( &work, 0, 0, width, height );
+        /* Then it is the only one. The others are back when the layer says so. */
+        other_count = 0;
     }
     pthread_mutex_unlock( &mutex );
     bw32_mode( layer, is_real ? 0 : width, is_real ? 0 : height );

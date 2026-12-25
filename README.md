@@ -56,8 +56,9 @@ update. Everything is in `/opt/blackwind`, except the file that greeters look fo
   is wrong, and Ctrl+Alt with the F key of your session leads back.
 - The graphics card puts the windows together if it can, and takes the pictures of apps that draw with it as they
   are. The log says `draws from the memory of apps, without copies` then. Other windows are copied by the processor.
-- With more than one monitor it uses one, at its preferred size, and turns the others off. To choose, put its name
-  in `/opt/blackwind/sessions/screen.yaml`. `ls /sys/class/drm` lists the names.
+- It uses all monitors on one graphics card, each at its preferred size. Settings has a map of them if there are
+  several: drag them to where they stand, choose the main one, which has the panels, or turn one off. This is kept in
+  `~/.config/blackwind/monitors.yaml`. Monitors on a second graphics card stay off.
 - "Theme other apps too" in the settings gives GTK 4 apps BlackWind's look. It is experimental, off at first, and
   counts for apps that you open from the launcher afterwards. They use our stand-in for GTK, which
   `install.sh` builds if it finds `libgtk-4-dev` (Debian and Ubuntu), a C compiler and Python. Run it again after

@@ -9,3 +9,4 @@ publish.workspace = true
 bwbus.workspace = true
 bwos = { workspace = true, features = ["console"] }
 bwwm.workspace = true
+yaml-rust2.workspace = true

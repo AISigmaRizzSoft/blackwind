@@ -111,7 +111,7 @@ impl View {
 
     /// The scene that was drawn last can be seen, or never will be.
     fn seen(&mut self) -> Result<()> {
-        match self.card.as_mut().and_then(|c| c.take_drawn()) {
+        match self.card.as_mut().and_then(|c| c.take_drawn(0)) {
             Some(scene) => self.desktop.send(Input::Shown { scene }),
             None => Ok(()),
         }

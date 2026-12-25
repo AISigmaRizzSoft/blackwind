@@ -36,7 +36,7 @@ impl Default for Placement {
     }
 }
 
-/// One axis: start and length of the popup. `room` is the screen.
+/// One axis: start and length of the popup. `room` is the monitor.
 struct Axis {
     size: i32,
     rect: (i32, i32),
@@ -84,18 +84,18 @@ impl Placement {
         self.size.0 > 0 && self.size.1 > 0 && self.anchor_rect.w > 0 && self.anchor_rect.h > 0
     }
 
-    /// Position relative to the parent's geometry, which is at `parent` on a
-    /// screen of the given size.
-    pub fn place(&self, parent: (i32, i32), screen: (u32, u32)) -> Rect {
+    /// Position relative to the parent's geometry, which is at `parent`. It
+    /// should be on this monitor.
+    pub fn place(&self, parent: (i32, i32), on: Rect) -> Rect {
         let (r, a) = (self.anchor_rect, self.adjust);
-        let axis = |size, rect, anchor, gravity, offset, parent: i32, screen: u32| {
+        let axis = |size, rect, anchor, gravity, offset, parent: i32, from: i32, room: i32| {
             let parent = parent.clamp(-LIMIT, LIMIT);
-            Axis { size, rect, anchor, gravity, offset, room: (-parent, screen as i32 - parent) }
+            Axis { size, rect, anchor, gravity, offset, room: (from - parent, from + room - parent) }
         };
         type C = ConstraintAdjustment;
-        let (x, w) = axis(self.size.0, (r.x, r.w), self.anchor.0, self.gravity.0, self.offset.0, parent.0, screen.0)
+        let (x, w) = axis(self.size.0, (r.x, r.w), self.anchor.0, self.gravity.0, self.offset.0, parent.0, on.x, on.w)
             .solve(a.contains(C::FlipX), a.contains(C::SlideX), a.contains(C::ResizeX));
-        let (y, h) = axis(self.size.1, (r.y, r.h), self.anchor.1, self.gravity.1, self.offset.1, parent.1, screen.1)
+        let (y, h) = axis(self.size.1, (r.y, r.h), self.anchor.1, self.gravity.1, self.offset.1, parent.1, on.y, on.h)
             .solve(a.contains(C::FlipY), a.contains(C::SlideY), a.contains(C::ResizeY));
         Rect { x, y, w, h }
     }
@@ -183,7 +183,7 @@ mod tests {
     fn places_popups() {
         type C = ConstraintAdjustment;
         let at = |adjust, x, y| {
-            let r = menu(adjust).place((x, y), (640, 400));
+            let r = menu(adjust).place((x, y), Rect { x: 0, y: 0, w: 640, h: 400 });
             (r.x, r.y, r.w, r.h)
         };
         assert_eq!(at(C::empty(), 0, 0), (10, 32, 100, 50));
@@ -200,7 +200,16 @@ mod tests {
     #[test]
     fn popup_larger_than_the_screen() {
         type C = ConstraintAdjustment;
-        let r = menu(C::SlideX | C::SlideY | C::ResizeY).place((0, 0), (60, 40));
+        let r = menu(C::SlideX | C::SlideY | C::ResizeY).place((0, 0), Rect { x: 0, y: 0, w: 60, h: 40 });
         assert_eq!((r.x, r.y, r.w, r.h), (0, 0, 100, 40));
+    }
+
+    #[test]
+    fn popup_on_another_monitor() {
+        type C = ConstraintAdjustment;
+        // To the right of one that is 600 wide, with the parent at its left edge.
+        let on = Rect { x: 600, y: 100, w: 640, h: 400 };
+        let r = menu(C::SlideX | C::FlipY).place((580, 450), on);
+        assert_eq!((r.x, r.y, r.w, r.h), (20, -42, 100, 50));
     }
 }

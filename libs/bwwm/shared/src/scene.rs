@@ -2,11 +2,12 @@
 //! Puts scenes together, for programs that show the screen.
 use crate::changes::{between, extend, within, Changes};
 use bwos::gpu::{GraphicsMemory, RenderDevice};
-use bwos::paint::{self, Canvas, Painter};
+use bwos::paint::{self, Canvas, Painter, Place};
 use bwos::{Access, Handle, SharedMemory};
 use interface::output::{Picture, Show, BACKGROUND, FRAMES};
 use interface::scene::Shared;
 use interface::wire::layout_from;
+use interface::Area;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Error, Result};
 
@@ -15,6 +16,9 @@ enum Memory {
     /// Drawn by the graphics card.
     Lent(GraphicsMemory),
 }
+
+/// Monitors aren't equally fast. One that missed more scenes than this is drawn as a whole.
+const REMEMBERED: usize = 32;
 
 /// Memory, and if it is lent the same for drawing: which version it is, and
 /// whether it is a copy.
@@ -34,6 +38,11 @@ struct Composer {
     changes: VecDeque<Changes>,
     /// Whether the log says how pictures of apps are drawn.
     said: bool,
+}
+
+/// A place as seen from this part of the screen.
+fn from(p: Place, part: Area) -> Place {
+    Place { x: p.x - part.x as i32, y: p.y - part.y as i32, ..p }
 }
 
 fn pixels(m: &GraphicsMemory) -> Result<Vec<u32>> {
@@ -120,9 +129,8 @@ impl Composer {
         Ok(())
     }
 
-    /// Draw a scene, or what changed since the one on the canvas. The windows'
-    /// memory isn't needed after this.
-    fn draw(&mut self, on: &Canvas, scene: &[Picture]) -> Result<()> {
+    /// Take a scene, for drawing it. Memory that isn't from the graphics card isn't needed after this.
+    fn take(&mut self, scene: &[Picture]) -> Result<()> {
         for p in scene.iter().filter(|p| !p.inlay) {
             self.copy(p)?;
         }
@@ -171,22 +179,28 @@ impl Composer {
         self.windows.retain(|n, _| scene.iter().any(|p| !p.inlay && p.window == *n));
 
         self.changes.push_front(between(&self.scene, scene));
-        self.changes.truncate(FRAMES as usize + 1);
+        self.changes.truncate(REMEMBERED);
         (self.scene, self.count) = (scene.to_vec(), self.count + 1);
+        Ok(())
+    }
+
+    /// Draw a part of the scene, or what changed there since the one on the canvas.
+    fn draw(&mut self, on: &Canvas, part: Area) -> Result<()> {
         let missed = (self.count - on.shows.get()) as usize;
         let changes = if on.shows.get() == 0 || missed > self.changes.len() {
             Changes::everywhere()
         } else {
             let mut all = Changes::default();
             self.changes.iter().take(missed).for_each(|c| extend(&mut all, c));
+            all.places.iter_mut().for_each(|p| *p = from(*p, part));
             all
         };
-        let pictures = scene.iter().filter_map(|p| {
+        let pictures = self.scene.iter().filter(|p| p.is_on(part)).filter_map(|p| {
             let picture = match p.inlay {
                 true => &self.buffers.get(&p.buffer)?.picture.as_ref()?.0,
                 false => &self.windows.get(&p.window)?.0,
             };
-            Some((picture, p.place(), p.alpha))
+            Some((picture, from(p.place(), part), p.alpha))
         });
         let (width, height) = on.size();
         self.painter.draw(on, BACKGROUND, &within(changes, width, height), pictures)?;
@@ -195,42 +209,76 @@ impl Composer {
     }
 }
 
-/// The graphics card, with several canvases that take turns.
-pub struct Card {
-    composer: Composer,
-    for_monitor: bool,
+/// A monitor with several canvases that take turns.
+struct View {
+    part: Area,
     canvases: Vec<Canvas>,
     /// Those that are still being shown.
     busy: Vec<bool>,
+    /// What was drawn last. None at first.
+    pictures: Option<Vec<Picture>>,
+    /// The number of the last scene that this showed or had nothing new.
+    last: Option<u32>,
+    /// The same, until it can be seen.
+    drawn: Option<u32>,
+}
+
+impl View {
+    fn room(&self) -> Option<usize> {
+        self.busy.iter().position(|b| !b)
+    }
+}
+
+/// The graphics card.
+pub struct Card {
+    composer: Composer,
+    for_monitor: bool,
+    views: Vec<View>,
     /// What to draw next.
     scene: Option<(u32, Vec<Picture>)>,
-    /// The scene that was drawn, until it can be seen.
-    drawn: Option<u32>,
+    /// Memory that no later scene uses. Until then the last one still might.
+    forgotten: Vec<u32>,
+    /// The number of the one that is being drawn.
+    taken: Option<u32>,
 }
 
 impl Card {
     pub fn new(device: Option<RenderDevice>, for_monitor: bool) -> Result<Card> {
         let painter = device.map_or_else(Painter::without_card, Painter::new)?;
-        let canvases = vec![painter.canvas((64, 64), for_monitor)?];
-        let composer = Composer::new(painter);
-        Ok(Card { composer, for_monitor, canvases, busy: vec![], scene: None, drawn: None })
+        let part = Area { x: 0, y: 0, w: 64, h: 64 };
+        let canvases = vec![painter.canvas((part.w, part.h), for_monitor)?];
+        let first = View { part, canvases, busy: vec![], pictures: None, last: None, drawn: None };
+        Ok(Card {
+            composer: Composer::new(painter),
+            for_monitor,
+            views: vec![first],
+            scene: None,
+            forgotten: vec![],
+            taken: None,
+        })
     }
 
     pub fn name(&self) -> String {
         self.composer.painter.name()
     }
 
-    pub fn make_canvases(&mut self, size: (u32, u32)) -> Result<()> {
-        self.canvases.clear();
-        self.busy = vec![false; FRAMES as usize];
-        for _ in 0..FRAMES {
-            self.canvases.push(self.composer.painter.canvas(size, self.for_monitor)?);
+    pub fn make_canvases(&mut self, monitors: &[Area]) -> Result<()> {
+        self.views.clear();
+        for part in monitors.iter().copied() {
+            let canvas = |_| self.composer.painter.canvas((part.w, part.h), self.for_monitor);
+            let canvases = (0..FRAMES).map(canvas).collect::<Result<_>>()?;
+            let busy = vec![false; FRAMES as usize];
+            self.views.push(View { part, canvases, busy, pictures: None, last: None, drawn: None });
         }
         Ok(())
     }
 
+    fn find(&self, canvas: usize) -> Option<&Canvas> {
+        self.views.iter().flat_map(|v| &v.canvases).nth(canvas)
+    }
+
     pub fn canvas(&self, number: usize) -> Result<Option<Shared>> {
-        let memory = self.canvases.get(number).and_then(Canvas::memory);
+        let memory = self.find(number).and_then(Canvas::memory);
         memory.map(|m| Ok(Shared::new(m.to_send()?, m.layout()))).transpose()
     }
 
@@ -242,18 +290,18 @@ impl Card {
         self.scene.take().map(|s| s.0)
     }
 
-    pub fn take_drawn(&mut self) -> Option<u32> {
-        self.drawn.take()
+    pub fn take_drawn(&mut self, monitor: usize) -> Option<u32> {
+        self.views.get_mut(monitor)?.drawn.take()
     }
 
     pub fn give_back(&mut self, canvas: usize) {
-        if let Some(b) = self.busy.get_mut(canvas) {
+        if let Some(b) = self.views.iter_mut().flat_map(|v| &mut v.busy).nth(canvas) {
             *b = false;
         }
     }
 
     pub fn pixels(&self, canvas: usize) -> Vec<u32> {
-        self.canvases.get(canvas).map(Canvas::pixels).unwrap_or_default()
+        self.find(canvas).map(Canvas::pixels).unwrap_or_default()
     }
 
     pub fn buffer(&mut self, show: Show, handle: Option<Handle>) -> Result<()> {
@@ -261,26 +309,52 @@ impl Card {
             Show::Buffer { number } => self.composer.add(number, handle)?,
             Show::Lent { number, layout } => self.composer.add_lent(number, handle, layout)?,
             Show::Read { number } => self.composer.read(number, handle)?,
-            Show::Forget { number } => self.composer.forget(number),
+            Show::Forget { number } => self.forgotten.push(number),
             _ => {}
         }
         Ok(())
     }
 
-    /// Draw the next scene, if there is one and room for it. Returns where.
-    pub fn draw(&mut self) -> Result<Option<usize>> {
-        let Some(free) = self.busy.iter().position(|b| !b) else { return Ok(None) };
+    pub fn take(&mut self) -> Result<Option<u32>> {
         let Some((number, pictures)) = self.scene.take() else { return Ok(None) };
-        self.composer.draw(&self.canvases[free], &pictures)?;
-        (self.busy[free], self.drawn) = (true, Some(number));
-        Ok(Some(free))
+        self.forgotten.drain(..).for_each(|n| self.composer.forget(n));
+        self.composer.take(&pictures)?;
+        self.taken = Some(number);
+        Ok(self.taken)
+    }
+
+    pub fn draw(&mut self) -> Result<Option<usize>> {
+        let Some(v) = self.views.first_mut().filter(|v| v.room().is_some()) else { return Ok(None) };
+        // Whoever sent it waits for it, even if it looks the same.
+        (v.pictures, v.last) = (None, None);
+        match self.take()? {
+            Some(_) => self.draw_for(0),
+            None => Ok(None),
+        }
+    }
+
+    pub fn draw_for(&mut self, monitor: usize) -> Result<Option<usize>> {
+        let first = self.views.iter().take(monitor).map(|v| v.canvases.len()).sum::<usize>();
+        let (Some(v), Some(_)) = (self.views.get_mut(monitor), self.taken) else { return Ok(None) };
+        if v.last == self.taken {
+            return Ok(None);
+        }
+        let pictures: Vec<Picture> = self.composer.scene.iter().filter(|p| p.is_on(v.part)).copied().collect();
+        if v.pictures.as_ref() == Some(&pictures) {
+            (v.last, v.drawn) = (self.taken, self.taken);
+            return Ok(None);
+        }
+        let Some(free) = v.room() else { return Ok(None) };
+        self.composer.draw(&v.canvases[free], v.part)?;
+        (v.busy[free], v.pictures) = (true, Some(pictures));
+        (v.last, v.drawn) = (self.taken, self.taken);
+        Ok(Some(first + free))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use interface::Area;
 
     /// A window with two buffers, as layers have them.
     struct Window {
@@ -379,11 +453,20 @@ mod tests {
             // Some are hidden now and then, and miss what happens.
             let scene: Vec<Picture> = windows.iter().map(|w| w.at).filter(|_| r.next(8) > 0).collect();
             // They don't take turns evenly either.
-            let canvas = &canvases[r.next(3) as usize];
-            often.draw(canvas, &scene).unwrap();
+            let canvas = r.next(3) as usize;
+            often.take(&scene).unwrap();
+            // Sometimes nobody draws it.
+            if r.next(5) == 0 {
+                continue;
+            }
+            // Each shows its part of the screen.
+            let part = Area { x: canvas as u32 * 7, y: canvas as u32 * 3, w: 50, h: 40 };
+            let canvas = &canvases[canvas];
+            often.draw(canvas, part).unwrap();
             whole.shows.set(0);
             once.windows.clear();
-            once.draw(&whole, &scene).unwrap();
+            once.take(&scene).unwrap();
+            once.draw(&whole, part).unwrap();
             assert!(canvas.pixels() == whole.pixels(), "round {round}");
         }
     }

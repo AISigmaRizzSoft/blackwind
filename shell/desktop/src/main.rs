@@ -21,7 +21,9 @@ mod icons;
 mod panels;
 
 use bw_app::panels::Part;
-use bw_app::{map, Action, Align, Call, Id, Image, Key, Level, News, Session, Settings, Shell, SystemEvent, Ui, Value};
+use bw_app::{
+    map, Action, Align, Call, Id, Image, Key, Level, Monitors, News, Session, Settings, Shell, SystemEvent, Ui, Value,
+};
 use editor::Editor;
 use icons::Icons;
 use panels::{Area, Panel, Spot};
@@ -102,20 +104,30 @@ struct Toast {
     until: Instant,
 }
 
+struct Background {
+    window: u32,
+    area: Area,
+    /// In this size.
+    wallpaper: Option<Image>,
+}
+
 struct Desktop {
     s: Session,
-    screen: (u32, u32),
+    monitors: Monitors,
+    /// The main one, which has everything but windows.
+    screen: Area,
     fixed_clock: Option<String>,
     icons: Icons,
     apps: Vec<App>,
     windows: Vec<Info>,
-    background: u32,
+    /// For each monitor.
+    backgrounds: Vec<Background>,
     /// Icons on the desktop.
     pins: Vec<(Id, String)>,
     /// The last one clicked, for double clicks.
     clicked: Option<(Id, Instant)>,
-    /// The user's own picture, in the size of the screen.
-    wallpaper: (String, Option<Image>),
+    /// The file with the user's own picture. None if it has to be read.
+    wallpaper: Option<String>,
     panels: Vec<Panel>,
     /// What they leave free.
     work: Area,
@@ -153,22 +165,22 @@ fn number(v: &Value, key: &str) -> u32 {
 }
 
 impl Desktop {
-    fn new(mut s: Session, screen: (u32, u32), fixed_clock: Option<String>) -> Result<Desktop> {
-        let background = s.open("Desktop", screen.0, screen.1)?;
-        s.place(background, Shell { level: Level::Desktop, x: 0, y: 0, keyboard: false })?;
+    fn new(s: Session, monitors: Monitors, fixed_clock: Option<String>) -> Result<Desktop> {
+        let screen = Area::from(monitors.main().place());
         let mut d = Desktop {
             s,
+            monitors,
             screen,
             fixed_clock,
             icons: Icons::default(),
             apps: vec![],
             windows: vec![],
-            background,
+            backgrounds: vec![],
             pins: vec![],
             clicked: None,
-            wallpaper: Default::default(),
+            wallpaper: None,
             panels: vec![],
-            work: Area { x: 0, y: 0, w: screen.0 as i32, h: screen.1 as i32 },
+            work: screen,
             editor: None,
             launcher: None,
             menu: None,
@@ -177,6 +189,7 @@ impl Desktop {
             toasts: vec![],
         };
         d.read_apps()?;
+        d.place_backgrounds()?;
         d.show_background();
         d.build_panels()?;
         Ok(d)
@@ -233,40 +246,72 @@ impl Desktop {
 
     // The background.
 
+    /// One for each monitor.
+    fn place_backgrounds(&mut self) -> Result<()> {
+        let areas: Vec<Area> = self.monitors.all().iter().map(|m| Area::from(m.place())).collect();
+        for b in self.backgrounds.drain(areas.len().min(self.backgrounds.len())..) {
+            self.s.close(b.window)?;
+        }
+        for (i, area) in areas.into_iter().enumerate() {
+            let (w, h) = (area.w as u32, area.h as u32);
+            if i == self.backgrounds.len() {
+                let window = self.s.open("Desktop", w, h)?;
+                self.backgrounds.push(Background { window, area: Area::default(), wallpaper: None });
+            }
+            let Background { window, area: old, .. } = self.backgrounds[i];
+            if old == area {
+                continue;
+            }
+            if old != Area::default() && (old.w, old.h) != (area.w, area.h) {
+                self.s.resize(window, w, h)?;
+            }
+            self.s.place(window, Shell { level: Level::Desktop, x: area.x, y: area.y, keyboard: false })?;
+            self.backgrounds[i].area = area;
+        }
+        // Read the picture again, for the right sizes.
+        self.wallpaper = None;
+        Ok(())
+    }
+
     fn show_background(&mut self) {
         let path = self.s.settings().wallpaper.clone();
-        if self.wallpaper.0 != path {
+        if self.wallpaper.as_ref() != Some(&path) {
             let image = icons::read_png(&path);
             if image.is_none() && !path.is_empty() {
                 eprintln!("shell: can't read the wallpaper {path}");
             }
             // Once here, rather than each time something on top of it changes.
-            let image = image.map(|i| i.covering(self.screen.0 as usize, self.screen.1 as usize));
-            self.wallpaper = (path, image);
+            for b in &mut self.backgrounds {
+                b.wallpaper = image.as_ref().map(|i| i.covering(b.area.w as usize, b.area.h as usize));
+            }
+            self.wallpaper = Some(path);
         }
-        let ui = self.s.ui(self.background);
-        let root = ui.root();
-        ui.set_class(root, "desktop", true);
-        ui.set_class(root, "wallpaper", self.wallpaper.1.is_some());
-        ui.set_backdrop(root, self.wallpaper.1.clone());
+        for b in &self.backgrounds {
+            let ui = self.s.ui(b.window);
+            let root = ui.root();
+            ui.set_class(root, "desktop", true);
+            ui.set_class(root, "wallpaper", b.wallpaper.is_some());
+            ui.set_backdrop(root, b.wallpaper.clone());
+        }
         self.show_icons();
     }
 
     fn show_icons(&mut self) {
         let settings = self.s.settings().clone();
-        let ui = self.s.ui(self.background);
+        let ui = self.s.ui(self.backgrounds[0].window);
         let root = ui.root();
         ui.clear(root);
         self.pins.clear();
+        let (beside, above) = (self.work.x - self.screen.x, self.work.y - self.screen.y);
         // Clear of the panels.
         let room = |ui: &mut Ui, w: i32, h: i32| ui.image(Image::new(1, 1, vec![0]).unwrap(), w as f32, h as f32);
-        if self.work.y > 0 {
-            let above = room(ui, 1, self.work.y);
+        if above > 0 {
+            let above = room(ui, 1, above);
             ui.add(root, above);
         }
         let columns = ui.row(4.0);
-        if self.work.x > 0 {
-            let beside = room(ui, self.work.x, 1);
+        if beside > 0 {
+            let beside = room(ui, beside, 1);
             ui.add(columns, beside);
         }
         ui.add(root, columns);
@@ -300,7 +345,7 @@ impl Desktop {
         self.close_menu()?;
         self.read_apps()?;
         let height = 440.min((self.work.h - 2 * GAP).max(100) as u32);
-        let width = 380.min(self.screen.0);
+        let width = 380.min(self.screen.w as u32);
         let button = self
             .panels
             .iter()
@@ -694,13 +739,12 @@ impl Desktop {
             SystemEvent::Switch { id, done } => self.switch(id, done)?,
             SystemEvent::Launcher if self.launcher.is_some() => self.close_launcher()?,
             SystemEvent::Launcher => self.open_launcher(None)?,
-            SystemEvent::Screen { width, height } if (width, height) != self.screen => {
-                self.screen = (width, height);
+            SystemEvent::Monitor { .. } if self.monitors.hear(&event) => {
+                self.screen = Area::from(self.monitors.main().place());
                 self.close_menu()?;
                 self.close_launcher()?;
                 self.stop_dragging()?;
-                self.s.resize(self.background, width, height)?;
-                self.wallpaper = Default::default();
+                self.place_backgrounds()?;
                 self.show_background();
                 self.arrange()?;
                 self.show_editor()?;
@@ -720,8 +764,8 @@ impl Desktop {
                 None => self.panel_action(panel, action),
             };
         }
-        if window == self.background {
-            return self.background_action(action);
+        if let Some(i) = self.backgrounds.iter().position(|b| b.window == window) {
+            return self.background_action(i, action);
         }
         if let Some(l) = self.launcher.as_ref().filter(|l| l.window == window) {
             let app = |row: Option<&(Id, usize)>| row.map(|(_, i)| self.apps[*i].id.clone());
@@ -773,7 +817,8 @@ impl Desktop {
         Ok(())
     }
 
-    fn background_action(&mut self, action: Action) -> Result<()> {
+    fn background_action(&mut self, background: usize, action: Action) -> Result<()> {
+        let Background { window, area: on, .. } = self.backgrounds[background];
         let app = |d: &Desktop, id: Id| d.pins.iter().find(|p| p.0 == id).map(|p| p.1.clone());
         match action {
             Action::Clicked(id) => {
@@ -787,15 +832,15 @@ impl Desktop {
             }
             Action::Menu(id) => {
                 let Some(app) = app(self, id) else {
-                    let (x, y) = self.s.ui(self.background).pointer();
+                    let (x, y) = self.s.ui(window).pointer();
                     // Below the pointer, like everywhere else.
-                    let at = Area { x: x as i32, y: y as i32 - GAP, w: 0, h: 0 };
+                    let at = Area { x: on.x + x as i32, y: on.y + y as i32 - GAP, w: 0, h: 0 };
                     let entries = self.session_entries();
                     return self.open_menu(Spot::Beside(bw_app::panels::Edge::Top, at), entries);
                 };
-                let r = self.s.ui(self.background).rect(id);
+                let r = self.s.ui(window).rect(id);
                 let entries = vec![("Open", Do::Start(app.clone())), ("Remove from desktop", Do::Pin(app, false))];
-                self.open_menu(Spot::Above((r.x + r.w) as i32, (r.y + r.h) as i32), entries)
+                self.open_menu(Spot::Above(on.x + (r.x + r.w) as i32, on.y + (r.y + r.h) as i32), entries)
             }
             _ => Ok(()),
         }
@@ -890,12 +935,15 @@ fn run() -> Result<()> {
     };
     let mut s = Session::new(CSS)?;
     // Sent before anything else.
-    let screen = loop {
-        if let News::System(SystemEvent::Screen { width, height }) = s.next(None)? {
-            break (width, height);
+    let mut monitors = Monitors::default();
+    loop {
+        match s.next(None)? {
+            News::System(SystemEvent::Screen { .. }) => break,
+            News::System(e) => drop(monitors.hear(&e)),
+            _ => {}
         }
-    };
-    Desktop::new(s, screen, clock)?.run()
+    }
+    Desktop::new(s, monitors, clock)?.run()
 }
 
 fn main() -> Result<()> {

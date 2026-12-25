@@ -14,9 +14,10 @@
 //! | Super+left drag | Move |
 //! | Super+right drag | Resize by the nearest corner |
 use crate::memory::Memory;
-use crate::screen::{over_any, Rect, Screen};
+use crate::screen::{over_any, Rect};
 use bwos::gpu::GraphicsMemory;
 use bwos::{Access, Handle, SharedMemory, Source};
+use bwwm::monitors::Monitors;
 use bwwm::output::Picture;
 use bwwm::{
     Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_LENT, MAX_SIZE, MAX_WINDOWS,
@@ -179,9 +180,11 @@ pub struct Desktop {
     windows: Vec<Window>,
     placed: i32,
     last_id: u32,
-    /// Size of the screen, and the part of it not taken by panels.
-    screen: (i32, i32),
-    work: Option<Rect>,
+    monitors: Monitors,
+    /// To know them again: an id for each.
+    ids: Vec<u32>,
+    /// The part of each that isn't taken by panels.
+    work: Vec<Rect>,
     /// The shell should look at the windows again, and whether it was told.
     changed: bool,
     told: bool,
@@ -214,8 +217,8 @@ pub struct Desktop {
     look: Look,
 }
 
-fn workspace(r: Rect) -> Event {
-    Event::Workspace { x: r.x, y: r.y, width: r.w as u32, height: r.h as u32 }
+fn workspace(monitor: usize, r: Rect) -> Event {
+    Event::Workspace { monitor: monitor as u32, x: r.x, y: r.y, width: r.w as u32, height: r.h as u32 }
 }
 
 impl Window {
@@ -266,12 +269,15 @@ impl Window {
 }
 
 impl Desktop {
-    pub fn add_layer(&mut self, name: &str, shell: bool, screen: &Screen) -> std::io::Result<Vec<Handle>> {
+    pub fn add_layer(&mut self, name: &str, shell: bool) -> std::io::Result<Vec<Handle>> {
         let (mut server, handles) = Server::new()?;
         // The ring is new, so there is room.
-        let _ = server.push(Event::Screen { width: screen.w as u32, height: screen.h as u32 });
-        self.screen = (screen.w, screen.h);
-        let _ = server.push(workspace(self.work()));
+        for event in self.about_monitors() {
+            let _ = server.push(event);
+        }
+        for i in 0..self.monitors.all().len() {
+            let _ = server.push(workspace(i, self.work(i)));
+        }
         let _ = server.push(Event::Direct { direct: self.direct });
         self.next_layer += 1;
         self.layers.insert(self.next_layer, Layer { name: name.into(), shell, server, buffers: BTreeMap::new() });
@@ -651,7 +657,11 @@ impl Desktop {
                         if let Some((x, y)) = place {
                             break 'place Rect { x, y, w: gw, h: gh };
                         }
-                        let work = self.work();
+                        let on = match owner {
+                            Some(o) => self.monitor_of(o),
+                            None => self.monitors.at(self.pointer.0, self.pointer.1),
+                        };
+                        let work = self.work(on);
                         if let Some(o) = owner {
                             // In the middle of the one it belongs to.
                             let at = |o: i32, size: i32, mine: i32, from: i32, room: i32| {
@@ -774,15 +784,38 @@ impl Desktop {
         }
     }
 
-    /// Where ordinary windows go: the screen without the panels. A panel keeps
+    fn about_monitors(&self) -> Vec<Event> {
+        let (all, (w, h)) = (self.monitors.all(), self.monitors.around());
+        let one = |(i, m): (usize, &bwwm::monitors::Monitor)| Event::Monitor {
+            number: i as u32,
+            count: all.len() as u32,
+            area: m.area,
+        };
+        let size = Event::Screen { width: w as u32, height: h as u32 };
+        all.iter().enumerate().map(one).chain([size]).collect()
+    }
+
+    /// The number of the monitor that this is on.
+    fn monitor_of(&self, r: Rect) -> usize {
+        self.monitors.of((r.x, r.y, r.w, r.h))
+    }
+
+    /// All of a monitor.
+    fn monitor(&self, number: usize) -> Rect {
+        let (x, y, w, h) = self.monitors.all()[number].place();
+        Rect { x, y, w, h }
+    }
+
+    /// Where ordinary windows go: a monitor without the panels. A panel keeps
     /// the edge free that its long side is on.
-    fn work(&self) -> Rect {
-        let (sw, sh) = self.screen;
-        let is_panel = |w: &&Window| w.record.shell.is_some_and(|s| s.level == Level::Panel);
+    fn work(&self, monitor: usize) -> Rect {
+        let Rect { x: sx, y: sy, w: sw, h: sh } = self.monitor(monitor);
+        let is_panel =
+            |w: &&Window| w.record.shell.is_some_and(|s| s.level == Level::Panel) && self.monitor_of(w.rect) == monitor;
         let mut panels: Vec<Rect> = self.windows.iter().filter(is_panel).map(|w| w.rect).collect();
         // One this thick isn't a panel.
         panels.retain(|r| if r.w >= r.h { r.h < sh / 2 } else { r.w < sw / 2 });
-        let (mut left, mut top, mut right, mut bottom) = (0, 0, sw, sh);
+        let (mut left, mut top, mut right, mut bottom) = (sx, sy, sx + sw, sy + sh);
         // One can be on another one, so begin with those at the edge itself.
         loop {
             let count = panels.len();
@@ -808,7 +841,7 @@ impl Desktop {
     /// Where to put a window so that the user can get at it. Apps remember places,
     /// maybe from a larger screen.
     fn reachable(&self, r: Rect) -> (i32, i32) {
-        let work = self.work();
+        let work = self.work(self.monitor_of(r));
         let seen = |at: i32, size: i32, from: i32, room: i32| {
             (at + size).min(from + room) - at.max(from) >= size.min(room).min(MIN_SIZE)
         };
@@ -821,16 +854,20 @@ impl Desktop {
 
     /// Fit maximized windows again after a panel came, went or changed.
     fn check_work(&mut self) {
-        let work = self.work();
-        if self.work.replace(work).is_none_or(|old| old == work) {
+        let new: Vec<Rect> = (0..self.monitors.all().len()).map(|i| self.work(i)).collect();
+        let old = std::mem::replace(&mut self.work, new.clone());
+        if old.is_empty() || old == new {
             return;
         }
         for id in self.layers.keys().copied().collect::<Vec<_>>() {
-            self.send((id, 0), workspace(work));
+            for (i, work) in new.iter().enumerate() {
+                self.send((id, 0), workspace(i, *work));
+            }
         }
         for i in 0..self.windows.len() {
+            let work = new[self.monitor_of(self.windows[i].rect)];
             let w = &mut self.windows[i];
-            if w.state == MAXIMIZED {
+            if w.state == MAXIMIZED && ((w.rect.x, w.rect.y) != (work.x, work.y) || !old.contains(&work)) {
                 w.want = Some((work.w, work.h));
                 w.place = Some((work.x, work.y));
                 w.asked = None;
@@ -957,7 +994,8 @@ impl Desktop {
     }
 
     fn set_state(&mut self, key: Key, state: u32) {
-        let (work, screen) = (self.work(), self.screen);
+        let Some(on) = self.find(key).map(|w| self.monitor_of(w.rect)) else { return };
+        let (work, all) = (self.work(on), self.monitor(on));
         let state = state & (MAXIMIZED | FULLSCREEN);
         self.changed = true;
         let Some(w) = self.find_mut(key).filter(|w| w.is_ordinary()) else { return };
@@ -968,12 +1006,12 @@ impl Desktop {
                 w.restore = Some(w.rect);
             }
             let full = state & FULLSCREEN != 0;
-            w.want = Some(if full { screen } else { (work.w, work.h) });
-            w.place = Some(if full { (0, 0) } else { (work.x, work.y) });
+            let to = if full { all } else { work };
+            (w.want, w.place) = (Some((to.w, to.h)), Some((to.x, to.y)));
         } else {
             let r = w.restore.take().unwrap_or(w.rect);
             // It was this large from the start, so let the app choose.
-            let full = (r.w, r.h) == screen || r == work;
+            let full = (r.w, r.h) == (all.w, all.h) || r == work;
             w.want = Some(if full { (0, 0) } else { (r.w, r.h) });
             w.place = Some((r.x, r.y));
         }
@@ -1150,6 +1188,14 @@ impl Desktop {
             |a: &Window, b: &Window| a.key.0 == b.key.0 && a.record.app == b.record.app && !a.record.app.is_empty();
         let covers = |w: &&Window| w.state & FULLSCREEN != 0 && !self.is_minimized(w);
         let full_screens: Vec<&Window> = self.windows.iter().filter(covers).collect();
+        // The user can go on with something on another monitor.
+        let in_front = |w: &Window| {
+            let on = self.monitor_of(w.rect);
+            let also = |o: &&Window| self.monitor_of(o.rect) == on;
+            busy.is_some_and(|b| self.monitor_of(b.rect) != on)
+                && self.windows.iter().filter(|o| o.is_listed() && !self.is_minimized(o)).rfind(also).map(|o| o.key)
+                    == Some(w.key)
+        };
         let height = |key: Key| {
             let Some(w) = self.find(key) else { return 0 };
             match w.record.shell.map(|s| s.level) {
@@ -1158,7 +1204,7 @@ impl Desktop {
                     // A window of an app that also covers the screen is part of that.
                     let full = |k: &Key| match self.find(*k) {
                         Some(w) if w.state & FULLSCREEN != 0 => {
-                            chosen.contains(k) || busy.is_some_and(|b| same_app(b, w))
+                            chosen.contains(k) || busy.is_some_and(|b| same_app(b, w)) || in_front(w)
                         }
                         Some(w) => chosen.contains(k) && full_screens.iter().any(|f| same_app(w, f)),
                         None => false,
@@ -1268,8 +1314,8 @@ impl Desktop {
         matches!(self.drag, Some(Drag::Move { window, .. } | Drag::Resize { window, .. }) if window == w.key)
     }
 
-    pub fn move_pointer(&mut self, x: i32, y: i32, screen: &Screen) {
-        self.pointer = (x.clamp(0, screen.w - 1), y.clamp(0, screen.h - 1));
+    pub fn move_pointer(&mut self, x: i32, y: i32) {
+        self.pointer = self.monitors.nearest(x, y);
         self.continue_drag();
         self.update_pointer(true);
     }
@@ -1395,26 +1441,53 @@ impl Desktop {
         }
     }
 
-    /// The screen has another size.
-    pub fn resize(&mut self, w: i32, h: i32) {
-        self.screen = (w, h);
+    pub fn monitors(&self) -> &Monitors {
+        &self.monitors
+    }
+
+    /// There are other monitors, or they are elsewhere. Each has an id, by which the
+    /// same one is known again.
+    pub fn set_monitors(&mut self, monitors: Monitors, ids: Vec<u32>) {
+        if monitors == self.monitors {
+            self.ids = ids;
+            return;
+        }
+        let old = std::mem::replace(&mut self.monitors, monitors);
+        let old_ids = std::mem::replace(&mut self.ids, ids);
         self.dirty = true;
         self.cancel_tap();
-        self.pointer = (self.pointer.0.min(w - 1), self.pointer.1.min(h - 1));
+        self.pointer = self.monitors.nearest(self.pointer.0, self.pointer.1);
         for id in self.layers.keys().copied().collect::<Vec<_>>() {
-            self.send((id, 0), Event::Screen { width: w as u32, height: h as u32 });
+            for event in self.about_monitors() {
+                self.send((id, 0), event);
+            }
         }
         for key in self.windows.iter().filter(|w| w.is_ordinary()).map(|w| w.key).collect::<Vec<_>>() {
-            let Some(o) = self.find_mut(key) else { continue };
-            if o.state & FULLSCREEN != 0 {
-                (o.want, o.place, o.asked) = (Some((w, h)), Some((0, 0)), None);
+            let Some(r) = self.find(key).map(|w| w.rect) else { continue };
+            // Windows stay on their monitor, wherever that is now.
+            let from = old.of((r.x, r.y, r.w, r.h));
+            let to = old_ids.get(from).and_then(|id| self.ids.iter().position(|i| i == id));
+            let (was, is) = (old.all()[from].place(), self.monitor(to.unwrap_or(0)));
+            let by = (is.x - was.0, is.y - was.1);
+            let moved = Rect { x: r.x + by.0, y: r.y + by.1, ..r };
+            // Keep a part in reach.
+            let on = self.monitor(self.monitor_of(moved));
+            let mut at = (moved.x.min(on.x + on.w - MIN_SIZE), moved.y.min(on.y + on.h - MIN_SIZE));
+            if self.monitors.showing((at.0, at.1, r.w, r.h)).is_none() {
+                at = self.reachable(moved);
+            }
+            let Some(w) = self.find_mut(key) else { continue };
+            if let Some(r) = &mut w.restore {
+                (r.x, r.y) = (r.x + by.0, r.y + by.1);
+            }
+            if let Some(p) = &mut w.place {
+                *p = (p.0 + by.0, p.1 + by.1);
+            }
+            if w.state & FULLSCREEN != 0 {
+                (w.want, w.place, w.asked) = (Some((is.w, is.h)), Some((is.x, is.y)), None);
                 self.ask(key);
-            } else if o.state == 0 {
-                // Keep a part in reach.
-                let (x, y) = (o.rect.x.min(w - MIN_SIZE), o.rect.y.min(h - MIN_SIZE));
-                if (x, y) != (o.rect.x, o.rect.y) {
-                    self.move_to(key, x, y);
-                }
+            } else if at != (r.x, r.y) {
+                self.move_to(key, at.0, at.1);
             }
         }
         // Maximized ones follow when the free part is known.
@@ -1576,6 +1649,7 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::Screen;
     use bwos::SharedMemory;
 
     #[test]

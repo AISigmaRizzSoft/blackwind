@@ -9,7 +9,8 @@
 //! A program that can put windows together itself, with a graphics card, asks for
 //! that with [`Input::Compose`]. Then it gets no frames, but scenes: which part of
 //! which window's memory goes where. That memory belongs to other programs, which
-//! draw their next picture only after [`Input::Shown`].
+//! draw their next picture only after [`Input::Shown`], or [`Input::Seen`] for the
+//! monitor that shows most of their window.
 use crate::Area;
 use bwos::{Channel, Handle, Received};
 use std::io::{Error, ErrorKind, Result};
@@ -111,7 +112,7 @@ pub enum Input {
         memory: u32,
         frame: u32,
     },
-    /// The screen should have this size.
+    /// There is one monitor, with this size.
     Size {
         width: u32,
         height: u32,
@@ -150,9 +151,29 @@ pub enum Input {
     OwnPointer {
         largest: u32,
     },
-    /// This scene can be seen, and its memory isn't needed for it any more.
+    /// This scene can be seen everywhere, and the next one may come.
     Shown {
         scene: u32,
+    },
+    /// For programs with several monitors, which don't show things at the same
+    /// time. Such a program took this scene, and the next one may come. Each monitor
+    /// shows the last one that was taken, once it can.
+    Taken {
+        scene: u32,
+    },
+    /// This monitor shows this scene, or a later one.
+    Seen {
+        monitor: u32,
+        scene: u32,
+    },
+    /// One of the monitors, and where it is on the screen. They count once the last
+    /// of them was said. The first is the main one. Windows stay on the one with the
+    /// same id.
+    Monitor {
+        id: u32,
+        number: u32,
+        count: u32,
+        area: Area,
     },
 }
 
@@ -210,6 +231,9 @@ impl Pack for Picture {
 
 impl Pack for Input {
     fn pack(&self) -> Words {
+        if let Input::Monitor { id, number, count, area } = *self {
+            return [14, number, count, area.x, area.y, area.w, area.h, id, 0, 0, 0, 0];
+        }
         let (kind, a, b) = match *self {
             Input::Done { memory, frame } => (1, memory, frame),
             Input::Size { width, height } => (2, width, height),
@@ -222,11 +246,14 @@ impl Pack for Input {
             Input::Compose { scenes } => (9, scenes as u32, 0),
             Input::Shown { scene } => (10, scene, 0),
             Input::OwnPointer { largest } => (11, largest, 0),
+            Input::Taken { scene } => (12, scene, 0),
+            Input::Seen { monitor, scene } => (13, monitor, scene),
+            Input::Monitor { .. } => unreachable!("it was packed above"),
         };
         [kind, a, b, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     }
 
-    fn unpack([kind, a, b, ..]: Words) -> Option<Input> {
+    fn unpack([kind, a, b, x, y, w, h, id, ..]: Words) -> Option<Input> {
         Some(match kind {
             1 => Input::Done { memory: a, frame: b },
             2 => Input::Size { width: a, height: b },
@@ -239,6 +266,9 @@ impl Pack for Input {
             9 => Input::Compose { scenes: a != 0 },
             10 => Input::Shown { scene: a },
             11 => Input::OwnPointer { largest: a },
+            12 => Input::Taken { scene: a },
+            13 => Input::Seen { monitor: a, scene: b },
+            14 => Input::Monitor { id, number: a, count: b, area: Area { x, y, w, h } },
             _ => return None,
         })
     }
@@ -307,6 +337,9 @@ mod tests {
             Input::Compose { scenes: true },
             Input::Shown { scene: 5 },
             Input::OwnPointer { largest: 64 },
+            Input::Taken { scene: 5 },
+            Input::Seen { monitor: 1, scene: 5 },
+            Input::Monitor { id: 9, number: 1, count: 2, area: Area { x: 3, y: 4, w: 5, h: 6 } },
         ];
         for i in input {
             a.send(&encode(&i), &[]).unwrap();

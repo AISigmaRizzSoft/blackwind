@@ -4,30 +4,61 @@
 //! Old games ask for a screen of 640 by 480 or less. The real one stays as it
 //! is. Their session gets one of that size, which is shown as large as it fits,
 //! with everything on it.
-use bw32::Rect;
+use bw32::{Monitor, Rect};
+use bwwm::monitors::{Monitors, Place};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct View {
     /// None if it is the real one.
     pub mode: Option<(i32, i32)>,
     pub size: (i32, i32),
-    pub work: Rect,
-    /// How large a pixel is on the real screen, and where the first one is.
+    /// The main one first, which begins at 0, 0.
+    pub monitors: Vec<Monitor>,
+    /// How large a pixel is on the real screen, and where the first one is on
+    /// the main monitor.
     pub scale: f64,
     pub corner: (i32, i32),
+    /// Where the main monitor is on the real screen, and its size there.
+    pub origin: (i32, i32),
+    pub real: (i32, i32),
 }
 
 impl View {
-    pub fn new(screen: (i32, i32), work: Rect, mode: Option<(i32, i32)>) -> View {
-        let Some((w, h)) = mode else { return View { mode, size: screen, work, scale: 1.0, corner: (0, 0) } };
-        let scale = (screen.0 as f64 / w as f64).min(screen.1 as f64 / h as f64);
+    pub fn new(monitors: &Monitors, mode: Option<(i32, i32)>) -> View {
+        let (left, top, width, height) = monitors.main().place();
+        let (origin, real) = ((left, top), (width, height));
+        let Some((w, h)) = mode else {
+            let rect = |(x, y, w, h): Place| Rect::new(x - left, y - top, w, h);
+            let monitors = monitors.all().iter().map(|m| Monitor { area: rect(m.place()), work: rect(m.work()) });
+            return View { mode, size: real, monitors: monitors.collect(), scale: 1.0, corner: (0, 0), origin, real };
+        };
+        let scale = (width as f64 / w as f64).min(height as f64 / h as f64);
         let rest = |all: i32, part: i32| ((all as f64 - part as f64 * scale) / 2.0).round() as i32;
-        let corner = (rest(screen.0, w), rest(screen.1, h));
-        View { mode, size: (w, h), work: Rect::new(0, 0, w, h), scale, corner }
+        let corner = (rest(width, w), rest(height, h));
+        // A game that wants this has no use for others.
+        let only = Rect::new(0, 0, w, h);
+        View { mode, size: (w, h), monitors: vec![Monitor { area: only, work: only }], scale, corner, origin, real }
     }
 
-    pub fn all(&self) -> Rect {
-        Rect::new(0, 0, self.size.0, self.size.1)
+    /// The monitor that has most of this, or is the nearest.
+    pub fn monitor(&self, of: &Rect) -> &Monitor {
+        let score = |m: &&Monitor| {
+            let seen = m.area.meet(of);
+            if !seen.is_empty() {
+                return seen.width() as i64 * seen.height() as i64;
+            }
+            let between =
+                |a: i32, b: i32, from: i32, to: i32| (from as i64 - b as i64).max(a as i64 - to as i64).max(0);
+            let r = &m.area;
+            -between(of.left, of.right, r.left, r.right) - between(of.top, of.bottom, r.top, r.bottom)
+        };
+        // The first of those that are as good.
+        self.monitors.iter().rev().max_by_key(score).expect("there is always a monitor")
+    }
+
+    /// The monitor that is covered by this.
+    pub fn covered(&self, by: &Rect) -> Option<Rect> {
+        self.monitors.iter().map(|m| m.area).find(|a| by.covers(a))
     }
 
     /// A length on the real screen.
@@ -41,11 +72,11 @@ impl View {
     }
 
     pub fn onto_real(&self, x: i32, y: i32) -> (i32, i32) {
-        (self.corner.0 + self.grow(x), self.corner.1 + self.grow(y))
+        (self.origin.0 + self.corner.0 + self.grow(x), self.origin.1 + self.corner.1 + self.grow(y))
     }
 
     pub fn off_real(&self, x: i32, y: i32) -> (i32, i32) {
-        (self.shrink(x - self.corner.0), self.shrink(y - self.corner.1))
+        (self.shrink(x - self.origin.0 - self.corner.0), self.shrink(y - self.origin.1 - self.corner.1))
     }
 
     /// Which pixel a point on the real screen is in, counted from a corner.
@@ -106,16 +137,31 @@ impl Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bwwm::Area;
 
     #[test]
     fn modes() {
-        let work = Rect::new(0, 30, 1920, 1050);
-        let v = View::new((1920, 1080), work, None);
+        let area = |x, y, w, h| Area { x, y, w, h };
+        let one = Monitors::one(1920, 1080);
+        let v = View::new(&one, None);
         assert_eq!((v.onto_real(7, 8), v.off_real(7, 8), v.pixel(9)), ((7, 8), (7, 8), 9));
-        let v = View::new((1920, 1080), work, Some((640, 480)));
-        assert_eq!((v.scale, v.corner, v.work), (2.25, (240, 0), v.all()));
+        let v = View::new(&one, Some((640, 480)));
+        assert_eq!((v.scale, v.corner, v.monitors[0].area), (2.25, (240, 0), Rect::new(0, 0, 640, 480)));
         assert!((0..640).all(|x| v.off_real(v.onto_real(x, 0).0, 0).0 == x));
         assert_eq!((v.pixel(0), v.pixel(1439)), (0, 639));
+
+        // The main one is to the right of the other.
+        let two = Monitors::new(&[area(1000, 0, 1920, 1080), area(0, 100, 1000, 800)]);
+        let v = View::new(&two, None);
+        let other = Rect::new(-1000, 100, 1000, 800);
+        assert_eq!((v.onto_real(-1000, 100), v.off_real(1000, 0)), ((0, 100), (0, 0)));
+        assert_eq!((v.size, v.monitors[1].area), ((1920, 1080), other));
+        assert_eq!(v.monitor(&Rect::new(-300, 200, 400, 100)).area, other);
+        assert_eq!(v.monitor(&Rect::new(-1500, 0, 100, 50)).area, other);
+        assert_eq!(v.monitor(&Rect::new(5000, 0, 100, 50)), &v.monitors[0]);
+        assert_eq!((v.covered(&other), v.covered(&Rect::new(-1000, 100, 1000, 799))), (Some(other), None));
+        let v = View::new(&two, Some((960, 540)));
+        assert_eq!((v.onto_real(1, 1), v.monitors.len()), ((1002, 2), 1));
     }
 
     #[test]

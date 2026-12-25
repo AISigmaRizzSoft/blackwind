@@ -423,7 +423,7 @@ flowchart LR
 | **M2a, done** | Wayland layer, basic window management, still on a screen in memory | A terminal, GTK 4 and Qt 6 apps and a browser run, take input and open menus |
 | **Nested, done** | BlackWind in a window on an X11 or Wayland desktop, by an optional program. The compositor only knows a screen in shared memory | `./run.sh` on a real machine. `./install.sh` adds a session for greeters |
 | **M2b, done in a virtual machine** | Real displays and input, by a program of its own. The compositor still only knows a screen in shared memory | A terminal and a browser are usable, from a greeter, on Ubuntu in a virtual machine. Still to do on real hardware |
-| **M2c** | GPU buffers for apps and for drawing, done. A pointer drawn by the graphics card, done. Several monitors | A video plays smoothly at the size of a large monitor |
+| **M2c** | GPU buffers for apps and for drawing, done. A pointer drawn by the graphics card, done. Several monitors, done | A video plays smoothly at the size of a large monitor |
 | **M3, done** | libknight engine with its own API, CSS, text, input methods, accessibility hooks | A small settings window runs, themed, with keyboard and non-Latin input |
 | **M4a, done** | Shell: background, icons, panel, menus, launcher, Alt+Tab, notifications. Linux apps in the launcher, D-Bus emulation with notifications. Still on a screen in memory. | A Linux app is found in the launcher, started from it, shown on the panel, and notifies the user through D-Bus |
 | **M4b, done** | X11 layer with our own server | xterm, a GTK 3 app, a Qt app on its X11 backend and a Wine program run, take input, and share the clipboard with Wayland apps |
@@ -596,7 +596,15 @@ which they load, still does.
   picture is too large for it, the compositor draws it. `bw-screen --draw-pointer` turns it off. `pointer.yaml` and
   `testing/vm/screen.py` test it.
 - More than 60 frames a second, and showing frames exactly in step with the monitor
-- Several monitors at once, choosing a resolution, scaling, rotation, and turning the monitor off when idle
+- Several monitors are parts of one large screen that begins at 0, 0. The program with the driver says where they are
+  (`Input::Monitor`), and the compositor tells everyone (`Event::Monitor`, the main one first, and a workspace for
+  each). `bw-screen` keeps the arrangement as rows from left to right (`screen/src/arrange.rs`), and Settings changes
+  it with the methods `monitors` and `arrange`. Each monitor has pictures of its own on the graphics card, so a fast
+  one doesn't wait for a slow one. Wayland apps get a `wl_output` for each, X11 apps RANDR and Xinerama, and win32
+  programs a display for each, with the main one at 0, 0. `two-monitors.yaml`, `monitors*.yaml` and
+  `testing/vm/screen.py` test it. Still to do: more than one graphics card, panels on each monitor, the same picture
+  on two
+- Choosing a resolution, scaling, rotation, and turning the monitor off when idle
 - Settings for mice and touchpads. Touchpads tap to click and scroll naturally.
 - The lights on the keyboard, touch screens, drawing tablets and gestures
 - Graphics cards that are plugged in while it runs, unless the one in use has no monitor

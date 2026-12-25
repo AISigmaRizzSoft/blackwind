@@ -27,7 +27,9 @@ pub use keyboard::{Held, Keys, Typed};
 use std::io::{Error, ErrorKind, Result};
 use wire::{Reader, Writer};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+/// How many monitors there can be besides the main one
+pub const MAX_OTHERS: usize = 15;
 /// Longest title and longest list of rectangles or formats, in bytes.
 pub const MAX_TEXT: usize = 1024;
 pub const MAX_RECTS: usize = 2048;
@@ -123,6 +125,14 @@ impl Rect {
     pub fn covers(&self, o: &Rect) -> bool {
         self.left <= o.left && self.top <= o.top && self.right >= o.right && self.bottom >= o.bottom
     }
+}
+
+/// One of several monitors
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Monitor {
+    pub area: Rect,
+    /// The part without panels
+    pub work: Rect,
 }
 
 /// All about a top-level window but its text and pixels.
@@ -275,14 +285,16 @@ pub enum Notice {
     Welcome {
         session: u64,
     },
-    /// Size of the screen, and the part without panels. Before anything else,
-    /// and when it changes.
+    /// Size of the main monitor, which begins at 0, 0, and the part without
+    /// panels. Before anything else, and when it changes.
     Screen {
         width: u32,
         height: u32,
         /// How large it can be, whatever [`Request::Mode`] says.
         real: (u32, u32),
         work: Rect,
+        /// At most [`MAX_OTHERS`], somewhere around it.
+        others: Vec<Monitor>,
     },
     /// What is on the keys.
     Keyboard(Keys),
@@ -504,9 +516,14 @@ impl Notice {
         let mut w = Writer::default();
         match self {
             Notice::Welcome { session } => w.words(&[1, *session as u32, (*session >> 32) as u32]),
-            Notice::Screen { width, height, real, work } => {
+            Notice::Screen { width, height, real, work, others } => {
                 w.words(&[2, *width, *height, real.0, real.1]);
                 w.rect(work);
+                w.word(others.len() as u32);
+                others.iter().for_each(|m| {
+                    w.rect(&m.area);
+                    w.rect(&m.work);
+                });
             }
             Notice::Keyboard(k) => {
                 w.word(3);
@@ -547,7 +564,15 @@ impl Notice {
         let r = &mut Reader::new(bytes);
         Some(match r.word()? {
             1 => Notice::Welcome { session: r.word()? as u64 | (r.word()? as u64) << 32 },
-            2 => Notice::Screen { width: r.word()?, height: r.word()?, real: (r.word()?, r.word()?), work: r.rect()? },
+            2 => Notice::Screen {
+                width: r.word()?,
+                height: r.word()?,
+                real: (r.word()?, r.word()?),
+                work: r.rect()?,
+                others: (0..r.word().filter(|n| *n as usize <= MAX_OTHERS)?)
+                    .map(|_| Some(Monitor { area: r.rect()?, work: r.rect()? }))
+                    .collect::<Option<_>>()?,
+            },
             3 => Notice::Keyboard(Keys::read(r)?),
             4 => Notice::Focus { window: r.word()?, focused: r.word()? != 0 },
             5 => Notice::PointerMove { window: r.word()?, x: r.int()?, y: r.int()? },
@@ -620,7 +645,13 @@ mod tests {
         }
         let notices = [
             Notice::Welcome { session: 0xfedc_ba98_7654_3210 },
-            Notice::Screen { width: 1, height: 2, real: (3, 4), work: r },
+            Notice::Screen {
+                width: 1,
+                height: 2,
+                real: (3, 4),
+                work: r,
+                others: vec![Monitor { area: r, work: r }; 2],
+            },
             Notice::Focus { window: w, focused: true },
             Notice::PointerMove { window: w, x: -1, y: 2 },
             Notice::PointerLeave { window: w },

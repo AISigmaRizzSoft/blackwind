@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! `bw-settings`: how BlackWind looks, and how to type in its windows.
+mod monitors;
+
 use bw_app::settings::{ACCENTS, TEXT_SIZES};
-use bw_app::{map, themes, Action, Align, App, Id, Press, Settings, Ui};
+use bw_app::{map, themes, Action, Align, App, Id, News, Press, Settings, SystemEvent, Ui};
 
 const CSS: &str = "
 .page { padding: 14px 20px 20px }
-.page > .title { margin: 4px 2px 0 }
+.page > .title, .section > .title { margin: 4px 2px 0 }
 .page > .dim { margin: 0 2px }
 .swatch { padding: 0; min-width: 26px; min-height: 26px; border-radius: 13px }
 .swatch:checked { outline: 2px solid @window_fg }
@@ -17,10 +19,19 @@ const CSS: &str = "
 .themes { padding: 9px 0 }
 .themes button.chosen { background: @accent; color: @accent_fg }
 .status { margin: 0 2px }
+.map { padding: 14px 0 6px }
+.help { padding: 0 0 10px }
+.monitor { padding: 0; border-radius: 6px; outline: 1px solid alpha(@window_fg, 0.2) }
+.monitor.chosen { outline: 2px solid @accent }
+.monitor.off { opacity: 0.45 }
+.place { min-width: 4px; border-radius: 2px; background: @accent }
+.new-row { min-height: 4px; border-radius: 2px; background: @accent }
+.moves { padding: 9px 0 }
 ";
 
 struct Window {
     close: Id,
+    monitors: monitors::Card,
     dark: Id,
     accents: Vec<Id>,
     size: Id,
@@ -86,6 +97,7 @@ fn build(ui: &mut Ui) -> Window {
     ui.set_class(page, "page", true);
     ui.add(scroll, page);
 
+    let monitors = monitors::Card::new(ui, page);
     let look = card(ui, page, "Appearance");
     let dark = ui.switch(true);
     line(ui, look, "Dark style", "", dark);
@@ -141,7 +153,22 @@ fn build(ui: &mut Ui) -> Window {
     let reset = ui.button("Reset to defaults");
     ui.set_align(reset, Align::End, Align::Fill);
     ui.add(page, reset);
-    Window { close, dark, accents, size, size_text, kana, list, themes: vec![], name, save, front_ends, reset, status }
+    Window {
+        close,
+        monitors,
+        dark,
+        accents,
+        size,
+        size_text,
+        kana,
+        list,
+        themes: vec![],
+        name,
+        save,
+        front_ends,
+        reset,
+        status,
+    }
 }
 
 /// Show the themes there are, in rows.
@@ -186,11 +213,30 @@ fn run() -> std::io::Result<()> {
     list_themes(app.ui(), &mut w);
     let settings = app.session.settings().clone();
     show(app.ui(), &w, &settings);
-    while let Some(action) = app.next_action()? {
+    w.monitors.refresh(&mut app);
+    loop {
+        let action = match app.next_news()? {
+            News::Action(_, a) => a,
+            News::Close(_) => break,
+            // The last one when there are other monitors.
+            News::System(SystemEvent::Screen { .. }) => {
+                w.monitors.refresh(&mut app);
+                continue;
+            }
+            _ => continue,
+        };
         // Other programs may have changed something since.
         let old = Settings::load();
         let mut s = old.clone();
         let mut status = None;
+        if let Some(result) = w.monitors.action(&mut app, &action) {
+            app.ui().set_visible(w.status, result.is_err());
+            if let Err(why) = result {
+                app.ui().set_text(w.status, &why);
+                app.reveal(w.status);
+            }
+            continue;
+        }
         match action {
             Action::Clicked(id) if id == w.close => break,
             Action::Clicked(id) if id == w.reset => {

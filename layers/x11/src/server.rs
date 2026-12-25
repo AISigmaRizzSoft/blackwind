@@ -17,6 +17,7 @@ use crate::{color, draw::Gc, manage::Look};
 use bw_native::Display;
 use bwos::gpu::RenderDevice;
 use bwos::unix::SystemVMemory;
+use bwwm::monitors::Monitors;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
@@ -93,8 +94,9 @@ pub const SYNC: Extension = extension("SYNC", 140, 112, 172);
 pub const DRI3: Extension = extension("DRI3", 141, 0, 0);
 pub const PRESENT: Extension = extension("Present", 142, 0, 0);
 pub const VIDMODE: Extension = extension("XFree86-VidModeExtension", 143, 0, 176);
+const XINERAMA: Extension = extension("XINERAMA", 144, 0, 0);
 const GET_GEOMETRY: u8 = 19;
-const EXTENSIONS: [Extension; 16] = [
+const EXTENSIONS: [Extension; 17] = [
     extension(bigreq::X11_EXTENSION_NAME, 128, 0, 0),
     extension(xc_misc::X11_EXTENSION_NAME, 129, 0, 0),
     SHM,
@@ -111,6 +113,7 @@ const EXTENSIONS: [Extension; 16] = [
     DRI3,
     PRESENT,
     VIDMODE,
+    XINERAMA,
 ];
 
 struct Extensions;
@@ -163,7 +166,11 @@ pub struct Server {
     said: BTreeSet<String>,
     pub input: Input,
     pub look: Look,
+    /// The size of everything, and what of it can be seen.
     pub screen: (u32, u32),
+    pub monitors: Monitors,
+    /// The same, while some of them are still being told.
+    pub coming: Monitors,
     started: Instant,
     /// Visible parts of windows, until something changes. The flag is whether
     /// their children count as part of them.
@@ -230,7 +237,8 @@ fn entries<T: TryParse>(body: &[u8], size: usize) -> Option<Vec<T>> {
 }
 
 impl Server {
-    pub fn new(display: Display, screen: (u32, u32), input: Input, look: Look, device: Option<RenderDevice>) -> Server {
+    pub fn new(display: Display, monitors: Monitors, input: Input, look: Look, device: Option<RenderDevice>) -> Server {
+        let (w, h) = monitors.around();
         let mut s = Server {
             clients: BTreeMap::new(),
             things: HashMap::from([(COLORMAP, Thing::Colormap)]),
@@ -246,7 +254,9 @@ impl Server {
             said: BTreeSet::new(),
             input,
             look,
-            screen,
+            screen: (w as u32, h as u32),
+            coming: monitors.clone(),
+            monitors,
             started: Instant::now(),
             visible: Default::default(),
             slots: HashMap::new(),

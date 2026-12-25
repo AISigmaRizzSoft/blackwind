@@ -25,6 +25,7 @@
 #![recursion_limit = "512"]
 pub mod abi;
 pub mod changes;
+pub mod monitors;
 pub mod output;
 #[cfg(target_os = "linux")]
 pub mod scene;
@@ -37,7 +38,7 @@ use std::io::{Error, ErrorKind, Result};
 use std::rc::Rc;
 use wire::*;
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const MAX_WINDOWS: usize = 256;
 /// Most buffers a layer may have attached, and their total size.
 pub const MAX_BUFFERS: usize = 1024;
@@ -46,6 +47,8 @@ pub const MAX_BUFFER_WORDS: usize = 512 << 20; // 2 GiB
 /// buffers.
 pub const MAX_LENT: usize = 256;
 pub const MAX_SIZE: u32 = 8192;
+/// The same for the screen that all monitors are on. X11 can't count further.
+pub const MAX_SCREEN: u32 = 32767;
 
 /// Where things are in the two memories, and what messages are called. For the two ends in the library.
 #[doc(hidden)]
@@ -410,7 +413,15 @@ pub enum Event {
     Removed {
         window: u32,
     },
-    /// Size of the screen. Sent first, and when it changes.
+    /// One of the monitors, and where on the screen it is. All are sent at first, and
+    /// again when one changes. The first one is the main one. See
+    /// [`monitors::Monitors`], which keeps track of these.
+    Monitor {
+        number: u32,
+        count: u32,
+        area: Area,
+    },
+    /// Size of the screen that all monitors are on. Sent after the monitors.
     Screen {
         width: u32,
         height: u32,
@@ -484,9 +495,10 @@ pub enum Event {
     Settled {
         window: u32,
     },
-    /// The part of the screen that isn't taken by panels. Sent after the size of
-    /// the screen, and when it changes.
+    /// The part of a monitor that isn't taken by panels. Sent after the monitors,
+    /// and when it changes.
     Workspace {
+        monitor: u32,
         x: i32,
         y: i32,
         width: u32,
@@ -530,8 +542,9 @@ impl Event {
             Event::Dragging { source, x, y, own } => [25, source, x as u32, y as u32, own as u32, 0],
             Event::Minimized { window, minimized } => [26, window, minimized as u32, 0, 0, 0],
             Event::Settled { window } => [27, window, 0, 0, 0, 0],
-            Event::Workspace { x, y, width, height } => [28, 0, x as u32, y as u32, width, height],
+            Event::Workspace { monitor, x, y, width, height } => [28, monitor, x as u32, y as u32, width, height],
             Event::Direct { direct } => [29, 0, direct as u32, 0, 0, 0],
+            Event::Monitor { number, count, area: a } => [30, number << 16 | count, a.x, a.y, a.w, a.h],
         }
     }
 
@@ -565,8 +578,12 @@ impl Event {
             25 => Event::Dragging { source: window, x: a as i32, y: b as i32, own: c != 0 },
             26 => Event::Minimized { window, minimized: a != 0 },
             27 => Event::Settled { window },
-            28 => Event::Workspace { x: a as i32, y: b as i32, width: c, height: d },
+            28 => Event::Workspace { monitor: window, x: a as i32, y: b as i32, width: c, height: d },
             29 => Event::Direct { direct: a != 0 },
+            30 => {
+                let area = Area { x: a, y: b, w: c, h: d };
+                Event::Monitor { number: window >> 16, count: window & 0xffff, area }
+            }
             _ => return None,
         })
     }

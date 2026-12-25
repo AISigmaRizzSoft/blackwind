@@ -41,7 +41,7 @@ program=bw-test-win32
 export WIN32_DISPLAY=none
 expect 1 "bw-test-win32: libbw32.so is missing"
 fake "unsigned bw_abi_major(void) { return 999; }" bw32
-expect 1 "libbw32.so has ABI version 999, but version 1 is needed"
+expect 1 "libbw32.so has ABI version 999, but version 2 is needed"
 program=bw-settings
 # What C programs pass on is checked, all of it.
 cc -Wall -Werror -Ilibs/bw32/include -o "$here/wrong" testing/apps/bw32-wrong.c -Ltarget/debug -lbw32 \

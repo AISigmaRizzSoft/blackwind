@@ -15,12 +15,13 @@ mod keyboard;
 mod view;
 mod window;
 
-use bw32::{socket_path, Notice, Pointer, Rect, Request, VERSION};
+use bw32::{socket_path, Notice, Pointer, Request, VERSION};
 use bw_app::titlebar::Look;
 use bw_native::{Display, Event};
 use bwbus::{until_session_ends, Bus};
 use bwos::unix::Listener;
 use bwos::{wait, Channel, Handle, Received, Wait};
+use bwwm::monitors::Monitors;
 use knight::Fonts;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, Read, Result};
@@ -61,9 +62,7 @@ struct Session {
 struct Layer {
     display: Display,
     look: Look,
-    /// Size of the real screen, and the part without panels.
-    screen: (i32, i32),
-    work: Rect,
+    monitors: Monitors,
     programs: BTreeMap<Id, Program>,
     sessions: BTreeMap<Id, Session>,
     last_id: Id,
@@ -143,15 +142,16 @@ impl Layer {
 
     fn screen_notice(&self, session: Id) -> Notice {
         let v = &self.sessions[&session].view;
-        let real = (self.screen.0 as u32, self.screen.1 as u32);
-        Notice::Screen { width: v.size.0 as u32, height: v.size.1 as u32, real, work: v.work }
+        let (width, height) = (v.size.0 as u32, v.size.1 as u32);
+        let (real, work) = ((v.real.0 as u32, v.real.1 as u32), v.monitors[0].work);
+        Notice::Screen { width, height, real, work, others: v.monitors[1..].to_vec() }
     }
 
     /// The real screen or a session's mode is different now.
     fn screen_changed(&mut self) {
         for id in self.sessions.keys().copied().collect::<Vec<_>>() {
             let s = self.sessions.get_mut(&id).unwrap();
-            let view = View::new(self.screen, self.work, s.view.mode);
+            let view = View::new(&self.monitors, s.view.mode);
             if s.view == view {
                 continue;
             }
@@ -167,7 +167,7 @@ impl Layer {
         s.view.mode = mode;
         s.mode_by = by.filter(|_| mode.is_some());
         // Compared with the new one there.
-        let view = View::new(self.screen, self.work, mode);
+        let view = View::new(&self.monitors, mode);
         if (s.view.size, s.view.scale) != (view.size, view.scale) {
             self.screen_changed();
         }
@@ -195,7 +195,7 @@ impl Layer {
                 .and_then(|mut f| f.read_exact(&mut bytes))
                 .map_err(|e| format!("no random numbers: {e}"))?;
             let session = self.new_id();
-            let view = View::new(self.screen, self.work, None);
+            let view = View::new(&self.monitors, None);
             let secret = u64::from_ne_bytes(bytes) | 1;
             self.sessions.insert(session, Session { secret, view, mode_by: None, clipboard: Default::default() });
             session
@@ -328,7 +328,8 @@ impl Layer {
             Request::Mode { width, height } => {
                 let mode = (width as i32, height as i32);
                 let fits = (100..=8192).contains(&width) && (100..=8192).contains(&height);
-                self.set_mode(session, Some(id), Some(mode).filter(|m| fits && *m != self.screen));
+                let real = self.sessions[&session].view.real;
+                self.set_mode(session, Some(id), Some(mode).filter(|m| fits && *m != real));
             }
             Request::KeepClipboard => self.keep_clipboard(session, id),
             Request::Copied { formats } => self.copied(session, id, formats),
@@ -340,16 +341,10 @@ impl Layer {
     /// Handle something from the compositor.
     fn happened(&mut self, event: Event) {
         match event {
-            Event::Screen { width, height } => {
-                let old = std::mem::replace(&mut self.screen, (width as i32, height as i32));
-                if old != self.screen {
-                    self.work = Rect::new(0, 0, width as i32, height as i32);
+            Event::Monitor { .. } | Event::Workspace { .. } => {
+                if self.monitors.hear(&event) {
                     self.screen_changed();
                 }
-            }
-            Event::Workspace { x, y, width, height } => {
-                self.work = Rect::new(x, y, width as i32, height as i32);
-                self.screen_changed();
             }
             Event::Offer { kind, offer, source } => self.offered(kind, offer, source),
             Event::Cancelled { kind, source } => self.cancelled(kind, source),
@@ -378,13 +373,14 @@ fn run() -> Result<()> {
     let path = socket_path(name)?;
     let mut bus = Bus::connect()?;
     let mut display = Display::open(&mut bus)?;
-    let screen = loop {
+    let mut monitors = Monitors::default();
+    loop {
         match display.next_event()? {
-            Some(Event::Screen { width, height }) => break (width as i32, height as i32),
-            Some(_) => {}
+            Some(Event::Screen { .. }) => break,
+            Some(event) => drop(monitors.hear(&event)),
             None => display.wait(&bus)?,
         }
-    };
+    }
     let fonts = match std::env::var_os("KNIGHT_FONTS") {
         Some(folder) => Fonts::in_folder(Path::new(&folder)),
         None => Fonts::installed(),
@@ -393,8 +389,7 @@ fn run() -> Result<()> {
     let mut layer = Layer {
         display,
         look,
-        screen,
-        work: Rect::new(0, 0, screen.0, screen.1),
+        monitors,
         programs: BTreeMap::new(),
         sessions: BTreeMap::new(),
         last_id: 0,

@@ -441,19 +441,22 @@ impl Desktop {
         }
         let (w, h) = self.s.size(d.ghost);
         // Beside the pointer, on the side with room.
-        let beside = |at: i32, size: u32, all: u32| {
-            if at + 14 + size as i32 <= all as i32 {
+        let beside = |at: i32, size: u32, start: i32, end: i32| {
+            if at + 14 + size as i32 <= end {
                 at + 14
             } else {
-                (at - 14 - size as i32).max(0)
+                (at - 14 - size as i32).max(start)
             }
         };
-        let (x, y) = (beside(x, w, self.screen.0), beside(y, h, self.screen.1));
+        let on = Area::from(self.monitors.all()[self.monitors.at(x, y)].place());
+        let (x, y) = (beside(x, w, on.x, on.right()), beside(y, h, on.y, on.bottom()));
         self.s.place(d.ghost, Shell { level: Level::Overlay, x, y, keyboard: false })
     }
 
     fn nearest_edge(&self, x: i32, y: i32) -> Edge {
-        let (w, h) = (self.screen.0 as i32, self.screen.1 as i32);
+        let Area { w, h, .. } = self.screen;
+        // On another monitor, the side that is next to it.
+        let (x, y) = ((x - self.screen.x).clamp(0, w), (y - self.screen.y).clamp(0, h));
         // Relative to the size, or a wide screen would hardly have sides.
         let far = |e: &Edge| match e {
             Edge::Top => y * w,

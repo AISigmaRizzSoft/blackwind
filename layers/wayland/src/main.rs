@@ -24,6 +24,7 @@ use bwbus::{map, until_session_ends, Bus};
 use bwos::gpu::RenderDevice;
 use bwos::unix::Watch;
 use bwos::{wait, Wait};
+use bwwm::monitors::Monitors;
 use bwwm::{Client, Event};
 use gpu::Card;
 use std::collections::BTreeMap;
@@ -35,7 +36,6 @@ use std::time::{Duration, Instant};
 use surface::Surface;
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use wayland_server::protocol::wl_callback::WlCallback;
-use wayland_server::protocol::wl_output::WlOutput;
 use wayland_server::{Display, DisplayHandle, ListeningSocket};
 
 /// Surfaces are known by number. Numbers are never reused.
@@ -63,8 +63,10 @@ struct State {
     card: Option<Card>,
     /// The card also draws the screen, so that it needs no copies.
     direct: bool,
-    screen: (u32, u32),
-    outputs: Vec<WlOutput>,
+    monitors: Monitors,
+    /// The same, while some of them are still being told.
+    coming: Monitors,
+    outputs: output::Outputs,
     /// Frame callbacks of things that aren't in a window, such as cursors.
     later: Vec<WlCallback>,
     started: Instant,
@@ -88,9 +90,14 @@ impl State {
 
     fn event(&mut self, event: Event) {
         let slot = match event {
-            Event::Screen { width, height } => return self.resize_screen(width, height),
+            Event::Monitor { .. } | Event::Workspace { .. } => {
+                if self.coming.hear(&event) {
+                    self.use_monitors(self.coming.clone());
+                }
+                return;
+            }
             Event::WindowsChanged | Event::Switch { .. } | Event::Launcher | Event::Dragging { .. } => return,
-            Event::Minimized { .. } | Event::Settled { .. } | Event::Workspace { .. } => return,
+            Event::Minimized { .. } | Event::Settled { .. } | Event::Screen { .. } => return,
             Event::Direct { direct } => return self.set_direct(direct),
             Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),
             Event::Cancelled { source, .. } => return self.offer_cancelled(source),
@@ -144,6 +151,7 @@ impl State {
                 if let Some(w) = self.windows.get_mut(&id) {
                     w.at = (x, y);
                 }
+                self.look_where();
             }
             _ => {}
         }
@@ -161,13 +169,14 @@ fn run(name: &str, device: Option<&Path>) -> Result<()> {
     let mut bus = Bus::connect()?;
     let (_, handles) = bus.call("compositor", "connect-layer", map([]), &[])?;
     let mut compositor = Client::new(handles)?;
-    let screen = loop {
+    let mut monitors = Monitors::default();
+    loop {
         match compositor.next_event()? {
-            Some(Event::Screen { width, height }) => break (width, height),
-            Some(_) => {}
+            Some(Event::Screen { .. }) => break,
+            Some(event) => drop(monitors.hear(&event)),
             None => drop(wait(&[Wait::read(compositor.source())], None)?),
         }
-    };
+    }
 
     let mut display = Display::<State>::new().map_err(Error::other)?;
     let handle = display.handle();
@@ -176,7 +185,6 @@ fn run(name: &str, device: Option<&Path>) -> Result<()> {
     seat::globals(&handle);
     clipboard::globals(&handle);
     cursor::globals(&handle);
-    output::globals(&handle);
     let find = || {
         let card = RenderDevice::find()?;
         if card.makes_lines() {
@@ -211,11 +219,13 @@ fn run(name: &str, device: Option<&Path>) -> Result<()> {
         cursor: None,
         card,
         direct: false,
-        screen,
-        outputs: vec![],
+        monitors: monitors.clone(),
+        coming: monitors.clone(),
+        outputs: Default::default(),
         later: vec![],
         started: Instant::now(),
     };
+    state.use_monitors(monitors);
     bus.ready()?;
 
     loop {

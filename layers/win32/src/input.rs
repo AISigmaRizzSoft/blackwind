@@ -158,10 +158,10 @@ impl Layer {
         let key = *self.slots.get(&slot)?;
         let w = self.windows.get(&key)?;
         let view = &self.sessions[&key.0].view;
-        if w.is_full(view) {
+        if let Some(on) = w.full(view) {
             let at = (view.pixel(x - view.corner.0), view.pixel(y - view.corner.1));
             // Beside a smaller screen there is nothing.
-            let at = (at.0.clamp(0, view.size.0 - 1), at.1.clamp(0, view.size.1 - 1));
+            let at = (on.left + at.0.clamp(0, on.width() - 1), on.top + at.1.clamp(0, on.height() - 1));
             return Some(Point { key, at, bar: None, edges: 0 });
         }
         let fit = w.fit(view);

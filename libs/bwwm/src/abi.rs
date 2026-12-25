@@ -110,7 +110,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bwwm";
-    const MAJOR: u32 = 1;
+    const MAJOR: u32 = 2;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -155,6 +155,7 @@ impl Asked {
 
 bw_abi::as_they_are!(Area Asked Inlay Kind Shape Shell);
 bw_abi::lent_as_copies!(Area Changes Event Inlay Kind Order Shape Shell Show);
+impl bw_abi::Flat for Area {}
 impl bw_abi::Flat for Picture {}
 
 impl Wired for Event {

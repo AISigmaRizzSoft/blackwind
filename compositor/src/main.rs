@@ -2,7 +2,10 @@
 //! The compositor. Its screen is a block of memory. A program can show that
 //! somewhere and send input, and the debug interface can do the same.
 //!
-//!     bw-compositor [WIDTHxHEIGHT]
+//!     bw-compositor [WIDTHxHEIGHT[+X+Y]]...
+//!
+//! With several sizes there are several monitors, the main one first. They are
+//! next to each other if it doesn't say where.
 //!
 //! Apps never connect here, only interface layers. Bus methods:
 //!
@@ -24,6 +27,8 @@ mod screen;
 
 use bwbus::{map, until_session_ends, Bus, Call, Value};
 use bwos::{wait, Handle, SharedMemory, Wait};
+use bwwm::monitors::{are_possible, Monitors};
+use bwwm::Area;
 use desktop::Desktop;
 use output::Output;
 use screen::Screen;
@@ -44,14 +49,14 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
     };
     if call.member == "connect-layer" {
         need("layer")?;
-        return Ok((map([]), desktop.add_layer(&call.from, call.granted("shell"), screen).map_err(|e| e.to_string())?));
+        return Ok((map([]), desktop.add_layer(&call.from, call.granted("shell")).map_err(|e| e.to_string())?));
     }
     if call.member == "connect-screen" {
         need("screen")?;
         if output.is_some() {
             return Err("another program shows the screen".into());
         }
-        let (new, handle) = Output::new(screen).map_err(|e| e.to_string())?;
+        let (new, handle) = Output::new(screen, desktop.monitors()).map_err(|e| e.to_string())?;
         *output = Some(new);
         return Ok((map([]), vec![handle]));
     }
@@ -121,7 +126,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             let action = call.body.get("action").and_then(Value::str).ok_or("action must be text")?;
             desktop.control(unsigned("id")?, action)?;
         }
-        "pointer" => desktop.move_pointer(int("x")?, int("y")?, screen),
+        "pointer" => desktop.move_pointer(int("x")?, int("y")?),
         "button" => match unsigned("button")? {
             b @ 1..=3 => desktop.press_button(b, pressed()?),
             _ => return Err("button must be 1, 2 or 3".into()),
@@ -139,10 +144,31 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
     Ok((map([]), vec![]))
 }
 
-fn size(arg: Option<String>) -> Result<(i32, i32), String> {
-    let text = arg.unwrap_or("1280x720".into());
-    let parse = |s: &str| s.parse().ok().filter(|v| (1..=bwwm::MAX_SIZE as i32).contains(v));
-    text.split_once('x').and_then(|(w, h)| Some((parse(w)?, parse(h)?))).ok_or(format!("bad screen size {text}"))
+fn monitors(mut args: Vec<String>) -> Result<Vec<Area>, String> {
+    if args.is_empty() {
+        args.push("1280x720".into());
+    }
+    let mut all = vec![];
+    let mut next = 0u32;
+    for text in args {
+        let parse = || {
+            let (size, at) = text.split_once('+').map_or((&*text, None), |(size, at)| (size, Some(at)));
+            let (w, h) = size.split_once('x')?;
+            let (x, y) = match at {
+                Some(at) => at.split_once('+').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))?,
+                None => (next, 0),
+            };
+            Some(Area { x, y, w: w.parse().ok()?, h: h.parse().ok()? })
+        };
+        let area = parse().filter(|a| are_possible(&[*a])).ok_or(format!("bad screen size {text}"))?;
+        next = area.x + area.w;
+        all.push(area);
+    }
+    if are_possible(&all) {
+        Ok(all)
+    } else {
+        Err("too many monitors".into())
+    }
 }
 
 /// Draw what somebody else draws on the screen.
@@ -173,9 +199,11 @@ fn lose(output: &mut Option<Output>, desktop: &mut Desktop, why: std::io::Error)
     desktop.redraw();
 }
 
-fn run(w: i32, h: i32) -> std::io::Result<()> {
-    let mut screen = Screen::new(w, h);
+fn run(areas: &[Area]) -> std::io::Result<()> {
     let mut desktop = Desktop::default();
+    desktop.set_monitors(Monitors::new(areas), (0..areas.len() as u32).collect());
+    let (w, h) = desktop.monitors().around();
+    let mut screen = Screen::new(w, h);
     let mut output: Option<Output> = None;
     let mut bus = Bus::connect()?;
     bus.ready()?;
@@ -231,8 +259,8 @@ fn run(w: i32, h: i32) -> std::io::Result<()> {
 }
 
 fn main() {
-    let result =
-        size(std::env::args().nth(1)).and_then(|(w, h)| until_session_ends(run(w, h)).map_err(|e| e.to_string()));
+    let result = monitors(std::env::args().skip(1).collect())
+        .and_then(|m| until_session_ends(run(&m)).map_err(|e| e.to_string()));
     if let Err(e) = result {
         eprintln!("compositor: {e}");
         std::process::exit(1);

@@ -154,7 +154,7 @@ impl View {
 
     /// The scene that was drawn last can be seen, or never will be.
     fn seen(&mut self) {
-        if let Some(scene) = self.card.as_mut().and_then(|(c, _)| c.take_drawn()) {
+        if let Some(scene) = self.card.as_mut().and_then(|(c, _)| c.take_drawn(0)) {
             self.send(Input::Shown { scene });
         }
     }
