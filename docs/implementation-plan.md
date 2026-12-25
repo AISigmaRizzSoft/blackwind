@@ -403,6 +403,16 @@ and the Linux convention on the other. A session without them works, and just ca
 | Later, on `bw-dbus` | The other portals (screen sharing, choosing files), a permission manager for them, media keys, screen readers (AT-SPI), IBus and Fcitx | Shell, settings, libknight |
 | `bw-x11`, done | X11, with our own server (4.4) | An interface layer |
 
+### 4.12 When something crashes (M)
+
+- The program that shows the session (`bw-screen`, `bw-nested`) starts again by itself, and the windows stay. *Done.*
+  After too many crashes in a short time the session ends.
+- If systemb, the compositor or another essential program crashes, that program shows an error on the full screen: what
+  crashed, the last lines of the log, and a key that ends the session. *Not started.* It has to notice by itself, since
+  nobody can tell it any more: its bus or output channel closes without the message that the session is over. So an
+  ordinary end needs such a message first, and systemb must not stop the program when the compositor crashes. It draws
+  the error with what it has loaded already, without the GPU.
+
 ## 5. Build order
 
 ```mermaid
