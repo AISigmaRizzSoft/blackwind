@@ -22,4 +22,5 @@ steps:
   - key-down: 125
   - key: 50
   - key-up: 125
+  - wait-place: {window: Wayland, at: [560, 0], size: [640, 439]}
   - expect-screen: main

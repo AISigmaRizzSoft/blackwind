@@ -267,8 +267,12 @@ impl State {
     }
 
     /// The monitor that has most of a window.
+    fn on(&self, id: Id) -> &Monitor {
+        &self.monitors.all()[self.monitors.of(self.place_of(id))]
+    }
+
     fn monitor_of(&self, id: Id) -> Rect {
-        let (x, y, w, h) = self.monitors.all()[self.monitors.of(self.place_of(id))].place();
+        let (x, y, w, h) = self.on(id).place();
         Rect { x, y, w, h }
     }
 
@@ -355,7 +359,8 @@ impl State {
     }
 
     fn send_configure(&mut self, id: Id) {
-        let (serial, focused, on) = (self.serial(), self.has_focus(id), self.monitor_of(id));
+        let (serial, focused) = (self.serial(), self.has_focus(id));
+        let ((.., all_w, all_h), (.., free_w, free_h)) = (self.on(id).place(), self.on(id).work());
         let Some(w) = self.windows.get(&id) else { return };
         match &w.kind {
             Kind::None => return,
@@ -367,10 +372,15 @@ impl State {
                     (focused, Mark::Activated),
                 ];
                 let marks = marks.iter().filter(|(on, _)| *on).flat_map(|(_, m)| (*m as u32).to_ne_bytes());
-                let (width, height) = if *state != 0 { (on.w, on.h) } else { *size };
+                // The panels stay in front of a maximized window.
+                let (width, height) = match *state {
+                    0 => *size,
+                    s if s & FULLSCREEN != 0 => (all_w, all_h),
+                    _ => (free_w, free_h),
+                };
                 if resource.version() >= 4 {
                     // Apps that remember a larger size should shrink to fit.
-                    resource.configure_bounds(on.w, on.h);
+                    resource.configure_bounds(free_w, free_h);
                 }
                 resource.configure(width, height, marks.collect());
             }

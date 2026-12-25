@@ -164,6 +164,17 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
                 Ok(find(s, title)?.is_none().then(|| format!("no window titled {title}")))
             })
         }
+        "wait-place" => {
+            // e.g. {window: Hello, at: [0, 0], size: [800, 560]}. A panel can hide
+            // that a window goes on behind it.
+            let title = text(arg, "window")?;
+            let want = ["at", "size"].map(|k| [0, 1].map(|i| arg[k][i].as_i64()));
+            eventually(|| {
+                let w = find(s, title)?.ok_or(format!("no window titled {title}"))?;
+                let is = [["x", "y"], ["width", "height"]].map(|p| p.map(|k| w.get(k).and_then(Value::int)));
+                Ok((is != want).then(|| format!("{title} is at {is:?}")))
+            })
+        }
         "wait-no-window" => {
             let title = one()?;
             eventually(|| Ok(find(s, title)?.map(|_| format!("{title} is still open"))))

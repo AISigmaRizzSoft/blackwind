@@ -9,7 +9,11 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: 0
+      # The disk there is too small for it.
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
       - run: sudo dpkg --add-architecture i386
