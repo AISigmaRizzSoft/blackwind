@@ -142,7 +142,7 @@ torn reads, and one event ring per direction. The compositor treats all of it as
 | Layer | Size | Approach |
 |---|---|---|
 | Native | S | For the shell, greeter and tests (3.1) |
-| Wayland | L | First app layer. Core protocol, xdg-shell, dmabuf, fractional scale, text input, clipboard, plus a private extension for libknight layout data |
+| Wayland | L | First app layer. Core protocol, xdg-shell, dmabuf, fractional scale, text input, clipboard. For apps that don't use libknight, which has native windows (see the work item in section 5) |
 | X11 | XL | Our own X server, `bw-x11`. No Xwayland and no X.org code. |
 | win32 | L | A native layer, `bw-win32`, with a matching passthrough driver for Wine |
 
@@ -520,7 +520,26 @@ GTK layer until it is done.
    - Two crates stay static: `bwos`, and `bw-abi`, which is what finds the libraries.
 4. `gtk-shared` and `gtk4` in Rust. The C is replaced one file at a time in the same `libgtk-4.so.1`, so that it always
    runs, and the generator writes Rust. Each file is done when the comparison with stock GTK is no worse than before.
-5. Only then the rest of GTK 4 (printing, recent files, choosing apps and smaller things), and Qt 6.
+5. Native windows for the Knight front ends, see below.
+6. Only then the rest of GTK 4 (printing, recent files, choosing apps and smaller things), and Qt 6.
+
+**Knight front ends use native windows, not Wayland. Asked for by the author on 2026-12-25,** so that apps with GTK or
+Qt get lazy drawing in the compositor (M6) without a private Wayland extension.
+
+- `knight/layers/native` becomes a library next to `knight/layers/wayland`, with the same functions, on top of
+  `libbw_native.so`. `libknight.so` chooses when a toolkit calls `kn_open`: native in a BlackWind session, and Wayland
+  where that isn't possible, such as on another desktop. `knight.h` and the front ends don't change.
+- `bwwm` already has windows, popups, input, clipboard and dragging. Popups have to be placed and flipped at the edge
+  of the screen by the library, which Wayland leaves to the layer.
+- What is missing is the way in. `bw-native` gets its connection through the bus, with the `layer` grant. Apps from the
+  launcher have neither, and those started in a terminal couldn't inherit it.
+- **Open:** the design says that the compositor takes connections from layers only (3.1). Either
+  1. each app becomes a small layer of its own, with a new and weaker grant, `app`, or
+  2. a program between them, `bw-native`, takes the connections and passes everything on.
+
+  *Proposal: the first.* Layers can't reach each other's memory already, there is no further step for each picture and
+  event, and the compositor checks what it reads in both cases. The price is that a hostile app talks to the compositor
+  itself, so the limits for each layer have to hold for apps, and the format for lazy drawing needs fuzzing.
 
 **Decided 2026-12-25:** use stabby. It is EPL-2.0 or Apache-2.0, and the FSF considers Apache-2.0 incompatible with
 GPL-2.0-only. The front ends, which are what such apps link to, therefore don't use it themselves. `libknight.so`,
