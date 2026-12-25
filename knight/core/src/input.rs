@@ -228,8 +228,11 @@ impl Ui {
 
     /// Whether the user can see and operate a widget.
     pub(crate) fn can_use(&self, id: Id) -> bool {
-        let above = self.ancestors(id);
-        above.last() == Some(&self.root()) && above.iter().all(|a| self.node(*a).visible && self.node(*a).enabled())
+        self.ancestors(id).last() == Some(&self.root()) && self.shows(id)
+    }
+    /// The same in any tree: a toolkit has one for each of its windows.
+    pub(crate) fn shows(&self, id: Id) -> bool {
+        self.ancestors(id).iter().all(|a| self.node(*a).visible && self.node(*a).enabled())
     }
 
     /// Whether the pointer is on text that can be edited.

@@ -179,3 +179,5 @@ void kg_ask(gpointer source, GtkWidget *dialog, GtkWindow *parent, gboolean moda
 #define _(s) g_dgettext("gtk40", s)
 
 GtkPositionType kg_grid_next(GtkGrid *);
+/* Offer emoji there, or below it all; `insert` gets the widget and the text. */
+void kg_choose_emoji(GtkWidget *, const GdkRectangle *at, GCallback insert);

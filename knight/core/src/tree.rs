@@ -531,10 +531,10 @@ impl Ui {
 
     /// Take focus and pointer away from widgets that can't have them any more.
     fn forget_hidden(&mut self) {
-        if self.focus.is_some_and(|f| !self.can_use(f)) {
+        if self.focus.is_some_and(|f| !self.shows(f)) {
             self.focus(None);
         }
-        if self.grab.is_some_and(|g| !self.can_use(g)) {
+        if self.grab.is_some_and(|g| !self.shows(g)) {
             self.grab = None;
         }
     }

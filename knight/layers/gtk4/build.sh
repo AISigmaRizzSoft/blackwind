@@ -19,6 +19,7 @@ if [ "$new" != "$(cat "$out/made/from" 2>/dev/null)" ]; then
     for n in Gdk:1 Gsk:1 Gtk:4; do python3 generate.py "${n%:*}" "$out/made" "${n#*:}"; done
     echo "$new" >"$out/made/from"
 fi
+[ "$out/made/emoji-list.c" -nt emoji.py ] || python3 emoji.py >"$out/made/emoji-list.c"
 # The style sheet goes into the library.
 {
     echo '/* SPDX-License-Identifier: LGPL-2.1-or-later */ const char kg_look[] = {'

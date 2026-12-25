@@ -233,3 +233,6 @@ typedef struct {
     gboolean hidden, quiet, agreed;
 #define GTK_FILE_CHOOSER_DIALOG_FIELDS GtkWidget *inner;
 #define GTK_FILE_CHOOSER_NATIVE_FIELDS GtkWidget *dialog; gboolean labeled;
+
+#define GTK_EMOJI_CHOOSER_FIELDS \
+    GtkWidget *search, *scroll, *grid, *none, *groups[10]; int group;

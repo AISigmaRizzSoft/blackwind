@@ -314,6 +314,7 @@ static void put_selection(GtkText *t, int a, int b, gboolean node_too) {
     gtk_widget_action_set_enabled(GTK_WIDGET(t), "clipboard.cut", any && edits && T(t)->visibility);
     gtk_widget_action_set_enabled(GTK_WIDGET(t), "selection.delete", any && edits);
     gtk_widget_action_set_enabled(GTK_WIDGET(t), "clipboard.paste", edits);
+    gtk_widget_action_set_enabled(GTK_WIDGET(t), "misc.insert-emoji", edits);
     gtk_widget_action_set_enabled(GTK_WIDGET(t), "selection.select-all", n > 0);
 }
 static void show_text(GtkText *t) {
@@ -529,6 +530,11 @@ static void activated(GtkText *t) {
 static void insert_at_cursor(GtkText *t, const char *s) {
     type(t, s);
 }
+static void insert_emoji(GtkText *t) {
+    if (!T(t)->editable || gtk_text_get_input_hints(t) & GTK_INPUT_HINT_NO_EMOJI)
+        return;
+    kg_choose_emoji(GTK_WIDGET(t), NULL, G_CALLBACK(insert_at_cursor));
+}
 static void backspace(GtkText *t) {
     if (T(t)->editable) {
         kn_entry_key(kg_node(GTK_WIDGET(t)), KN_KEY_BACKSPACE, 0);
@@ -618,6 +624,7 @@ static void context_menu(GtkText *t, double x, double y) {
         g_menu_append(edit, "_Paste", "clipboard.paste");
         g_menu_append(edit, "_Delete", "selection.delete");
         g_menu_append(rest, "Select _All", "selection.select-all");
+        g_menu_append(rest, "Insert _Emoji", "misc.insert-emoji");
         g_menu_append_section(all, NULL, G_MENU_MODEL(edit));
         g_menu_append_section(all, NULL, G_MENU_MODEL(rest));
         if (T(t)->extra_menu)
@@ -796,6 +803,8 @@ static void menu_action(GtkWidget *w, const char *name, GVariant *arg) {
         delete_selected(GTK_TEXT(w));
     else if (!strcmp(name, "selection.select-all"))
         put_selection(GTK_TEXT(w), 0, -1, TRUE);
+    else if (!strcmp(name, "misc.insert-emoji"))
+        g_signal_emit_by_name(w, "insert-emoji");
     else
         go_back(GTK_TEXT(w), !strcmp(name, "text.undo"));
 }
@@ -813,7 +822,8 @@ void gtk_text__class_init(GtkWidgetClass *o) {
     c->state_flags_changed = focus_changed;
     c->grab_focus = text_grab;
     static const char *const actions[] = {"clipboard.cut",    "clipboard.copy",       "clipboard.paste",
-                                          "selection.delete", "selection.select-all", "text.undo", "text.redo"};
+                                          "selection.delete", "selection.select-all", "text.undo", "text.redo",
+                                          "misc.insert-emoji"};
     for (guint i = 0; i < G_N_ELEMENTS(actions); i++)
         gtk_widget_class_install_action(c, actions[i], NULL, menu_action);
     with_class(g, "activate", G_CALLBACK(activated));
@@ -822,6 +832,9 @@ void gtk_text__class_init(GtkWidgetClass *o) {
     with_class(g, "paste-clipboard", G_CALLBACK(paste));
     with_class(g, "insert-at-cursor", G_CALLBACK(insert_at_cursor));
     with_class(g, "backspace", G_CALLBACK(backspace));
+    with_class(g, "insert-emoji", G_CALLBACK(insert_emoji));
+    gtk_widget_class_add_binding_signal(c, GDK_KEY_period, GDK_CONTROL_MASK, "insert-emoji", NULL);
+    gtk_widget_class_add_binding_signal(c, GDK_KEY_semicolon, GDK_CONTROL_MASK, "insert-emoji", NULL);
     gtk_widget_class_set_activate_signal_from_name(c, "activate");
     gtk_widget_class_set_css_name(c, "text");
 }
@@ -1008,6 +1021,10 @@ static GtkWidget *entry_icon(GtkEntry *e, int at, gboolean make) {
     gtk_widget_set_cursor_from_name(w, "default");
     return w;
 }
+static void emoji_icon(GtkEntry *e, GtkEntryIconPosition at, gpointer data) {
+    if (at == GTK_ENTRY_ICON_SECONDARY)
+        g_signal_emit_by_name(E(e)->inner, "insert-emoji");
+}
 static void show_icon(GtkEntry *e, int at) {
     GtkWidget *w = E(e)->icons[at];
     if (w)
@@ -1154,6 +1171,13 @@ void gtk_entry__changed(GtkEntry *e, int prop) {
             break;
         case P_GTK_ENTRY_PRIMARY_ICON_ACTIVATABLE:
         case P_GTK_ENTRY_SECONDARY_ICON_ACTIVATABLE:
+            break;
+        case P_GTK_ENTRY_SHOW_EMOJI_ICON:
+            g_signal_handlers_disconnect_by_func(e, emoji_icon, NULL);
+            if (E(e)->show_emoji_icon)
+                g_signal_connect(e, "icon-release", G_CALLBACK(emoji_icon), NULL);
+            gtk_entry_set_icon_from_icon_name(e, 1, E(e)->show_emoji_icon ? "face-smile-symbolic" : NULL);
+            gtk_entry_set_icon_tooltip_text(e, 1, E(e)->show_emoji_icon ? _("Insert Emoji") : NULL);
             break;
         default:
             hand_down(G_OBJECT(e), E(e)->inner, gtk_entry__props[prop]->name);

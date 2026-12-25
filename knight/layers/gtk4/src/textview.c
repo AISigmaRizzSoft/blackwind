@@ -1355,6 +1355,7 @@ static void context_menu(GtkTextView *v, double x, double y) {
         g_menu_append(edit, "_Paste", "clipboard.paste");
         g_menu_append(edit, "_Delete", "selection.delete");
         g_menu_append(rest, "Select _All", "selection.select-all");
+        g_menu_append(rest, "Insert _Emoji", "misc.insert-emoji");
         g_menu_append_section(all, NULL, G_MENU_MODEL(edit));
         g_menu_append_section(all, NULL, G_MENU_MODEL(undo));
         g_menu_append_section(all, NULL, G_MENU_MODEL(rest));
@@ -1468,6 +1469,7 @@ static void undo_known(GtkTextView *v) {
     gtk_widget_action_set_enabled(GTK_WIDGET(v), "text.undo", V(v)->editable && b && gtk_text_buffer_get_can_undo(b));
     gtk_widget_action_set_enabled(GTK_WIDGET(v), "text.redo", V(v)->editable && b && gtk_text_buffer_get_can_redo(b));
     gtk_widget_action_set_enabled(GTK_WIDGET(v), "clipboard.paste", V(v)->editable);
+    gtk_widget_action_set_enabled(GTK_WIDGET(v), "misc.insert-emoji", V(v)->editable);
 }
 static void leave(GtkTextView *v, GtkTextBuffer *b) {
     GtkTextViewFields *f = V(v);
@@ -1564,6 +1566,8 @@ static void menu_action(GtkWidget *w, const char *name, GVariant *arg) {
         g_signal_emit_by_name(w, "delete-from-cursor", GTK_DELETE_CHARS, 1);
     else if (!strcmp(name, "selection.select-all"))
         g_signal_emit_by_name(w, "select-all", TRUE);
+    else if (!strcmp(name, "misc.insert-emoji"))
+        g_signal_emit_by_name(w, "insert-emoji");
     else
         undo(v, !strcmp(name, "text.undo"));
 }
@@ -1618,6 +1622,18 @@ static void with_class(GtkTextViewClass *c, const char *signal, GCallback f) {
     g_signal_override_class_closure(g_signal_lookup(signal, G_TYPE_FROM_CLASS(c)), G_TYPE_FROM_CLASS(c),
                                     g_cclosure_new(f, NULL, NULL));
 }
+static void type_emoji(GtkTextView *v, const char *s) {
+    g_signal_emit_by_name(v, "insert-at-cursor", s);
+}
+static void insert_emoji(GtkTextView *v) {
+    GdkRectangle r;
+    if (!V(v)->editable || gtk_text_view_get_input_hints(v) & GTK_INPUT_HINT_NO_EMOJI)
+        return;
+    gtk_text_view_get_cursor_locations(v, NULL, &r, NULL);
+    gtk_text_view_buffer_to_window_coords(v, GTK_TEXT_WINDOW_WIDGET, r.x, r.y, &r.x, &r.y);
+    r.width = MAX(r.width, 1);
+    kg_choose_emoji(GTK_WIDGET(v), &r, G_CALLBACK(type_emoji));
+}
 void gtk_text_view__class_init(GtkTextViewClass *c) {
     GtkWidgetClass *w = GTK_WIDGET_CLASS(c);
     G_OBJECT_CLASS(c)->dispose = dispose;
@@ -1640,10 +1656,14 @@ void gtk_text_view__class_init(GtkTextViewClass *c) {
     c->create_buffer = create_buffer;
     c->snapshot_layer = nothing;
     c->extend_selection = extend;
+    c->insert_emoji = insert_emoji;
+    gtk_widget_class_add_binding_signal(w, GDK_KEY_period, GDK_CONTROL_MASK, "insert-emoji", NULL);
+    gtk_widget_class_add_binding_signal(w, GDK_KEY_semicolon, GDK_CONTROL_MASK, "insert-emoji", NULL);
     with_class(c, "select-all", G_CALLBACK(select_all));
     with_class(c, "toggle-cursor-visible", G_CALLBACK(cursor_shown));
     static const char *const actions[] = {"clipboard.cut",    "clipboard.copy",       "clipboard.paste",
-                                          "selection.delete", "selection.select-all", "text.undo", "text.redo"};
+                                          "selection.delete", "selection.select-all", "text.undo", "text.redo",
+                                          "misc.insert-emoji"};
     for (guint i = 0; i < G_N_ELEMENTS(actions); i++)
         gtk_widget_class_install_action(w, actions[i], NULL, menu_action);
     gtk_widget_class_set_css_name(w, "textview");

@@ -395,6 +395,20 @@ mod tests {
     }
 
     #[test]
+    fn focus_stays_when_others_hide() {
+        let mut ui = ui();
+        // Not in the tree of the window, as in a menu of a toolkit.
+        let (top, entry, other) = (ui.plain("popover"), ui.entry("", ""), ui.plain("box"));
+        ui.add(top, entry);
+        ui.add(top, other);
+        ui.focus_entry(Some(entry));
+        ui.set_visible(other, false);
+        assert_eq!(ui.focused(), Some(entry));
+        ui.set_visible(top, false);
+        assert_eq!(ui.focused(), None);
+    }
+
+    #[test]
     fn styles_follow_changes() {
         let mut ui = ui();
         let problems = ui
