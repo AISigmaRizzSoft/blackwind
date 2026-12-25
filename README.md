@@ -60,8 +60,8 @@ update. Everything is in `/opt/blackwind`, except the file that greeters look fo
   in `/opt/blackwind/sessions/screen.yaml`. `ls /sys/class/drm` lists the names.
 - "Theme other apps too" in the settings gives GTK 4 apps BlackWind's look. It is experimental, off at first, and
   counts for apps that you open from the launcher afterwards. They use our stand-in for GTK, which
-  `install.sh` builds if it finds `libgtk-4-dev` (Debian and Ubuntu), a C compiler and Python. Flatpak apps bring
-  their own GTK and stay as they are.
+  `install.sh` builds if it finds `libgtk-4-dev` (Debian and Ubuntu), a C compiler and Python. Run it again after
+  GTK was updated. Flatpak apps bring their own GTK and stay as they are.
 - There is no lock screen yet, and the screen never turns off by itself.
 - If the program that drives the screen crashes, it starts again and your windows are still there.
 - If it returns to the greeter, `~/.local/state/blackwind/session.log` says why.

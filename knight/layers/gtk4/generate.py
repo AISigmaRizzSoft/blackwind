@@ -75,6 +75,23 @@ class Space:
         return cls.known[name]
 
 
+def own_fields_of(big):
+    """The fields in fields.h for a class, such as GTK_LABEL, and their types."""
+    text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fields.h")).read().replace("\\\n", " ")
+    line = re.search(rf"^#define {big}_FIELDS (.*)$", text, re.M)
+    fields = {}
+    for part in line[1].split(";") if line else []:
+        first, *more = part.split(",")
+        m = re.match(r"\s*(.*?)(\**)\s*(\w+)\s*([\[:].*)?$", first)
+        if not m:
+            continue
+        base = {"int": "gint"}.get(m[1].strip(), m[1].strip())
+        for stars, name, rest in [(m[2], m[3], m[4])] + [re.match(r"\s*(\**)(\w+)\s*(.*)", f).groups() for f in more]:
+            # Arrays and single bits are never the same as a property.
+            fields[name] = "" if rest else f"{base} {stars}".strip()
+    return fields
+
+
 def tag(e):
     return e.tag.split("}")[1]
 
@@ -462,7 +479,13 @@ class Writer:
                     props.append(q)
         # The structure.
         self.head.append(f"#ifndef {big}_FIELDS\n#define {big}_FIELDS\n#endif")
-        fields = "".join(f"    {p.kind.c} {p.field};\n" for p in props)
+        # A newer GTK can have a property that we already remember something under the name of. If both are the same
+        # kind of number, that is the property's value.
+        own = own_fields_of(big)
+        for p in props:
+            if p.field in own and not (p.kind.number and own[p.field] == p.kind.c.strip()):
+                p.field += "_"
+        fields = "".join(f"    {p.kind.c} {p.field};\n" for p in props if p.field not in own)
         self.head.append(f"typedef struct {{\n    char used;\n{fields}    {big}_FIELDS\n}} {name}Fields;")
         self.head.append(f"extern int {low}__fields;\n#define {big}_P(o) "
                          f"((({name}Fields *) G_STRUCT_MEMBER_P((o), {low}__fields)))")

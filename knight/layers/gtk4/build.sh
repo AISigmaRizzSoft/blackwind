@@ -13,8 +13,8 @@ root=$(cd ../../.. && pwd)
 out=$root/target/gtk4
 mkdir -p "$out/made" "$out/parts" "$engine/front-ends"
 flags=$(pkg-config --cflags gtk4 gtk4-unix-print xkbcommon gio-unix-2.0)
-# Only if something changed, as this takes a while.
-new=$(cat generate.py common.h fields.h | cksum)
+# Only if something changed, as this takes a while. Another GTK has other functions.
+new=$({ cat generate.py common.h fields.h; pkg-config --modversion gtk4; } | cksum)
 if [ "$new" != "$(cat "$out/made/from" 2>/dev/null)" ]; then
     rm -f "$out"/parts/*.o
     for n in Gdk:1 Gsk:1 Gtk:4; do python3 generate.py "${n%:*}" "$out/made" "${n#*:}"; done
