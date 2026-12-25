@@ -453,6 +453,8 @@ static void switcher_fill(GListModel *m, guint from, guint gone, guint added, Gt
         GtkStackPage *p = g_list_model_get_item(m, i);
         GtkWidget *b = gtk_toggle_button_new();
         g_ptr_array_add(SW(s)->buttons, b);
+        gtk_widget_set_hexpand(b, TRUE);
+        gtk_widget_set_vexpand(b, TRUE);
         gtk_widget_set_parent(b, GTK_WIDGET(s));
         g_signal_connect_object(p, "notify", G_CALLBACK(page_look), b, 0);
         page_look(p, NULL, b);
@@ -486,7 +488,8 @@ void gtk_stack_switcher__changed(GtkStackSwitcher *s, int prop) {
 void gtk_stack_switcher__init(GtkStackSwitcher *s) {
     SW(s)->buttons = g_ptr_array_new();
     gtk_widget_add_css_class(GTK_WIDGET(s), "linked");
-    kg_orientation_class(GTK_WIDGET(s));
+    gtk_widget_set_hexpand(GTK_WIDGET(s), FALSE);
+    gtk_widget_set_vexpand(GTK_WIDGET(s), FALSE);
 }
 void gtk_stack_switcher__finalize(GtkStackSwitcher *s) {
     unfollow_pages(&SW(s)->pages, SW(s)->ids);
@@ -1562,6 +1565,51 @@ static void tab_pressed(GtkGestureClick *g, int presses, double x, double y, Gtk
         gtk_widget_grab_focus(GTK_WIDGET(NP(p)->book));
     }
 }
+static void tabs_measure(GtkWidget *w, GtkOrientation o, int f, int *min, int *nat, int *mb, int *nb) {
+    GtkNotebook *n = kg_place_data(w);
+    gboolean beside = N(n)->tab_pos <= GTK_POS_RIGHT;
+    for (GtkWidget *c = W(w)->first; c; c = W(c)->next) {
+        int m = kg_measure(c, o, -1, FALSE), x = kg_measure(c, o, -1, TRUE);
+        if ((o == DOWN) != beside)
+            *min = MAX(*min, m), *nat = MAX(*nat, x);
+        else
+            *min = N(n)->scrollable ? MAX(*min, m) : *min + m, *nat += x;
+    }
+}
+/* One after another, and the current one can be seen. */
+static void tabs_place(GtkWidget *w, int width, int height, int baseline) {
+    GtkNotebook *n = kg_place_data(w);
+    gboolean beside = N(n)->tab_pos <= GTK_POS_RIGHT;
+    GtkOrientation o = beside ? DOWN : ACROSS;
+    int room = beside ? height : width, all = 0, least = 0, growing = 0, at = 0, from = 0, to = 0;
+    for (GtkWidget *c = W(w)->first; c; c = W(c)->next) {
+        all += kg_measure(c, o, -1, TRUE);
+        least += kg_measure(c, o, -1, FALSE);
+        growing += W(c)->hexpand;
+    }
+    double less = all > room && all > least ? MIN(1, (double) (all - room) / (all - least)) : 0;
+    int spare = MAX(0, room - all), i = 0;
+    int *sizes = g_newa(int, N(n)->list->len + 1);
+    for (GtkWidget *c = W(w)->first; c; c = W(c)->next, i++) {
+        int like = kg_measure(c, o, -1, TRUE), size = like - floor((like - kg_measure(c, o, -1, FALSE)) * less);
+        if (W(c)->hexpand) {
+            size += spare / growing;
+            spare -= spare / growing--;
+        }
+        sizes[i] = size;
+        if (i == N(n)->page)
+            from = at, to = at + size;
+        at += size;
+    }
+    N(n)->scrolled = CLAMP(N(n)->scrolled, MAX(0, to - room), MAX(0, from));
+    N(n)->scrolled = CLAMP(N(n)->scrolled, 0, MAX(0, at - room));
+    gtk_widget_set_overflow(w, at > room ? GTK_OVERFLOW_HIDDEN : GTK_OVERFLOW_VISIBLE);
+    at = -N(n)->scrolled, i = 0;
+    for (GtkWidget *c = W(w)->first; c; c = W(c)->next) {
+        kg_put_at(c, beside ? 0 : at, beside ? at : 0, beside ? width : sizes[i], beside ? sizes[i] : height);
+        at += sizes[i++];
+    }
+}
 static void number_tabs(GtkNotebook *n) {
     for (guint i = 0; i < N(n)->list->len; i++) {
         GtkNotebookPage *p = N(n)->list->pdata[i];
@@ -1587,7 +1635,6 @@ static void put_tab(GtkNotebookPage *p) {
     while (W(box)->first)
         gtk_box_remove(GTK_BOX(box), W(box)->first);
     if (NP(p)->tab) {
-        gtk_widget_set_hexpand(NP(p)->tab, TRUE);
         gtk_box_append(GTK_BOX(box), NP(p)->tab);
     }
 }
@@ -1595,6 +1642,7 @@ static void switch_page(GtkNotebook *n, GtkWidget *child, guint i) {
     N(n)->page = i;
     gtk_stack_set_visible_child(GTK_STACK(N(n)->stack), child);
     number_tabs(n);
+    gtk_widget_queue_allocate(N(n)->tabs);
     g_object_notify(G_OBJECT(n), "page");
 }
 int gtk_notebook_insert_page_menu(GtkNotebook *n, GtkWidget *child, GtkWidget *tab, GtkWidget *menu, int at) {
@@ -1830,8 +1878,7 @@ void gtk_notebook__changed(GtkNotebook *n, int prop) {
             kg_class_if(me, "frame", N(n)->show_border);
             break;
         case P_GTK_NOTEBOOK_SCROLLABLE:
-            gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(N(n)->scroll),
-                                           N(n)->scrollable ? GTK_POLICY_EXTERNAL : GTK_POLICY_NEVER, GTK_POLICY_NEVER);
+            gtk_widget_queue_resize(N(n)->tabs);
             break;
         case P_GTK_NOTEBOOK_PAGE: {
             int to = N(n)->page;
@@ -1847,7 +1894,9 @@ void gtk_notebook__changed(GtkNotebook *n, int prop) {
                 kg_class_if(N(n)->header, sides[i], i == (int) at);
             orient((GtkWidget *) gtk_widget_get_layout_manager(me), beside ? ACROSS : DOWN);
             orient(N(n)->header, beside ? DOWN : ACROSS);
-            orient(N(n)->tabs, beside ? DOWN : ACROSS);
+            gtk_widget_set_hexpand(N(n)->tabs, !beside);
+            gtk_widget_set_vexpand(N(n)->tabs, beside);
+            gtk_widget_queue_resize(N(n)->tabs);
             gtk_widget_insert_before(N(n)->header, me, first ? N(n)->stack : NULL);
             break;
         }
@@ -1874,14 +1923,10 @@ void gtk_notebook__init(GtkNotebook *n) {
     N(n)->list = g_ptr_array_new_with_free_func(g_object_unref);
     N(n)->page = -1;
     N(n)->header = g_object_new(GTK_TYPE_BOX, "css-name", "header", NULL);
-    N(n)->tabs = g_object_new(GTK_TYPE_BOX, "css-name", "tabs", NULL);
-    N(n)->scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(N(n)->scroll), GTK_POLICY_NEVER, GTK_POLICY_NEVER);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(N(n)->scroll), N(n)->tabs);
-    gtk_widget_set_hexpand(N(n)->scroll, TRUE);
-    gtk_box_append(GTK_BOX(N(n)->header), N(n)->scroll);
-    gtk_widget_set_vexpand(N(n)->header, FALSE);
-    gtk_widget_set_hexpand(N(n)->header, FALSE);
+    N(n)->tabs = kg_place("tabs", tabs_measure, tabs_place, n);
+    N(n)->tab_pos = GTK_POS_TOP;
+    gtk_widget_set_hexpand(N(n)->tabs, TRUE);
+    gtk_box_append(GTK_BOX(N(n)->header), N(n)->tabs);
     gtk_widget_add_css_class(N(n)->header, "top");
     N(n)->stack = gtk_stack_new();
     gtk_widget_set_hexpand(N(n)->stack, TRUE);
@@ -1899,7 +1944,14 @@ void gtk_notebook__finalize(GtkNotebook *n) {
     N(n)->pages = NULL;
     g_ptr_array_unref(N(n)->list);
 }
+static void book_expand(GtkWidget *w, gboolean *h, gboolean *v) {
+    for (guint i = 0; i < N(w)->list->len; i++) {
+        *h |= gtk_widget_compute_expand(NP(N(w)->list->pdata[i])->child, ACROSS);
+        *v |= gtk_widget_compute_expand(NP(N(w)->list->pdata[i])->child, DOWN);
+    }
+}
 void gtk_notebook__class_init(GtkWidgetClass *c) {
+    c->compute_expand = book_expand;
     G_OBJECT_CLASS(c)->dispose = notebook_dispose;
     gtk_widget_class_set_layout_manager_type(c, GTK_TYPE_BOX_LAYOUT);
     gtk_widget_class_set_css_name(c, "notebook");

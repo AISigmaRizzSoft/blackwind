@@ -911,7 +911,7 @@ static void row_allocate(GtkWidget *w, int width, int height, int baseline) {
             continue;
         }
         gboolean text = GTK_IS_EDITABLE(c);
-        int cw = text ? MAX(width - taken, 0) : kg_measure(c, ACROSS, -1, TRUE), ch = text ? kg_measure(c, DOWN, -1, TRUE) : height;
+        int cw = text ? MAX(width - taken, 0) : kg_measure(c, ACROSS, -1, TRUE), ch = height;
         kg_put_at(c, x, (height - ch) / 2, cw, ch);
         x += cw + gap;
     }
@@ -924,7 +924,6 @@ static void inner_activated(GtkText *t, GtkWidget *w) {
 }
 static GtkWidget *inner_text(GtkWidget *w) {
     GtkWidget *t = gtk_text_new();
-    gtk_widget_set_hexpand(t, TRUE);
     gtk_widget_set_parent(t, w);
     g_signal_connect(t, "activate", G_CALLBACK(inner_activated), w);
     return t;
@@ -1597,9 +1596,9 @@ static void spin_allocate(GtkWidget *w, int width, int height, int baseline) {
     if (N(w)->orientation == ACROSS) {
         /* The same width for the text, whatever is on the buttons */
         int a = kg_measure(N(w)->down, ACROSS, -1, TRUE), b = kg_measure(N(w)->up, ACROSS, -1, TRUE);
-        int h = kg_measure(N(w)->inner, DOWN, -1, TRUE);
-        kg_put_at(N(w)->inner, 0, (height - h) / 2, MAX(width - a - b, 0), h);
-        kg_put_at(N(w)->down, width - a - b, 0, a, height);
+        int gap = kg_css(w)->gap[0];
+        kg_put_at(N(w)->inner, 0, 0, MAX(width - a - b - 2 * gap, 0), height);
+        kg_put_at(N(w)->down, width - a - b - gap, 0, a, height);
         kg_put_at(N(w)->up, width - b, 0, b, height);
         return;
     }
@@ -1635,6 +1634,9 @@ void gtk_spin_button__changed(GtkSpinButton *s, int prop) {
 static gboolean spin_grab(GtkWidget *w) {
     return text_focus(GTK_TEXT(N(w)->inner));
 }
+static void spin_expand(GtkWidget *w, gboolean *h, gboolean *v) {
+    *h = *v = FALSE;
+}
 static void spin_realize(GtkWidget *w) {
     GTK_WIDGET_CLASS(g_type_class_peek(GTK_TYPE_WIDGET))->realize(w);
     spin_show(GTK_SPIN_BUTTON(w)); /* somebody may listen to "output" now */
@@ -1644,6 +1646,7 @@ void gtk_spin_button__class_init(GtkWidgetClass *c) {
     c->size_allocate = spin_allocate;
     c->grab_focus = spin_grab;
     c->realize = spin_realize;
+    c->compute_expand = spin_expand;
     c->mnemonic_activate = entry_mnemonic;
     gtk_widget_class_set_css_name(c, "spinbutton");
 }
@@ -1662,6 +1665,8 @@ static GtkWidget *spin_side(GtkSpinButton *s, const char *icon, const char *clas
 }
 void gtk_spin_button__init(GtkSpinButton *s) {
     N(s)->inner = inner_text(GTK_WIDGET(s));
+    gtk_widget_set_hexpand(N(s)->inner, TRUE);
+    gtk_widget_set_vexpand(N(s)->inner, TRUE);
     N(s)->down = spin_side(s, "value-decrease-symbolic", "down");
     N(s)->up = spin_side(s, "value-increase-symbolic", "up");
     gtk_editable_init_delegate(GTK_EDITABLE(s));

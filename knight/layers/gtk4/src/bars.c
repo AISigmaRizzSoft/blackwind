@@ -135,7 +135,7 @@ static void slider_place(GtkRange *r, int *from, int *length) {
     if (turned(r))
         at = 1 - at;
     *length = n;
-    *from = round((space - n) * at);
+    *from = floor((space - n) * at);
 }
 static void trough_measure(GtkWidget *w, GtkOrientation o, int f, int *min, int *nat, int *mb, int *nb) {
     GtkRange *r = kg_place_data(w);
@@ -184,6 +184,7 @@ static void put_bars_in_order(GtkRange *r) {
 void kg_range_highlight(GtkRange *r, gboolean on) {
     if (on && !R(r)->highlight) {
         R(r)->highlight = kg_plain("highlight");
+        gtk_widget_add_css_class(R(r)->highlight, "top");
         put_bars_in_order(r);
     } else if (!on && R(r)->highlight) {
         gtk_widget_unparent(R(r)->highlight);
@@ -448,6 +449,19 @@ void gtk_range_get_slider_range(GtkRange *r, int *from, int *to) {
 
 #define L(s) GTK_SCALE_P(s)
 
+/* Marks are in one widget for each side of the trough, which only holds them. */
+static void nothing(GtkWidget *w, int width, int height, int baseline) {}
+static void largest(GtkWidget *w, GtkOrientation o, int f, int *min, int *nat, int *mb, int *nb) {
+    for (GtkWidget *c = W(w)->first; c; c = W(c)->next)
+        if ((o == ACROSS) == across(kg_place_data(w)))
+            *min += kg_measure(c, o, -1, FALSE), *nat += kg_measure(c, o, -1, TRUE);
+        else
+            *min = MAX(*min, kg_measure(c, o, -1, FALSE)), *nat = MAX(*nat, kg_measure(c, o, -1, TRUE));
+}
+static gboolean is_before(GtkPositionType side) {
+    return side == GTK_POS_TOP || side == GTK_POS_LEFT;
+}
+
 typedef struct {
     double value;
     GtkPositionType side;
@@ -457,11 +471,25 @@ typedef struct {
 static char *value_text(GtkScale *s, double v) {
     return L(s)->format ? L(s)->format(s, v, L(s)->data) : g_strdup_printf("%.*f", L(s)->digits, v);
 }
+/* So that it doesn't move about while the value changes */
+static int value_room(GtkScale *s) {
+    int room = 0;
+    GtkAdjustment *a = R(s)->adjustment;
+    PangoLayout *l = gtk_widget_create_pango_layout(L(s)->value, NULL);
+    for (int i = 0; i < 2; i++) {
+        char *text = value_text(s, i ? A(a)->upper - A(a)->page_size : A(a)->lower);
+        room = MAX(room, ceil(kn_width_of(kg_node(L(s)->value), text)));
+        g_free(text);
+    }
+    g_object_unref(l);
+    return room;
+}
 static void show_value(GtkScale *s) {
     if (!L(s)->value)
         return;
     char *text = value_text(s, gtk_range_get_value(GTK_RANGE(s)));
     gtk_label_set_label(GTK_LABEL(L(s)->value), text);
+    gtk_widget_set_size_request(L(s)->value, value_room(s), -1);
     g_free(text);
     gtk_widget_queue_allocate(GTK_WIDGET(s));
 }
@@ -487,7 +515,7 @@ static void scale_measure(GtkWidget *w, GtkOrientation o, int f, int *min, int *
     range_measure(w, o, f, min, nat, mb, nb);
     around(GTK_SCALE(w), room);
     int more = o == ACROSS ? room[1] + room[3] : room[0] + room[2];
-    if (L(w)->value && (o == ACROSS) == across(w) && (o == ACROSS) != (L(w)->value_pos <= GTK_POS_RIGHT))
+    if (L(w)->value && (o == ACROSS) != (L(w)->value_pos <= GTK_POS_RIGHT))
         *min = MAX(*min, kg_measure(L(w)->value, o, -1, TRUE));
     *min += more;
     *nat = MAX(*nat + more, *min);
@@ -519,6 +547,15 @@ static void scale_allocate(GtkWidget *w, int width, int height, int baseline) {
         }
         kg_put_at(L(s)->value, CLAMP(vx, 0, MAX(0, width - vw)), CLAMP(vy, 0, MAX(0, height - vh)), vw, vh);
     }
+    /* The holders are as long as the trough, next to it. */
+    int from_x[2] = {0}, from_y[2] = {0};
+    for (int i = 0; i < 2; i++)
+        if (L(s)->holders[i]) {
+            int n = kg_measure(L(s)->holders[i], across(w) ? DOWN : ACROSS, -1, TRUE);
+            from_x[i] = across(w) ? x : i ? x + tw + 6 : x - 6 - n;
+            from_y[i] = across(w) ? (i ? y + th + 6 : y - 6 - n) : y;
+            kg_put_at(L(s)->holders[i], from_x[i], from_y[i], across(w) ? tw : n, across(w) ? n : th);
+        }
     GtkAdjustment *a = R(w)->adjustment;
     for (guint i = 0; L(s)->marks && i < L(s)->marks->len; i++) {
         Mark *m = L(s)->marks->pdata[i];
@@ -526,12 +563,13 @@ static void scale_allocate(GtkWidget *w, int width, int height, int baseline) {
         if (turned(r))
             part = 1 - part;
         int mw = kg_measure(m->mark, ACROSS, -1, TRUE), mh = kg_measure(m->mark, DOWN, -1, TRUE);
+        int side = !is_before(m->side), dx = from_x[side], dy = from_y[side];
         if (across(w))
-            kg_put_at(m->mark, CLAMP(x + length / 2 + round((tw - length) * part) - mw / 2, 0, MAX(0, width - mw)),
-                      m->side == GTK_POS_TOP ? y - 6 - mh : y + th + 6, mw, mh);
+            kg_put_at(m->mark, CLAMP(x + length / 2 + round((tw - length) * part) - mw / 2, 0, MAX(0, width - mw)) - dx,
+                      (m->side == GTK_POS_TOP ? y - 6 - mh : y + th + 6) - dy, mw, mh);
         else
-            kg_put_at(m->mark, m->side == GTK_POS_LEFT ? x - 6 - mw : x + tw + 6,
-                      CLAMP(y + length / 2 + round((th - length) * part) - mh / 2, 0, MAX(0, height - mh)), mw, mh);
+            kg_put_at(m->mark, (m->side == GTK_POS_LEFT ? x - 6 - mw : x + tw + 6) - dx,
+                      CLAMP(y + length / 2 + round((th - length) * part) - mh / 2, 0, MAX(0, height - mh)) - dy, mw, mh);
     }
 }
 static void scale_moved(GtkRange *r) {
@@ -573,6 +611,7 @@ static void value_shown(GtkScale *s) {
     GtkScaleFields *f = L(s);
     if (f->draw_value && !f->value) {
         f->value = g_object_new(GTK_TYPE_LABEL, "css-name", "value", NULL);
+        gtk_widget_add_css_class(f->value, "top");
         gtk_widget_set_parent(f->value, GTK_WIDGET(s));
     } else if (!f->draw_value && f->value) {
         gtk_widget_unparent(f->value);
@@ -606,6 +645,9 @@ void gtk_scale__changed(GtkScale *s, int prop) {
         break;
     default:
         value_shown(s);
+        static const char *const sides[] = {"left", "right", "top", "bottom"};
+        for (int i = 0; L(s)->value && i < 4; i++)
+            kg_class_if(L(s)->value, sides[i], i == (int) L(s)->value_pos);
     }
 }
 void gtk_scale_set_format_value_func(GtkScale *s, GtkScaleFormatValueFunc f, gpointer data, GDestroyNotify free) {
@@ -623,7 +665,7 @@ void gtk_scale_add_mark(GtkScale *s, double v, GtkPositionType side, const char 
     gboolean before = side == GTK_POS_TOP || side == GTK_POS_LEFT;
     m->value = v;
     m->side = across(s) ? (before ? GTK_POS_TOP : GTK_POS_BOTTOM) : (before ? GTK_POS_LEFT : GTK_POS_RIGHT);
-    m->mark = g_object_new(GTK_TYPE_BOX, "css-name", "marks", "orientation", across(s) ? DOWN : ACROSS, NULL);
+    m->mark = g_object_new(GTK_TYPE_BOX, "css-name", "mark", "orientation", across(s) ? DOWN : ACROSS, NULL);
     m->line = kg_plain("indicator");
     gtk_widget_set_halign(m->line, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(m->mark), m->line);
@@ -635,11 +677,22 @@ void gtk_scale_add_mark(GtkScale *s, double v, GtkPositionType side, const char 
         else
             gtk_box_append(GTK_BOX(m->mark), m->text);
     }
-    gtk_widget_insert_after(m->mark, GTK_WIDGET(s), NULL);
+    if (!L(s)->holders[!before]) {
+        GtkWidget *h = L(s)->holders[!before] = kg_place("marks", largest, nothing, s);
+        gtk_widget_add_css_class(h, before ? "top" : "bottom");
+        gtk_widget_add_css_class(GTK_WIDGET(s), before ? "marks-before" : "marks-after");
+        gtk_widget_insert_after(h, GTK_WIDGET(s), NULL);
+    }
+    gtk_widget_set_parent(m->mark, L(s)->holders[!before]);
     g_ptr_array_add(L(s)->marks, m);
 }
 void gtk_scale_clear_marks(GtkScale *s) {
     g_clear_pointer(&L(s)->marks, g_ptr_array_unref);
+    for (int i = 0; i < 2; i++)
+        g_clear_pointer(&L(s)->holders[i], gtk_widget_unparent);
+    gtk_widget_remove_css_class(GTK_WIDGET(s), "marks-before");
+    gtk_widget_remove_css_class(GTK_WIDGET(s), "marks-after");
+    gtk_widget_queue_resize(GTK_WIDGET(s));
 }
 GtkWidget *gtk_scale_new(GtkOrientation o, GtkAdjustment *a) {
     return g_object_new(GTK_TYPE_SCALE, "orientation", o, "adjustment", a, NULL);
@@ -659,6 +712,8 @@ void gtk_scrollbar__init(GtkScrollbar *s) {
     gtk_widget_set_hexpand(Z(s)->range, TRUE);
     gtk_widget_set_vexpand(Z(s)->range, TRUE);
     gtk_widget_set_parent(Z(s)->range, GTK_WIDGET(s));
+    gtk_widget_set_hexpand(GTK_WIDGET(s), FALSE);
+    gtk_widget_set_vexpand(GTK_WIDGET(s), FALSE);
     kg_orientation_class(GTK_WIDGET(s));
 }
 void gtk_scrollbar__class_init(GtkWidgetClass *c) {
@@ -690,9 +745,7 @@ static void progress_place(GtkWidget *w, int width, int height, int baseline) {
     GtkProgressBarFields *f = G(p);
     gboolean x = across(p);
     int space = x ? width : height, least = kg_measure(f->bar, x ? ACROSS : DOWN, -1, FALSE);
-    int n = f->pulsing ? MAX(least, space / 5) : round(space * f->fraction), at = 0;
-    if (!f->pulsing && f->fraction > 0)
-        n = MAX(n, least);
+    int n = f->pulsing ? MAX(least, space / 5) : f->fraction > 0 ? least + round((space - least) * f->fraction) : 0, at = 0;
     gboolean turn = f->inverted != (x && gtk_widget_get_direction(w) == GTK_TEXT_DIR_RTL);
     at = f->pulsing ? round((space - n) * f->at) : turn ? space - n : 0;
     gtk_widget_set_child_visible(f->bar, n > 0);
@@ -711,7 +764,7 @@ static void show_text(GtkProgressBar *p) {
         f->shown = NULL;
     }
     if (f->shown) {
-        char *text = f->text ? g_strdup(f->text) : g_strdup_printf("%.0f %%", f->fraction * 100);
+        char *text = f->text ? g_strdup(f->text) : g_strdup_printf("%.0f\u200a%%", f->fraction * 100);
         gtk_label_set_label(GTK_LABEL(f->shown), text);
         gtk_label_set_ellipsize(GTK_LABEL(f->shown), f->ellipsize);
         g_free(text);
@@ -726,6 +779,15 @@ static void lay_out(GtkProgressBar *p) {
     gtk_widget_set_vexpand(G(p)->trough, !x);
     kg_class_if(G(p)->trough, "empty", G(p)->fraction <= 0);
     kg_class_if(G(p)->trough, "full", G(p)->fraction >= 1);
+    /* The ends it reaches */
+    gboolean turn = G(p)->inverted != (x && gtk_widget_get_direction(GTK_WIDGET(p)) == GTK_TEXT_DIR_RTL);
+    gboolean first = !G(p)->pulsing && (!turn || G(p)->fraction >= 1);
+    gboolean last = !G(p)->pulsing && (turn || G(p)->fraction >= 1);
+    kg_class_if(G(p)->bar, "pulse", G(p)->pulsing);
+    kg_class_if(G(p)->bar, "left", x && first);
+    kg_class_if(G(p)->bar, "right", x && last);
+    kg_class_if(G(p)->bar, "top", !x && first);
+    kg_class_if(G(p)->bar, "bottom", !x && last);
 }
 void gtk_progress_bar__init(GtkProgressBar *p) {
     G(p)->trough = kg_place("trough", progress_measure, progress_place, p);
@@ -769,6 +831,7 @@ void gtk_progress_bar_pulse(GtkProgressBar *p) {
             f->way = f->at >= 1 ? -1 : 1;
         f->at = CLAMP(f->at, 0, 1);
     }
+    lay_out(p);
     gtk_widget_queue_allocate(f->trough);
 }
 
@@ -793,11 +856,11 @@ static void level_place(GtkWidget *w, int width, int height, int baseline) {
     for (guint i = 0; i < f->blocks->len; i++) {
         int at, length;
         if (n > 1) {
-            at = space * i / n;
-            length = space * (i + 1) / n - at - (i + 1 < (guint) n ? 2 : 0);
+            at = space / n * i + MIN((int) i, space % n);
+            length = space / n + ((int) i < space % n);
         } else {
             at = 0;
-            length = i ? round(space * CLAMP(part, 0, 1)) : space;
+            length = i ? space : round(space * CLAMP(part, 0, 1));
         }
         if (turn)
             at = space - at - length;
@@ -810,7 +873,7 @@ static void level_place(GtkWidget *w, int width, int height, int baseline) {
 }
 static void level_update(GtkLevelBar *l) {
     GtkLevelBarFields *f = V(l);
-    /* One that isn't in blocks has an empty one and a full one on top. */
+    /* One that isn't in blocks has a full one and an empty one on top. */
     int n = blocks_of(l) > 1 ? blocks_of(l) : 2;
     while ((int) f->blocks->len > n) {
         gtk_widget_unparent(f->blocks->pdata[f->blocks->len - 1]);
@@ -831,11 +894,13 @@ static void level_update(GtkLevelBar *l) {
             best = *(double *) at, level = name;
     int filled = blocks_of(l) > 1 ? round(f->value) - round(f->min_value) : 0;
     for (int k = 0; k < n; k++) {
-        gboolean on = blocks_of(l) > 1 ? k < filled : k == 1;
+        gboolean on = blocks_of(l) > 1 ? k < filled : k == 0;
         const char *classes[] = {on ? "filled" : "empty", on ? level : NULL, NULL};
         gtk_widget_set_css_classes(f->blocks->pdata[k], classes);
     }
     kg_orientation_class(GTK_WIDGET(l));
+    kg_class_if(GTK_WIDGET(l), "discrete", f->mode == GTK_LEVEL_BAR_MODE_DISCRETE);
+    kg_class_if(GTK_WIDGET(l), "continuous", f->mode != GTK_LEVEL_BAR_MODE_DISCRETE);
     gtk_widget_queue_resize(f->trough);
 }
 void gtk_level_bar__init(GtkLevelBar *l) {

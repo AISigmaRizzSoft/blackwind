@@ -433,14 +433,17 @@ static GtkWindow *window_of(gpointer w) {
     return GTK_IS_WINDOW(r) ? GTK_WINDOW(r) : NULL;
 }
 static GtkWidget *font_button(GtkWidget *w, GtkWidget **name, GtkWidget **size, GCallback clicked) {
-    GtkWidget *b = gtk_button_new(), *box = gtk_box_new(ACROSS, 6);
+    GtkWidget *b = gtk_button_new(), *box = gtk_box_new(ACROSS, 0);
     *name = gtk_label_new("");
     *size = gtk_label_new("");
     gtk_widget_set_hexpand(*name, TRUE);
-    gtk_label_set_ellipsize(GTK_LABEL(*name), PANGO_ELLIPSIZE_END);
     gtk_widget_add_css_class(b, "font");
     gtk_box_append(GTK_BOX(box), *name);
-    gtk_box_append(GTK_BOX(box), *size);
+    GtkWidget *second = gtk_box_new(ACROSS, 0);
+    gtk_box_append(GTK_BOX(second), gtk_separator_new(DOWN));
+    gtk_box_append(GTK_BOX(second), *size);
+    gtk_box_append(GTK_BOX(box), second);
+    gtk_widget_set_hexpand(w, FALSE);
     gtk_button_set_child(GTK_BUTTON(b), box);
     gtk_widget_set_parent(b, w);
     g_signal_connect(b, "clicked", clicked, w);
@@ -451,7 +454,7 @@ static void show_name(const PangoFontDescription *d, GtkWidget *name, GtkWidget 
     PangoAttrList *l = NULL;
     if (!d) {
         gtk_label_set_text(GTK_LABEL(name), _("None"));
-        gtk_widget_set_visible(size, FALSE);
+        gtk_widget_set_visible(W(size)->parent, FALSE);
     } else {
         PangoFontDescription *plain = pango_font_description_copy(d);
         char number[32];

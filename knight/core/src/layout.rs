@@ -141,7 +141,10 @@ impl Ui {
                 Want::fixed(n.part("slider").min_height.max(n.part("trough").min_height))
             }
             Kind::Image { size, .. } => Want::fixed(size.1),
-            Kind::Entry(_) => Want::fixed((s.font_size * s.line_height).round()),
+            Kind::Entry(_) => {
+                let line = self.fonts.get().lines_of(&s);
+                Want::fixed(line(s.font_size))
+            }
             _ if self.is_row(id) => {
                 let widths = self.row_widths(id, inside, &children);
                 let wants: Vec<Want> = children.iter().zip(widths).map(|(c, w)| self.want_height(*c, w)).collect();

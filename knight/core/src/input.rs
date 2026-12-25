@@ -164,6 +164,12 @@ pub(crate) fn text_left(area: Rect, lines: &Buffer) -> f32 {
     area.x + if rtl && room > 0.0 && lines.size().0.is_none() { room } else { 0.0 }
 }
 
+/// Room for exactly one line, in the middle of where it goes.
+pub(crate) fn line_in(area: Rect, lines: &Buffer) -> Rect {
+    let h = text::size(lines).1;
+    Rect { y: area.y + ((area.h - h) / 2.0).floor(), h, ..area }
+}
+
 /// Where the cursor is, from the start of the line.
 pub(crate) fn cursor_x(lines: &Buffer, at: usize) -> f32 {
     lines.layout_runs().next().and_then(|r| r.cursor_position(&Cursor::new(0, at))).unwrap_or(0.0)
@@ -745,7 +751,7 @@ impl Ui {
         let (area, lines) = (n.content(), &n.lines.as_ref().unwrap().1);
         let Kind::Entry(f) = &n.kind else { return None };
         let x = text_left(area, lines) + cursor_x(lines, f.place(f.shown().1)) - f.scroll;
-        let cursor = Rect { x, w: 1.0, ..area };
+        let cursor = Rect { x, w: 1.0, ..line_in(area, lines) };
         Some(TextInput { entry: id, cursor, text: f.text.clone(), selection: f.selection() })
     }
 }

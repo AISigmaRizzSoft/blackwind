@@ -34,6 +34,13 @@ impl Rect {
         Rect { x: self.x + l, y: self.y + t, w: (self.w - l - r).max(0.0), h: (self.h - t - b).max(0.0) }
     }
 
+    /// The smallest one around both.
+    pub fn around(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        let (r, b) = ((self.x + self.w).max(o.x + o.w), (self.y + self.h).max(o.y + o.h));
+        Rect { x, y, w: r - x, h: b - y }
+    }
+
     pub fn overlap(&self, o: &Rect) -> Rect {
         let (x, y) = (self.x.max(o.x), self.y.max(o.y));
         let (r, b) = ((self.x + self.w).min(o.x + o.w), (self.y + self.h).min(o.y + o.h));
@@ -236,6 +243,8 @@ pub struct Ui {
     pub(crate) size: (f32, f32),
     /// Widgets whose style, or that of what is in them, may be different now.
     stale: Vec<Id>,
+    /// What outermost widgets inherit.
+    pub(crate) first: Rc<Style>,
     /// Goes up with every new style sheet.
     age: u32,
     pub(crate) relayout: bool,
@@ -270,6 +279,7 @@ impl Ui {
             actions: vec![],
             size: (0.0, 0.0),
             stale: vec![],
+            first: Rc::default(),
             age: 1,
             relayout: true,
             redraw: true,
@@ -632,6 +642,12 @@ impl Ui {
         self.styles.set(origin, css)
     }
 
+    /// Lines are as high as their font asks for, unless a style sheet says more.
+    pub fn use_font_lines(&mut self) {
+        self.first = Rc::new(Style { line_height: crate::style::NORMAL, ..Style::default() });
+        self.age += 1;
+    }
+
     /// What a name from `@define-color` stands for.
     pub fn named_color(&self, name: &str) -> Option<crate::style::Color> {
         self.styles.named_color(name)
@@ -730,7 +746,7 @@ impl Ui {
             }
         };
         let mut path: Vec<_> = way.iter().rev().map(|id| place(*id)).collect();
-        let above = way.get(1).map(|p| self.node(*p).style.clone()).unwrap_or_default();
+        let above = way.get(1).map(|p| self.node(*p).style.clone()).unwrap_or_else(|| self.first.clone());
         self.style_node(&mut path, &above);
     }
 

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Fonts, and turning text into lines of glyphs.
 use crate::driven::{Cut, Lines, Span};
-use crate::style::Style;
+use crate::style::{Style, NORMAL};
 use cosmic_text::{
     fontdb, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping, SwashCache,
     TextDecoration, UnderlineStyle, Weight, Wrap,
 };
 use std::cell::{RefCell, RefMut};
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -18,6 +19,8 @@ pub struct Fonts(Rc<RefCell<Loaded>>);
 pub(crate) struct Loaded {
     pub system: FontSystem,
     pub glyphs: SwashCache,
+    /// See [`Loaded::around`].
+    around: HashMap<fontdb::ID, (f32, f32)>,
 }
 
 impl Fonts {
@@ -28,7 +31,8 @@ impl Fonts {
     }
 
     fn from_system(system: FontSystem) -> Option<Fonts> {
-        (!system.db().is_empty()).then(|| Fonts(Rc::new(RefCell::new(Loaded { system, glyphs: SwashCache::new() }))))
+        (!system.db().is_empty())
+            .then(|| Fonts(Rc::new(RefCell::new(Loaded { system, glyphs: SwashCache::new(), around: HashMap::new() }))))
     }
 
     /// Only the fonts in a folder. The result looks the same everywhere.
@@ -65,18 +69,44 @@ impl Loaded {
         Family::SansSerif
     }
 
+    /// How high lines are for letters of a size.
+    pub(crate) fn lines_of(&mut self, style: &Style) -> impl Fn(f32) -> f32 {
+        let times = style.line_height;
+        let own = if times == NORMAL { self.around(style) } else { (0.0, 0.0) };
+        move |size| match times {
+            NORMAL => (size * own.0).ceil() + (size * own.1).ceil(),
+            _ => (size * times).round(),
+        }
+    }
+
+    /// How far the letters of a font go up and down, for a size of 1.
+    fn around(&mut self, style: &Style) -> (f32, f32) {
+        let slant = if style.italic { fontdb::Style::Italic } else { fontdb::Style::Normal };
+        let families = [self.family(&style.font_family)];
+        let weight = Weight(style.font_weight);
+        let query = fontdb::Query { families: &families, weight, stretch: fontdb::Stretch::Normal, style: slant };
+        let Some(id) = self.system.db().query(&query) else { return (0.95, 0.25) };
+        *self.around.entry(id).or_insert_with(|| {
+            let Some(font) = self.system.get_font(id, weight) else { return (0.95, 0.25) };
+            let m = font.metrics();
+            let em = f32::from(m.units_per_em);
+            (m.ascent / em, -m.descent / em)
+        })
+    }
+
     /// Lay out text in lines of at most this width.
     pub(crate) fn layout(&mut self, text: &str, spans: &[Span], style: &Style, width: Option<f32>) -> Buffer {
         let family = self.family(&style.font_family);
         let slant = if style.italic { cosmic_text::Style::Italic } else { cosmic_text::Style::Normal };
         let attrs = Attrs::new().family(family).weight(Weight(style.font_weight)).style(slant);
-        let metrics = Metrics::new(style.font_size, (style.font_size * style.line_height).round());
+        let line = self.lines_of(style);
+        let metrics = Metrics::new(style.font_size, line(style.font_size));
         let mut buffer = Buffer::new(&mut self.system, metrics);
         buffer.set_wrap(if width.is_some() { Wrap::WordOrGlyph } else { Wrap::None });
         buffer.set_size(width, None);
         match spans {
             [] => buffer.set_text(text, &attrs, Shaping::Advanced, None),
-            _ => buffer.set_rich_text(pieces(text, spans, &attrs, style), &attrs, Shaping::Advanced, None),
+            _ => buffer.set_rich_text(pieces(text, spans, &attrs, style, &line), &attrs, Shaping::Advanced, None),
         }
         buffer.shape_until_scroll(&mut self.system, false);
         buffer
@@ -135,7 +165,13 @@ impl Loaded {
 }
 
 /// A text in pieces that look the same. Later spans count more.
-fn pieces<'a>(text: &'a str, spans: &[Span], attrs: &Attrs<'a>, style: &Style) -> Vec<(&'a str, Attrs<'a>)> {
+fn pieces<'a>(
+    text: &'a str,
+    spans: &[Span],
+    attrs: &Attrs<'a>,
+    style: &Style,
+    height: &dyn Fn(f32) -> f32,
+) -> Vec<(&'a str, Attrs<'a>)> {
     let mut ends: Vec<usize> = spans.iter().flat_map(|s| [s.range.start, s.range.end]).chain([0, text.len()]).collect();
     ends.retain(|e| text.is_char_boundary(*e));
     ends.sort_unstable();
@@ -163,7 +199,7 @@ fn pieces<'a>(text: &'a str, spans: &[Span], attrs: &Attrs<'a>, style: &Style) -
         a.text_decoration = line;
         if scale != 1.0 {
             let size = style.font_size * scale;
-            a.metrics_opt = Some(Metrics::new(size, (size * style.line_height).round()).into());
+            a.metrics_opt = Some(Metrics::new(size, height(size)).into());
         }
         (&text[w[0]..w[1]], a)
     };

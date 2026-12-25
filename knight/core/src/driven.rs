@@ -337,7 +337,7 @@ impl Ui {
         let lines = &n.lines.as_ref().unwrap().1;
         let at = f.place(f.shown().1);
         let x = lines.layout_runs().next().and_then(|r| r.cursor_position(&Cursor::new(0, at))).unwrap_or(0.0);
-        Rect { x: crate::input::text_left(area, lines) + x - f.scroll, w: 1.0, ..area }
+        Rect { x: crate::input::text_left(area, lines) + x - f.scroll, w: 1.0, ..crate::input::line_in(area, lines) }
     }
 }
 

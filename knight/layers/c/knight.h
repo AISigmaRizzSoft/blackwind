@@ -47,7 +47,9 @@ typedef struct {
     float min_width, min_height;
     float gap[2];    /* between the widgets in it, across and down */
     float icon_size; /* 0 if nobody said */
-    float font_size, line_height, opacity;
+    float font_size;
+    float line_height; /* times the font size, or 0 for what the font asks for */
+    float opacity;
     uint32_t color, background; /* 0xAARRGGBB, not premultiplied */
     int weight, italic;
     char font[64]; /* the first family that is wanted */

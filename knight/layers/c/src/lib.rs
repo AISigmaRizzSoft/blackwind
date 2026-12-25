@@ -98,6 +98,8 @@ fn open(app: &str) -> std::io::Result<Library> {
         None => Fonts::installed(),
     };
     let mut ui = Ui::new(fonts.ok_or_else(|| std::io::Error::other("there are no fonts"))?, app);
+    // As other toolkits have it.
+    ui.use_font_lines();
     let settings = Settings::load();
     ui.set_css(Origin::App, &settings.css());
     ui.set_css(Origin::Theme, &settings.theme_css());

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Drawing. Everything is a rounded rectangle, a shadow of one, or a glyph.
 use crate::driven::Drawing;
-use crate::input::{cursor_x, text_left};
+use crate::input::{cursor_x, line_in, text_left};
 use crate::style::{Color, Gradient, Shadow, Sides, Style};
 use crate::tree::{Id, Image, Kind, Rect, Ui};
 use cosmic_text::{Buffer, Cursor};
@@ -10,7 +10,7 @@ use cosmic_text::{Buffer, Cursor};
 pub(crate) fn draw_covering(pixels: &mut [u32], width: usize, area: Rect, image: &Image) {
     let height = pixels.len() / width;
     let mut canvas = Canvas { pixels, width: width as i32, height: height as i32, scale: 1.0 };
-    canvas.image(area, &Style::default(), image, true, area, 1.0);
+    canvas.image(area, &Style::default(), image, true, area);
 }
 
 /// Put one premultiplied color on another.
@@ -169,9 +169,9 @@ impl Canvas<'_> {
         }
     }
 
-    fn shadow(&mut self, r: Rect, radius: [f32; 4], s: &Shadow, clip: Rect, fade: f32) {
+    fn shadow(&mut self, r: Rect, radius: [f32; 4], s: &Shadow, clip: Rect) {
         let (blur, spread) = (s.blur * self.scale, s.spread * self.scale * if s.inset { -1.0 } else { 1.0 });
-        let color = s.color.fade(fade);
+        let color = s.color;
         // The shape that casts the shadow, or the hole for an inset one.
         let shape = Rect { x: r.x + s.x * self.scale, y: r.y + s.y * self.scale, ..r }.shrink([-spread; 4]);
         let bent = fit(radius.map(|v| if v > 0.0 { (v + spread).max(0.0) } else { 0.0 }), &shape);
@@ -228,36 +228,36 @@ impl Canvas<'_> {
     }
 
     /// Background, border, shadows and outline of a box given in layout units.
-    fn decorate(&mut self, r: Rect, s: &Style, clip: Rect, fade: f32) {
+    fn decorate(&mut self, r: Rect, s: &Style, clip: Rect) {
         let r = self.scaled(r);
         if r.w <= 0.0 || r.h <= 0.0 {
             return;
         }
         let radius = fit(s.radius.0.map(|v| v * self.scale), &r);
         for shadow in s.shadows.iter().rev().filter(|s| !s.inset) {
-            self.shadow(r, radius, shadow, clip, fade);
+            self.shadow(r, radius, shadow, clip);
         }
         if s.background.is_visible() {
-            self.fill_plain(r, radius, clip, s.background.fade(fade));
+            self.fill_plain(r, radius, clip, s.background);
         }
         if let Some(g) = &s.gradient {
             let color = g.over(r);
-            self.fill(r, radius, clip, |x, y| color(x, y).fade(fade));
+            self.fill(r, radius, clip, |x, y| color(x, y));
         }
         let widths = s.border.0.map(|w| self.thickness(w));
         for shadow in s.shadows.iter().rev().filter(|s| s.inset) {
             let least = widths.iter().fold(f32::MAX, |a, b| a.min(*b));
-            self.shadow(r.shrink(widths), radius.map(|v| (v - least).max(0.0)), shadow, clip, fade);
+            self.shadow(r.shrink(widths), radius.map(|v| (v - least).max(0.0)), shadow, clip);
         }
         if widths.iter().any(|w| *w > 0.0) {
-            let colors = s.border_color.0.map(|c| c.unwrap_or(s.color).fade(fade));
+            let colors = s.border_color.0.map(|c| c.unwrap_or(s.color));
             self.ring(r, radius, widths, colors, clip);
         }
         let outline = self.thickness(s.outline);
         if outline > 0.0 {
             let grow = (s.outline_offset * self.scale).round() + outline;
             let radius = radius.map(|v| if v > 0.0 { (v + grow).max(0.0) } else { 0.0 });
-            let color = s.outline_color.unwrap_or(s.color).fade(fade);
+            let color = s.outline_color.unwrap_or(s.color);
             self.ring(r.shrink([-grow; 4]), radius, [outline; 4], [color; 4], clip);
         }
     }
@@ -277,7 +277,7 @@ impl Canvas<'_> {
         }
     }
 
-    fn image(&mut self, area: Rect, style: &Style, image: &Image, cover: bool, clip: Rect, fade: f32) {
+    fn image(&mut self, area: Rect, style: &Style, image: &Image, cover: bool, clip: Rect) {
         let area = self.scaled(area);
         let (iw, ih) = (image.width as f32, image.height() as f32);
         let (across, down) = (area.w / iw, area.h / ih);
@@ -289,7 +289,7 @@ impl Canvas<'_> {
         let r = Rect { x: (area.x + (area.w - w) / 2.0).round(), y: (area.y + (area.h - h) / 2.0).round(), w, h };
         let radius = fit(style.radius.0.map(|v| v * self.scale), &r);
         let round = radius.iter().any(|v| *v > 0.0);
-        if scale == 1.0 && !round && fade == 1.0 {
+        if scale == 1.0 && !round {
             return self.copy(r, r.overlap(&area).overlap(&clip), image);
         }
         // Average over what a pixel covers, or blend neighbors when enlarging.
@@ -312,16 +312,16 @@ impl Canvas<'_> {
                 return (Color::TRANSPARENT, 0.0);
             }
             let color = Color([sum[0] / count / a, sum[1] / count / a, sum[2] / count / a, a].map(|v| v.min(1.0)));
-            (color.fade(fade), if round { coverage(distance(&r, &radius, x, y)) } else { 1.0 })
+            (color, if round { coverage(distance(&r, &radius, x, y)) } else { 1.0 })
         });
     }
 
-    fn drawings(&mut self, list: &[Drawing], (x, y): (f32, f32), clip: Rect, fade: f32) {
+    fn drawings(&mut self, list: &[Drawing], (x, y): (f32, f32), clip: Rect) {
         for d in list {
             // They have as many pixels as they need.
             let (w, h) = (d.image.width as f32 / self.scale, d.image.height() as f32 / self.scale);
             let at = Rect { x: x + d.x, y: y + d.y, w, h };
-            self.image(at, &Style::default(), &d.image, false, clip, fade);
+            self.image(at, &Style::default(), &d.image, false, clip);
         }
     }
 
@@ -408,21 +408,68 @@ impl Ui {
         let mut canvas = Canvas { pixels, width: width as i32, height: height as i32, scale };
         let clip = Rect { x: 0.0, y: 0.0, w: width as f32, h: height as f32 };
         // Laying out text on the way needs the engine to be changeable.
-        self.paint_node(top, &mut canvas, clip, 1.0);
+        self.paint_node(top, &mut canvas, clip);
     }
 
-    fn paint_node(&mut self, id: Id, canvas: &mut Canvas, clip: Rect, fade: f32) {
-        self.lay_out_entry(id);
+    /// Everywhere a widget and what is in it draw.
+    fn reach(&self, id: Id, scale: f32) -> Rect {
         let n = self.node(id);
-        // This fades each thing by itself, so overlapping ones show through.
-        let fade = fade * n.style.opacity * n.fade;
-        if !n.visible || fade == 0.0 {
+        if !n.visible {
+            return Rect { w: 0.0, h: 0.0, ..n.rect };
+        }
+        let shadows = n.style.shadows.iter().filter(|s| !s.inset);
+        let far = shadows.map(|s| s.blur + s.spread + s.x.abs().max(s.y.abs())).fold(0.0, f32::max);
+        // Letters can stick out a little.
+        let more = far.max(n.style.outline + n.style.outline_offset).max(2.0) + 2.0;
+        let mut all = n.rect.shrink([-more; 4]);
+        if !n.clip {
+            for d in n.below.iter().chain(&n.above) {
+                let (w, h) = (d.image.width as f32 / scale, d.image.height() as f32 / scale);
+                all = all.around(&Rect { x: n.rect.x + d.x, y: n.rect.y + d.y, w, h });
+            }
+            all = n.children.iter().fold(all, |all, c| all.around(&self.reach(*c, scale)));
+        }
+        all
+    }
+
+    fn paint_node(&mut self, id: Id, canvas: &mut Canvas, clip: Rect) {
+        let n = self.node(id);
+        let fade = n.style.opacity * n.fade;
+        if !n.visible || fade <= 0.0 {
             return;
         }
+        if fade >= 1.0 {
+            return self.paint_whole(id, canvas, clip);
+        }
+        // Draw all of it, then go back a part of the way to what was there.
+        let screen = Rect { x: 0.0, y: 0.0, w: canvas.width as f32, h: canvas.height as f32 };
+        let r = canvas.scaled(self.reach(id, canvas.scale)).overlap(&clip).overlap(&screen);
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let (x, w) = (r.x.floor() as usize, (r.x + r.w).ceil() as usize - r.x.floor() as usize);
+        let rows = r.y.floor() as usize..(r.y + r.h).ceil() as usize;
+        let width = canvas.width as usize;
+        let old: Vec<u32> = rows.clone().flat_map(|y| canvas.pixels[y * width + x..][..w].to_vec()).collect();
+        self.paint_whole(id, canvas, r);
+        let part = (fade * 256.0).round() as i32;
+        for (y, old) in rows.zip(old.chunks(w)) {
+            for (p, old) in canvas.pixels[y * width + x..][..w].iter_mut().zip(old).filter(|(p, old)| p != old) {
+                *p = [0, 8, 16, 24].iter().fold(0, |all, s| {
+                    let (new, old) = ((*p >> s & 255) as i32, (old >> s & 255) as i32);
+                    all | (((old * 256 + (new - old) * part + 128) >> 8) as u32) << s
+                });
+            }
+        }
+    }
+
+    fn paint_whole(&mut self, id: Id, canvas: &mut Canvas, clip: Rect) {
+        self.lay_out_entry(id);
+        let n = self.node(id);
         let (style, area, focused) = (n.style.clone(), n.content(), self.focus == Some(id));
-        canvas.decorate(n.rect, &style, clip, fade);
+        canvas.decorate(n.rect, &style, clip);
         if let Some(image) = &n.backdrop {
-            canvas.image(n.rect, &style, image, true, clip, fade);
+            canvas.image(n.rect, &style, image, true, clip);
         }
         let corner = (n.rect.x, n.rect.y);
         let (below, above) = (n.below.clone(), n.above.clone());
@@ -435,35 +482,36 @@ impl Ui {
                 if let Some((_, lines)) = &n.lines {
                     let at = (area.x, area.y + ((area.h - crate::text::size(lines).1) * how.at.1).round());
                     let (lines, across) = (lines.clone(), Some((area.w, how.at.0)));
-                    canvas.text_in(&self.fonts, &lines, at, across, style.color.fade(fade), clip);
+                    canvas.text_in(&self.fonts, &lines, at, across, style.color, clip);
                 }
             }
             Kind::Label { .. } => {
                 if let Some((_, lines)) = &n.lines {
                     let (at, lines) = ((text_left(area, lines), area.y), lines.clone());
-                    canvas.text(&self.fonts, &lines, at, style.color.fade(fade), clip);
+                    canvas.text(&self.fonts, &lines, at, style.color, clip);
                 }
             }
-            Kind::Image { image, .. } => canvas.image(area, &style, image, false, clip, fade),
+            Kind::Image { image, .. } => canvas.image(area, &style, image, false, clip),
             Kind::Switch { on } => {
                 let part = n.part("slider");
                 let x = if *on { area.x + area.w / 2.0 } else { area.x };
                 let half = Rect { x, w: area.w / 2.0, ..area };
-                canvas.decorate(half.shrink(part.margin.0), part, clip, fade);
+                canvas.decorate(half.shrink(part.margin.0), part, clip);
             }
             Kind::Slider { min, max, value, .. } => {
                 let [trough, highlight, handle] = ["trough", "highlight", "slider"].map(|p| n.part(p));
                 let at = ((value - min) / (max - min)) as f32 * (area.w - handle.min_width);
                 let line = |x: f32, w: f32, h: f32| Rect { x: area.x + x, y: area.y + (area.h - h) / 2.0, w, h };
-                canvas.decorate(line(0.0, area.w, trough.min_height), trough, clip, fade);
+                canvas.decorate(line(0.0, area.w, trough.min_height), trough, clip);
                 let half = handle.min_width / 2.0;
-                canvas.decorate(line(0.0, at + half, trough.min_height), highlight, clip, fade);
-                canvas.decorate(line(at, handle.min_width, handle.min_height), handle, clip, fade);
+                canvas.decorate(line(0.0, at + half, trough.min_height), highlight, clip);
+                canvas.decorate(line(at, handle.min_width, handle.min_height), handle, clip);
             }
             Kind::Entry(f) => {
                 let (shown, cursor) = f.shown();
                 let lines = &n.lines.as_ref().unwrap().1;
                 let (left, clip) = (text_left(area, lines) - f.scroll, clip.overlap(&canvas.scaled(area)));
+                let area = line_in(area, lines);
                 let (selection, placeholder) = (n.part("selection"), n.part("placeholder").clone());
                 let run = lines.layout_runs().next();
                 let spans = |from: usize, to: usize| -> Vec<Rect> {
@@ -474,29 +522,29 @@ impl Ui {
                 };
                 let chosen = f.selection();
                 if !chosen.is_empty() && f.preedit.0.is_empty() {
-                    spans(chosen.start, chosen.end).iter().for_each(|r| canvas.decorate(*r, selection, clip, fade));
+                    spans(chosen.start, chosen.end).iter().for_each(|r| canvas.decorate(*r, selection, clip));
                 }
                 // A line below text that isn't finished.
                 let thin = 1.0 / canvas.scale.min(1.0);
                 for r in spans(f.cursor, f.cursor + f.preedit.0.len()) {
                     if !f.preedit.0.is_empty() {
                         let under = canvas.scaled(Rect { y: area.y + area.h - 2.0, h: thin, ..r });
-                        canvas.fill(under, [0.0; 4], clip, |_, _| style.color.fade(fade));
+                        canvas.fill(under, [0.0; 4], clip, |_, _| style.color);
                     }
                 }
                 let caret = Rect { x: left + cursor_x(lines, f.place(cursor)), w: thin, ..area };
                 let (lines, hint) = (lines.clone(), f.placeholder.clone());
-                if focused {
-                    let color = style.caret_color.unwrap_or(style.color).fade(fade);
+                if focused && (chosen.is_empty() || !f.preedit.0.is_empty()) {
+                    let color = style.caret_color.unwrap_or(style.color);
                     let caret = canvas.scaled(caret);
                     canvas.fill(caret, [0.0; 4], clip, |_, _| color);
                 }
                 if shown.is_empty() && !hint.is_empty() {
                     let hint = self.fonts.get().layout(&hint, &[], &placeholder, None);
-                    let color = placeholder.color.fade(fade * placeholder.opacity);
+                    let color = placeholder.color.fade(placeholder.opacity);
                     canvas.text(&self.fonts, &hint, (text_left(area, &hint), area.y), color, clip);
                 } else {
-                    canvas.text(&self.fonts, &lines, (left, area.y), style.color.fade(fade), clip);
+                    canvas.text(&self.fonts, &lines, (left, area.y), style.color, clip);
                 }
             }
             Kind::Scroll { offset, content } => {
@@ -509,14 +557,14 @@ impl Ui {
             }
             Kind::Box { .. } | Kind::Button { .. } => {}
         }
-        canvas.drawings(&below, corner, inner_clip, fade);
+        canvas.drawings(&below, corner, inner_clip);
         for c in self.node(id).children.clone() {
-            self.paint_node(c, canvas, inner_clip, fade);
+            self.paint_node(c, canvas, inner_clip);
         }
-        canvas.drawings(&above, corner, inner_clip, fade);
+        canvas.drawings(&above, corner, inner_clip);
         if let Some(bar) = bar {
             let look = Style { background: style.color.fade(0.3), radius: Sides([2.0; 4]), ..Style::default() };
-            canvas.decorate(bar, &look, inner_clip, fade);
+            canvas.decorate(bar, &look, inner_clip);
         }
     }
 }

@@ -111,7 +111,11 @@ void gtk_button__changed(GtkButton *b, int prop) {
         if (f->icon_name && f->own_child && GTK_IS_IMAGE(f->child))
             gtk_image_set_from_icon_name(GTK_IMAGE(f->child), f->icon_name);
         else if (f->icon_name)
-            own_child(b, gtk_image_new_from_icon_name(f->icon_name), FALSE, TRUE);
+        {
+            GtkWidget *i = gtk_image_new_from_icon_name(f->icon_name);
+            gtk_widget_set_valign(i, GTK_ALIGN_CENTER);
+            own_child(b, i, FALSE, TRUE);
+        }
         break;
     case P_GTK_BUTTON_USE_UNDERLINE:
         if (f->own_child && GTK_IS_LABEL(f->child)) {
@@ -321,9 +325,15 @@ void gtk_check_button__init(GtkCheckButton *b) {
 void gtk_check_button__finalize(GtkCheckButton *b) {
     check_leave(b);
 }
+static void check_expand(GtkWidget *w, gboolean *h, gboolean *v) {
+    if (K(w)->child)
+        *h = gtk_widget_compute_expand(K(w)->child, GTK_ORIENTATION_HORIZONTAL),
+        *v = gtk_widget_compute_expand(K(w)->child, GTK_ORIENTATION_VERTICAL);
+}
 void gtk_check_button__class_init(GtkCheckButtonClass *c) {
     GtkWidgetClass *w = GTK_WIDGET_CLASS(c);
     c->activate = check_activate;
+    w->compute_expand = check_expand;
     gtk_widget_class_set_css_name(w, "checkbutton");
     gtk_widget_class_set_layout_manager_type(w, GTK_TYPE_BOX_LAYOUT);
     gtk_widget_class_set_activate_signal_from_name(w, "activate");

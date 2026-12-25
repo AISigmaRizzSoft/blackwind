@@ -393,7 +393,6 @@ static void constructed(GObject *o) {
         gtk_widget_set_visible(B(b)->cells, FALSE);
         gtk_combo_box_set_child(b, gtk_entry_new());
         gtk_widget_set_hexpand(B(b)->button, FALSE);
-        gtk_widget_set_hexpand(B(b)->box, FALSE);
     }
     if (GTK_IS_COMBO_BOX_TEXT(b)) {
         if (!B(b)->model) {
@@ -422,8 +421,10 @@ void gtk_combo_box_set_entry_text_column(GtkComboBox *b, int c) {
     g_list_free(cells);
 }
 /* What is inside wants all of the box, but the box not all of the window. */
-static void no_expand(GtkWidget *w, gboolean *h, gboolean *v) {
-    *h = *v = FALSE;
+static void combo_expand(GtkWidget *w, gboolean *h, gboolean *v) {
+    GtkWidget *c = B(w)->child;
+    *h = c && gtk_widget_compute_expand(c, ACROSS);
+    *v = c && gtk_widget_compute_expand(c, DOWN);
 }
 static gboolean mnemonic(GtkWidget *w, gboolean cycling) {
     return gtk_widget_grab_focus(B(w)->has_entry && B(w)->child ? B(w)->child : B(w)->button);
@@ -465,8 +466,9 @@ void gtk_combo_box__init(GtkComboBox *b) {
     gtk_widget_add_css_class(f->box, "linked");
     f->button = gtk_toggle_button_new();
     gtk_widget_add_css_class(f->button, "combo");
+    gtk_widget_remove_css_class(f->button, "toggle");
     gtk_widget_set_hexpand(f->button, TRUE);
-    GtkWidget *in = gtk_box_new(ACROSS, 6);
+    GtkWidget *in = gtk_box_new(ACROSS, 0);
     f->cells = g_object_ref_sink(gtk_cell_view_new());
     gtk_cell_view_set_fit_model(GTK_CELL_VIEW(f->cells), TRUE);
     gtk_widget_set_hexpand(f->cells, TRUE);
@@ -487,7 +489,7 @@ void gtk_combo_box__class_init(GtkComboBoxClass *c) {
     G_OBJECT_CLASS(c)->dispose = combo_dispose;
     w->mnemonic_activate = mnemonic;
     w->grab_focus = grab;
-    w->compute_expand = no_expand;
+    w->compute_expand = combo_expand;
     c->changed = combo_changed;
     c->format_entry_text = entry_text;
     c->activate = gtk_combo_box_popup;

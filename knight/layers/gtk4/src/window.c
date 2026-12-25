@@ -169,7 +169,7 @@ static void default_bar(GtkWindow *w) {
     gtk_widget_add_css_class(bar, "default-decoration");
     F(w)->own_bar = TRUE;
     F(w)->titlebar = g_object_ref_sink(bar);
-    gtk_widget_insert_after(bar, GTK_WIDGET(w), NULL);
+    gtk_widget_set_parent(bar, GTK_WIDGET(w));
 }
 
 static void window_realize(GtkWidget *me) {
@@ -532,6 +532,9 @@ void gtk_window__changed(GtkWindow *w, int prop) {
     case P_GTK_WINDOW_DEFAULT_WIDTH:
     case P_GTK_WINDOW_DEFAULT_HEIGHT:
     case P_GTK_WINDOW_CHILD:
+        /* The first focus goes to what is in the window, then to the title bar. */
+        if (F(w)->child && F(w)->titlebar && W(F(w)->titlebar)->parent == me)
+            gtk_widget_insert_before(F(w)->child, me, F(w)->titlebar);
         gtk_widget_queue_resize(me);
         break;
     }
@@ -551,7 +554,7 @@ void gtk_window_set_titlebar(GtkWindow *w, GtkWidget *bar) {
         g_object_unref(old);
     }
     if (bar) {
-        gtk_widget_insert_after(bar, GTK_WIDGET(w), NULL);
+        gtk_widget_set_parent(bar, GTK_WIDGET(w));
         gtk_widget_add_css_class(bar, "titlebar");
     } else if (W(w)->realized) {
         default_bar(w);

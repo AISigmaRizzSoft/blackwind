@@ -156,6 +156,7 @@ button.link:hover { color: lighter(@accent_color) }
 .linked.vertical > button:last-child, .linked.vertical > entry:last-child { border-radius: 0 0 7px 7px }
 .toolbar { padding: 6px; border-spacing: 6px }
 menubutton > button > box { border-spacing: 6px }
+button.font > box { border-spacing: 6px }
 arrow { icon-size: 16px; min-width: 16px; min-height: 16px }
 
 checkbutton { border-spacing: 8px; padding: 3px; border-radius: 7px }
@@ -197,6 +198,9 @@ progressbar.osd > trough { background: transparent }
 
 levelbar > trough { min-height: 8px }
 levelbar > trough > block { background: alpha(@window_fg, 0.15); border-radius: 4px; min-width: 32px; min-height: 8px }
+levelbar.discrete.horizontal > trough > block { margin-right: 2px }
+levelbar.discrete.vertical > trough > block { margin-bottom: 2px }
+levelbar > trough > block:last-child { margin: 0 }
 levelbar > trough > block.filled { background: @accent }
 levelbar > trough > block.low { background: @warning_bg_color }
 levelbar > trough > block.empty { background: alpha(@window_fg, 0.15) }

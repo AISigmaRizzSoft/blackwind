@@ -93,6 +93,9 @@ pub struct Shadow {
     pub color: Color,
 }
 
+/// The line height that a font asks for itself.
+pub const NORMAL: f32 = 0.0;
+
 /// Everything about how a node looks. Lengths are in pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
@@ -103,6 +106,7 @@ pub struct Style {
     pub font_size: f32,
     pub font_weight: u16,
     pub italic: bool,
+    /// Times the font size, or [`NORMAL`].
     pub line_height: f32,
     /// For toolkits that draw icons themselves, or 0 if nobody said.
     pub icon_size: f32,
@@ -242,7 +246,8 @@ impl Values<'_> {
     /// Sums and products, and if it's a length. Parentheses can't be nested
     /// deeper than the tokens are.
     fn calc(&self, tokens: &[Token]) -> Option<(f32, bool)> {
-        let (mut sum, mut product): (Option<(f32, bool)>, Option<(f32, bool)>) = (None, None);
+        type Value = Option<(f32, bool)>;
+        let (mut sum, mut product): (Value, Value) = (None, None);
         let (mut sign, mut by) = (1.0, None);
         let add = |sum: Option<(f32, bool)>, sign: f32, (n, l): (f32, bool)| match sum {
             None => Some((sign * n, l)),
@@ -466,6 +471,10 @@ impl Values<'_> {
             }
             "line-height" => {
                 s.line_height = match one()? {
+                    Token::Ident(w) if w == "normal" => {
+                        s.line_height = NORMAL;
+                        return Some(());
+                    }
                     Token::Number(n, u) if u.is_empty() => *n,
                     Token::Number(n, u) if u == "%" => n / 100.0,
                     t => self.length(t)? / self.style.font_size,

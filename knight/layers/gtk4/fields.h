@@ -90,7 +90,7 @@ typedef struct {
     GtkWidget *trough, *slider, *fill, *highlight; gboolean flippable, fixed_size, scale, dragging; \
     double grab; gulong ids[2]; double scroll;
 #define GTK_SCALE_FIELDS \
-    GtkWidget *value; GtkScaleFormatValueFunc format; gpointer data; GDestroyNotify free; GPtrArray *marks;
+    GtkWidget *value; GtkScaleFormatValueFunc format; gpointer data; GDestroyNotify free; GPtrArray *marks; GtkWidget *holders[2];
 #define GTK_SCROLLBAR_FIELDS GtkWidget *range;
 #define GTK_PROGRESS_BAR_FIELDS GtkWidget *trough, *bar, *shown; gboolean pulsing; double at; int way;
 #define GTK_LEVEL_BAR_FIELDS GtkWidget *trough; GPtrArray *blocks; GHashTable *offsets;
@@ -105,7 +105,7 @@ typedef struct {
 #define GTK_STACK_PAGE_FIELDS GtkStack *stack;
 #define GTK_STACK_SWITCHER_FIELDS GtkSelectionModel *pages; GPtrArray *buttons; gulong ids[2]; gboolean busy;
 #define GTK_STACK_SIDEBAR_FIELDS GtkWidget *list; GtkSelectionModel *pages; gulong ids[2]; gboolean busy;
-#define GTK_NOTEBOOK_FIELDS GPtrArray *list; GtkWidget *header, *tabs, *scroll, *stack, *actions[2]; gboolean busy;
+#define GTK_NOTEBOOK_FIELDS int scrolled; GPtrArray *list; GtkWidget *header, *tabs, *stack, *actions[2]; gboolean busy;
 #define GTK_NOTEBOOK_PAGE_FIELDS GtkNotebook *book; GtkWidget *box; gulong gone;
 #define GTK_EXPANDER_FIELDS GtkWidget *box, *title, *arrow;
 #define GTK_SEARCH_BAR_FIELDS GtkWidget *revealer, *box, *center, *close; GtkEditable *entry; GtkEventController *keys;
@@ -172,7 +172,7 @@ typedef struct {
 #define GTK_CALENDAR_FIELDS GtkWidget *title, *grid, *cells[42], *names[7], *weeks[6]; guint32 marks; int hidden_day;
 #define GTK_STATUSBAR_FIELDS GtkWidget *label; GPtrArray *names; GArray *stack; guint last;
 #define GTK_MEDIA_CONTROLS_FIELDS GtkWidget *play, *time, *bar, *volume; gboolean busy; gulong id;
-#define GTK_VIDEO_FIELDS GtkWidget *picture, *controls;
+#define GTK_VIDEO_FIELDS GtkWidget *start, *revealer, *picture, *controls;
 #define GTK_SHORTCUTS_WINDOW_FIELDS GtkWidget *stack, *switcher;
 #define GTK_SHORTCUTS_SECTION_FIELDS GtkWidget *flow;
 #define GTK_SHORTCUTS_SHORTCUT_FIELDS GtkWidget *keys, *text, *more;

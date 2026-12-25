@@ -542,13 +542,28 @@ GtkWidget *gtk_media_controls_new(GtkMediaStream *m) {
 }
 
 #define VI(v) GTK_VIDEO_P(v)
+static void video_plays(GtkMediaStream *m, GParamSpec *p, GtkVideo *v) {
+    if (m == VI(v)->media_stream)
+        gtk_widget_set_visible(VI(v)->start, !gtk_media_stream_get_playing(m));
+}
+static void video_pressed(GtkGesture *g, int n, double x, double y, GtkVideo *v) {
+    if (VI(v)->media_stream)
+        gtk_media_stream_set_playing(VI(v)->media_stream, !gtk_media_stream_get_playing(VI(v)->media_stream));
+}
+/* The controls are there while the pointer is. */
+static void video_entered(GtkEventController *c, GParamSpec *p, GtkVideo *v) {
+    gtk_revealer_set_reveal_child(GTK_REVEALER(VI(v)->revealer),
+                                  gtk_event_controller_motion_contains_pointer(GTK_EVENT_CONTROLLER_MOTION(c)));
+}
 void gtk_video_set_media_stream(GtkVideo *v, GtkMediaStream *m) {
     if (m == VI(v)->media_stream)
         return;
     gtk_video__put_media_stream(v, m);
     gtk_picture_set_paintable(GTK_PICTURE(VI(v)->picture), m ? GDK_PAINTABLE(m) : NULL);
     gtk_media_controls_set_media_stream(GTK_MEDIA_CONTROLS(VI(v)->controls), m);
+    gtk_widget_set_visible(VI(v)->start, !m || !gtk_media_stream_get_playing(m));
     if (m) {
+        g_signal_connect_object(m, "notify::playing", G_CALLBACK(video_plays), v, 0);
         gtk_media_stream_set_loop(m, VI(v)->loop);
         if (VI(v)->autoplay)
             gtk_media_stream_play(m);
@@ -564,16 +579,35 @@ void gtk_video__changed(GtkVideo *v, int prop) {
     }
 }
 void gtk_video__class_init(GtkVideoClass *c) {
-    gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(c), GTK_TYPE_BOX_LAYOUT);
+    gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(c), GTK_TYPE_BIN_LAYOUT);
     gtk_widget_class_set_css_name(GTK_WIDGET_CLASS(c), "video");
 }
 void gtk_video__init(GtkVideo *v) {
-    g_object_set(kg_layout_manager(GTK_WIDGET(v)), "orientation", DOWN, NULL);
+    GtkWidget *o = gtk_overlay_new();
     VI(v)->picture = gtk_picture_new();
     gtk_widget_set_vexpand(VI(v)->picture, TRUE);
     VI(v)->controls = gtk_media_controls_new(NULL);
-    gtk_widget_set_parent(VI(v)->picture, GTK_WIDGET(v));
-    gtk_widget_set_parent(VI(v)->controls, GTK_WIDGET(v));
+    gtk_overlay_set_child(GTK_OVERLAY(o), VI(v)->picture);
+    VI(v)->start = gtk_image_new_from_icon_name("media-playback-start-symbolic");
+    const char *classes[] = {"circular", "large-icons", "osd", NULL};
+    gtk_widget_set_css_classes(VI(v)->start, classes);
+    gtk_widget_set_halign(VI(v)->start, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(VI(v)->start, GTK_ALIGN_CENTER);
+    gtk_overlay_add_overlay(GTK_OVERLAY(o), VI(v)->start);
+    VI(v)->revealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(VI(v)->revealer), GTK_REVEALER_TRANSITION_TYPE_CROSSFADE);
+    gtk_widget_set_valign(VI(v)->revealer, GTK_ALIGN_END);
+    gtk_widget_add_css_class(VI(v)->revealer, "bottom");
+    gtk_revealer_set_child(GTK_REVEALER(VI(v)->revealer), VI(v)->controls);
+    gtk_overlay_add_overlay(GTK_OVERLAY(o), VI(v)->revealer);
+    gtk_overlay_set_measure_overlay(GTK_OVERLAY(o), VI(v)->revealer, TRUE);
+    gtk_widget_set_parent(o, GTK_WIDGET(v));
+    GtkGesture *g = gtk_gesture_click_new();
+    g_signal_connect(g, "pressed", G_CALLBACK(video_pressed), v);
+    gtk_widget_add_controller(o, GTK_EVENT_CONTROLLER(g));
+    GtkEventController *c = gtk_event_controller_motion_new();
+    g_signal_connect(c, "notify::contains-pointer", G_CALLBACK(video_entered), v);
+    gtk_widget_add_controller(GTK_WIDGET(v), c);
 }
 GtkWidget *gtk_video_new_for_media_stream(GtkMediaStream *m) {
     return g_object_new(GTK_TYPE_VIDEO, "media-stream", m, NULL);
