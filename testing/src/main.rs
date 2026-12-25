@@ -201,6 +201,16 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
             })
         }
         "move" => s.compositor("pointer", point(arg)?).map(drop),
+        "shake" => {
+            // e.g. {at: [100, 100], times: 1000}, as a mouse does that reports often.
+            let at = [&arg["at"][0], &arg["at"][1]].map(|v| v.as_i64());
+            let [Some(x), Some(y)] = at else { return Err("shake needs a place".into()) };
+            let times = arg["times"].as_i64().ok_or("shake needs a number of times")?;
+            for i in 0..times {
+                s.compositor("pointer", map([("x", (x + i % 2).into()), ("y", y.into())]))?;
+            }
+            Ok(())
+        }
         "press" | "release" | "click" => {
             let button = ["left", "middle", "right"].iter().position(|b| Some(*b) == arg.as_str());
             let button = button.ok_or(format!("{name} needs left, middle or right"))? as i64 + 1;

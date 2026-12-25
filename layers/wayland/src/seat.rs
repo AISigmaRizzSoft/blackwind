@@ -5,6 +5,7 @@ use bwos::unix::sealed_file;
 use std::collections::BTreeSet;
 use std::io::{Error, Result};
 use std::os::fd::{AsFd, OwnedFd};
+use wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase;
 use wayland_server::protocol::{
     wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard},
     wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer},
@@ -16,6 +17,22 @@ use xkbcommon::xkb;
 
 /// Keys repeat this often per second, after this many milliseconds.
 const REPEAT: (i32, i32) = (25, 600);
+
+/// An app that doesn't read what we send is lost once there is no room for more, and
+/// a mouse can fill that in half a second. So after this many moves an app has to
+/// answer, and after twice as many without an answer it only gets the last one.
+const MOVES: u32 = 64;
+
+/// What an app was told about the pointer.
+struct Told {
+    base: XdgWmBase,
+    /// How many moves since it last answered.
+    moves: u32,
+    /// The question that it hasn't answered yet.
+    asked: Option<u32>,
+    /// It doesn't know where the pointer is now.
+    behind: bool,
+}
 
 pub struct Seat {
     keymap: OwnedFd,
@@ -33,6 +50,7 @@ pub struct Seat {
     pointer_on: Option<(Id, i32, i32)>,
     buttons: BTreeSet<u32>,
     last_serial: u32,
+    told: Vec<Told>,
 }
 
 impl Seat {
@@ -55,6 +73,7 @@ impl Seat {
             pointer_on: None,
             buttons: BTreeSet::new(),
             last_serial: 0,
+            told: vec![],
         })
     }
 
@@ -208,13 +227,61 @@ impl State {
                     frame(p);
                 }
             }
-        } else if let Some((id, x, y)) = target {
+        } else {
             self.seat.pointer_on = target;
-            let time = self.time();
-            for p in self.pointers_on(id).1 {
-                p.motion(time, x as f64, y as f64);
-                frame(p);
+            if self.may_tell() {
+                self.tell_position();
             }
+        }
+    }
+
+    /// The app that the pointer is on, if it can be asked.
+    fn told(&mut self) -> Option<&mut Told> {
+        let on = &self.surfaces.get(&self.seat.pointer_on?.0)?.resource;
+        self.seat.told.iter_mut().find(|t| t.base.is_alive() && same_client(&t.base, on))
+    }
+
+    /// Whether an app keeps up with the pointer. Asks it from time to time.
+    fn may_tell(&mut self) -> bool {
+        let serial = self.serial();
+        let Some(t) = self.told() else { return true };
+        t.moves += 1;
+        if t.moves >= MOVES && t.asked.is_none() {
+            t.asked = Some(serial);
+            t.base.ping(serial);
+        }
+        t.behind = t.moves > 2 * MOVES;
+        !t.behind
+    }
+
+    fn tell_position(&mut self) {
+        let Some((id, x, y)) = self.seat.pointer_on else { return };
+        let time = self.time();
+        for p in self.pointers_on(id).1 {
+            p.motion(time, x as f64, y as f64);
+            frame(p);
+        }
+        if let Some(t) = self.told() {
+            t.behind = false;
+        }
+    }
+
+    /// Tell the app where the pointer is, if it doesn't know.
+    fn catch_up(&mut self) {
+        if self.told().is_some_and(|t| t.behind) {
+            self.tell_position();
+        }
+    }
+
+    pub fn can_ask(&mut self, base: XdgWmBase) {
+        self.seat.told.retain(|t| t.base.is_alive());
+        self.seat.told.push(Told { base, moves: 0, asked: None, behind: false });
+    }
+
+    pub fn answered(&mut self, base: &XdgWmBase, serial: u32) {
+        if let Some(t) = self.seat.told.iter_mut().find(|t| t.base == *base && t.asked == Some(serial)) {
+            (t.moves, t.asked) = (0, None);
+            self.catch_up();
         }
     }
 
@@ -243,6 +310,7 @@ impl State {
         if if pressed { !self.seat.buttons.insert(code) } else { !self.seat.buttons.remove(&code) } {
             return;
         }
+        self.catch_up();
         let (serial, time) = (self.serial(), self.time());
         let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
         let Some((id, ..)) = self.seat.pointer_on else { return };
@@ -253,6 +321,7 @@ impl State {
     }
 
     pub fn scroll(&mut self, x: i32, y: i32) {
+        self.catch_up();
         let time = self.time();
         let Some((id, ..)) = self.seat.pointer_on else { return };
         for p in self.pointers_on(id).1 {

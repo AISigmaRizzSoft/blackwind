@@ -26,6 +26,9 @@ steps:
   - move: [222, 320]
   - release: left
   - pause: 500
+  # It hangs, which isn't a reason to lose it when the mouse goes on moving.
   - move: [460, 360]
+  - click: left
+  - shake: {at: [460, 360], times: 3000}
   - click: left
   - wait-program: {name: app, state: exited, code: 0}

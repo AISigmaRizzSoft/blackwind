@@ -611,8 +611,15 @@ pub fn globals(display: &DisplayHandle) {
 }
 
 impl GlobalDispatch<XdgWmBase, ()> for State {
-    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, new: New<XdgWmBase>, _: &(), init: &mut DataInit<'_, Self>) {
-        init.init(new, ());
+    fn bind(
+        state: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<XdgWmBase>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        state.can_ask(init.init(new, ()));
     }
 }
 
@@ -627,6 +634,7 @@ impl Dispatch<XdgWmBase, ()> for State {
         init: &mut DataInit<'_, Self>,
     ) {
         match request {
+            xdg_wm_base::Request::Pong { serial } => state.answered(base, serial),
             xdg_wm_base::Request::CreatePositioner { id } => drop(init.init(id, Mutex::new(Placement::default()))),
             xdg_wm_base::Request::GetXdgSurface { id, surface } => {
                 let n = surface.data::<Id>().copied().unwrap_or(0);

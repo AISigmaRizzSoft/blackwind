@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: MIT
 // A GTK 4 app for front-end.yaml. Its button ends it: well if the front end of
-// libknight is used and the window has the size it should have by then.
+// libknight is used and the window has the size it should have by then. The first
+// click only makes it hang for a while.
 #include <dlfcn.h>
 #include <gtk/gtk.h>
 #include <stdlib.h>
 
 static void clicked(GtkButton *button, gpointer window) {
+    static gboolean again;
+    if (!again) {
+        again = TRUE;
+        g_usleep(3 * G_USEC_PER_SEC);
+        return;
+    }
     // Without the border of the theme.
     int width = gtk_widget_get_width(window), height = gtk_widget_get_height(window);
     g_print("clicked at a size of %dx%d\n", width, height);
