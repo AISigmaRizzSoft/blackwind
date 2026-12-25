@@ -21,7 +21,7 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
 
 | # | Decision | Proposal | Why it blocks |
 |---|---|---|---|
-| D1 | Implementation language | **Decided 2026-12-23:** Rust for the core, C++ for the Qt interface, C shims for GTK's variadic functions | Everything. Qt6 apps need the C++ ABI whatever the core uses. Check that the custom OS can host the chosen toolchain. |
+| D1 | Implementation language | **Decided 2026-12-23:** Rust for the core, C++ for the Qt interface, C shims for GTK's variadic functions. The GTK layer was written in C against this, which the next work item in section 5 corrects | Everything. Qt6 apps need the C++ ABI whatever the core uses. Check that the custom OS can host the chosen toolchain. |
 | D2 | Is NT a real target, or is the registry only an example? | Treat NT as out of scope until after the custom OS | On NT, the system's own window manager owns windows, so the compositor would need a different design. |
 | D3 | How far down does impersonation go? | Replace GTK4, libadwaita, QtGui and QtWidgets. Keep the real GLib/GObject/GIO and QtCore. Experiment 2 shows this split works. | Those lower libraries are not UI. Reimplementing them adds a lot of work and no visible result. |
 | D4 | Licensing | **Decided 2026-12-23:** no clean-room rule. The GTK and Qt replacements keep the LGPL; everything else is MIT. See [LICENSING.md](../LICENSING.md). | It decides who may write the code and whether upstream source may be used. |
@@ -432,6 +432,55 @@ flowchart LR
 M5 is what makes BlackWind BlackWind. M4 is what makes it usable. Keeping them separate means a slow
 M5 never blocks having a working desktop. M8 depends only on M4, so it can come before M5 to M7.
 
+### Next work item: shared libraries, and GTK in Rust
+
+**Asked for by the author on 2026-12-25. It comes before any further GTK or Qt feature.** No new C goes into the
+GTK layer until it is done.
+
+**What is wrong now**
+
+- The engine, `knight/core`, is compiled into everything that uses it (`libs/bw-app`, `layers/win32`, `layers/x11`),
+  and `libknight.so` contains another copy. Our other libraries are static too.
+- `libknight.so` also contains a Wayland client, which is no business of the engine.
+- `knight/layers/gtk4` is 47,000 lines of C, plus C that `generate.py` writes. That goes against D1, which allows C
+  only for variadic functions. What other versions of GTK could use as well isn't kept apart.
+
+**What it should be**
+
+| Library | Language | Contents |
+|---|---|---|
+| `knight/core`, `libknight.so` | Rust, MIT | The engine, once. Programs, the shell and all layers load this one |
+| `knight/layers/gtk-shared` | Rust, LGPL | What all versions of GTK have in common |
+| `knight/layers/gtk4`, `libgtk-4.so.1` | Rust, LGPL | What is particular to GTK 4: its classes, functions and behaviour. Other major versions become layers next to it |
+| `libs/*` and `layers/native`, except `bwos` | Rust, MIT | A shared library each. `bwos` stays static |
+
+- **Between our own libraries: [stabby](https://github.com/ZettaScaleLabs/stabby).** Each has a small interface crate
+  with its types, its imports and one number, the major version of its ABI. Programs compare that number first and
+  end with a message that names the library and both versions, instead of crashing.
+- **Towards apps: plain `extern "C"`, not stabby.** This holds for everything that `libgtk-4.so.1` exports. Rust 1.97
+  can't define variadic functions, so those (54 in the headers of GTK 4.14) stay thin wrappers in C that pass on
+  their arguments. Qt's layer is in C++, so it reaches the engine through `extern "C"` as well.
+
+**Tried out with a small library and program**
+
+- Both sides must take types from the same interface crate. With a declaration each, stabby refuses a library that fits.
+- If a type changes and the major version was forgotten, stabby notices when the function is first used, and the
+  program ends. Its message is about 19 KB long, so the number has to be checked before anything else is called.
+
+**Steps.** `./check.sh` passes after each, and only then does it go to `main`.
+
+1. The interface crate, version check and shared library for the smallest one, `bwbus`. Installer, `run.sh` and tests
+   learn to find libraries. An incompatible version becomes a test.
+2. The same for `knight/core`. Its Wayland client moves to a library of its own, and `knight/layers/c` becomes thin
+   or goes away. Check that no other file contains the engine.
+3. The other libraries.
+4. `gtk-shared` and `gtk4` in Rust. The C is replaced one file at a time in the same `libgtk-4.so.1`, so that it always
+   runs, and the generator writes Rust. Each file is done when the comparison with stock GTK is no worse than before.
+5. Only then the rest of GTK 4 (printing, recent files, choosing apps and smaller things), and Qt 6.
+
+**To settle:** stabby is EPL-2.0 or Apache-2.0. Apache-2.0 fits MIT and LGPL-3.0, but the FSF considers it incompatible
+with GPL-2.0-only, and some apps that would load our libraries are GPL-2.0-only. This matters before step 4.
+
 **Left out of M1 on purpose,** to be added when something needs it:
 
 - Bus signals, and interface descriptions with versions
@@ -539,9 +588,9 @@ libs/bwbus       messages and client for the systemb bus
 libs/bwwm        shared memory protocol, used by layers and compositor
 libs/bw32        protocol between win32 programs and their layer
 libs/tasklet     tasklet runtime and build step
-knight/core      libknight's engine
-knight/layers/   what puts the engine in front of others: c (libknight.so), and the stand-ins on
-                 that: gtk4, later adwaita and qt6
+knight/core      libknight's engine, a shared library
+knight/layers/   what puts the engine in front of others: gtk-shared for all versions of GTK, gtk4 on
+                 that, later qt6 (being changed to this, see the next work item in section 5)
 systemb/         session broker
 compositor/
 layers/          native (a library), wayland, x11, win32
