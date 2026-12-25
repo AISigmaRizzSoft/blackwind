@@ -1766,6 +1766,9 @@ GdkPaintable *gtk_snapshot_free_to_paintable(GtkSnapshot *s, const graphene_size
 void kg_snapshot_live(GtkSnapshot *s) {
     S(s)->live = TRUE;
 }
+gboolean kg_snapshot_is_live(GtkSnapshot *s) {
+    return S(s)->live;
+}
 /* Whether what is added now ends up as it is. */
 gboolean kg_snapshot_is_plain(GtkSnapshot *s) {
     if (!S(s)->live || top(s)->transform)

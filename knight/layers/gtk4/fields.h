@@ -22,7 +22,7 @@ typedef struct {
     int x, y, width, height, baseline; \
     int given_w, given_h, given_base; \
     double given_x, given_y; \
-    GskTransform *bend; unsigned bends : 1, pictured : 1, shown_by : 2, painting : 1; \
+    GskTransform *bend; unsigned bends : 1, pictured : 1, shown_by : 2, copied : 1, painting : 1; \
     KgSize sizes[2][4]; \
     unsigned char n_sizes[2]; \
     KnStyle css; \

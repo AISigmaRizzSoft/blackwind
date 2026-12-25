@@ -1613,9 +1613,10 @@ GskRenderNode *kg_widget_node(GtkWidget *w, double scale) {
     return n;
 }
 
+static gboolean is_ours(gpointer);
 void gtk_widget_snapshot_child(GtkWidget *w, GtkWidget *child, GtkSnapshot *s) {
     void kg_snapshot_children(GtkSnapshot *);
-    gboolean kg_snapshot_is_plain(GtkSnapshot *);
+    gboolean kg_snapshot_is_plain(GtkSnapshot *), kg_snapshot_is_live(GtkSnapshot *);
     GtkWidgetFields *f = W(child);
     if (f->window || !f->mapped)
         return;
@@ -1629,7 +1630,10 @@ void gtk_widget_snapshot_child(GtkWidget *w, GtkWidget *child, GtkSnapshot *s) {
     if (f->bend && gsk_transform_get_category(f->bend) >= GSK_TRANSFORM_CATEGORY_2D_AFFINE)
         gsk_transform_to_affine(f->bend, &sx, &sy, &dx, &dy);
     GskRenderNode *n = kg_widget_node(child, f->opacity > 0 ? CLAMP(MAX(fabsf(sx), fabsf(sy)), 1, 4) : 1);
-    f->shown_by = PARENT;
+    f->copied = 1;
+    /* A thumbnail that an app makes on the side doesn't take the widget itself away. */
+    if (f->shown_by != ENGINE || kg_snapshot_is_live(s) || is_ours(GTK_WIDGET_GET_CLASS(w)->snapshot))
+        f->shown_by = PARENT;
     if (!n)
         return;
     gtk_snapshot_save(s);
@@ -1680,13 +1684,13 @@ void kg_draw_below(GtkWidget *w) {
             GskRenderNode *below, *above;
             gboolean all = is_ours(c->snapshot), any = FALSE, bends = FALSE;
             for (GtkWidget *i = f->first; i; i = W(i)->next)
-                W(i)->shown_by = all && !W(i)->bend ? ENGINE : NOBODY;
+                W(i)->shown_by = all && !W(i)->bend ? ENGINE : NOBODY, W(i)->copied = 0;
             c->snapshot(w, s);
             for (GtkWidget *i = f->first; i; i = W(i)->next) {
                 if (W(i)->window || !W(i)->mapped)
                     continue;
                 kn_set_elsewhere(kg_node(i), W(i)->shown_by != ENGINE);
-                any |= W(i)->shown_by == PARENT;
+                any |= W(i)->copied;
                 bends |= W(i)->bend != NULL;
             }
             f->pictured = any;

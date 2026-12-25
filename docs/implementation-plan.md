@@ -505,8 +505,8 @@ GTK layer until it is done.
      `kn_error_text` says it in words. Each kind of error is also printed once. `testing/apps/knight-wrong.h` calls
      every function wrongly, and `check.sh` fails if one is missing there. All 109 demos of GTK run without an error.
    - Not in the interface for our own programs yet, as none uses it: accessibility, and layout by a toolkit.
-   - Found on the way, and older than this: GNOME's terminal (`kgx`) shows no text with our GTK. It did on
-     2026-12-24. To be fixed before or with the file that it is about.
+   - Found on the way, and older than this: GNOME's terminal showed no text with our GTK, because `AdwTabView` also
+     draws its page for a thumbnail, which we took for drawing it in the window. Fixed.
 3. The other libraries.
 4. `gtk-shared` and `gtk4` in Rust. The C is replaced one file at a time in the same `libgtk-4.so.1`, so that it always
    runs, and the generator writes Rust. Each file is done when the comparison with stock GTK is no worse than before.
