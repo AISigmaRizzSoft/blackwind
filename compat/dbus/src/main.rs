@@ -19,7 +19,8 @@ mod tray;
 mod wire;
 
 use broker::Broker;
-use bwbus::{until_session_ends, Bus};
+use bw_abi::keep;
+use bwbus::{until_session_ends, Bus, Call, HAND_OVER, SYSTEMB};
 use bwos::gpu::{read_with_handles, write_with_handles};
 use bwos::unix::Watch;
 use bwos::{wait, Wait};
@@ -181,10 +182,27 @@ impl App {
     }
 }
 
+keep!(struct App { stream, open, known, takes_handles, input, handles, output, passed });
+keep!(struct Server { id, broker, apps, last, notifications, tray, portal });
+
+/// All that the next version of this program has to know.
+struct Whole {
+    bus: Bus,
+    /// By which systemb has asked for it.
+    call: Call,
+    listener: Watch<UnixListener>,
+    server: Server,
+}
+keep!(struct Whole { bus, call, listener, server });
+
+const SERVICES: [&str; 3] = [notifications::NAME, tray::NAME, portal::NAME];
+
 struct Server {
     id: String,
     broker: Broker,
     apps: BTreeMap<u32, App>,
+    /// The number of the last one.
+    last: u32,
     notifications: Notifications,
     tray: Tray,
     portal: Portal,
@@ -271,36 +289,54 @@ fn listen(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-fn run() -> Result<()> {
+fn begin() -> Result<(Bus, Watch<UnixListener>, Server)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [name] = &args[..] else { return Err(Error::other("usage: bw-dbus NAME")) };
     let mut bus = Bus::connect()?;
     let listener = Watch(listen(&socket_path(name)?)?);
     // Only has to be different from other buses.
     let id = format!("{:032x}", std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos());
-    let broker = Broker::new(&id, &[notifications::NAME, tray::NAME, portal::NAME], &tray::LISTEN);
-    let mut s = Server {
+    let broker = Broker::new(&id, &SERVICES, &tray::LISTEN);
+    let s = Server {
         id,
         broker,
         apps: BTreeMap::new(),
+        last: 0,
         notifications: Notifications::default(),
         tray: Tray::default(),
         portal: Portal::default(),
     };
-    let mut last = 0u32;
     bus.ready()?;
+    Ok((bus, listener, s))
+}
+
+fn run(earlier: Option<Whole>) -> Result<()> {
+    let (mut bus, mut listener, mut s) = match earlier {
+        Some(mut w) => {
+            w.bus.took_over(&w.call)?;
+            w.server.broker.provide(&SERVICES);
+            (w.bus, w.listener, w.server)
+        }
+        None => begin()?,
+    };
     loop {
+        let mut hands_over = None;
         while let Some(call) = bus.next_call()? {
-            // Many apps end when their connection does.
-            let answer = match call.member == bwbus::HAND_OVER {
-                true => bwbus::map([(bwbus::STAYS, "apps are connected".into())]),
-                false => bwbus::map([]),
-            };
-            bus.reply(&call, Ok((answer, vec![])))?;
+            if call.member == HAND_OVER && call.from == SYSTEMB {
+                hands_over = Some(call);
+                continue;
+            }
+            bus.reply(&call, Ok((bwbus::map([]), vec![])))?;
             s.tray.told(&mut s.broker, &call);
             s.portal.told(&mut s.broker, &call);
         }
         s.deliver(&mut bus)?;
+        if let Some(call) = hands_over {
+            let all = Whole { bus, call, listener, server: s };
+            all.bus.hand_over(&all.call, &all)?;
+            // It didn't work.
+            (bus, listener, s) = (all.bus, all.listener, all.server);
+        }
         let ids: Vec<u32> = s.apps.keys().copied().collect();
         let mut sources = vec![Wait::read(bus.source())];
         sources.extend(s.apps.values().map(|a| Wait {
@@ -332,9 +368,9 @@ fn run() -> Result<()> {
                 let (user, process) = bwos::unix::peer(&stream)?;
                 if user == bwos::unix::user() {
                     stream.set_nonblocking(true)?;
-                    last = last.checked_add(1).ok_or_else(|| Error::other("too many connections"))?;
-                    s.broker.join(last, user, process);
-                    s.apps.insert(last, App::new(stream));
+                    s.last = s.last.checked_add(1).ok_or_else(|| Error::other("too many connections"))?;
+                    s.broker.join(s.last, user, process);
+                    s.apps.insert(s.last, App::new(stream));
                 }
             }
         }
@@ -343,7 +379,8 @@ fn run() -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    until_session_ends(run())
+    let earlier = bw_abi::take_over::<Whole>();
+    until_session_ends(run(earlier))
 }
 
 #[cfg(test)]

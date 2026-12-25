@@ -12,6 +12,7 @@
 mod wire;
 
 use bwbus::{until_session_ends, Bus};
+use bwos::{unix::Watch, wait, Wait};
 use std::io::{Error, Read, Result, Write};
 use std::os::unix::net::UnixStream;
 use wire::{Message, Writer, CALL, ERROR, NO_REPLY, SIGNAL};
@@ -24,6 +25,7 @@ const SECOND: &str = "/org/example/second";
 const SIDE: u32 = 44;
 
 struct App {
+    bus: Bus,
     stream: UnixStream,
     input: Vec<u8>,
     serial: u32,
@@ -84,6 +86,12 @@ impl App {
             if let Some(n) = Message::length(&self.input).map_err(bad)?.filter(|n| *n <= self.input.len()) {
                 let bytes: Vec<u8> = self.input.drain(..n).collect();
                 return Message::parse(&bytes).map_err(bad);
+            }
+            while let Some(call) = self.bus.next_call()? {
+                self.bus.reply(&call, Err("no methods here".into()))?;
+            }
+            if !wait(&[Wait::read(&Watch(&self.stream)), Wait::read(self.bus.source())], None)?[0] {
+                continue;
             }
             let mut part = [0; 4096];
             match self.stream.read(&mut part)? {
@@ -175,7 +183,7 @@ impl App {
 }
 
 fn run() -> Result<()> {
-    let mut bus = Bus::connect()?;
+    let bus = Bus::connect()?;
     let socket = std::env::args().nth(1).ok_or_else(|| Error::other("usage: bw-test-tray SOCKET"))?;
     let folder = std::env::var("XDG_RUNTIME_DIR").map_err(Error::other)?;
     let mut stream = UnixStream::connect(std::path::Path::new(&folder).join(socket))?;
@@ -186,12 +194,12 @@ fn run() -> Result<()> {
         stream.read_exact(&mut byte)?;
         line.extend(byte);
     }
-    let mut app = App { stream, input: vec![], serial: 0, clicks: 0, attention: false, away: false };
+    let mut app = App { bus, stream, input: vec![], serial: 0, clicks: 0, attention: false, away: false };
     app.call(DBUS, "/org/freedesktop/DBus", "Hello", None)?;
     for path in [FIRST, SECOND] {
         app.call(WATCHER, "/StatusNotifierWatcher", "RegisterStatusNotifierItem", Some(path))?;
     }
-    bus.ready()?;
+    app.bus.ready()?;
     loop {
         let m = app.next()?;
         if m.kind == ERROR {

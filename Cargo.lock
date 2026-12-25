@@ -85,6 +85,7 @@ dependencies = [
 name = "bw-dbus"
 version = "0.1.0"
 dependencies = [
+ "bw-abi",
  "bwbus",
  "bwos",
 ]
@@ -271,6 +272,7 @@ dependencies = [
 name = "bwtest"
 version = "0.1.0"
 dependencies = [
+ "bw-abi",
  "bw-native",
  "bw32",
  "bwbus",

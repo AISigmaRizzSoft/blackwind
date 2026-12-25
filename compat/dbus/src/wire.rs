@@ -37,12 +37,26 @@ fn ensure(good: bool) -> Res<()> {
 #[derive(Clone, Debug, Default)]
 pub struct Handles(pub Rc<Vec<OwnedFd>>);
 
+impl bw_abi::Keep for Handles {
+    fn write(&self, out: &mut bw_abi::Out) -> bw_abi::State {
+        self.0.write(out)
+    }
+    fn read(state: &bw_abi::State, from: &mut bw_abi::In) -> Result<Self, String> {
+        bw_abi::Keep::read(state, from).map(Handles)
+    }
+}
+
 /// They are only numbers, and different ones in each program.
 impl PartialEq for Handles {
     fn eq(&self, other: &Handles) -> bool {
         self.0.len() == other.0.len()
     }
 }
+
+bw_abi::keep!(struct Message {
+    big_endian, kind, flags, serial, path, interface, member, error, reply_to, destination, sender, signature, body,
+    expects, handles
+});
 
 /// An empty text means that there is no such field.
 #[derive(Clone, Debug, Default, PartialEq)]

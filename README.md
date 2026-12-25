@@ -215,12 +215,12 @@ asked to end and have 4 seconds to save it. "Open apps again" in the settings, o
 `./install.sh` can run while you use BlackWind. A little later the shell says that another version is installed, and
 "Restart BlackWind" in the ⋮ menu changes to it. Your windows stay as they are, also if you are just dragging one.
 
-- systemb and the compositor write down all that they know, and the new version of each goes on from there in the same
+- systemb, the compositor and `dbus` write down all that they know, and the new version of each goes on from there in the same
   process, with all connections open. It first tries whether it can read that. If not, the old one simply goes on.
 - The shell, the lock screen, and the program that drives the screen start again. What was open in the shell closes, such
   as a menu, and monitors may blink. A locked screen stays locked.
-- The parts that apps of other systems are connected to stay the old version until you log in again: `wayland`, `x11`,
-  `win32` and `dbus`. So does `nested`. The notification at the end lists them.
+- The parts that windows of other systems' apps are connected to stay the old version until you log in again:
+  `wayland`, `x11` and `win32`. So does `nested`. The notification at the end lists them.
 - If an update changes how the compositor talks to programs, it needs a new session, and the notification says so.
 - `~/.local/state/blackwind/session.log` says what happened.
 

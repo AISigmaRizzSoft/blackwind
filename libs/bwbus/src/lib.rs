@@ -129,7 +129,7 @@ impl Bus {
     pub fn hand_over(&self, call: &Call, state: &impl Keep) -> Result<()> {
         let program = call.body.get("program").and_then(Value::str).unwrap_or_default();
         let why = bw_abi::hand_over(program.as_ref(), state);
-        self.reply(call, Err(why.to_string()))
+        self.reply(call, Ok((map([(STAYS, why.to_string().as_str().into())]), vec![])))
     }
 
     /// The new version runs.

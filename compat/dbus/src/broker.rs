@@ -115,6 +115,13 @@ struct Owner {
     replaceable: bool,
 }
 
+bw_abi::keep!(struct Rule { kind, sender, interface, member, path, below, arguments });
+bw_abi::keep!(struct Peer { said_hello, user, process, handles, rules });
+bw_abi::keep!(struct Owner { peer, replaceable });
+bw_abi::keep!(struct Broker {
+    id, serial, peers, names, waiting, out, calls, answers, heard
+} new { listen: &crate::tray::LISTEN });
+
 pub struct Broker {
     id: String,
     serial: u32,
@@ -142,18 +149,29 @@ impl Broker {
     /// `services` are names that belong to us. We also get signals of these
     /// interfaces.
     pub fn new(id: &str, services: &[&str], listen: &'static [&'static str]) -> Broker {
-        let us = || vec![Owner { peer: US, replaceable: false }];
-        Broker {
+        let mut new = Broker {
             id: id.into(),
             serial: 0,
             peers: BTreeMap::new(),
-            names: services.iter().map(|s| (s.to_string(), us())).collect(),
+            names: BTreeMap::new(),
             waiting: BTreeSet::new(),
             out: vec![],
             calls: vec![],
             answers: vec![],
             heard: vec![],
             listen,
+        };
+        new.provide(services);
+        new
+    }
+
+    /// These names are ours. The version before this one may not have had them all.
+    pub fn provide(&mut self, services: &[&str]) {
+        for s in services {
+            let owners = self.names.entry(s.to_string()).or_default();
+            if owners.first().is_none_or(|o| o.peer != US) {
+                owners.insert(0, Owner { peer: US, replaceable: false });
+            }
         }
     }
 

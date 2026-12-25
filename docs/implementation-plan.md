@@ -593,9 +593,9 @@ which they load, still does.
 - Going on as another version without a new session. It came later. A program describes all its state in a form that
   says what is what (`bw_abi::Keep`, with the macro `keep!`), so that versions may differ in it. `bw_abi::hand_over`
   first runs the new program to try whether it can read that, and then replaces the old one in the same process, whose
-  handles stay open. systemb begins with itself and then asks the others (`systemb/src/update.rs`). It and the compositor
-  can do this (`compositor/src/desktop/keep.rs`). While the shell starts again, the compositor keeps the pictures of its
-  panels, so that nothing changes its size. Still to do, in this order: `dbus`, `win32`, `x11`, `wayland`, and `bw-screen`,
+  handles stay open. systemb begins with itself and then asks the others (`systemb/src/update.rs`). It, the compositor
+  (`compositor/src/desktop/keep.rs`) and `dbus` can do this. While the shell starts again, the compositor keeps the pictures of its
+  panels, so that nothing changes its size. Still to do, in this order: `win32`, `x11`, `wayland`, and `bw-screen`,
   which starts again for now. `update*.yaml` test it.
 - An overview of all workspaces, their names, and dragging windows between them. The workspaces themselves came later
   (`compositor/src/spaces.rs`): each monitor has a row of its own, which only the compositor knows. Layers don't, so

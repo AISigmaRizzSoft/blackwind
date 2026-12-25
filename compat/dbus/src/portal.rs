@@ -35,6 +35,9 @@ struct Request {
     path: String,
 }
 
+bw_abi::keep!(struct Request { app, path });
+bw_abi::keep!(struct Portal { requests, last });
+
 #[derive(Default)]
 pub struct Portal {
     /// By the numbers that the shell knows them by.

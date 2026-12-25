@@ -472,6 +472,39 @@ impl Keep for Channel {
     }
 }
 
+/// What programs for apps of other systems have open, which they know by its number too.
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    macro_rules! descriptors {
+        ($($t:ty),*) => {$(
+            impl Keep for $t {
+                fn write(&self, out: &mut Out) -> State {
+                    out.handle(self.as_raw_fd().into())
+                }
+                fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
+                    let number = from.handle(state)?.into_number();
+                    // SAFETY: it was just given up.
+                    Ok(unsafe { OwnedFd::from_raw_fd(number as i32) }.into())
+                }
+            }
+        )*};
+    }
+    descriptors!(OwnedFd, UnixStream, UnixListener);
+
+    impl<T: Keep + AsFd> Keep for bwos::unix::Watch<T> {
+        fn write(&self, out: &mut Out) -> State {
+            self.0.write(out)
+        }
+        fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
+            T::read(state, from).map(bwos::unix::Watch)
+        }
+    }
+}
+
 impl Keep for SharedMemory {
     fn write(&self, out: &mut Out) -> State {
         let (.., number, writable) = self.parts();

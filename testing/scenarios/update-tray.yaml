@@ -1,0 +1,15 @@
+# Apps on D-Bus don't notice when BlackWind goes on as its installed version, and their icons come back.
+session: ../sessions/tray.yaml
+steps:
+  - pause: 500
+  - expect-screen: before
+  - call: {program: systemb, member: update}
+  - pause: 2500
+  - expect-screen: updated
+  - move: [543, 580]
+  - click: left
+  - pause: 300
+  - click: right
+  - wait-focus: Menu
+  - pause: 300
+  - expect-screen: menu

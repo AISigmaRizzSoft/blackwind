@@ -25,6 +25,8 @@ pub struct Notifications {
     last: u32,
 }
 
+bw_abi::keep!(struct Notifications { last });
+
 /// Apps may send a little HTML, even though we say that we don't take it.
 fn plain(text: &str) -> String {
     let (mut out, mut rest) = (String::new(), text);

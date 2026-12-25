@@ -83,6 +83,25 @@ enum Question {
     Menu,
 }
 
+bw_abi::keep!(
+    enum Icon {
+        None,
+        File(name),
+        Pixels(w, h, pixels),
+    }
+);
+bw_abi::keep!(struct Look { title, icon, attention });
+bw_abi::keep!(struct Item { app, name, path, look, shown, menu, only_menu, asked, changed, menu_asked });
+bw_abi::keep!(
+    enum Question {
+        Properties,
+        Activate(x, y),
+        AboutToShow,
+        Menu,
+    }
+);
+bw_abi::keep!(struct Tray { items, last, questions, watching, alone });
+
 #[derive(Default)]
 pub struct Tray {
     /// By the numbers that the shell knows them by.
