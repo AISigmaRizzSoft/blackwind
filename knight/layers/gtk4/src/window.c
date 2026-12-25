@@ -67,11 +67,14 @@ static void wanted_size(GtkWindow *w, int *width, int *height, gboolean least) {
     GtkWidget *me = GTK_WIDGET(w);
     int dw = least ? 0 : F(w)->default_width, dh = least ? 0 : F(w)->default_height, nw, nh;
     gtk_widget_measure(me, GTK_ORIENTATION_HORIZONTAL, -1, width, &nw, NULL, NULL);
+    void kg_screen_size(int *w, int *h);
+    int most_w, most_h;
+    kg_screen_size(&most_w, &most_h);
     if (!least)
-        *width = MAX(*width, dw > 0 ? dw : nw);
+        *width = MAX(*width, MIN(dw > 0 ? dw : nw, most_w));
     gtk_widget_measure(me, GTK_ORIENTATION_VERTICAL, *width, height, &nh, NULL, NULL);
     if (!least)
-        *height = MAX(*height, dh > 0 ? dh : nh);
+        *height = MAX(*height, MIN(dh > 0 ? dh : nh, most_h));
 }
 
 static gboolean move_focus(GtkWidget *, GtkDirectionType);

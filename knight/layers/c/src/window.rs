@@ -24,6 +24,7 @@ use wayland_client::protocol::{
     wl_data_offer::{self, WlDataOffer},
     wl_data_source::{self, WlDataSource},
     wl_keyboard::{self, WlKeyboard},
+    wl_output::{self, Mode, WlOutput},
     wl_pointer::{self, Axis, WlPointer},
     wl_registry::{self, WlRegistry},
     wl_seat::{self, WlSeat},
@@ -220,6 +221,18 @@ struct State {
     dropped: Option<WlDataOffer>,
     /// What we drag.
     drag: Option<WlDataSource>,
+    screens: Vec<(WlOutput, Screen)>,
+}
+
+/// Where it is and how large in what positions are in, in millimetres, in thousandths of a hertz, and its name.
+#[derive(Clone, Default)]
+pub struct Screen {
+    pub at: (i32, i32),
+    pub size: (i32, i32),
+    pub real: (i32, i32),
+    pub rate: i32,
+    pub scale: i32,
+    pub name: String,
 }
 
 pub struct Windows {
@@ -298,7 +311,12 @@ impl Windows {
             over_us: None,
             dropped: None,
             drag: None,
+            screens: vec![],
         };
+        for g in globals.contents().clone_list().iter().filter(|g| g.interface == WlOutput::interface().name) {
+            let output = globals.registry().bind(g.name, g.version.min(4), &qh, ());
+            state.screens.push((output, Screen { scale: 1, ..Screen::default() }));
+        }
         let compositor = globals.bind(&qh, 1..=5, ()).map_err(failed)?;
         // For the pointer, the keyboard and what can be pasted.
         queue.roundtrip(&mut state).map_err(failed)?;
@@ -662,6 +680,10 @@ impl Windows {
         }
     }
 
+    pub fn screens(&self) -> impl Iterator<Item = &Screen> {
+        self.state.screens.iter().map(|s| &s.1).filter(|s| s.size.0 > 0)
+    }
+
     pub fn formats(&self) -> &[String] {
         let offer = self.state.offers.iter().find(|(o, _)| Some(o) == self.state.offer.as_ref());
         offer.map_or(&[], |(_, f)| f)
@@ -750,6 +772,23 @@ impl Windows {
 }
 
 type Q = QueueHandle<State>;
+
+impl Dispatch<WlOutput, ()> for State {
+    fn event(s: &mut Self, o: &WlOutput, e: wl_output::Event, _: &(), _: &Connection, _: &Q) {
+        let Some((_, screen)) = s.screens.iter_mut().find(|(have, _)| have == o) else { return };
+        match e {
+            wl_output::Event::Geometry { x, y, physical_width, physical_height, .. } => {
+                (screen.at, screen.real) = ((x, y), (physical_width, physical_height));
+            }
+            wl_output::Event::Mode { flags: WEnum::Value(f), width, height, refresh } if f.contains(Mode::Current) => {
+                (screen.size, screen.rate) = ((width, height), refresh);
+            }
+            wl_output::Event::Scale { factor } => screen.scale = factor.max(1),
+            wl_output::Event::Name { name } => screen.name = name,
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<XdgSurface, ()> for State {
     fn event(s: &mut Self, x: &XdgSurface, e: xdg_surface::Event, _: &(), _: &Connection, _: &Q) {

@@ -52,5 +52,5 @@ if [ ! -e "$out/parts/none-yet.o" ] || ! cmp -s "$out/made/missing.c.new" "$out/
 fi
 rm -f "$out/made/missing.c.new"
 cc -shared -o "$out/libgtk-4.so.1" -Wl,-soname,libgtk-4.so.1 -Wl,--no-undefined -Wl,-rpath,'$ORIGIN' "$out"/parts/*.o \
-    -L"$engine" -lknight $(pkg-config --libs gio-unix-2.0 gmodule-2.0 pangocairo pangoft2 gdk-pixbuf-2.0 graphene-gobject-1.0 xkbcommon) -lm
+    -L"$engine" -lknight $(pkg-config --libs gio-unix-2.0 gmodule-2.0 pangocairo pangoft2 gdk-pixbuf-2.0 graphene-gobject-1.0 xkbcommon epoxy) -lm
 ln -sf "$engine/libknight.so" "$out/libknight.so"

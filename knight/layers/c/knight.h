@@ -16,6 +16,16 @@ extern "C" {
 /* Connect to the desktop. 0 if that worked. */
 int kn_open(int version, const char *app);
 
+typedef struct {
+    int x, y, width, height;
+    int real_width, real_height; /* in millimetres, or 0 */
+    int rate;                    /* in thousandths of a hertz, or 0 */
+    int scale;
+    char name[32];
+} KnScreen;
+/* How many there are. The first of them are described. */
+int kn_screens(KnScreen *, int most);
+
 /* ---- Widgets ---- */
 
 typedef uint64_t KnNode; /* 0 is none */

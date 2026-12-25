@@ -13,6 +13,7 @@ static GListStore *monitors;
 static GdkClipboard *clipboards[2];
 static GList *windows;
 static GdkFrameClock *frame_clock;
+static void frame_shown(void);
 static gint64 frame_time, frames;
 static gboolean started;
 
@@ -87,6 +88,7 @@ static gboolean dispatch(GSource *s, GSourceFunc f, gpointer data) {
         case KN_FRAME:
             if (w) {
                 w->waiting = FALSE;
+                frame_shown();
                 if (w->wants)
                     kg_window_wants(w);
             }
@@ -279,15 +281,6 @@ void gdk_app_launch_context_set_icon_name(GdkAppLaunchContext *c, const char *na
 gboolean gdk_display_get_setting(GdkDisplay *d, const char *name, GValue *v) {
     return FALSE;
 }
-gboolean gdk_display_prepare_gl(GdkDisplay *d, GError **error) {
-    g_set_error(error, GDK_GL_ERROR, GDK_GL_ERROR_NOT_AVAILABLE, "OpenGL isn't supported");
-    return FALSE;
-}
-GdkGLContext *gdk_display_create_gl_context(GdkDisplay *d, GError **error) {
-    gdk_display_prepare_gl(d, error);
-    return NULL;
-}
-
 GdkClipboard *gdk_display_get_clipboard(GdkDisplay *d) {
     if (!clipboards[0])
         clipboards[0] = g_object_new(GDK_TYPE_CLIPBOARD, "display", d, NULL);
@@ -299,20 +292,50 @@ GdkClipboard *gdk_display_get_primary_clipboard(GdkDisplay *d) {
     return clipboards[1];
 }
 
-GListModel *gdk_display_get_monitors(GdkDisplay *d) {
-    if (!monitors) {
-        monitors = g_list_store_new(GDK_TYPE_MONITOR);
-        GdkMonitor *m = g_object_new(GDK_TYPE_MONITOR, "display", d, NULL);
+/* What they are like now. Some screens don't say. */
+static void read_monitors(void) {
+    KnScreen all[16];
+    int n = CLAMP(kn_screens(all, G_N_ELEMENTS(all)), 0, (int) G_N_ELEMENTS(all));
+    if (!n) {
+        all[0] = (KnScreen) {0, 0, 1920, 1080, 0, 0, 60000, 1, "Screen-1"};
+        n = 1;
+    }
+    for (int i = 0; i < n; i++) {
+        GdkMonitor *m = g_list_model_get_item(G_LIST_MODEL(monitors), i);
+        if (!m) {
+            m = g_object_new(GDK_TYPE_MONITOR, "display", display, NULL);
+            GDK_MONITOR_P(m)->geometry = g_new0(GdkRectangle, 1);
+            GDK_MONITOR_P(m)->valid = TRUE;
+            g_list_store_append(monitors, m);
+        }
         GdkMonitorFields *f = GDK_MONITOR_P(m);
-        f->geometry = g_boxed_copy(GDK_TYPE_RECTANGLE, &(GdkRectangle) {0, 0, 1920, 1080});
-        f->connector = g_strdup("Screen-1");
-        f->refresh_rate = 60000;
-        f->scale = f->scale_factor = 1;
-        f->valid = TRUE;
-        g_list_store_append(monitors, m);
+        *f->geometry = (GdkRectangle) {all[i].x, all[i].y, all[i].width, all[i].height};
+        f->width_mm = all[i].real_width, f->height_mm = all[i].real_height;
+        f->refresh_rate = all[i].rate;
+        f->scale = f->scale_factor = all[i].scale;
+        if (g_strcmp0(f->connector, all[i].name)) {
+            g_free(f->connector);
+            f->connector = g_strdup(all[i].name);
+        }
         g_object_unref(m);
     }
+}
+GListModel *gdk_display_get_monitors(GdkDisplay *d) {
+    if (!monitors)
+        monitors = g_list_store_new(GDK_TYPE_MONITOR);
+    read_monitors();
     return G_LIST_MODEL(monitors);
+}
+/* The room that a new window has at most */
+void kg_screen_size(int *w, int *h) {
+    *w = *h = 0;
+    GListModel *all = gdk_display_get_monitors(display);
+    for (guint i = 0; i < g_list_model_get_n_items(all); i++) {
+        GdkMonitor *m = g_list_model_get_item(all, i);
+        *w = MAX(*w, GDK_MONITOR_P(m)->geometry->width);
+        *h = MAX(*h, GDK_MONITOR_P(m)->geometry->height);
+        g_object_unref(m);
+    }
 }
 GdkMonitor *gdk_display_get_monitor_at_surface(GdkDisplay *d, GdkSurface *s) {
     GdkMonitor *m = g_list_model_get_item(gdk_display_get_monitors(d), 0);
@@ -388,23 +411,77 @@ void gdk_frame_clock_request_phase(GdkFrameClock *c, GdkFrameClockPhase p) {
 }
 void gdk_frame_clock_begin_updating(GdkFrameClock *c) {}
 void gdk_frame_clock_end_updating(GdkFrameClock *c) {}
-double gdk_frame_clock_get_fps(GdkFrameClock *c) {
-    return 60;
+/* The last frames, for apps that measure themselves */
+struct _GdkFrameTimings {
+    int refs;
+    gint64 number, at, shown;
+};
+static GdkFrameTimings *history[128];
+
+GdkFrameTimings *gdk_frame_timings_ref(GdkFrameTimings *t) {
+    t->refs++;
+    return t;
+}
+void gdk_frame_timings_unref(GdkFrameTimings *t) {
+    if (!--t->refs)
+        g_free(t);
+}
+static gint64 interval_now(void) {
+    int rate = gdk_monitor_get_refresh_rate(gdk_display_get_monitor_at_surface(display, NULL));
+    return rate > 0 ? 1000000000LL / rate : 16667;
+}
+static void remember_frame(void) {
+    GdkFrameTimings **t = &history[frames % G_N_ELEMENTS(history)];
+    if (*t)
+        gdk_frame_timings_unref(*t);
+    *t = g_new0(GdkFrameTimings, 1);
+    **t = (GdkFrameTimings) {1, frames, frame_time, 0};
+}
+static void frame_shown(void) {
+    GdkFrameTimings *t = history[frames % G_N_ELEMENTS(history)];
+    if (t && !t->shown)
+        t->shown = kg_now();
+}
+gint64 gdk_frame_timings_get_frame_counter(GdkFrameTimings *t) {
+    return t->number;
+}
+gboolean gdk_frame_timings_get_complete(GdkFrameTimings *t) {
+    return t->shown || t->number < frames;
+}
+gint64 gdk_frame_timings_get_frame_time(GdkFrameTimings *t) {
+    return t->at;
+}
+gint64 gdk_frame_timings_get_presentation_time(GdkFrameTimings *t) {
+    return t->shown;
+}
+gint64 gdk_frame_timings_get_predicted_presentation_time(GdkFrameTimings *t) {
+    return t->shown ? t->shown : t->at + interval_now();
+}
+gint64 gdk_frame_timings_get_refresh_interval(GdkFrameTimings *t) {
+    return interval_now();
 }
 gint64 gdk_frame_clock_get_history_start(GdkFrameClock *c) {
-    return frames;
+    return MAX(1, frames + 1 - (gint64) G_N_ELEMENTS(history));
 }
 GdkFrameTimings *gdk_frame_clock_get_timings(GdkFrameClock *c, gint64 frame) {
-    return NULL;
+    if (frame < 0)
+        return NULL;
+    GdkFrameTimings *t = history[frame % G_N_ELEMENTS(history)];
+    return t && t->number == frame ? t : NULL;
 }
 GdkFrameTimings *gdk_frame_clock_get_current_timings(GdkFrameClock *c) {
-    return NULL;
+    return gdk_frame_clock_get_timings(c, frames);
+}
+double gdk_frame_clock_get_fps(GdkFrameClock *c) {
+    gint64 first = MAX(gdk_frame_clock_get_history_start(c), frames - 60);
+    GdkFrameTimings *from = gdk_frame_clock_get_timings(c, first), *to = gdk_frame_clock_get_current_timings(c);
+    return from && to && to->at > from->at ? (to->number - from->number) * 1e6 / (to->at - from->at) : 0;
 }
 void gdk_frame_clock_get_refresh_info(GdkFrameClock *c, gint64 base, gint64 *interval, gint64 *next) {
     if (interval)
-        *interval = 16667;
+        *interval = interval_now();
     if (next)
-        *next = base + 16667;
+        *next = base + interval_now();
 }
 
 static gboolean draw(gpointer data) {
@@ -415,6 +492,7 @@ static gboolean draw(gpointer data) {
     w->wants = FALSE;
     frame_time = kg_now();
     frames++;
+    remember_frame();
     GtkWidget *widget = g_object_ref(w->widget);
     g_signal_emit_by_name(kg_clock(), "update");
     kg_run_ticks(widget);
@@ -636,9 +714,6 @@ cairo_surface_t *gdk_surface_create_similar_surface(GdkSurface *s, cairo_content
 }
 GdkCairoContext *gdk_surface_create_cairo_context(GdkSurface *s) {
     return g_object_new(kg_subtype(GDK_TYPE_CAIRO_CONTEXT, "KgCairoContext", NULL), NULL);
-}
-GdkGLContext *gdk_surface_create_gl_context(GdkSurface *s, GError **error) {
-    return gdk_display_create_gl_context(display, error);
 }
 gboolean gdk_surface_translate_coordinates(GdkSurface *from, GdkSurface *to, double *x, double *y) {
     return from == to;

@@ -76,6 +76,12 @@ typedef struct {
 #define GTK_ASSISTANT_FIELDS GListStore *list; GtkWidget *bar, *side, *stack, *area, *first, *buttons[6]; GtkAssistantPage *now; \
     GSList *seen; gboolean done; GtkAssistantPageFunc next; gpointer data; GDestroyNotify gone;
 #define GTK_ASSISTANT_PAGE_FIELDS GtkAssistant *in; GtkWidget *label;
+#define GDK_GL_CONTEXT_FIELDS void *context; GdkDisplay *screen; GdkSurface *of; int major, minor, has_major, has_minor; \
+    gboolean debug, forward, legacy;
+#define GDK_GL_TEXTURE_FIELDS GDestroyNotify gone; gpointer data;
+#define GSK_GL_SHADER_FIELDS GPtrArray *all; int textures, size; guint program; GError *wrong;
+#define GTK_GL_AREA_FIELDS GError *error; int major, minor, wide, high; guint frame, texture, depth; \
+    gboolean resized, wanted; GdkTexture *shown;
 #define GTK_PANED_FIELDS GtkWidget *handle; double grab; gboolean dragging; int space, last;
 #define GTK_ACTION_BAR_FIELDS GtkWidget *box, *start, *end, *revealer;
 #define GTK_WINDOW_CONTROLS_FIELDS GtkWidget *root;

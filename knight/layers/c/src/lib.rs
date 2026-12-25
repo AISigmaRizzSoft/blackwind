@@ -881,6 +881,30 @@ unsafe extern "C" fn kn_copy(formats: *const *const c_char, count: c_int) {
     windows(|w| w.copy(&formats))
 }
 
+#[repr(C)]
+struct KnScreen {
+    place: [c_int; 4],
+    real: [c_int; 2],
+    rate: c_int,
+    scale: c_int,
+    name: [c_char; 32],
+}
+
+#[no_mangle]
+unsafe extern "C" fn kn_screens(out: *mut KnScreen, most: c_int) -> c_int {
+    with(0, |l| {
+        let all: Vec<_> = l.windows.screens().cloned().collect();
+        for (i, s) in all.iter().enumerate().take(if out.is_null() { 0 } else { most.max(0) as usize }) {
+            let (w, h) = (s.size.0 / s.scale, s.size.1 / s.scale);
+            let mut name = [0; 32];
+            copy_text(&mut name, &s.name);
+            let (place, real) = ([s.at.0, s.at.1, w, h], [s.real.0, s.real.1]);
+            unsafe { out.add(i).write(KnScreen { place, real, rate: s.rate, scale: s.scale, name }) };
+        }
+        Some(all.len() as c_int)
+    })
+}
+
 #[no_mangle]
 unsafe extern "C" fn kn_formats(buffer: *mut c_char, size: c_int) -> c_int {
     let all = with(String::new(), |l| Some(l.windows.formats().join("\n")));

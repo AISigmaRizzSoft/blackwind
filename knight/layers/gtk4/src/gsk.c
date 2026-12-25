@@ -341,6 +341,8 @@ struct _GskRenderNode {
     char *message;
     GskPath *path;
     GskStroke *stroke;
+    GskGLShader *shader;
+    GBytes *args;
 };
 
 GType gsk_render_node_get_type(void) {
@@ -410,6 +412,8 @@ void gsk_render_node_unref(GskRenderNode *n) {
     g_free(n->message);
     g_clear_pointer(&n->path, gsk_path_unref);
     gsk_stroke_free(n->stroke);
+    g_clear_object(&n->shader);
+    g_clear_pointer(&n->args, g_bytes_unref);
     g_type_free_instance(&n->instance);
 }
 void gsk_render_node_get_bounds(GskRenderNode *n, graphene_rect_t *b) {
@@ -620,6 +624,27 @@ GskRenderNode *gsk_cross_fade_node_new(GskRenderNode *start, GskRenderNode *end,
     GskRenderNode *n = of_two(NEW(cross_fade, CROSS_FADE, NULL), start, end);
     n->v[0] = CLAMP(progress, 0, 1);
     return n;
+}
+GskRenderNode *gsk_gl_shader_node_new(GskGLShader *shader, const graphene_rect_t *b, GBytes *args, GskRenderNode **kids,
+                                      guint count) {
+    GskRenderNode *n = NEW(gl_shader, GL_SHADER, b);
+    n->shader = g_object_ref(shader);
+    n->args = g_bytes_ref(args);
+    for (guint i = 0; i < count; i++)
+        with_child(n, kids[i]);
+    return n;
+}
+guint gsk_gl_shader_node_get_n_children(const GskRenderNode *n) {
+    return n->count;
+}
+GskRenderNode *gsk_gl_shader_node_get_child(const GskRenderNode *n, guint i) {
+    return n->kids[i];
+}
+GskGLShader *gsk_gl_shader_node_get_shader(const GskRenderNode *n) {
+    return n->shader;
+}
+GBytes *gsk_gl_shader_node_get_args(const GskRenderNode *n) {
+    return n->args;
 }
 GskRenderNode *gsk_mask_node_new(GskRenderNode *source, GskRenderNode *mask, GskMaskMode mode) {
     GskRenderNode *n = of_two(NEW(mask, MASK, NULL), source, mask);
@@ -892,6 +917,44 @@ static cairo_surface_t *pixels(GskRenderNode *n, const graphene_rect_t *r, int *
     cairo_destroy(c);
     cairo_surface_flush(s);
     return s;
+}
+
+cairo_surface_t *kg_shader_draw(GskGLShader *, GBytes *args, int w, int h, float across, float down, cairo_surface_t **in,
+                                int count);
+static void shader(cairo_t *c, const GskRenderNode *n) {
+    const graphene_rect_t *b = &n->bounds;
+    double sx, sy, dx = 1, dy = 1;
+    cairo_matrix_t m;
+    cairo_get_matrix(c, &m);
+    sx = hypot(m.xx, m.yx), sy = hypot(m.xy, m.yy);
+    cairo_surface_get_device_scale(cairo_get_group_target(c), &dx, &dy);
+    int w = CLAMP(ceil(b->size.width * sx * dx), 1, 8192), h = CLAMP(ceil(b->size.height * sy * dy), 1, 8192);
+    cairo_surface_t *in[4];
+    int count = MIN(n->count, 4);
+    for (int i = 0; i < count; i++) {
+        in[i] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+        cairo_t *k = cairo_create(in[i]);
+        cairo_scale(k, w / b->size.width, h / b->size.height);
+        cairo_translate(k, -b->origin.x, -b->origin.y);
+        gsk_render_node_draw(n->kids[i], k);
+        cairo_destroy(k);
+        cairo_surface_flush(in[i]);
+    }
+    cairo_surface_t *out = kg_shader_draw(n->shader, n->args, w, h, b->size.width, b->size.height, in, count);
+    cairo_translate(c, b->origin.x, b->origin.y);
+    if (out) {
+        cairo_scale(c, b->size.width / w, b->size.height / h);
+        cairo_set_source_surface(c, out, 0, 0);
+        cairo_paint(c);
+        cairo_surface_destroy(out);
+    } else {
+        /* As loud as elsewhere */
+        cairo_set_source_rgb(c, 1, 105 / 255.0, 180 / 255.0);
+        cairo_rectangle(c, 0, 0, b->size.width, b->size.height);
+        cairo_fill(c);
+    }
+    for (int i = 0; i < count; i++)
+        cairo_surface_destroy(in[i]);
 }
 
 static void color_matrix(cairo_t *c, const GskRenderNode *n) {
@@ -1230,6 +1293,9 @@ void gsk_render_node_draw(GskRenderNode *n, cairo_t *c) {
         cairo_pop_group_to_source(c);
         cairo_paint(c);
         break;
+    case GSK_GL_SHADER_NODE:
+        shader(c, n);
+        break;
     case GSK_MASK_NODE:
         mask(c, n);
         break;
@@ -1316,6 +1382,7 @@ typedef enum {
     SAVED = 1000,
     ROOT,
     SECOND, /* the first of two children is there */
+    PICTURE, /* for a shader */
 } Special;
 
 typedef struct {
@@ -1335,6 +1402,8 @@ typedef struct {
     char *message;
     GskPath *path;
     GskStroke *stroke;
+    GskGLShader *shader;
+    GBytes *args;
 } State;
 
 #define S(s) GTK_SNAPSHOT_P(s)
@@ -1368,6 +1437,8 @@ static void drop(State *t) {
     g_free(t->message);
     g_clear_pointer(&t->path, gsk_path_unref);
     gsk_stroke_free(t->stroke);
+    g_clear_object(&t->shader);
+    g_clear_pointer(&t->args, g_bytes_unref);
 }
 void gtk_snapshot__finalize(GtkSnapshot *s) {
     for (guint i = 0; i < S(s)->states->len; i++)
@@ -1415,6 +1486,14 @@ void gtk_snapshot_pop(GtkSnapshot *s) {
     }
     g_array_set_size(S(s)->states, S(s)->states->len - 1);
     GskRenderNode *child = collect(&t), *n = NULL;
+    if (t.kind == PICTURE) {
+        guint i = S(s)->states->len;
+        while (i-- > 0 && g_array_index(S(s)->states, State, i).kind != GSK_GL_SHADER_NODE)
+            ;
+        g_ptr_array_add(g_array_index(S(s)->states, State, i).nodes, child);
+        drop(&t);
+        return;
+    }
     if (second(t.kind)) {
         State *next = push(s, SECOND);
         next->of = t.kind;
@@ -1460,6 +1539,10 @@ void gtk_snapshot_pop(GtkSnapshot *s) {
         break;
     case GSK_MASK_NODE:
         n = gsk_mask_node_new(child, t.first, t.mode);
+        break;
+    case GSK_GL_SHADER_NODE:
+        n = gsk_gl_shader_node_new(t.shader, &t.a, t.args, (GskRenderNode **) t.nodes->pdata,
+                                   MIN(t.nodes->len, (guint) gsk_gl_shader_get_n_textures(t.shader)));
         break;
     default:
         n = gsk_render_node_ref(child);
@@ -1533,9 +1616,14 @@ void gtk_snapshot_append_stroke(GtkSnapshot *s, GskPath *p, const GskStroke *str
 void gtk_snapshot_push_cross_fade(GtkSnapshot *s, double v) {
     push(s, GSK_CROSS_FADE_NODE)->value = v;
 }
+/* One picture after another is popped, and then the shader itself. */
 void gtk_snapshot_push_gl_shader(GtkSnapshot *s, GskGLShader *shader, const graphene_rect_t *b, GBytes *take) {
-    push(s, GSK_DEBUG_NODE);
-    g_bytes_unref(take);
+    State *t = push(s, GSK_GL_SHADER_NODE);
+    t->shader = g_object_ref(shader);
+    t->args = take;
+    t->a = *b;
+    for (int i = gsk_gl_shader_get_n_textures(shader); i > 0; i--)
+        push(s, PICTURE);
 }
 void gtk_snapshot_gl_shader_pop_texture(GtkSnapshot *s) {
     gtk_snapshot_pop(s);
