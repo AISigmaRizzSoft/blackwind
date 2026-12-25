@@ -66,8 +66,8 @@ pub struct Call {
     pub member: String,
     pub body: Value,
     pub handles: Vec<Handle>,
-    grants: Vec<String>,
-    serial: u32,
+    pub(crate) grants: Vec<String>,
+    pub(crate) serial: u32,
 }
 
 impl Call {
@@ -138,9 +138,7 @@ impl Bus {
         if a.nothing {
             return Ok(None);
         }
-        let handles = a.handles();
-        let Message { serial, peer, member, grants, body, .. } = a.packet.message().ok_or_else(abi::damaged)?;
-        Ok(Some(Call { from: peer, member, body, handles, grants, serial }))
+        a.call().map(Some)
     }
 
     pub fn reply(&self, call: &Call, result: std::result::Result<(Value, Vec<Handle>), String>) -> Result<()> {

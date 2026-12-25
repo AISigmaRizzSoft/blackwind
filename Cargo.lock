@@ -41,10 +41,25 @@ dependencies = [
 name = "bw-app"
 version = "0.1.0"
 dependencies = [
+ "bw-abi",
  "bw-native",
  "bwbus",
  "bwos",
  "knight",
+ "stabby",
+]
+
+[[package]]
+name = "bw-app-shared"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "bw-app",
+ "bw-native",
+ "bwbus",
+ "bwos",
+ "knight",
+ "stabby",
  "xkbcommon",
  "yaml-rust2",
 ]

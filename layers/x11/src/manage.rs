@@ -945,9 +945,9 @@ impl Server {
         let theirs = px >= 0 && py >= 0 && px < outer.w() && py < outer.h();
         let mut ours = above > 0 && !theirs && !busy;
         if let Some(f) = &mut top.frame {
-            ours |= f.holds;
+            ours |= f.holds();
             f.point(ours.then_some((x, y - above + f.height)));
-            top.dirty |= f.ui.needs_paint();
+            top.dirty |= f.needs_paint();
         }
         let at = (w.x + px, w.y + py);
         let bounds = (outer.w() + more_w, outer.h() + more_h);
@@ -962,8 +962,8 @@ impl Server {
         let top = self.windows.get_mut(&id).and_then(|w| w.top.as_mut());
         if let Some((f, dirty)) = top.and_then(|t| Some((t.frame.as_mut()?, &mut t.dirty))) {
             f.point(None);
-            f.holds = false;
-            *dirty |= f.ui.needs_paint();
+            f.set_holds(false);
+            *dirty |= f.needs_paint();
         }
     }
 
@@ -975,10 +975,10 @@ impl Server {
         let (left, above, more_w, more_h) = top.added();
         let state = top.state;
         let Some(f) = &mut top.frame else { return };
-        f.holds = pressed;
+        f.set_holds(pressed);
         let edges = if left > 0 { edges(x, y, w.w + more_w, w.h + more_h) } else { 0 };
         if edges != 0 && pressed && button == 1 {
-            f.holds = false;
+            f.set_holds(false);
             let r = self.display.start_resize(slot, edges);
             self.sent(r);
             return;

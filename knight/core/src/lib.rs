@@ -46,6 +46,19 @@ impl Fonts {
         Fonts::some((abi::functions().fonts_in_folder)(name.into()))
     }
 
+    /// Give them to another of our libraries.
+    #[doc(hidden)]
+    pub fn into_raw(self) -> *mut () {
+        std::mem::ManuallyDrop::new(self).raw
+    }
+
+    /// # Safety
+    /// The pointer has to come from [`Fonts::into_raw`], and be used once.
+    #[doc(hidden)]
+    pub unsafe fn from_raw(raw: *mut ()) -> Fonts {
+        Fonts { raw }
+    }
+
     fn some(raw: *mut ()) -> Option<Fonts> {
         (!raw.is_null()).then_some(Fonts { raw })
     }
@@ -73,6 +86,19 @@ impl Ui {
     /// A window with a vertical box in it.
     pub fn new(fonts: Fonts, title: &str) -> Ui {
         Ui { raw: (abi::functions().ui_new)(fonts.raw, title.into()) }
+    }
+
+    /// For a program to use a window that another of our libraries has.
+    #[doc(hidden)]
+    pub fn raw(&self) -> *mut () {
+        self.raw
+    }
+
+    /// # Safety
+    /// The pointer has to come from [`Ui::raw`], and that one has to stay for as long.
+    #[doc(hidden)]
+    pub unsafe fn borrowed(raw: *mut ()) -> std::mem::ManuallyDrop<Ui> {
+        std::mem::ManuallyDrop::new(Ui { raw })
     }
 
     /// The text of a label or entry.

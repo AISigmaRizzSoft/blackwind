@@ -48,7 +48,8 @@ sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install wine32:
 | `dll.c` | The part that is a Windows DLL, which only loads the rest |
 
 It talks to the layer through [`libs/bw32`](../../libs/bw32), which is MIT and also has a C interface,
-[`bw32.h`](../../libs/bw32/include/bw32.h). All programs of one Wine prefix share a session at the layer. Its
+[`bw32.h`](../../libs/bw32/include/bw32.h). `build.sh` puts that library, `libbw32.so`, next to the driver, where it has to stay.
+All programs of one Wine prefix share a session at the layer. Its
 secret number is kept on Wine's desktop window.
 
 ## Left out

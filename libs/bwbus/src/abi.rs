@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What crosses between programs and `libbwbus.so`. Programs use the rest of this crate instead.
-use crate::{Kind, Message, Value};
-use bw_abi::Outcome;
+use crate::{Call, Kind, Message, Value};
+use bw_abi::{Lent, Outcome, Wired};
 use bwos::Handle;
 use stabby::{string::String as SString, vec::Vec as SVec};
 use std::collections::BTreeMap;
@@ -146,8 +146,85 @@ impl Answer {
         Answer { nothing: true, packet, handles: SVec::new() }
     }
 
+    pub(crate) fn call(self) -> std::io::Result<Call> {
+        let handles = self.handles();
+        let Message { serial, peer, member, grants, body, .. } = self.packet.message().ok_or_else(damaged)?;
+        Ok(Call { from: peer, member, body, handles, grants, serial })
+    }
+
     pub(crate) fn handles(&self) -> Vec<Handle> {
         // SAFETY: they were made by `new`, and this is called once for each answer.
         self.handles.iter().map(|n| unsafe { Handle::from_number(*n) }).collect()
+    }
+}
+
+// For libraries that pass these on.
+
+impl Wired for Value {
+    type Wire = SVec<Node>;
+    type Kept = Value;
+    type Rust<'a> = &'a Value;
+    fn give(v: &Value) -> SVec<Node> {
+        flatten(v)
+    }
+    fn keep(w: SVec<Node>) -> Value {
+        unflatten(&w).expect("a value from a library is one")
+    }
+}
+impl Lent for Value {
+    fn lend(kept: &Value) -> &Value {
+        kept
+    }
+}
+
+/// For good, with its handles
+impl Wired for Call {
+    type Wire = Answer;
+    type Kept = Call;
+    type Rust<'a> = Call;
+    fn give(c: Call) -> Answer {
+        let packet = Packet::new(Kind::Call, c.serial, &c.from, &c.member, &c.grants, &c.body);
+        Answer { nothing: false, packet, handles: c.handles.into_iter().map(Handle::into_number).collect() }
+    }
+    fn keep(w: Answer) -> Call {
+        w.call().expect("a call from a library is one")
+    }
+}
+
+/// Just to say which one is answered
+pub struct Asked;
+
+impl Wired for Asked {
+    type Wire = Packet;
+    type Kept = Call;
+    type Rust<'a> = &'a Call;
+    fn give(c: &Call) -> Packet {
+        Packet::new(Kind::Call, c.serial, &c.from, &c.member, &[], &Value::Bool(false))
+    }
+    fn keep(w: Packet) -> Call {
+        let nothing = SVec::new();
+        Call::keep(Answer { nothing: false, packet: w, handles: nothing })
+    }
+}
+impl Lent for Asked {
+    fn lend(kept: &Call) -> &Call {
+        kept
+    }
+}
+
+/// What another program answered
+pub struct Replied;
+
+impl Wired for Replied {
+    type Wire = Answer;
+    type Kept = (Value, Vec<Handle>);
+    type Rust<'a> = (Value, Vec<Handle>);
+    fn give((v, handles): (Value, Vec<Handle>)) -> Answer {
+        let packet = Packet::new(Kind::Reply, 0, "", "", &[], &v);
+        Answer { nothing: false, packet, handles: handles.into_iter().map(Handle::into_number).collect() }
+    }
+    fn keep(w: Answer) -> (Value, Vec<Handle>) {
+        let handles = w.handles();
+        (w.packet.message().expect("an answer from a library is one").body, handles)
     }
 }

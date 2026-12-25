@@ -43,6 +43,7 @@ This is an engineering summary, not legal advice.
 
 Our own libraries use [stabby](https://github.com/ZettaScaleLabs/stabby) between each other, under Apache-2.0. The
 FSF considers that incompatible with GPL-2.0-only, so the GTK and Qt replacements, which apps link to, don't use it.
+Neither does the driver for Wine. What they load, `libknight.so` and `libbw32.so`, does.
 
 ## The X11 layer's font
 

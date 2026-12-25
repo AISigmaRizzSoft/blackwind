@@ -6,9 +6,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bw-abi.workspace = true
 bwos.workspace = true
 bwbus.workspace = true
 bw-native.workspace = true
 knight.workspace = true
-xkbcommon.workspace = true
-yaml-rust2.workspace = true
+stabby.workspace = true

@@ -58,19 +58,29 @@ macro_rules! as_they_are {
         }
     )*};
 }
-/// Many bytes, copied in one go.
-pub struct Bytes;
+macro_rules! many {
+    ($(#[$doc:meta] $name:ident: $t:ty;)*) => {$(
+        #[$doc]
+        pub struct $name;
 
-impl Wired for Bytes {
-    type Wire = SVec<u8>;
-    type Kept = Vec<u8>;
-    type Rust<'a> = Vec<u8>;
-    fn give(v: Vec<u8>) -> SVec<u8> {
-        v.as_slice().into()
-    }
-    fn keep(w: SVec<u8>) -> Vec<u8> {
-        w.to_vec()
-    }
+        impl Wired for $name {
+            type Wire = SVec<$t>;
+            type Kept = Vec<$t>;
+            type Rust<'a> = Vec<$t>;
+            fn give(v: Vec<$t>) -> SVec<$t> {
+                v.as_slice().into()
+            }
+            fn keep(w: SVec<$t>) -> Vec<$t> {
+                w.to_vec()
+            }
+        }
+    )*};
+}
+many! {
+    /// Many bytes, copied in one go.
+    Bytes: u8;
+    /// The same for pixels.
+    Pixels: u32;
 }
 
 as_they_are!(bool u8 i32 u32 i64 u64 f32 f64 [u32; 4]);

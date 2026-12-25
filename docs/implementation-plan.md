@@ -507,7 +507,17 @@ GTK layer until it is done.
    - Not in the interface for our own programs yet, as none uses it: accessibility, and layout by a toolkit.
    - Found on the way, and older than this: GNOME's terminal showed no text with our GTK, because `AdwTabView` also
      draws its page for a thumbnail, which we took for drawing it in the window. Fixed.
-3. The other libraries.
+3. The other libraries: `libbwwm.so`, `libbw_native.so`, `libbw32.so` and `libbw_app.so`. **Done 2026-12-25:**
+   - The interface crates keep what is only data: types, constants, and how messages look as numbers. Everything
+     that does something is in the library. `testing/libraries.sh` looks for each one's code in all other files.
+   - Large things aren't copied on their way. Pixels and shared memory are lent for the length of a call. What a
+     library keeps for longer, such as a picture that is still on screen, crosses as a `bw_abi::Keepsake`: it can be
+     let go, or asked whether it is still there, without knowing what it is.
+   - A program's windows belong to `libbw_app.so`, and `Session::ui` gives the program the same widgets.
+   - `libbw32.so` has functions for C too, for the Wine driver. They check their arguments like those in `knight.h`:
+     version, sizes, pointers, texts, and whether a connection is one. `build.sh` puts the library next to the driver, for
+     both 64-bit and 32-bit programs.
+   - Two crates stay static: `bwos`, and `bw-abi`, which is what finds the libraries.
 4. `gtk-shared` and `gtk4` in Rust. The C is replaced one file at a time in the same `libgtk-4.so.1`, so that it always
    runs, and the generator writes Rust. Each file is done when the comparison with stock GTK is no worse than before.
 5. Only then the rest of GTK 4 (printing, recent files, choosing apps and smaller things), and Qt 6.

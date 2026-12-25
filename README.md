@@ -111,8 +111,8 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `libs/bwos` | The only code that calls the operating system |
 | `libs/bw-abi` | Finds and loads our shared libraries, and checks that they fit |
 | `libs/bwbus` | Messages and client for systemb's bus. `shared` in it is the library itself, `libbwbus.so` |
-| `libs/bwwm` | Shared memory protocol between compositor and interface layers |
-| `libs/bw-app` | Connects the engine to a window, the keyboard and the user's settings |
+| `libs/bwwm` | Shared memory protocol between compositor and interface layers: `libbwwm.so`. The other libraries below consist of an interface and `shared` too |
+| `libs/bw-app` | `libbw_app.so`: connects the engine to a window, the keyboard and the user's settings |
 | `knight/core` | libknight for our own programs. `engine` in it has the widgets, CSS, layout, text, drawing, input and accessibility, and `shared` makes `libknight.so` of it |
 | `knight/layers/c` | The part of `libknight.so` for toolkits in other languages: plain C functions that check everything |
 | `knight/layers/wayland` | `libknight_wayland.so`: windows for those toolkits |
@@ -120,11 +120,11 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `systemb` | Session broker |
 | `compositor` | Windows, focus, input, drawing |
 | `screen` | `bw-screen`, which shows that on the computer's own screen, with its keyboard and mouse |
-| `layers/native` | Library for BlackWind's own windows |
+| `layers/native` | `libbw_native.so`: BlackWind's own windows |
 | `layers/wayland` | `bw-wayland`, which Wayland apps connect to |
 | `layers/x11` | `bw-x11`, our own X server and window manager, which X11 apps connect to |
 | `layers/win32` | `bw-win32`, windows as win32 programs know them: owners, styles, frames of their own |
-| `libs/bw32` | How win32 programs talk to `bw-win32`, for Rust and C |
+| `libs/bw32` | `libbw32.so`: how win32 programs talk to `bw-win32`, for Rust and C |
 | `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications |
 | `shell/settings` | The settings window |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb |

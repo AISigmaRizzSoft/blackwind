@@ -5,7 +5,7 @@
 //! [`Library`]. The other one fills in those functions and exports them with [`export!`]. Programs only depend on
 //! the interface crate, which calls [`load`].
 mod wire;
-pub use wire::{Borrowed, Bytes, Flat, Given, Keepsake, Lent, Wired};
+pub use wire::{Borrowed, Bytes, Flat, Given, Keepsake, Lent, Pixels, Wired};
 
 use std::ffi::c_void;
 use std::io::{Error, ErrorKind};

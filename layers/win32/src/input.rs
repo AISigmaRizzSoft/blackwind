@@ -171,7 +171,7 @@ impl Layer {
         let (width, height) = (v.width() + 2 * grip, v.height() + 2 * grip);
         let on = if grip > 0 { edges(at.0 - v.left + grip, at.1 - v.top + grip, width, height, grip) } else { 0 };
         let b = &fit.bar;
-        let holds = w.frame.as_ref().is_some_and(|f| f.holds);
+        let holds = w.frame.as_ref().is_some_and(|f| f.holds());
         let inside = !b.is_empty() && at.0 >= b.left && at.0 < b.right && at.1 >= b.top && at.1 < b.bottom;
         let bar = (holds || (inside && on == 0)).then_some((at.0 - b.left, at.1 - b.top));
         Some(Point { key, at, bar, edges: on })
@@ -182,7 +182,7 @@ impl Layer {
         let Some(w) = self.windows.get_mut(&key) else { return };
         if let Some(f) = &mut w.frame {
             f.point(at);
-            w.dirty |= f.ui.needs_paint();
+            w.dirty |= f.needs_paint();
         }
     }
 

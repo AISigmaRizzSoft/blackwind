@@ -39,7 +39,7 @@ macro_rules! card_functions {
         /// This canvas isn't being shown any more.
         fn give_back[&mut](canvas: usize) -> ();
         /// What is on a canvas. Waits for the card, so this is for tests.
-        fn pixels[&](canvas: usize) -> Vec<u32>;
+        fn pixels[&](canvas: usize) -> bw_abi::Pixels;
         }
     };
 }

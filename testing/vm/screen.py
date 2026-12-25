@@ -78,7 +78,7 @@ def stage(share):
         programs |= set(re.findall(r"^ *run: *(\S+)", s.read_text(), re.M))
     for p in programs:
         shutil.copy(ROOT / "target/release" / p, share / "bin")
-    for abi in [p for of in ["libs/*", "knight/core", "knight/layers/*"] for p in ROOT.glob(of + "/src/abi.rs")]:
+    for abi in [p for of in ["libs/*", "layers/*", "knight/core", "knight/layers/*"] for p in ROOT.glob(of + "/src/abi.rs")]:
         for name in re.findall(r'const NAME: .*"(.*)";', abi.read_text()):
             shutil.copy(ROOT / f"target/release/lib{name}.so", share / "lib")
     shutil.copy(ROOT / "sessions/start.sh", share / "bin/blackwind")
