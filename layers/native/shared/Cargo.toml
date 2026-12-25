@@ -1,0 +1,19 @@
+[package]
+name = "bw-native-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "bw_native"
+crate-type = ["cdylib"]
+doc = false
+doctest = false
+
+[dependencies]
+interface = { package = "bw-native", path = ".." }
+bw-abi.workspace = true
+bwos.workspace = true
+bwwm.workspace = true
+stabby.workspace = true

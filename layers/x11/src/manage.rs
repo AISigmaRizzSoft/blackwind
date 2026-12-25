@@ -915,10 +915,11 @@ impl Server {
         let wish = top.place;
         let show = |display: &mut bw_native::Display| {
             display.resize(slot, width as u32, height as u32)?;
-            let r = display.record(slot)?;
+            let mut r = display.record_mut(slot)?;
             (r.owner, r.above, r.passive, r.place) = (owner, stays_above, passive, wish);
             (r.geometry, r.input) = (area(geometry), area(input));
             (r.title, r.app, r.popup, r.alpha) = (title, app, place, alpha);
+            drop(r);
             let part = bw_native::Area { x: 0, y: first as u32, w: width as u32, h: lines as u32 };
             display.draw_part(slot, part, &pixels, inlay)
         };

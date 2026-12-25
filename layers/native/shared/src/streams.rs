@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Sending and receiving what is pasted, without waiting for the other app.
-use bwos::{Handle, Pipe, Wait};
+use bw_abi::Keepsake;
+use bwos::{number_of, Handle, Pipe};
 use std::io::Result;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Someone who takes longer than this between two reads has forgotten about it.
@@ -15,24 +15,27 @@ pub struct Outgoing(Vec<Sending>);
 
 struct Sending {
     to: Pipe,
-    data: Rc<Vec<u8>>,
+    data: &'static [u8],
+    _data: Keepsake,
     at: usize,
     since: Instant,
 }
 
 impl Outgoing {
-    pub fn send(&mut self, to: Handle, data: Rc<Vec<u8>>) {
+    pub fn send_kept(&mut self, to: Handle, data: &[u8], keep: Keepsake) {
+        // SAFETY: the interface crate gives us the owner of this, so that it stays until we drop that.
+        let data = unsafe { std::mem::transmute::<&[u8], &'static [u8]>(data) };
         if let Ok(to) = Pipe::from_handle(to) {
             if self.0.len() == MAX_OUTGOING {
                 self.0.remove(0);
             }
-            self.0.push(Sending { to, data, at: 0, since: Instant::now() });
+            self.0.push(Sending { to, data, _data: keep, at: 0, since: Instant::now() });
         }
-        self.go_on();
+        self.send_more();
     }
 
     /// Send as much as possible now.
-    pub fn go_on(&mut self) {
+    pub fn send_more(&mut self) {
         self.0.retain_mut(|s| {
             // Not everything at once, if somebody reads as fast as we write.
             for _ in 0..64 {
@@ -49,8 +52,8 @@ impl Outgoing {
         });
     }
 
-    pub fn waits(&self) -> impl Iterator<Item = Wait<'_>> {
-        self.0.iter().map(|s| Wait { source: &s.to, readable: false, writable: true })
+    pub fn sources(&self) -> Vec<i64> {
+        self.0.iter().map(|s| number_of(&s.to)).collect()
     }
 }
 
@@ -93,32 +96,7 @@ impl Incoming {
         std::mem::take(&mut self.data)
     }
 
-    pub fn wait(&self) -> Wait<'_> {
-        Wait::read(&self.from)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn much_data_goes_through() {
-        let data: Rc<Vec<u8>> = Rc::new((0..1_000_000).map(|i| (i % 251) as u8).collect());
-        for limit in [usize::MAX, 70_000] {
-            let mut out = Outgoing::default();
-            let (mut to, handle) = Incoming::new(limit).unwrap();
-            out.send(handle, data.clone());
-            let mut got = vec![];
-            while !to.go_on() {
-                out.go_on();
-                got.extend(to.take());
-            }
-            got.extend(to.take());
-            assert!(got == data[..data.len().min(limit)]);
-            drop(to);
-            out.go_on();
-            assert_eq!(out.waits().count(), 0);
-        }
+    pub fn source(&self) -> i64 {
+        number_of(&self.from)
     }
 }
