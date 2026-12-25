@@ -81,6 +81,7 @@ struct Window {
     margin: Slider,
     lock_after: Slider,
     lock_asleep: Id,
+    tiling: Id,
     wallpaper: wallpaper::Card,
     /// Holds a button for each theme.
     list: Id,
@@ -175,6 +176,8 @@ fn build(ui: &mut Ui) -> Window {
     let delay = Slider::new(ui, windows, ("Delay", "Before that happens"), HOVER_DELAYS, 50.0);
     let about = "At the edges of windows";
     let margin = Slider::new(ui, windows, ("Safe zone", about), HOVER_MARGINS, 2.0);
+    let tiling = ui.switch(false);
+    line(ui, windows, "Tile windows on new workspaces", "Super+Y changes it for the one you are on.", tiling);
 
     let lock = card(ui, page, "Lock screen");
     let about = "Without a key or the mouse. Not while something is full screen.";
@@ -220,6 +223,7 @@ fn build(ui: &mut Ui) -> Window {
         margin,
         lock_after,
         lock_asleep,
+        tiling,
         wallpaper,
         list,
         themes: vec![],
@@ -263,6 +267,7 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
         ui.set_text(w.lock_after.value, "never");
     }
     ui.set_on(w.lock_asleep, s.lock_asleep);
+    ui.set_on(w.tiling, s.tiling);
     for slider in [&w.delay, &w.margin] {
         ui.set_visible(slider.row, s.hover);
     }
@@ -339,6 +344,7 @@ fn run() -> std::io::Result<()> {
             Action::Toggled(id, on) if id == w.swap_escape => s.swap_escape = on,
             Action::Toggled(id, on) if id == w.hover => s.hover = on,
             Action::Toggled(id, on) if id == w.lock_asleep => s.lock_asleep = on,
+            Action::Toggled(id, on) if id == w.tiling => s.tiling = on,
             Action::Toggled(id, on) if id == w.front_ends => s.front_ends = on,
             Action::Toggled(id, _) => {
                 if let Some(i) = w.accents.iter().position(|a| *a == id) {

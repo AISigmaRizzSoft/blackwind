@@ -296,6 +296,8 @@ impl Session {
                 eprintln!("style sheet: {p}");
             }
             if w.stale {
+                let (least, _) = w.ui.wanted_size();
+                self.display.record_mut(*id)?.least = (least.0 as u32, least.1 as u32);
                 w.stale = !self.display.draw(*id, &w.pixels)?;
             }
         }

@@ -1,0 +1,57 @@
+# For tiling-layers.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1280x720"]
+    essential: true
+  shell:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_CONFIG_HOME/blackwind"
+        printf 'version: 3\ntiling: true\n' >"$XDG_CONFIG_HOME/blackwind/settings.yaml"
+        exec bw-shell --clock "Thu 24 Dec  09:41"
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  x11:
+    run: bw-x11
+    args: [":48"]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  win32:
+    run: bw-win32
+    args: [win32-test]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  # One after the other, so that they always get the same tiles.
+  one:
+    run: sh
+    args: [-c, "sleep 1; exec bw-test-wayland Wayland"]
+    after: [shell, wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}
+  two:
+    run: sh
+    args: [-c, "sleep 2; exec bw-test-x11 X11"]
+    after: [shell, x11]
+    env: {DISPLAY: ":48"}
+  three:
+    run: sh
+    args: [-c, "sleep 3; exec bw-test-win32 Win32"]
+    after: [shell, win32]
+    env: {WIN32_DISPLAY: win32-test}
+  four:
+    run: sh
+    args: [-c, "sleep 4; exec bw-settings"]
+    after: [shell]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none, LANG: C.UTF-8}

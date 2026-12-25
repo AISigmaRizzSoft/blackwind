@@ -65,5 +65,5 @@ steps:
   - wait-no-window: Lock screen
   - expect-screen: unlocked
   # By itself after a second, unless something happens.
-  - call: {program: compositor, member: habits, swap-escape: false, hover: false, hover-delay: 0, hover-margin: 0, lock-after: 1, lock-asleep: false}
+  - call: {program: compositor, member: habits, swap-escape: false, hover: false, hover-delay: 0, hover-margin: 0, lock-after: 1, lock-asleep: false, tiling: false}
   - wait-focus: Lock screen

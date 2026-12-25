@@ -12,6 +12,9 @@ struct Space {
     id: u32,
     /// The id of the monitor that it is really from, and whether it was shown there.
     home: Option<(u32, bool)>,
+    /// Whether its windows are tiles. Until it is used or the user says so, that is as in
+    /// the settings.
+    tiled: Option<bool>,
 }
 
 #[derive(Default)]
@@ -65,6 +68,26 @@ impl Spaces {
         true
     }
 
+    fn get(&self, id: u32) -> Option<&Space> {
+        self.rows.iter().flat_map(|r| &r.list).find(|s| s.id == id)
+    }
+
+    /// `new` is for those where nobody has decided it.
+    pub fn is_tiled(&self, id: u32, new: bool) -> bool {
+        self.get(id).is_some_and(|s| s.tiled.unwrap_or(new))
+    }
+
+    pub fn set_tiled(&mut self, id: u32, tiled: bool) {
+        let all = self.rows.iter_mut().flat_map(|r| &mut r.list);
+        all.filter(|s| s.id == id).for_each(|s| s.tiled = Some(tiled));
+    }
+
+    /// Those that are used stay as they are from now on.
+    pub fn settle_tiled(&mut self, used: &BTreeSet<u32>, new: bool) {
+        let all = self.rows.iter_mut().flat_map(|r| &mut r.list);
+        all.filter(|s| used.contains(&s.id)).for_each(|s| _ = s.tiled.get_or_insert(new));
+    }
+
     /// Add and remove empty ones. Says whether it did.
     pub fn tidy(&mut self, used: &BTreeSet<u32>) -> bool {
         let mut changed = false;
@@ -86,7 +109,7 @@ impl Spaces {
                 }
                 _ => {
                     self.last += 1;
-                    row.list.push(Space { id: self.last, home: None });
+                    row.list.push(Space { id: self.last, home: None, tiled: None });
                     changed = true;
                 }
             }
@@ -181,6 +204,22 @@ mod tests {
         assert_eq!(rows(&s), [(vec![2, 4, 5], 2)]);
         assert!(s.show(0, 1) && tidy(&mut s, &[4]));
         assert_eq!(rows(&s), [(vec![4, 5], 4)]);
+    }
+
+    #[test]
+    fn tiled() {
+        let mut s = Spaces::default();
+        s.arrange(&[], &[7], &BTreeSet::new());
+        assert!(s.is_tiled(1, true) && !s.is_tiled(1, false) && !s.is_tiled(9, true));
+        let used = BTreeSet::from([1]);
+        s.settle_tiled(&used, true);
+        s.tidy(&used);
+        assert!(s.is_tiled(1, false) && !s.is_tiled(2, false));
+        s.set_tiled(2, true);
+        assert!(s.is_tiled(2, false));
+        // It goes with its monitor.
+        s.arrange(&[7], &[8], &used);
+        assert!(s.is_tiled(1, false));
     }
 
     #[test]

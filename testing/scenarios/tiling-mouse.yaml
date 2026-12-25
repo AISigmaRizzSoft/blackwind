@@ -1,0 +1,116 @@
+# Tiles and the mouse. The same session as tiling.yaml: One, Two above Three, and Fixed.
+session: ../sessions/tiling.yaml
+steps:
+  - wait-focus: Fixed
+  - close: Fixed
+  - wait-no-window: Fixed
+  # An edge between tiles, and a corner between three.
+  - move: [320, 150]
+  - expect-pointer: at-edge
+  - press: left
+  - move: [250, 150]
+  - move: [220, 150]
+  - release: left
+  - pause: 300
+  - expect-screen: edge
+  - move: [222, 280]
+  - press: left
+  - move: [380, 380]
+  - release: left
+  - pause: 300
+  - expect-screen: corner
+  # With Super+right button, the nearest edge that has something behind it.
+  - move: [60, 300]
+  - key-down: 125
+  - press: right
+  - move: [20, 300]
+  - release: right
+  - key-up: 125
+  - pause: 300
+  - expect-screen: inside
+  # A little isn't enough to drag a tile out of its place.
+  - move: [200, 300]
+  - key-down: 125
+  - press: left
+  - move: [210, 305]
+  - release: left
+  - key-up: 125
+  - pause: 300
+  - expect-screen: still
+  # Others make room where it would go.
+  - key-down: 125
+  - press: left
+  - move: [300, 300]
+  - move: [500, 470]
+  - pause: 300
+  - expect-screen: dragging
+  - move: [700, 300]
+  - pause: 300
+  - expect-screen: dragged-over
+  - move: [330, 440]
+  - release: left
+  - key-up: 125
+  - pause: 300
+  - expect-screen: dropped
+  # Super+G lets it float above them, with its old size, and ends that.
+  - key-down: 125
+  - key: 34
+  - key-up: 125
+  - pause: 300
+  - expect-screen: floats
+  - key-down: 125
+  - key: 34
+  - key-up: 125
+  - pause: 300
+  - expect-screen: tile
+  # Minimized, maximized, and one less.
+  - key-down: 125
+  - key: 35
+  - key-up: 125
+  - pause: 300
+  - expect-screen: minimized
+  - key-down: 125
+  - key: 50
+  - key-up: 125
+  - pause: 300
+  - expect-screen: maximized
+  - key-down: 125
+  - key: 50
+  - key-up: 125
+  - close: Three
+  - wait-no-window: Three
+  - pause: 300
+  - expect-screen: closed
+  # Super+Y ends it for this workspace, and only for that.
+  - key-down: 125
+  - key: 21
+  - key-up: 125
+  - pause: 300
+  - expect-screen: off
+  # A loose window that comes to a workspace with tiles, and goes back.
+  - move: [320, 250]
+  - key-down: 125
+  - press: left
+  - move: [500, 250]
+  - move: [1000, 300]
+  - release: left
+  - key-up: 125
+  - pause: 300
+  - expect-screen: came
+  - key-down: 125
+  - press: left
+  - move: [800, 300]
+  - move: [400, 300]
+  - release: left
+  - key-up: 125
+  - pause: 300
+  - expect-screen: went
+  # All at once, by the menu.
+  - move: [615, 520]
+  - click: left
+  - wait-focus: Menu
+  - key: 108
+  - key: 28
+  - wait-no-window: Menu
+  - pause: 300
+  - expect-screen: on

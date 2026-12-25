@@ -9,7 +9,7 @@ use bwos::SharedMemory;
 use bwwm::changes::{catch_up, difference, write};
 use bwwm::monitors::{Monitor, Place};
 use bwwm::{
-    Area, Popup, Record, FULLSCREEN, MAXIMIZED, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_WINDOWS, MINIMIZED, RESIZING,
+    Area, Popup, Record, FULLSCREEN, MAXIMIZED, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_WINDOWS, MINIMIZED, RESIZING, TILED,
 };
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -43,6 +43,7 @@ enum Kind {
         asked: bool,
         ask: bool,
         resizing: bool,
+        tiled: bool,
         /// Last size asked for. Zero lets the app choose.
         size: (i32, i32),
     },
@@ -364,14 +365,17 @@ impl State {
         let Some(w) = self.windows.get(&id) else { return };
         match &w.kind {
             Kind::None => return,
-            Kind::Toplevel { resource, state, resizing, size, .. } => {
+            Kind::Toplevel { resource, state, resizing, tiled, size, .. } => {
                 let marks = [
                     (state & MAXIMIZED != 0, Mark::Maximized),
                     (state & FULLSCREEN != 0, Mark::Fullscreen),
                     (*resizing, Mark::Resizing),
                     (focused, Mark::Activated),
                 ];
-                let marks = marks.iter().filter(|(on, _)| *on).flat_map(|(_, m)| (*m as u32).to_ne_bytes());
+                let edges = [Mark::TiledLeft, Mark::TiledRight, Mark::TiledTop, Mark::TiledBottom];
+                let edges = edges.iter().filter(|_| *tiled && *state == 0 && resource.version() >= 2);
+                let marks = marks.iter().filter(|(on, _)| *on).map(|(_, m)| m).chain(edges);
+                let marks = marks.flat_map(|m| (*m as u32).to_ne_bytes());
                 // The panels stay in front of a maximized window.
                 let (width, height) = match *state {
                     0 => *size,
@@ -391,13 +395,14 @@ impl State {
 
     /// The compositor wants a different size or state.
     pub fn configure(&mut self, id: Id, width: u32, height: u32, bits: u32) {
-        if let Some(Kind::Toplevel { state, asked, ask, resizing, size, .. }) =
+        if let Some(Kind::Toplevel { state, asked, ask, resizing, tiled, size, .. }) =
             self.windows.get_mut(&id).map(|w| &mut w.kind)
         {
             if !*ask {
                 *state = bits & (MAXIMIZED | FULLSCREEN);
             }
             *resizing = bits & RESIZING != 0;
+            *tiled = bits & TILED != 0;
             *asked = false;
             *size = (width as i32, height as i32);
             self.send_configure(id);
@@ -497,6 +502,8 @@ impl State {
                 (record.title, record.app) = (title.clone(), app.clone());
                 record.owner = parent.and_then(|p| self.windows.get(&p)?.slot);
                 // Apps with a shadow have their edges there.
+                let size = |(w, h): (i32, i32)| (w.max(0) as u32, h.max(0) as u32);
+                (record.least, record.most) = (size(w.least), size(w.most));
                 record.grip = geometry == area && (w.least != w.most || w.most == (0, 0));
             }
             Kind::Popup { parent, rect, .. } => {
@@ -692,6 +699,7 @@ impl Dispatch<XdgSurface, Id> for State {
                     asked: false,
                     ask: false,
                     resizing: false,
+                    tiled: false,
                     size: (0, 0),
                 };
                 let (x, y, ..) = state.monitors.main().place();

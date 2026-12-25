@@ -36,6 +36,8 @@ fn records_round_trip() {
         passive: true,
         above: true,
         grip: true,
+        least: (70, 71),
+        most: (72, 73),
         app: "a.b".into(),
         title,
     };

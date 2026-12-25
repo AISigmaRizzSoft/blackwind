@@ -872,6 +872,7 @@ impl Server {
             place = Some(Popup { parent: slot, x: w.x + mine.x0 - at.0, y: w.y + mine.y0 - at.1 });
         }
         let owner = top.owner.and_then(|o| self.slot(o));
+        let [least, most, ..] = self.limits(id);
         let carried = self.is_carried(id);
         let (title, app) = (self.title(id), self.app_name(id));
         let states = self.numbers(id, "_NET_WM_STATE").unwrap_or_default();
@@ -949,11 +950,16 @@ impl Server {
         let input = if input.is_empty() { Rect::default() } else { input };
         let alpha = w.depth == 32 || above > 0 || w.shape.is_some();
         let wish = top.place;
+        // They are about the app's part, and the compositor counts what the user sees.
+        let (more_w, more_h) = (geometry.w() - w.w, geometry.h() - w.h);
+        let size = |(w, h): (i32, i32)| ((w + more_w).max(0) as u32, (h + more_h).max(0) as u32);
+        let is_most = most != (MAX_SIZE as i32, MAX_SIZE as i32);
+        let (least, most) = (size(least), if is_most { size(most) } else { (0, 0) });
         let show = |display: &mut bw_native::Display| {
             display.resize(slot, width as u32, height as u32)?;
             let mut r = display.record_mut(slot)?;
             (r.owner, r.above, r.passive, r.place) = (owner, stays_above, passive, wish);
-            (r.geometry, r.input) = (area(geometry), area(input));
+            (r.geometry, r.input, r.least, r.most) = (area(geometry), area(input), least, most);
             (r.title, r.app, r.popup, r.alpha) = (title, app, place, alpha);
             drop(r);
             let part = bw_native::Area { x: 0, y: first as u32, w: width as u32, h: lines as u32 };

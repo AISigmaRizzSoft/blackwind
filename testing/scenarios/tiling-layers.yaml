@@ -1,0 +1,24 @@
+# Windows of all kinds fill their tiles.
+session: ../sessions/tiling-layers.yaml
+steps:
+  - wait-focus: Wayland
+  - wait-focus: X11
+  - wait-focus: Win32
+  - wait-focus: Settings
+  - pause: 500
+  - expect-screen: all
+  - close: Settings
+  - wait-no-window: Settings
+  - move: [640, 200]
+  - press: left
+  - move: [500, 200]
+  - move: [440, 200]
+  - release: left
+  - pause: 500
+  - expect-screen: wider
+  # Super+Y, and all are as they were.
+  - key-down: 125
+  - key: 21
+  - key-up: 125
+  - pause: 500
+  - expect-screen: loose

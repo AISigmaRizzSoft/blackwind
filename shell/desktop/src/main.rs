@@ -73,6 +73,8 @@ struct Info {
     focused: bool,
     minimized: bool,
     maximized: bool,
+    /// It shares the room with others, instead of floating above them.
+    tiled: bool,
     /// The number of its monitor.
     monitor: usize,
     /// It is on a workspace that is shown.
@@ -84,6 +86,8 @@ struct Info {
 struct Spaces {
     /// Counted from 1.
     shown: usize,
+    /// Whether the windows on that one are tiles.
+    tiled: bool,
     /// Whether there are windows on each, and one of them wants to be looked at.
     all: Vec<(bool, bool)>,
 }
@@ -94,6 +98,8 @@ enum Do {
     Control(u32, &'static str),
     /// Take a window to a workspace, counted from 1.
     Take(u32, usize),
+    /// Have the windows on a monitor as tiles, or not.
+    Tile(usize, bool),
     Start(String),
     /// Show this app on the desktop, or don't.
     Pin(String, bool),
@@ -217,6 +223,11 @@ fn text(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::str).unwrap_or_default().into()
 }
 
+/// Those of a monitor, as the compositor lists them.
+fn spaces_of(row: &Value) -> &[Value] {
+    row.get("workspaces").and_then(Value::list).unwrap_or_default()
+}
+
 fn flag(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::bool).unwrap_or(false)
 }
@@ -296,6 +307,7 @@ impl Desktop {
                 focused: flag(w, "focused"),
                 minimized: flag(w, "minimized"),
                 maximized: flag(w, "maximized"),
+                tiled: flag(w, "tiled"),
                 monitor: number(w, "monitor") as usize,
                 shown: flag(w, "shown"),
             })
@@ -304,7 +316,8 @@ impl Desktop {
         let one = |s: &Value| (flag(s, "used"), flag(s, "calls"));
         let row = |r: &Value| Spaces {
             shown: number(r, "shown") as usize,
-            all: r.get("workspaces").and_then(Value::list).unwrap_or_default().iter().map(one).collect(),
+            tiled: spaces_of(r).get(number(r, "shown").saturating_sub(1) as usize).is_some_and(|s| flag(s, "tiled")),
+            all: spaces_of(r).iter().map(one).collect(),
         };
         self.spaces = rows.list().unwrap_or_default().iter().map(row).collect();
         Ok(())
@@ -653,6 +666,10 @@ impl Desktop {
                     p.parts.remove(at);
                 }
             }),
+            Do::Tile(monitor, tiled) => {
+                let body = map([("monitor", (monitor as i64).into()), ("tiled", tiled.into())]);
+                soft(self.s.call("compositor", "tile", body)).map(drop)
+            }
             Do::Edit => self.open_editor(),
             Do::Lock => match self.s.call("compositor", "lock", map([])) {
                 Err(e) if e.kind() == ErrorKind::Other => {
@@ -868,6 +885,7 @@ impl Desktop {
             ("hover-margin", s.hover_margin.into()),
             ("lock-after", (s.lock_after * 60).into()),
             ("lock-asleep", s.lock_asleep.into()),
+            ("tiling", s.tiling.into()),
         ]);
         soft(self.s.call("compositor", "habits", body)).map(drop)
     }
@@ -1031,7 +1049,7 @@ impl Desktop {
                     let (x, y) = self.s.ui(window).pointer();
                     // Below the pointer, like everywhere else.
                     let at = Area { x: on.x + x as i32, y: on.y + y as i32 - GAP, w: 0, h: 0 };
-                    let entries = self.session_entries();
+                    let entries = self.session_entries(self.monitors.at(on.x, on.y));
                     return self.open_menu(Spot::Beside(bw_app::panels::Edge::Top, at), entries);
                 };
                 let r = self.s.ui(window).rect(id);

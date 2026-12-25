@@ -530,6 +530,9 @@ impl Desktop {
                     let list = Rc::new((1..=spaces.all.len()).map(to).collect::<Vec<_>>());
                     entries.push(Entry { more: true, ..Entry::new("Move to", Do::Open(vec![list])) });
                 }
+                if w.tiled || self.spaces.get(w.monitor).is_some_and(|s| s.tiled && w.shown && !w.minimized) {
+                    entries.push(Entry::new(if w.tiled { "Float" } else { "Tile" }, Do::Control(w.id, "float")));
+                }
                 entries.push(Entry::new("Close", Do::Control(w.id, "close")));
                 let spot = self.beside(panel, id);
                 return self.open_path(spot, vec![Rc::new(entries)]);
@@ -542,7 +545,7 @@ impl Desktop {
             Part::Launcher if !menu && self.launcher.is_some() => self.close_launcher(),
             Part::Launcher if !menu => self.open_launcher(Some(spot)),
             Part::Session if !menu => {
-                let entries = self.session_entries();
+                let entries = self.session_entries(self.panels[panel].monitor);
                 self.open_menu(spot, entries)
             }
             Part::App(app) if !menu => self.start(&app),
@@ -555,12 +558,14 @@ impl Desktop {
         }
     }
 
-    pub fn session_entries(&self) -> Vec<(&'static str, Do)> {
+    pub fn session_entries(&self, monitor: usize) -> Vec<(&'static str, Do)> {
         let mut entries = vec![];
         if self.apps.iter().any(|a| a.id == "settings") {
             entries.push(("Settings", Do::Start("settings".into())));
         }
         entries.push(("Edit panels…", Do::Edit));
+        let tiled = self.spaces.get(monitor).is_some_and(|s| s.tiled);
+        entries.push((if tiled { "Float windows" } else { "Tile windows" }, Do::Tile(monitor, !tiled)));
         entries.push(("Lock screen", Do::Lock));
         entries.push(("Log out…", Do::AskToLogOut));
         entries

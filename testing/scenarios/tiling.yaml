@@ -1,0 +1,102 @@
+# Tiles, as in COSMIC. The first monitor is 640x480 at the bottom left, the other 800x600.
+session: ../sessions/tiling.yaml
+steps:
+  # Each new window takes half of the one in use. One that has only one size floats.
+  - wait-focus: Fixed
+  - pause: 300
+  - expect-screen: opened
+  # Super and the arrows go to other windows, also on another monitor.
+  - move: [100, 300]
+  - click: left
+  - wait-focus: One
+  - key-down: 125
+  - key: 106
+  - key-up: 125
+  - wait-focus: Three
+  - key-down: 125
+  - key: 103
+  - key-up: 125
+  - wait-focus: Two
+  - key-down: 125
+  - key: 105
+  - key-up: 125
+  - wait-focus: One
+  # With Shift, the window moves.
+  - key-down: 125
+  - key-down: 42
+  - key: 106
+  - key-up: 42
+  - key-up: 125
+  - pause: 300
+  - expect-screen: moved
+  - key-down: 125
+  - key-down: 42
+  - key: 106
+  - key-up: 42
+  - key-up: 125
+  - pause: 300
+  - expect-screen: right
+  - key-down: 125
+  - key-down: 42
+  - key: 103
+  - key-up: 42
+  - key-up: 125
+  - pause: 300
+  - expect-screen: above
+  - key-down: 125
+  - key: 24
+  - key-up: 125
+  - pause: 300
+  - expect-screen: turned
+  # From the edge to the other monitor, where it has all the room.
+  - key-down: 125
+  - key-down: 42
+  - key: 106
+  - key-up: 42
+  - key-up: 125
+  - key-down: 125
+  - key-down: 42
+  - key: 106
+  - key-up: 42
+  - key-up: 125
+  - key-down: 125
+  - key-down: 42
+  - key: 106
+  - key-up: 42
+  - key-up: 125
+  - pause: 300
+  - expect-screen: over
+  - key-down: 125
+  - key: 105
+  - key-up: 125
+  - pause: 300
+  # A monitor goes. Its workspace comes to this one with its tiles, and goes back.
+  - call: {program: screen, member: arrange, monitors: [{name: DP-1, row: 0, main: false, on: true}, {name: HDMI-A-1, row: 0, main: true, on: false}]}
+  - pause: 500
+  - expect-screen: without
+  - key-down: 125
+  - key: 3
+  - key-up: 125
+  - pause: 300
+  - expect-screen: its-workspace
+  - call: {program: screen, member: arrange, monitors: [{name: DP-1, row: 0, main: false, on: true}, {name: HDMI-A-1, row: 0, main: true, on: true}]}
+  - pause: 500
+  - expect-screen: back
+  # Super+Shift+2 takes a tile to an empty workspace, and the one that stays gets its room.
+  - move: [100, 300]
+  - key-down: 125
+  - key: 2
+  - key-up: 125
+  - wait-focus: Two
+  - move: [100, 450]
+  - click: left
+  - key-down: 125
+  - key-down: 42
+  - key: 3
+  - key-up: 42
+  - pause: 300
+  - expect-screen: taken
+  - key: 2
+  - key-up: 125
+  - pause: 300
+  - expect-screen: stayed

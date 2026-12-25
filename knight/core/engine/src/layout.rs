@@ -271,7 +271,17 @@ impl Ui {
     /// The height that shows everything at this width.
     pub fn height_for(&mut self, width: f32) -> f32 {
         self.update_styles();
-        self.want_height(self.root(), width).natural.ceil()
+        let height = self.want_height(self.root(), width).natural.ceil();
+        self.measured();
+        height
+    }
+
+    /// Trying other widths has laid out texts for those. Have them as they are shown again.
+    fn measured(&mut self) {
+        let (width, height) = self.size;
+        if !self.relayout && width > 0.0 {
+            self.place(self.root(), Rect { x: 0.0, y: 0.0, w: width, h: height });
+        }
     }
 
     /// The smallest size that shows everything, and the one that looks best.
@@ -280,6 +290,7 @@ impl Ui {
         let w = self.want_width(self.root());
         let least = self.want_height(self.root(), w.min).min;
         let best = self.want_height(self.root(), w.natural).natural;
+        self.measured();
         ((w.min.ceil(), least.ceil()), (w.natural.ceil(), best.ceil()))
     }
 }

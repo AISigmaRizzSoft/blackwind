@@ -255,6 +255,24 @@ fn dragging_a_scroll_bar() {
 }
 
 #[test]
+fn asking_for_a_size_changes_nothing() {
+    let picture = |asks: bool| {
+        let mut ui = ui();
+        let text = ui.paragraph("A text that needs more than one line when there is only a little room");
+        ui.add(ui.root(), text);
+        ui.layout(120.0, 200.0);
+        if asks {
+            ui.wanted_size();
+            ui.height_for(30.0);
+        }
+        let mut pixels = vec![0; 120 * 200];
+        ui.paint(&mut pixels, 120, 1.0);
+        pixels
+    };
+    assert!(picture(true) == picture(false));
+}
+
+#[test]
 fn text_wraps_to_the_width() {
     let mut ui = ui();
     let p = ui.paragraph("Several words that need more than one line in a narrow window");

@@ -38,7 +38,7 @@ use std::io::{Error, ErrorKind, Result};
 use std::rc::Rc;
 use wire::*;
 
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 pub const MAX_WINDOWS: usize = 256;
 /// For how long an app may still copy something after its window closed.
 pub const COPIES_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
@@ -59,13 +59,14 @@ pub mod wire {
 
     pub const MAGIC: u32 = 0x4d57_5742;
     pub const HEADER: usize = 8;
-    pub const RECORD: usize = 65;
+    pub const RECORD: usize = 69;
     pub const TITLE_AT: usize = 18;
     pub const APP_AT: usize = TITLE_AT + TITLE_BYTES / 4;
     /// Length of the app name, then level and position of shell windows, then where
     /// other windows want to be and how often they said so.
     pub const MORE_AT: usize = APP_AT + TITLE_BYTES / 4;
-    /// After that: which version of the pixels it is, the inlay, and what changed.
+    /// After that: which version of the pixels it is, the inlay, what changed, and the
+    /// smallest and the largest size.
     pub const CONTENT_AT: usize = MORE_AT + 7;
     pub const TITLE_BYTES: usize = 64;
     /// Room for everything a layer can cause by itself: a few events for each of
@@ -136,6 +137,9 @@ pub const FULLSCREEN: u32 = 2;
 pub const RESIZING: u32 = 4;
 /// Only in requests: hide the window until the user wants it back.
 pub const MINIMIZED: u32 = 8;
+/// Only from the compositor: the window shares the room with others next to it, so it
+/// should have exactly this size, and needs no shadow.
+pub const TILED: u32 = 16;
 
 /// Edges, combined with `|`.
 pub const TOP: u32 = 1;
@@ -342,6 +346,10 @@ pub struct Record {
     /// The user can resize it by its edges, from just outside of them. For windows
     /// that have nothing of their own there.
     pub grip: bool,
+    /// The smallest and the largest size of its geometry that make sense, or 0. If they are
+    /// the same, it has only that one.
+    pub least: (u32, u32),
+    pub most: (u32, u32),
     /// Which app it belongs to: the id the app goes by in the launcher.
     pub app: String,
     /// At most 64 bytes are kept.
@@ -682,7 +690,8 @@ impl Record {
         let more = [app, s.level as u32, s.x as u32, s.y as u32, at.x as u32, at.y as u32, at.count, self.content]
             .into_iter()
             .chain(inlay)
-            .chain([c.x, c.y, c.w, c.h]);
+            .chain([c.x, c.y, c.w, c.h])
+            .chain([self.least.0, self.least.1, self.most.0, self.most.1]);
         out[MORE_AT..].iter_mut().zip(more).for_each(|(o, w)| *o = w);
         out
     }
@@ -710,7 +719,8 @@ impl Record {
         let area = |i: usize| Area { x: copy[i], y: copy[i + 1], w: copy[i + 2], h: copy[i + 3] };
         let popup = Popup { parent: copy[7], x: copy[8] as i32, y: copy[9] as i32 };
         let popup = (copy[1] & POPUP != 0).then_some(popup);
-        let [content, buffer, x, y, cx, cy, w, h] = std::array::from_fn(|i| copy[CONTENT_AT + i]);
+        let [content, buffer, x, y, cx, cy, w, h, least_w, least_h, most_w, most_h] =
+            std::array::from_fn(|i| copy[CONTENT_AT + i]);
         let changed = Area { x: cx, y: cy, w, h };
         let inlay = Inlay { buffer, x, y, alpha: copy[1] & INLAY_ALPHA != 0 };
         Some(Record {
@@ -731,6 +741,8 @@ impl Record {
             passive: copy[1] & PASSIVE != 0,
             above: copy[1] & ABOVE != 0,
             grip: copy[1] & GRIP != 0,
+            least: (least_w, least_h),
+            most: (most_w, most_h),
             app: text(APP_AT, length),
             title: text(TITLE_AT, copy[6]),
         })
@@ -865,6 +877,8 @@ impl Request {
 
 /// Reading a window record.
 #[derive(Debug, PartialEq, Eq)]
+// It never lives long, and never in a list.
+#[allow(clippy::large_enum_variant)]
 pub enum Slot {
     Unused,
     /// The layer is writing it right now. Another commit will follow.

@@ -15,14 +15,17 @@
 //!   One program at a time can have it.
 //! - `windows`, `thumbnail {id, width, height}`, `control {id, action}` (need
 //!   `shell` or `debug`): list windows from back to front, look at one, and
-//!   `activate`, `minimize`, `maximize` or `close` it.
+//!   `activate`, `minimize`, `maximize` or `close` it, or `float` a tile, or not.
 //! - `workspaces`, `show-workspace {monitor, workspace}`, `move-to-workspace {id, workspace}` (need `shell` or
 //!   `debug`): for each monitor which one it shows and what the others are like, go to one, and take a window
 //!   there. Each monitor counts its own from 1.
-//! - `habits {swap-escape, hover, hover-delay, hover-margin, lock-after, lock-asleep}` (needs `shell` or `debug`):
+//! - `tile {monitor, tiled}` (needs `shell` or `debug`): have the windows of the workspace that it shows as tiles,
+//!   or not.
+//! - `habits {swap-escape, hover, hover-delay, hover-margin, lock-after, lock-asleep, tiling}` (needs `shell` or `debug`):
 //!   how the user likes to work. Whether Caps Lock and Escape change places, whether the pointer selects windows
 //!   without a click, after how many ms, and how many pixels around edges don't count. After how many seconds
-//!   without input the screen locks, or 0, and whether it does when the computer wakes up.
+//!   without input the screen locks, or 0, and whether it does when the computer wakes up. And whether
+//!   windows are tiles on workspaces that weren't used yet.
 //! - `lock` (needs `shell`, `lock` or `debug`): lock the screen. From then on only the layer of a program with the
 //!   `lock` grant shows and gets input. Fails if there is none. If it ends, the screen stays locked and empty until
 //!   it is back.
@@ -36,6 +39,7 @@ mod output;
 mod pointer;
 mod screen;
 mod spaces;
+mod tiles;
 
 use bwbus::{map, until_session_ends, Bus, Call, Value};
 use bwos::{wait, Handle, SharedMemory, Wait};
@@ -84,7 +88,8 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         desktop.lock()?;
         return Ok((map([]), vec![]));
     }
-    const FOR_SHELL: [&str; 9] = [
+    const FOR_SHELL: [&str; 10] = [
+        "tile",
         "lock",
         "windows",
         "thumbnail",
@@ -128,6 +133,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
                     ("popup", w.record.popup.is_some().into()),
                     ("dragged", desktop.is_dragged(w).into()),
                     ("maximized", (w.state != 0).into()),
+                    ("tiled", desktop.is_tile(w).into()),
                     ("monitor", (desktop.monitor_with(w) as i64).into()),
                     ("shown", desktop.is_here(w).into()),
                 ])
@@ -169,7 +175,8 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             desktop.control(unsigned("id")?, action)?;
         }
         "workspaces" => {
-            let one = |w: &Workspace| map([("used", w.used.into()), ("calls", w.calls.into())]);
+            let one =
+                |w: &Workspace| map([("used", w.used.into()), ("calls", w.calls.into()), ("tiled", w.tiled.into())]);
             let row = |(shown, all): (usize, Vec<Workspace>)| {
                 map([("shown", (shown as i64 + 1).into()), ("workspaces", Value::List(all.iter().map(one).collect()))])
             };
@@ -183,6 +190,10 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             let place = (unsigned("workspace")? as usize).checked_sub(1).ok_or("they count from 1")?;
             desktop.take_to_space(unsigned("id")?, place)?;
         }
+        "tile" => {
+            let tiled = call.body.get("tiled").and_then(Value::bool).ok_or("tiled must be true or false")?;
+            desktop.set_tiled(unsigned("monitor")? as usize, tiled);
+        }
         "habits" => {
             let on = |key: &str| call.body.get(key).and_then(Value::bool).ok_or(format!("{key} must be true or false"));
             let delay = Duration::from_millis(unsigned("hover-delay")?.min(10_000) as u64);
@@ -193,6 +204,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
                 hover: on("hover")?.then_some(hover),
                 lock_after: after,
                 lock_asleep: on("lock-asleep")?,
+                tiling: on("tiling")?,
             };
         }
         "pointer" => desktop.move_pointer(int("x")?, int("y")?),
@@ -291,6 +303,8 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
         desktop.watch_panels();
         desktop.go_on_unseen();
         desktop.watch_idle();
+        // Before drawing, so that nothing shows where it doesn't stay.
+        desktop.arrange();
         // Pace drawing like a real display would.
         let pace = |o: &Option<Output>| o.as_ref().map_or(FRAME, Output::pace);
         let is_due = |d: &Desktop, o: &Option<Output>| match o {

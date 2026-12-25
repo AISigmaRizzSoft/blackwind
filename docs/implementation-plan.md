@@ -581,7 +581,10 @@ which they load, still does.
   nothing changed. Without a graphics card, whole frames still go from the compositor to `bw-screen` and `bw-nested`,
   and those always tell the card or the desktop outside that everything is new.
 - Fractional scale, input methods, touch, and window decorations for apps that don't draw their own
-- Tiling
+- Tiling. It came later (`compositor/src/tiles.rs` for the sums, `Desktop::arrange` for the rest): after anything
+  has happened, the compositor compares what is on a workspace with its tiles and makes up for the difference, so
+  that no single event has to. Layers hear that a window is a tile (`bwwm::TILED`) and say how small it can be
+  (`Record::least`). Stacks of windows in one tile, as COSMIC has them, are still to do. `tiling*.yaml` test it.
 - An overview of all workspaces, their names, and dragging windows between them. The workspaces themselves came later
   (`compositor/src/spaces.rs`): each monitor has a row of its own, which only the compositor knows. Layers don't, so
   for apps a hidden workspace is like being covered. `workspaces*.yaml` and `hidden.yaml` test them.

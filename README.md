@@ -150,7 +150,12 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | Super+H | Minimize |
 | Super+1 to 9, Super+0 | Go to that workspace, or to the last one |
 | Super+Ctrl+arrows | Next or previous workspace |
-| Any of these with Shift | Take the window along |
+| Those for workspaces with Shift | Take the window along |
+| Super+Y | Tile the windows of this workspace, or let them float again |
+| Super+arrows | Go to the window there, also on another monitor |
+| Super+Shift+arrows | Move the window there: among the tiles, or to the next monitor |
+| Super+O | Tiles above each other instead of next to each other, or the other way around |
+| Super+G | Let one window float above the tiles, or not |
 | Super+L | Lock the screen |
 | Super+left drag, Super+right drag | Move, resize |
 
@@ -178,6 +183,19 @@ Two of them change how all apps are used, whatever they are made with:
 - `hover`: the window under the pointer gets the keyboard, without coming to the front. The pointer has to stay for
   `hover-delay` (ms), and places within `hover-margin` (pixels) of an edge don't count, on either side of it. Nothing
   is selected while a menu, the launcher or Alt+Tab is open or a button is held.
+
+## Tiles
+
+![Windows of all kinds as tiles](testing/scenarios/tiling-layers-all.png)
+
+Super+Y, or "Tile windows" in the ⋮ menu, has the windows of a workspace share its room, and each workspace is on its
+own. A new window takes half of the one in use, along its longer side. Dialogs, and windows with only one size, float
+above. So does any other with Super+G. When tiling ends, all of them are as large as before, and where they were.
+
+The space between tiles resizes them, and Super with the right button from anywhere on one. Dragging a tile shows where
+it would go: the others make room there. A tile is never smaller than its app allows, as long as there is enough room.
+
+With `tiling: true` in the settings, workspaces have tiles from their first window on.
 
 ## Lock screen
 

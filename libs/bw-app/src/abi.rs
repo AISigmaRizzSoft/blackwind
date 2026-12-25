@@ -76,7 +76,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 9;
+    const MAJOR: u32 = 10;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -125,6 +125,7 @@ pub struct Chosen {
     hover: bool,
     front_ends: bool,
     lock_asleep: bool,
+    tiling: bool,
 }
 
 impl Wired for Panel {
@@ -184,6 +185,7 @@ impl Wired for Settings {
             front_ends: v.front_ends,
             lock_after: v.lock_after,
             lock_asleep: v.lock_asleep,
+            tiling: v.tiling,
         }
     }
     fn keep(w: Chosen) -> Settings {
@@ -199,6 +201,7 @@ impl Wired for Settings {
             front_ends: w.front_ends,
             lock_after: w.lock_after,
             lock_asleep: w.lock_asleep,
+            tiling: w.tiling,
             wallpaper: str::keep(w.wallpaper),
             desktop: Vec::<String>::keep(w.desktop),
             panels: Vec::<Panel>::keep(w.panels),

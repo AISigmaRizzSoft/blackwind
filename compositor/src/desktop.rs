@@ -13,6 +13,11 @@
 //! | Super+1 to 9, Super+0 | Go to a workspace of the monitor with the pointer, or to the last one |
 //! | Super+Ctrl+arrows | Next or previous workspace |
 //! | The same with Shift | Take the window along |
+//! | Super+arrows | Go to the window or monitor there |
+//! | Super+Shift+arrows | Move the window there |
+//! | Super+Y | Have the windows of this workspace as tiles, or not |
+//! | Super+G | Let one of them float, or not |
+//! | Super+O | Have tiles above each other instead of next to each other, or the other way |
 //! | Super+L | Lock the screen |
 //! | Super alone | Open the launcher, if a shell is running |
 //! | Super+left drag | Move |
@@ -20,6 +25,7 @@
 use crate::memory::Memory;
 use crate::screen::{over_any, Rect};
 use crate::spaces::Spaces;
+use crate::tiles::{self, Key, Tree};
 use bwos::gpu::GraphicsMemory;
 use bwos::{Access, Handle, SharedMemory, Source};
 use bwwm::monitors::Monitors;
@@ -28,7 +34,7 @@ use bwwm::{
     Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_LENT, MAX_SIZE, MAX_WINDOWS,
 };
 use bwwm::{Kind, Order, Shape, MAX_CURSOR};
-use bwwm::{Level, BOTTOM, FULLSCREEN, LEFT, MAXIMIZED, MINIMIZED, RESIZING, RIGHT, TOP};
+use bwwm::{Level, BOTTOM, FULLSCREEN, LEFT, MAXIMIZED, MINIMIZED, RESIZING, RIGHT, TILED, TOP};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -39,6 +45,8 @@ const GRIP: i32 = 8;
 /// And how far from a corner two of them are taken together.
 const CORNER: i32 = 18;
 const MIN_SIZE: i32 = 40;
+/// A tile stays in place until the pointer has pulled this far.
+const PULL: i32 = 16;
 /// For panels that hide: how long the pointer has to be at the edge, and the same for
 /// an edge to another monitor, where being this near is enough.
 const SHOW_DELAY: Duration = Duration::from_millis(120);
@@ -66,6 +74,13 @@ mod key {
     pub const ZERO: u32 = 11;
     pub const BACK: [u32; 2] = [103, 105];
     pub const ON: [u32; 2] = [106, 108];
+    pub const UP: u32 = 103;
+    pub const DOWN: u32 = 108;
+    pub const LEFT: u32 = 105;
+    pub const RIGHT: u32 = 106;
+    pub const Y: u32 = 21;
+    pub const O: u32 = 24;
+    pub const G: u32 = 34;
     pub const Q: u32 = 16;
     pub const M: u32 = 50;
     pub const ALT: [u32; 2] = [56, 100];
@@ -84,9 +99,6 @@ struct Layer {
     buffers: BTreeMap<u32, Rc<Memory>>,
 }
 
-/// Layer number and record index.
-type Key = (u32, u32);
-
 pub struct Window {
     key: Key,
     /// Never used again for another window.
@@ -104,6 +116,14 @@ pub struct Window {
     inlay: Option<(Rc<Memory>, (i32, i32))>,
     presented: Option<u32>,
     pub state: u32,
+    /// Its tile, if it has one. It may be maximized or full screen all the same.
+    tile: Option<Rect>,
+    /// Where it was before that.
+    loose: Option<Rect>,
+    /// Whether the user wants it to float or not. Otherwise that depends on the window.
+    floats: Option<bool>,
+    /// The last size that it was given as a tile.
+    given: (i32, i32),
     /// Where to go back to from maximized or full screen.
     restore: Option<Rect>,
     /// Position to take once the window has its new size.
@@ -215,6 +235,8 @@ pub struct Workspace {
     pub used: bool,
     /// Whether one of them wants to be looked at.
     pub calls: bool,
+    /// Whether they are tiles.
+    pub tiled: bool,
 }
 
 /// How the user likes to work, as the shell says.
@@ -227,6 +249,8 @@ pub struct Habits {
     pub lock_after: Option<Duration>,
     /// And when the computer wakes up.
     pub lock_asleep: bool,
+    /// Windows are tiles on workspaces that are used for the first time.
+    pub tiling: bool,
 }
 
 /// The pointer selects windows without a click.
@@ -269,6 +293,10 @@ pub struct Desktop {
     /// The last window in use on each workspace.
     used: BTreeMap<u32, Key>,
     spaces: Spaces,
+    /// How the tiles are on each workspace that has them.
+    trees: BTreeMap<u32, Tree>,
+    /// While a window is dragged over tiles: on which workspace, and how that was before.
+    aside: Option<(u32, Tree)>,
     /// When apps that nobody sees went on last.
     unseen: Option<Instant>,
     /// How the user likes to work.
@@ -310,6 +338,16 @@ fn workspace(monitor: usize, r: Rect) -> Event {
 }
 
 impl Window {
+    /// How small it can be.
+    fn least(&self) -> (i32, i32) {
+        let side = |v: u32| (v.min(MAX_SIZE) as i32).max(MIN_SIZE);
+        (side(self.record.least.0), side(self.record.least.1))
+    }
+
+    fn is_fixed(&self) -> bool {
+        self.record.most != (0, 0) && self.record.least == self.record.most
+    }
+
     fn is_popup(&self) -> bool {
         self.record.popup.is_some()
     }
@@ -368,7 +406,8 @@ impl Window {
     /// The edges that a place just outside is at, for a window that can be resized
     /// there. 0 if it isn't.
     fn edges(&self, x: i32, y: i32) -> u32 {
-        if !self.record.grip || !self.is_ordinary() || self.state != 0 {
+        // Between tiles is nothing else.
+        if !(self.record.grip || self.tile.is_some()) || !self.is_ordinary() || self.state != 0 {
             return 0;
         }
         let r = &self.rect;
@@ -944,6 +983,10 @@ impl Desktop {
                 inlay,
                 presented: None,
                 state: 0,
+                tile: None,
+                loose: None,
+                floats: None,
+                given: (0, 0),
                 restore: None,
                 place: None,
                 anchor: None,
@@ -965,14 +1008,20 @@ impl Desktop {
         } else {
             let before = self.find(key).map(|w| self.is_curtain(w));
             let dragged = self.find(key).is_some_and(|w| self.is_dragged(w));
+            let resizing = matches!(self.drag, Some(Drag::Resize { .. }));
             let window = self.find_mut(key).unwrap();
+            let before_this = window.rect;
             (window.rect.w, window.rect.h) = (gw, gh);
             window.record = record;
             window.buffer = buffer;
             window.inlay = inlay;
             window.asked = None;
             let mut to = window.place.take().unwrap_or((window.rect.x, window.rect.y));
-            match (place.filter(|_| !dragged), &mut window.restore) {
+            if window.tile.is_some() && place.is_some() {
+                // It has to hear that it isn't there.
+                window.told = None;
+            }
+            match (place.filter(|_| !dragged && window.tile.is_none()), &mut window.restore) {
                 (Some(p), _) if window.state == 0 => (to, window.anchor) = (p, None),
                 (Some(p), Some(r)) => (r.x, r.y) = p,
                 _ => {}
@@ -983,6 +1032,22 @@ impl Desktop {
                 }
                 if edges & TOP != 0 {
                     to.1 = r.y + r.h - gh;
+                }
+            }
+            if let Some(t) = window.tile.filter(|_| window.state == 0) {
+                to = (t.x, t.y);
+                if resizing {
+                    // It is a little behind, which shows least where the user drags.
+                    let is_at = |at: i32, size: i32, tile: i32, room: i32| at + size == tile + room;
+                    if is_at(before_this.x, before_this.w, t.x, t.w) {
+                        to.0 += t.w - gw;
+                    }
+                    if is_at(before_this.y, before_this.h, t.y, t.h) {
+                        to.1 += t.h - gh;
+                    }
+                } else if (before_this.w, before_this.h) == (t.w, t.h) && (gw, gh) != (t.w, t.h) {
+                    // It wanted another size. Once is enough, or this never ends.
+                    window.want.get_or_insert((t.w, t.h));
                 }
             }
             if parent.is_none() {
@@ -1044,7 +1109,8 @@ impl Desktop {
         }
         if let Some((width, height)) = w.want.take() {
             w.asked = Some((Instant::now(), (width, height)));
-            let state = w.state | if resizing { RESIZING } else { 0 };
+            let tiled = if w.tile.is_some() { TILED } else { 0 };
+            let state = w.state | tiled | if resizing { RESIZING } else { 0 };
             let (width, height) = (width as u32, height as u32);
             self.send(key, Event::Configure { window: key.1, width, height, state });
         }
@@ -1221,6 +1287,7 @@ impl Desktop {
             }
             "minimize" => self.minimize(key),
             "maximize" => self.set_state(key, if state == 0 { MAXIMIZED } else { 0 }),
+            "float" => self.toggle_floating(key),
             "close" => self.send(key, Event::Close { window: key.1 }),
             _ => return Err(format!("unknown action {action}")),
         }
@@ -1285,6 +1352,9 @@ impl Desktop {
             let full = state & FULLSCREEN != 0;
             let to = if full { all } else { work };
             (w.want, w.place) = (Some((to.w, to.h)), Some((to.x, to.y)));
+        } else if let Some(t) = w.tile {
+            w.restore = None;
+            (w.want, w.place, w.given) = (Some((t.w, t.h)), Some((t.x, t.y)), (t.w, t.h));
         } else {
             let r = w.restore.take().unwrap_or(w.rect);
             // It was this large from the start, so let the app choose.
@@ -1301,17 +1371,29 @@ impl Desktop {
 
     fn start_move(&mut self, key: Key) {
         // Apps ask a little after the press. Catch up with what they missed.
-        let ((x, y), (now_x, now_y)) = (self.pressed_at, self.pointer);
+        let (x, y) = self.pressed_at;
         let Some(w) = self.find_mut(key).filter(|w| w.state == 0 && w.is_ordinary()) else { return };
         w.anchor = None;
-        let to = (w.rect.x + now_x - x, w.rect.y + now_y - y);
         self.drag = Some(Drag::Move { window: key, dx: x - w.rect.x, dy: y - w.rect.y });
         self.grab = None;
-        self.move_to(key, to.0, to.1);
+        self.continue_drag();
     }
 
-    fn start_resize(&mut self, key: Key, edges: u32) {
+    fn start_resize(&mut self, key: Key, mut edges: u32) {
         let from = self.pressed_at;
+        let tile = self.find(key).filter(|w| w.state == 0).and_then(|w| w.tile);
+        if let Some(rect) = tile {
+            let Some(tree) = self.trees.get(&self.space_of(key)) else { return };
+            // Where nothing is next to it, the other side is meant.
+            for (a, b) in [(LEFT, RIGHT), (RIGHT, LEFT), (TOP, BOTTOM), (BOTTOM, TOP)] {
+                if edges & a != 0 && !tree.has_beside(key, a) {
+                    edges = edges & !a | if tree.has_beside(key, b) { b } else { 0 };
+                }
+            }
+            self.drag = Some(Drag::Resize { window: key, edges, from, rect, size: (rect.w, rect.h) });
+            self.grab = None;
+            return self.continue_drag();
+        }
         let Some(w) = self.find_mut(key).filter(|w| w.state == 0 && w.is_ordinary()) else { return };
         let rect = w.rect;
         w.anchor = Some((edges, rect));
@@ -1321,6 +1403,9 @@ impl Desktop {
     }
 
     fn end_drag(&mut self) {
+        if let Some(Drag::Move { window, .. }) = self.drag {
+            self.settle_drop(window);
+        }
         let drag = self.drag.take();
         let Some(Drag::Move { window, .. } | Drag::Resize { window, .. }) = drag else { return };
         self.tell_places();
@@ -1328,7 +1413,13 @@ impl Desktop {
         if matches!(drag, Some(Drag::Move { .. })) && self.find(window).is_some_and(|w| !w.minimized) {
             self.raise(window);
         }
-        if let Some(Drag::Resize { size, .. }) = drag {
+        // This says the size once more too.
+        self.arrange();
+        if self.find(window).is_some_and(|w| w.tile.is_some()) {
+            if matches!(drag, Some(Drag::Resize { .. })) {
+                self.ask_tiles(window);
+            }
+        } else if let Some(Drag::Resize { size, .. }) = drag {
             // Say once more, without the resizing state.
             if let Some(w) = self.find_mut(window) {
                 w.want = Some(size);
@@ -1547,7 +1638,9 @@ impl Desktop {
         // One that covers the screen but never takes a key is a backdrop, however
         // late it came. What belongs in front of it does so at every height.
         let is_backdrop = |k: Key| self.find(k).is_some_and(|w| w.record.passive && w.state & FULLSCREEN != 0);
-        let place = |k: Key| 2 * height(k) + !is_backdrop(k) as i32;
+        // Tiles are behind the windows that float above them.
+        let is_loose = |k: Key| self.find(k).is_none_or(|w| w.tile.is_none());
+        let place = |k: Key| 4 * height(k) + 2 * !is_backdrop(k) as i32 + (height(k) != 1 || is_loose(k)) as i32;
         let heights: Vec<i32> = self.windows.iter().map(|w| place(self.root(w.key))).collect();
         let mut list: Vec<_> = heights.into_iter().zip(std::mem::take(&mut self.windows)).collect();
         list.sort_by_key(|(h, _)| *h);
@@ -1612,7 +1705,7 @@ impl Desktop {
         let one = |id: u32| {
             let on = || self.windows.iter().filter(|w| w.is_ordinary() && w.space == id);
             let calls = self.windows.iter().any(|w| w.calls && self.space_of(w.key) == id);
-            Workspace { used: on().next().is_some(), calls }
+            Workspace { used: on().next().is_some(), calls, tiled: self.is_tiled(id) }
         };
         let place = |m: usize| self.spaces.find(self.spaces.shown(m)).map_or(0, |(_, place)| place);
         (0..self.monitors.all().len()).map(|m| (place(m), self.spaces.row(m).map(one).collect())).collect()
@@ -1706,17 +1799,311 @@ impl Desktop {
             if self.is_elsewhere(w) {
                 continue;
             }
-            // It may be about to go somewhere.
+            if w.tile.is_some() && self.spaces.find(w.space).is_some() {
+                continue;
+            }
+            // It may be about to go somewhere, or to have another size.
             let (x, y) = w.place.unwrap_or((w.rect.x, w.rect.y));
-            let on = self.monitor_of(Rect { x, y, ..w.rect });
+            let size = w.want.or(w.asked.map(|a| a.1)).filter(|s| *s != (0, 0));
+            let (width, height) = size.unwrap_or((w.rect.w, w.rect.h));
+            let mut on = self.monitor_of(Rect { x, y, w: width, h: height });
+            // With tiles there, what counts is where the user is taking it.
+            let here = self.monitors.at(self.pointer.0, self.pointer.1);
+            let tiled = |m: usize| self.is_tiled(self.spaces.shown(m));
+            if self.is_dragged(w) && self.can_tile(w) && (tiled(on) || tiled(here)) {
+                on = here;
+            }
             if self.spaces.find(w.space).is_none_or(|(m, _)| m != on) {
                 self.windows[i].space = self.spaces.shown(on);
                 self.changed = true;
             }
         }
         let used = self.used_spaces();
+        self.spaces.settle_tiled(&used, self.habits.tiling);
         self.changed |= self.spaces.tidy(&used);
         self.used.retain(|s, _| self.spaces.find(*s).is_some());
+    }
+
+    // Tiles.
+
+    fn is_tiled(&self, space: u32) -> bool {
+        self.spaces.is_tiled(space, self.habits.tiling)
+    }
+
+    pub fn has_tile(&self, key: Key) -> bool {
+        self.find(key).is_some_and(|w| w.tile.is_some())
+    }
+
+    pub fn is_tile(&self, w: &Window) -> bool {
+        w.tile.is_some()
+    }
+
+    /// Whether this window gets a tile on a workspace that has them. Dialogs and those
+    /// that have only one size float.
+    fn can_tile(&self, w: &Window) -> bool {
+        let floats = w.floats.unwrap_or(w.record.above || w.is_fixed());
+        // One that starts full screen gets its tile when it isn't any more.
+        let covers = w.state & FULLSCREEN != 0 || self.is_curtain(w);
+        w.is_listed()
+            && !w.minimized
+            && !floats
+            && self.leads(w.key).len() == 1
+            && (w.tile.is_some() || self.is_dragged(w) || !covers)
+    }
+
+    fn tiles_area(&self, monitor: usize) -> Rect {
+        let r = self.work(monitor);
+        let gap = tiles::GAP;
+        Rect { x: r.x + gap, y: r.y + gap, w: (r.w - 2 * gap).max(1), h: (r.h - 2 * gap).max(1) }
+    }
+
+    /// Give each window its tile, and those that aren't tiles any more their old size.
+    /// Whatever happens to windows, this makes up for it.
+    pub fn arrange(&mut self) {
+        self.settle_spaces();
+        let mut all: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
+        for w in self.windows.iter().filter(|w| w.is_listed() && self.is_tiled(w.space)) {
+            let keys = all.entry(w.space).or_default();
+            if self.can_tile(w) {
+                keys.push(w.key);
+            }
+        }
+        if all.is_empty() && self.trees.is_empty() && self.windows.iter().all(|w| w.loose.is_none()) {
+            return;
+        }
+        // One that the user is dragging, clear of where it was.
+        let dragged = match self.drag {
+            Some(Drag::Move { window, .. }) => Some(window).filter(|k| !self.has_tile(*k)),
+            _ => None,
+        };
+        let mut aside = self.aside.take().filter(|_| dragged.is_some());
+        let mut trees = std::mem::take(&mut self.trees);
+        trees.retain(|s, _| all.contains_key(s));
+        let (mut placed, mut next_aside) = (vec![], None);
+        for (space, mut keys) in all {
+            let Some((monitor, _)) = self.spaces.find(space) else { continue };
+            let area = self.tiles_area(monitor);
+            let least = |k: Key| self.find(k).map_or((MIN_SIZE, MIN_SIZE), Window::least);
+            let now = trees.remove(&space).unwrap_or_default();
+            // Always from how it was without the one that is dragged, so that the same
+            // place means the same.
+            let mut tree = aside.take_if(|(s, _)| *s == space).map_or(now, |(_, t)| t);
+            let here = dragged.filter(|k| keys.contains(k));
+            tree.keep(|k| keys.contains(&k) && Some(k) != here);
+            keys.retain(|k| !tree.has(*k) && Some(*k) != here);
+            // The oldest first.
+            keys.sort_by_key(|k| self.find(*k).map(|w| w.id));
+            let evenly = keys.len() > 1;
+            keys.into_iter().for_each(|k| tree.add(k, area, &least, evenly));
+            if let Some(k) = here {
+                next_aside = Some((space, tree.clone()));
+                let (beside, edge) = tree.at(self.pointer, area, &least);
+                tree.insert(k, beside, edge);
+            }
+            tree.last = self.used.get(&space).copied().filter(|k| tree.has(*k)).or(tree.last);
+            placed.extend(tree.places(area, &least).into_iter().filter(|(k, _)| Some(*k) != here));
+            trees.insert(space, tree);
+        }
+        (self.trees, self.aside) = (trees, next_aside);
+        let mut changed = false;
+        for (key, r) in &placed {
+            changed |= !self.has_tile(*key);
+            self.put_in_tile(*key, *r);
+        }
+        let others = self.windows.iter().filter(|w| w.loose.is_some() && !placed.iter().any(|(k, _)| *k == w.key));
+        let others: Vec<Key> = others.map(|w| w.key).collect();
+        for key in others {
+            let Some(w) = self.find_mut(key) else { continue };
+            changed |= w.tile.take().is_some();
+            // A minimized one gets it when it's back.
+            if !w.minimized && Some(key) != dragged {
+                self.let_loose(key);
+            }
+        }
+        if changed {
+            // Only now, so that they stay in the same order.
+            self.restack();
+        }
+    }
+
+    fn put_in_tile(&mut self, key: Key, tile: Rect) {
+        let resizing = matches!(self.drag, Some(Drag::Resize { .. }));
+        let Some(w) = self.find_mut(key).filter(|w| w.tile != Some(tile)) else { return };
+        let new = w.tile.replace(tile).is_none();
+        if new {
+            w.anchor = None;
+            w.loose = w.loose.or(w.restore).or(Some(w.rect));
+        }
+        let size = (tile.w, tile.h);
+        if w.state == 0 {
+            if !new && w.given == size && (w.rect.w, w.rect.h) == size && w.want.is_none() {
+                w.place = None;
+                self.move_to(key, tile.x, tile.y);
+            } else {
+                w.place = Some((tile.x, tile.y));
+                if new || w.given != size {
+                    (w.want, w.given) = (Some(size), size);
+                    // While the user drags, an app gets the next one when it's done.
+                    if new || !resizing {
+                        w.asked = None;
+                    }
+                    self.ask(key);
+                }
+            }
+        }
+        self.changed |= new;
+        self.dirty = true;
+    }
+
+    /// Tell those on the same workspace their sizes for good.
+    fn ask_tiles(&mut self, key: Key) {
+        let space = self.space_of(key);
+        let on = |w: &&Window| w.space == space && w.tile.is_some() && w.state == 0;
+        for k in self.windows.iter().filter(on).map(|w| w.key).collect::<Vec<_>>() {
+            let Some(w) = self.find_mut(k) else { continue };
+            if w.want.is_some() || w.asked.is_some() || k == key {
+                (w.want, w.asked) = (Some(w.given), None);
+                self.ask(k);
+            }
+        }
+    }
+
+    /// Give it back the size and place that it had before it was a tile.
+    fn let_loose(&mut self, key: Key) {
+        let Some(w) = self.find_mut(key) else { return };
+        let Some(mut r) = w.loose.take() else { return };
+        let monitor = self.spaces.find(self.space_of(key)).map_or(0, |(m, _)| m);
+        let work = self.work(monitor);
+        if self.monitor_of(r) != monitor {
+            (r.w, r.h) = (r.w.min(work.w), r.h.min(work.h));
+            (r.x, r.y) = (work.x + (work.w - r.w) / 2, work.y + (work.h - r.h) / 2);
+        }
+        let Some(w) = self.find_mut(key) else { return };
+        if w.state != 0 {
+            w.restore = Some(r);
+        } else {
+            (w.want, w.place, w.asked) = (Some((r.w, r.h)), Some((r.x, r.y)), None);
+            self.ask(key);
+        }
+        self.changed = true;
+    }
+
+    /// The user drags a tile out of its place, and has it as large as it was before.
+    fn pull_out(&mut self, key: Key) {
+        let Some(w) = self.find_mut(key) else { return };
+        let (Some(tile), Some(r)) = (w.tile.take(), w.loose) else { return };
+        (w.want, w.asked, w.place) = (Some((r.w, r.h)), None, None);
+        self.ask(key);
+        if let Some(Drag::Move { dx, dy, .. }) = &mut self.drag {
+            // At the same part of the title bar.
+            *dx = *dx * r.w / tile.w.max(1);
+            *dy = (*dy).min(r.h - 1);
+        }
+        self.changed = true;
+        self.restack();
+        self.continue_drag();
+    }
+
+    /// The user lets go of a window. If that isn't on tiles, it stays right there.
+    fn settle_drop(&mut self, key: Key) {
+        self.settle_spaces();
+        let Some(w) = self.find(key).filter(|w| w.tile.is_none()) else { return };
+        if self.can_tile(w) && self.is_tiled(w.space) {
+            return;
+        }
+        // Its app may not have drawn the size yet that it has outside of its tile.
+        let r = w.loose.map_or(w.rect, |l| Rect { w: l.w, h: l.h, ..w.rect });
+        let here = self.monitors.at(self.pointer.0, self.pointer.1);
+        if self.monitor_of(r) != here && self.can_tile(w) && self.is_tiled(self.spaces.shown(self.monitor_of(r))) {
+            // Most of it is still over the tiles of another monitor.
+            let work = self.work(here);
+            let fit = |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
+            self.move_to(key, fit(r.x, r.w, work.x, work.w), fit(r.y, r.h, work.y, work.h));
+        }
+        self.find_mut(key).into_iter().for_each(|w| w.loose = None);
+    }
+
+    /// Have the windows of the workspace that a monitor shows as tiles, or not.
+    pub fn set_tiled(&mut self, monitor: usize, tiled: bool) {
+        self.spaces.set_tiled(self.spaces.shown(monitor), tiled);
+        self.changed = true;
+    }
+
+    fn toggle_floating(&mut self, key: Key) {
+        if self.find(key).is_none_or(|w| !self.is_tiled(w.space)) {
+            return;
+        }
+        let is_tile = self.has_tile(key);
+        self.find_mut(key).into_iter().for_each(|w| w.floats = Some(is_tile));
+        self.arrange();
+        self.raise(key);
+    }
+
+    /// The app's window that the user is busy with.
+    fn in_use(&self) -> Option<Key> {
+        let of_app = |k: Key| self.leads(k).into_iter().find(|k| self.find(*k).is_some_and(Window::is_listed));
+        self.focus.and_then(of_app)
+    }
+
+    /// Go to the next window in a direction.
+    fn look(&mut self, edge: u32) {
+        let monitor = self.monitors.at(self.pointer.0, self.pointer.1);
+        let Some(from) = self.in_use().or_else(|| self.used_on(monitor)) else { return };
+        let Some(r) = self.find(from).map(|w| w.rect) else { return };
+        // Of two that are equally near, the one used last.
+        let others = self.windows.iter().rev().filter(|w| w.key != from && w.is_listed() && !self.is_hidden(w));
+        // From a tile to a tile, whatever floats above them.
+        let tiles = others.clone().filter(|w| w.tile.is_some() && self.has_tile(from));
+        let place = |w: &Window| (w.key, w.rect);
+        if let Some(k) = toward(r, edge, tiles.map(place)).or_else(|| toward(r, edge, others.map(place))) {
+            self.activate(k);
+        }
+    }
+
+    /// Move the window in use in a direction: among the tiles, or to the next monitor.
+    fn shift(&mut self, edge: u32) {
+        let Some(key) = self.in_use() else { return };
+        let Some(w) = self.find(key) else { return };
+        let (space, is_tile, from) = (w.space, w.tile.is_some(), self.monitor_of(w.tile.unwrap_or(w.rect)));
+        if is_tile && self.trees.get_mut(&space).is_some_and(|t| t.shift(key, edge)) {
+            return;
+        }
+        let others = (0..self.monitors.all().len()).filter(|m| *m != from).map(|m| (m, self.monitor(m)));
+        if let Some(to) = toward(self.monitor(from), edge, others) {
+            self.send_over(key, to);
+        }
+    }
+
+    /// Take a window to another monitor, with all that belongs to it.
+    fn send_over(&mut self, key: Key, to: usize) {
+        let first = *self.leads(key).last().unwrap();
+        let mine: Vec<Key> = self
+            .windows
+            .iter()
+            .filter(|w| w.is_ordinary())
+            .map(|w| w.key)
+            .filter(|k| self.leads(*k).contains(&first))
+            .collect();
+        let (space, work, all) = (self.spaces.shown(to), self.work(to), self.monitor(to));
+        for k in mine {
+            let Some(r) = self.find(k).map(|w| w.restore.unwrap_or(w.rect)) else { continue };
+            let old = self.work(self.monitor_of(r));
+            let fit = |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
+            let x = fit(r.x - old.x + work.x, r.w, work.x, work.w);
+            let y = fit(r.y - old.y + work.y, r.h, work.y, work.h);
+            let Some(w) = self.find_mut(k) else { continue };
+            w.space = space;
+            if w.state != 0 {
+                w.restore = Some(Rect { x, y, ..r });
+                let on = if w.state & FULLSCREEN != 0 { all } else { work };
+                (w.want, w.place, w.asked) = (Some((on.w, on.h)), Some((on.x, on.y)), None);
+                self.ask(k);
+            } else if w.tile.is_none() {
+                self.move_to(k, x, y);
+            }
+        }
+        self.changed = true;
+        self.activate(key);
     }
 
     /// Whether it isn't shown, but the user has it open.
@@ -1819,7 +2206,35 @@ impl Desktop {
     fn continue_drag(&mut self) {
         let (x, y) = self.pointer;
         match self.drag {
-            Some(Drag::Move { window, dx, dy }) => self.move_to(window, x - dx, y - dy),
+            Some(Drag::Move { window, dx, dy }) => {
+                if self.find(window).is_none_or(|w| w.tile.is_none()) {
+                    return self.move_to(window, x - dx, y - dy);
+                }
+                let far = (x - self.pressed_at.0).abs().max((y - self.pressed_at.1).abs());
+                if far >= PULL {
+                    self.pull_out(window);
+                }
+            }
+            Some(Drag::Resize { window, edges, from, rect, .. })
+                if self.find(window).is_some_and(|w| w.tile.is_some()) =>
+            {
+                let space = self.space_of(window);
+                let Some((monitor, _)) = self.spaces.find(space) else { return };
+                let (area, Some(mut tree)) = (self.tiles_area(monitor), self.trees.remove(&space)) else { return };
+                let least = |k: Key| self.find(k).map_or((MIN_SIZE, MIN_SIZE), Window::least);
+                let (by_x, by_y) = (x - from.0, y - from.1);
+                for (edge, to) in [
+                    (LEFT, rect.x + by_x),
+                    (RIGHT, rect.x + rect.w + by_x),
+                    (TOP, rect.y + by_y),
+                    (BOTTOM, rect.y + rect.h + by_y),
+                ] {
+                    if edges & edge != 0 {
+                        tree.resize(window, edge, to, area, &least);
+                    }
+                }
+                self.trees.insert(space, tree);
+            }
             Some(Drag::Resize { window, edges, from, rect, .. }) => {
                 let size = |less: u32, more: u32, start: i32, by: i32| {
                     let change = if edges & more != 0 { by } else { 0 } - if edges & less != 0 { by } else { 0 };
@@ -2187,7 +2602,7 @@ impl Desktop {
                 at = self.reachable(moved);
             }
             let Some(w) = self.find_mut(key) else { continue };
-            if let Some(r) = &mut w.restore {
+            for r in w.restore.iter_mut().chain(&mut w.loose) {
                 (r.x, r.y) = (r.x + by.0, r.y + by.1);
             }
             if let Some(p) = &mut w.place {
@@ -2289,6 +2704,29 @@ impl Desktop {
             key::ONE..=key::ZERO if sup => self.go(Some((code - key::ONE) as usize), true),
             _ if sup && self.holds_any(key::CTRL) && key::BACK.contains(&code) => self.go(None, false),
             _ if sup && self.holds_any(key::CTRL) && key::ON.contains(&code) => self.go(None, true),
+            key::Y if sup => {
+                let monitor = self.monitors.at(self.pointer.0, self.pointer.1);
+                self.set_tiled(monitor, !self.is_tiled(self.spaces.shown(monitor)));
+            }
+            key::G if sup => self.in_use().into_iter().for_each(|k| self.toggle_floating(k)),
+            key::O if sup => {
+                let Some(k) = self.in_use().filter(|k| self.has_tile(*k)) else { return true };
+                let space = self.space_of(k);
+                self.trees.get_mut(&space).into_iter().for_each(|t| t.turn(k));
+            }
+            key::UP | key::DOWN | key::LEFT | key::RIGHT if sup => {
+                let edge = match code {
+                    key::UP => TOP,
+                    key::DOWN => BOTTOM,
+                    key::LEFT => LEFT,
+                    _ => RIGHT,
+                };
+                if self.holds_any(key::SHIFT) {
+                    self.shift(edge);
+                } else {
+                    self.look(edge);
+                }
+            }
             _ => return false,
         }
         true
@@ -2410,7 +2848,7 @@ impl Desktop {
     /// Wake layers that have news.
     pub fn flush(&mut self) {
         self.check_work();
-        self.settle_spaces();
+        self.arrange();
         // Once per look at the list, so a busy app can't flood the shell.
         if self.changed && !self.told && self.has_shell() {
             (self.changed, self.told) = (false, true);
@@ -2420,11 +2858,39 @@ impl Desktop {
     }
 }
 
+/// The nearest one in a direction, not counting those that are off to the side.
+fn toward<T>(from: Rect, edge: u32, all: impl Iterator<Item = (T, Rect)>) -> Option<T> {
+    // Turned so that it's always to the right.
+    let turn = |r: Rect| match edge {
+        RIGHT => r,
+        LEFT => Rect { x: -r.x - r.w, ..r },
+        BOTTOM => Rect { x: r.y, y: r.x, w: r.h, h: r.w },
+        _ => Rect { x: -r.y - r.h, y: r.x, w: r.h, h: r.w },
+    };
+    let from = turn(from);
+    let is_there = |r: &Rect| 2 * r.x + r.w > 2 * from.x + from.w && r.y < from.y + from.h && from.y < r.y + r.h;
+    // Those that only touch it at a corner come last. Otherwise the order decides.
+    let overlap = |r: &Rect| (r.y + r.h).min(from.y + from.h) - r.y.max(from.y);
+    let near = |r: &Rect| ((r.x - from.x - from.w).max(0), 2 * overlap(r) < r.h.min(from.h));
+    all.map(|(t, r)| (t, turn(r))).filter(|(_, r)| is_there(r)).min_by_key(|(_, r)| near(r)).map(|(t, _)| t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::screen::Screen;
     use bwos::SharedMemory;
+
+    #[test]
+    fn directions() {
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        let all = [r(0, 0, 100, 200), r(110, 0, 100, 95), r(110, 105, 100, 95), r(300, 0, 50, 50)];
+        let go = |i: usize, edge| toward(all[i], edge, all.iter().copied().enumerate().filter(|(j, _)| *j != i));
+        assert_eq!([go(0, RIGHT), go(0, LEFT), go(0, TOP), go(0, BOTTOM)], [Some(1), None, None, None]);
+        assert_eq!([go(1, RIGHT), go(1, LEFT), go(1, TOP), go(1, BOTTOM)], [Some(3), Some(0), None, Some(2)]);
+        assert_eq!([go(2, RIGHT), go(2, LEFT), go(2, TOP)], [None, Some(0), Some(1)]);
+        assert_eq!(go(3, LEFT), Some(1));
+    }
 
     #[test]
     fn parts_are_as_good_as_everything() {

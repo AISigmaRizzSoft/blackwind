@@ -28,6 +28,8 @@ pub struct Settings {
     pub lock_after: i64,
     /// Lock it when the computer wakes up.
     pub lock_asleep: bool,
+    /// Windows are tiles on workspaces that are used for the first time.
+    pub tiling: bool,
     /// Linux apps get the stand-ins for their toolkits that draw with libknight.
     pub front_ends: bool,
     /// PNG, JPEG or WebP file to show behind everything. Empty for the theme's background.
@@ -62,6 +64,7 @@ impl Default for Settings {
             hover_margin: 12,
             lock_after: 0,
             lock_asleep: true,
+            tiling: false,
             front_ends: false,
             wallpaper: String::new(),
             desktop: vec![],

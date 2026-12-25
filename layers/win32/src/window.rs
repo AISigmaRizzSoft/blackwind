@@ -722,11 +722,15 @@ impl Layer {
         let shy = w.has_ex(ex_style::NOACTIVATE) || w.is_plain() && !full;
         let passive = popup.is_none() && shy && !w.wants_focus;
         let alpha = !fit.bar.is_empty() || w.shape.is_some() || w.has_ex(ex_style::LAYERED);
+        // The program doesn't say how small it can be, only that it has one size.
+        let is_fixed = !w.has(style::THICKFRAME);
         let (place, title, above) = (w.place, w.title.clone(), w.has_ex(ex_style::TOPMOST));
         let show = |display: &mut bw_native::Display| {
             display.resize(slot, width, height)?;
             let mut r = display.record_mut(slot)?;
             r.geometry = Area { x: grip, y: grip, w: width - 2 * grip, h: height - 2 * grip };
+            r.least = if is_fixed { (r.geometry.w, r.geometry.h) } else { (0, 0) };
+            r.most = r.least;
             r.input = if ghost { Area::default() } else { everything };
             (r.popup, r.owner, r.place) = (popup, owner, popup.is_none().then_some(place));
             (r.title, r.app, r.alpha, r.passive, r.above) = (title, app, alpha, passive, above);
