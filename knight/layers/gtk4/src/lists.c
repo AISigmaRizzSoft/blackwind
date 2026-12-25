@@ -340,8 +340,10 @@ static gboolean row_focus(GtkWidget *r, GtkDirectionType d) {
         return (d == GTK_DIR_TAB_BACKWARD || d == GTK_DIR_LEFT) && can && gtk_widget_grab_focus(r);
     if (can && gtk_widget_grab_focus(r)) {
         GtkWidget *b = box_of(r);
-        if (b)
+        if (b) {
             rows_of(b)->cursor = r;
+            update_picked(b, r, FALSE, FALSE);
+        }
         return TRUE;
     }
     return child && gtk_widget_child_focus(child, d);
@@ -920,6 +922,7 @@ static GtkSizeRequestMode flow_mode(GtkWidget *b) {
     return X(b)->orientation == ACROSS ? GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH : GTK_SIZE_REQUEST_WIDTH_FOR_HEIGHT;
 }
 void gtk_flow_box__class_init(GtkWidgetClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     rows_class(c);
     c->measure = flow_measure;
     c->size_allocate = flow_allocate;
@@ -1021,6 +1024,7 @@ void gtk_flow_box_bind_model(GtkFlowBox *b, GListModel *m, GtkFlowBoxCreateWidge
     bind_model(GTK_WIDGET(b), m, f, data, free);
 }
 void gtk_flow_box_child__class_init(GtkFlowBoxChildClass *o) {
+    GTK_WIDGET_CLASS(o)->compute_expand = kg_children_expand;
     GtkWidgetClass *c = GTK_WIDGET_CLASS(o);
     o->activate = (gpointer) row_use;
     c->focus = row_focus;

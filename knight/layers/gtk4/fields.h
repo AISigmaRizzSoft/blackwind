@@ -69,7 +69,7 @@ typedef struct {
 #define GTK_STACK_FIELDS GPtrArray *list; GListModel *model; GtkWidget *shown, *old; gint64 since; guint tick; int dx, dy, last_w, last_h; gboolean fade; double at;
 #define GTK_REVEALER_FIELDS double at, from, to; gint64 since; guint tick;
 #define GTK_VIEWPORT_FIELDS gulong ids[2];
-#define GTK_SCROLLED_WINDOW_FIELDS GtkWidget *bars[2]; gboolean shown[2], busy, own_view, placed; double last[2];
+#define GTK_SCROLLED_WINDOW_FIELDS GtkWidget *bars[2]; gboolean shown[2], busy, own_view, placed; double last[2], seen; gint64 in_use; guint wait, tick;
 #define GTK_PANED_FIELDS GtkWidget *handle; double grab; gboolean dragging; int space, last;
 #define GTK_ACTION_BAR_FIELDS GtkWidget *box, *start, *end, *revealer;
 #define GTK_WINDOW_CONTROLS_FIELDS GtkWidget *root;

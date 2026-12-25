@@ -957,7 +957,6 @@ void gtk_list_base__init(GtkListBase *v) {
     f->guess = 24;
     f->now = f->from = NOWHERE;
     gtk_widget_set_overflow(GTK_WIDGET(v), GTK_OVERFLOW_HIDDEN);
-    kg_orientation_class(GTK_WIDGET(v));
 }
 void gtk_list_base__finalize(GtkListBase *v) {
     g_ptr_array_unref(V(v)->rows);
@@ -970,8 +969,6 @@ void gtk_list_base__changed(GtkListBase *v, int prop) {
         kg_scroll_property(me, V(v)->hadjustment, &V(v)->ids[0], G_CALLBACK(view_scrolled));
     else if (prop == P_GTK_LIST_BASE_VADJUSTMENT)
         kg_scroll_property(me, V(v)->vadjustment, &V(v)->ids[1], G_CALLBACK(view_scrolled));
-    else if (prop == P_GTK_LIST_BASE_ORIENTATION)
-        kg_orientation_class(me);
     gtk_widget_queue_resize(me);
 }
 static void scroll_to(GtkWidget *v, guint pos, GtkListScrollFlags flags, GtkScrollInfo *info) {

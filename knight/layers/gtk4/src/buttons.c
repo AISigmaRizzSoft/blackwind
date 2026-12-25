@@ -64,6 +64,7 @@ void kg_enter_and_space(GtkWidgetClass *c, const char *signal) {
         gtk_widget_class_add_binding_signal(c, keys[i], 0, signal, NULL);
 }
 void gtk_button__class_init(GtkButtonClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     GtkWidgetClass *w = GTK_WIDGET_CLASS(c);
     c->activate = button_activate;
     c->clicked = button_clicked;
@@ -325,15 +326,9 @@ void gtk_check_button__init(GtkCheckButton *b) {
 void gtk_check_button__finalize(GtkCheckButton *b) {
     check_leave(b);
 }
-static void check_expand(GtkWidget *w, gboolean *h, gboolean *v) {
-    if (K(w)->child)
-        *h = gtk_widget_compute_expand(K(w)->child, GTK_ORIENTATION_HORIZONTAL),
-        *v = gtk_widget_compute_expand(K(w)->child, GTK_ORIENTATION_VERTICAL);
-}
 void gtk_check_button__class_init(GtkCheckButtonClass *c) {
     GtkWidgetClass *w = GTK_WIDGET_CLASS(c);
     c->activate = check_activate;
-    w->compute_expand = check_expand;
     gtk_widget_class_set_css_name(w, "checkbutton");
     gtk_widget_class_set_layout_manager_type(w, GTK_TYPE_BOX_LAYOUT);
     gtk_widget_class_set_activate_signal_from_name(w, "activate");

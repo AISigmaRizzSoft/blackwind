@@ -90,6 +90,7 @@ int kg_window_edge(KgWindow *, double x, double y); /* sides to resize it by, as
 gboolean kg_window_blocked(KgWindow *); /* there is a dialog in front of it */
 gboolean kg_run_wider_shortcuts(GtkWidget *root, GdkEvent *);
 void kg_window_controls(GtkWindow *); /* what they show may be something else */
+void kg_children_expand(GtkWidget *w, gboolean *h, gboolean *v); /* for compute_expand */
 GtkWidget *kg_plain(const char *css_name); /* a widget that holds others in a layout */
 void kg_tree(GtkWidget *w);
 GtkLayoutManager *kg_layout_manager(GtkWidget *w);

@@ -871,6 +871,71 @@ GtkWidget *gtk_volume_button_new(void) {
 
 /* ---- Shortcuts, for people to read ---- */
 
+/* Text for keys: "a b" is one or the other, "a&b" both, "a+b" one after the other and "a...b" a range. */
+static void add_key(GtkShortcutLabel *l, const char *text, const char *look) {
+    GtkWidget *w = gtk_label_new(text);
+    gtk_widget_add_css_class(w, look);
+    gtk_widget_set_parent(w, GTK_WIDGET(l));
+}
+static gboolean add_keys(GtkShortcutLabel *l, const char *text, int depth) {
+    const char *cuts[] = {" ", "&", "+", "..."}, *between[] = {"/", "+", NULL, "\u22ef"};
+    guint key;
+    GdkModifierType mods;
+    if (depth == G_N_ELEMENTS(cuts)) {
+        if (!gtk_accelerator_parse(text, &key, &mods))
+            return FALSE;
+        /* The key "+" isn't there to cut at. */
+        char *all = mods ? gtk_accelerator_get_label(0, mods) : NULL, **names = all ? g_strsplit(all, "+", -1) : NULL;
+        for (char **n = names; n && *n; n++) {
+            if (!**n)
+                continue;
+            add_key(l, *n, "keycap");
+            gtk_widget_set_size_request(W(l)->last, 50, -1);
+            if (key)
+                add_key(l, "+", "dim-label");
+        }
+        g_strfreev(names);
+        g_free(all);
+        if (key) {
+            static const struct { guint key; const char *sign; } signs[] = {
+                {GDK_KEY_Left, "\u2190"}, {GDK_KEY_Up, "\u2191"}, {GDK_KEY_Right, "\u2192"},
+                {GDK_KEY_Down, "\u2193"}, {GDK_KEY_space, "\u2423"}, {GDK_KEY_Return, "\u23ce"},
+            };
+            char *name = NULL;
+            for (guint i = 0; i < G_N_ELEMENTS(signs); i++)
+                if (signs[i].key == key)
+                    name = g_strdup(signs[i].sign);
+            if (!name)
+                name = gtk_accelerator_get_label(key, 0);
+            add_key(l, name, "keycap");
+            g_free(name);
+        }
+        return TRUE;
+    }
+    char **parts = g_strsplit(text, cuts[depth], -1);
+    gboolean good = TRUE;
+    for (int i = 0; parts[i] && good; i++) {
+        if (i && between[depth])
+            add_key(l, between[depth], "dim-label");
+        good = add_keys(l, parts[i], depth + 1);
+    }
+    g_strfreev(parts);
+    return good;
+}
+void gtk_shortcut_label__class_init(GtkWidgetClass *c) {
+    gtk_widget_class_set_layout_manager_type(c, GTK_TYPE_BOX_LAYOUT);
+    gtk_widget_class_set_css_name(c, "shortcut");
+}
+void gtk_shortcut_label__changed(GtkShortcutLabel *l, int prop) {
+    GtkShortcutLabelFields *f = GTK_SHORTCUT_LABEL_P(l);
+    while (W(l)->first)
+        gtk_widget_unparent(W(l)->first);
+    if (!f->accelerator || !*f->accelerator)
+        add_key(l, f->disabled_text ? f->disabled_text : "", "dim-label");
+    else if (!add_keys(l, f->accelerator, 0))
+        g_warning("Failed to parse %s, part of accelerator '%s'", f->accelerator, f->accelerator);
+}
+
 #define SH(s) GTK_SHORTCUTS_SHORTCUT_P(s)
 void gtk_shortcuts_shortcut__class_init(GtkWidgetClass *c) {
     gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(c), GTK_TYPE_BOX_LAYOUT);

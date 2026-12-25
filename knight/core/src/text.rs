@@ -159,7 +159,10 @@ impl Loaded {
     /// Width of the longest word, and of the text without line breaks added.
     pub(crate) fn widths(&mut self, text: &str, spans: &[Span], style: &Style) -> (f32, f32) {
         let whole = size(&self.layout(text, spans, style, None)).0;
-        let word = text.split_whitespace().max_by_key(|w| w.chars().count()).unwrap_or("");
+        // Lines also break inside of what people call a word, such as after a "/" or "-".
+        let mut from = 0;
+        let parts = unicode_linebreak::linebreaks(text).map(|(at, _)| text[std::mem::replace(&mut from, at)..at].trim_end());
+        let word = parts.max_by_key(|w| w.chars().count()).unwrap_or("");
         (size(&self.layout(word, &[], style, None)).0.min(whole), whole)
     }
 }

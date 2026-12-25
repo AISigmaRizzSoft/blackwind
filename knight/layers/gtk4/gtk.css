@@ -218,7 +218,9 @@ scrollbar > range > trough > slider {
 scrollbar.horizontal > range > trough > slider { min-width: 40px }
 scrollbar.vertical > range > trough > slider { min-height: 40px }
 scrollbar > range > trough > slider:hover { background: alpha(@window_fg, 0.5) }
-scrollbar.overlay-indicator:not(.hovering) > range > trough > slider { min-width: 3px }
+scrollbar.overlay-indicator.vertical:not(.hovering) > range > trough > slider { min-width: 3px }
+scrollbar.overlay-indicator.horizontal:not(.hovering) > range > trough > slider { min-height: 3px }
+dropdown > button > box > cell { padding: 2px }
 scrolledwindow.frame, frame { border: 1px solid @line; border-radius: 10px }
 scrolledwindow > undershoot, scrolledwindow > overshoot { background: transparent }
 frame > label { margin: 4px }

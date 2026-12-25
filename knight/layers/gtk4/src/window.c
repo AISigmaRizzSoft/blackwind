@@ -677,6 +677,7 @@ void gtk_window__init(GtkWindow *w) {
     W(w)->states |= GTK_STATE_FLAG_BACKDROP;
     gtk_widget_add_css_class(me, "background");
     gtk_widget_add_css_class(me, "csd");
+    gtk_widget_set_overflow(me, GTK_OVERFLOW_HIDDEN);
     gtk_window_get_toplevels();
     g_object_ref_sink(w);
     g_list_store_append(toplevels, w);
@@ -1004,6 +1005,7 @@ void gtk_popover__init(GtkPopover *p) {
     P(p)->contents = kg_plain("contents");
     gtk_widget_set_layout_manager(P(p)->contents, gtk_bin_layout_new());
     gtk_widget_set_parent(P(p)->contents, GTK_WIDGET(p));
+    gtk_widget_set_overflow(P(p)->contents, GTK_OVERFLOW_HIDDEN);
     gtk_widget_add_css_class(GTK_WIDGET(p), "background");
 }
 void gtk_popover__finalize(GtkPopover *p) {

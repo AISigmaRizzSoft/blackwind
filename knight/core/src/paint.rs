@@ -113,6 +113,9 @@ impl Gradient {
     }
 }
 
+/// Where pixels are, what they were, and how much of what is new they show.
+type Corners = Vec<(usize, u32, f32)>;
+
 impl Canvas<'_> {
     fn scaled(&self, r: Rect) -> Rect {
         let s = self.scale;
@@ -153,6 +156,53 @@ impl Canvas<'_> {
             for x in x0..x1 as i32 {
                 let (color, cover) = f(x as f32 + 0.5, y as f32 + 0.5);
                 self.blend(x, y, color, cover);
+            }
+        }
+    }
+
+    /// What is in the round corners of an area, before others draw there.
+    /// `inside` is the area without its border.
+    fn keep_corners(&self, inside: Rect, style: &Style, clip: Rect) -> Option<Corners> {
+        let whole = style.border.0.iter().fold(0.0, |a: f32, b| a.max(*b));
+        let radius = fit(style.radius.0.map(|v| ((v - whole) * self.scale).max(0.0)), &inside);
+        let largest = radius.iter().fold(0.0, |a: f32, b| a.max(*b)).ceil();
+        if largest <= 0.0 || clip.w <= 0.0 || clip.h <= 0.0 {
+            return None;
+        }
+        let (right, below) = (inside.x + inside.w - largest, inside.y + inside.h - largest);
+        let mut old = vec![];
+        for (i, (x, y)) in [(inside.x, inside.y), (right, inside.y), (right, below), (inside.x, below)].iter().enumerate() {
+            if radius[i] <= 0.0 {
+                continue;
+            }
+            let r = Rect { x: *x, y: *y, w: largest, h: largest }.overlap(&clip);
+            let (x0, y0) = (r.x.floor().max(0.0) as i32, r.y.floor().max(0.0) as i32);
+            let x1 = (r.x + r.w).ceil().min(self.width as f32) as i32;
+            let y1 = (r.y + r.h).ceil().min(self.height as f32) as i32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let cover = coverage(distance(&inside, &radius, x as f32 + 0.5, y as f32 + 0.5));
+                    if cover < 1.0 {
+                        let at = (y * self.width + x) as usize;
+                        old.push((at, self.pixels[at], cover));
+                    }
+                }
+            }
+        }
+        // Small areas have corners that touch.
+        old.sort_by_key(|o| o.0);
+        old.dedup_by_key(|o| o.0);
+        Some(old)
+    }
+
+    fn cut_corners(&mut self, corners: &Corners) {
+        for &(at, old, cover) in corners {
+            let new = &mut self.pixels[at];
+            if *new != old {
+                *new = [0, 8, 16, 24].iter().fold(0, |all, s| {
+                    let (new, old) = ((*new >> s & 255) as f32, (old >> s & 255) as f32);
+                    all | ((old + (new - old) * cover + 0.5) as u32) << s
+                });
             }
         }
     }
@@ -612,9 +662,11 @@ impl Ui {
         }
         let corner = (n.rect.x, n.rect.y);
         let (below, above) = (n.below.clone(), n.above.clone());
-        let (mut inner_clip, mut bar) = (clip, None);
+        let (mut inner_clip, mut bar, mut corners) = (clip, None, None);
         if n.clip {
-            inner_clip = clip.overlap(&canvas.scaled(n.rect.shrink(style.border.0)));
+            let inside = canvas.scaled(n.rect.shrink(style.border.0));
+            inner_clip = clip.overlap(&inside);
+            corners = canvas.keep_corners(inside, &style, inner_clip);
         }
         match &n.kind {
             Kind::Label { lines: Some(how), .. } => {
@@ -708,6 +760,9 @@ impl Ui {
         if let Some(bar) = bar {
             let look = Style { background: style.color.fade(0.3), radius: Sides([2.0; 4]), ..Style::default() };
             canvas.decorate(bar, &look, inner_clip, &|_| None);
+        }
+        if let Some(corners) = corners {
+            canvas.cut_corners(&corners);
         }
     }
 }

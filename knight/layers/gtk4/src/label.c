@@ -310,7 +310,7 @@ static GtkSizeRequestMode mode(GtkWidget *w) {
 static void measure(GtkWidget *w, GtkOrientation o, int size, int *min, int *nat, int *mb, int *nb) {
     GtkLabelFields *f = F(w);
     KnNode n = kg_node(w);
-    float word, all, each = kn_width_of(n, "0");
+    float word, all, each = kn_width_of(n, "0000000000") / 10;
     kn_text_widths(n, &word, &all);
     if (o == GTK_ORIENTATION_HORIZONTAL) {
         float want = all, least = all;

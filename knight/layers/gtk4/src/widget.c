@@ -824,7 +824,11 @@ static void compute_expand(GtkWidget *w) {
     f->expand_known = 1;
 }
 
-static void real_compute_expand(GtkWidget *w, gboolean *h, gboolean *v) {
+/* Most widgets keep what is in them to themselves. */
+static void no_expand(GtkWidget *w, gboolean *h, gboolean *v) {
+    *h = *v = FALSE;
+}
+void kg_children_expand(GtkWidget *w, gboolean *h, gboolean *v) {
     for (GtkWidget *c = W(w)->first; c; c = W(c)->next)
         if (!GTK_IS_NATIVE(c)) {
             *h |= gtk_widget_compute_expand(c, GTK_ORIENTATION_HORIZONTAL);
@@ -1976,7 +1980,7 @@ void gtk_widget__class_init(GtkWidgetClass *c) {
     c->set_focus_child = real_set_focus_child;
     c->move_focus = real_move_focus;
     c->keynav_failed = real_keynav_failed;
-    c->compute_expand = real_compute_expand;
+    c->compute_expand = no_expand;
     c->css_changed = real_css_changed;
     c->system_setting_changed = real_system_changed;
     c->snapshot = real_snapshot;

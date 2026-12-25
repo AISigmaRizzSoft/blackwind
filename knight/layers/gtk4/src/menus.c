@@ -492,6 +492,9 @@ static void button_look(GtkMenuButton *b) {
         if (plain || B(b)->label || B(b)->always_show_arrow) {
             GtkWidget *a = g_object_new(GTK_TYPE_IMAGE, "css-name", plain && B(b)->direction == GTK_ARROW_NONE ? "image" : "arrow",
                                         "icon-name", arrows[B(b)->direction], NULL);
+            const char *ways[] = {"up", "down", "left", "right", NULL};
+            if (ways[B(b)->direction])
+                gtk_widget_add_css_class(a, ways[B(b)->direction]);
             gtk_box_append(GTK_BOX(box), a);
         }
     }

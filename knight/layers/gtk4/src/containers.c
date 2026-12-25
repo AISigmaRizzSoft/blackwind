@@ -411,6 +411,7 @@ void gtk_stack__finalize(GtkStack *s) {
     g_ptr_array_unref(S(s)->list);
 }
 void gtk_stack__class_init(GtkWidgetClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     G_OBJECT_CLASS(c)->dispose = stack_dispose;
     c->measure = stack_measure;
     c->size_allocate = stack_allocate;
@@ -623,7 +624,6 @@ static void reveal_to(GtkRevealer *r, double at) {
         gtk_widget_set_child_visible(f->child, at > 0);
         fade(f->child, f->transition_type == GTK_REVEALER_TRANSITION_TYPE_CROSSFADE ? at : 1);
     }
-    gtk_widget_set_overflow(GTK_WIDGET(r), at < 1 && reveal_slides(r) ? GTK_OVERFLOW_HIDDEN : GTK_OVERFLOW_VISIBLE);
     gtk_widget_queue_resize(GTK_WIDGET(r));
     if (at == f->to)
         gtk_revealer__put_child_revealed(r, shown);
@@ -671,11 +671,13 @@ static void revealer_unmap(GtkWidget *w) {
 }
 static void revealer_expand(GtkWidget *w, gboolean *h, gboolean *v) {
     GtkWidget *c = gtk_revealer_get_child(GTK_REVEALER(w));
-    /* Not for what isn't there to be seen */
-    if (c && !W(c)->unshown) {
+    if (c) {
         *h = gtk_widget_compute_expand(c, ACROSS);
         *v = gtk_widget_compute_expand(c, DOWN);
     }
+}
+void gtk_revealer__init(GtkRevealer *r) {
+    gtk_widget_set_overflow(GTK_WIDGET(r), GTK_OVERFLOW_HIDDEN);
 }
 void gtk_revealer__class_init(GtkWidgetClass *c) {
     GTK_WIDGET_CLASS(c)->compute_expand = revealer_expand;
@@ -750,6 +752,7 @@ void gtk_viewport__init(GtkViewport *v) {
     gtk_widget_set_overflow(GTK_WIDGET(v), GTK_OVERFLOW_HIDDEN);
 }
 void gtk_viewport__class_init(GtkWidgetClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     c->measure = viewport_measure;
     c->size_allocate = viewport_allocate;
     gtk_widget_class_set_css_name(c, "viewport");
@@ -818,8 +821,8 @@ static void scrolled_measure(GtkWidget *w, GtkOrientation o, int f, int *min, in
         if (GTK_IS_SCROLLABLE(x->child))
             gtk_scrollable_get_border(GTK_SCROLLABLE(x->child), &in);
         least += down ? in.top + in.bottom : in.left + in.right;
-        b = whole ? b : MIN(b, MAX(lowest, least));
-        a = MIN(a, least);
+        b = whole ? MAX(b, least) : least;
+        a = least;
     }
     if (lowest > 0)
         a = MAX(a, lowest), b = MAX(b, lowest);
@@ -869,6 +872,64 @@ static void scrolled_allocate(GtkWidget *w, int width, int height, int baseline)
     }
     x->busy = FALSE;
 }
+
+/* Bars above the content only show while they are of use. */
+#define STAYS (1500 * 1000)
+static gboolean fade_bars(GtkWidget *w, GdkFrameClock *c, gpointer in) {
+    double step = moves(w) ? 1 / 12.0 : 1;
+    X(w)->seen = CLAMP(X(w)->seen + (in ? step : -step / 2), 0, 1);
+    for (int d = 0; d < 2; d++)
+        gtk_widget_set_opacity(X(w)->bars[d], X(w)->overlay_scrolling ? X(w)->seen : 1);
+    if (X(w)->seen > 0 && X(w)->seen < 1)
+        return G_SOURCE_CONTINUE;
+    X(w)->tick = 0;
+    return G_SOURCE_REMOVE;
+}
+static void start_fade(GtkWidget *w, gboolean in) {
+    if (X(w)->tick)
+        gtk_widget_remove_tick_callback(w, X(w)->tick);
+    X(w)->tick = gtk_widget_add_tick_callback(w, fade_bars, GINT_TO_POINTER(in), NULL);
+}
+static gboolean bars_idle(gpointer w) {
+    gint64 left = X(w)->in_use + STAYS - g_get_monotonic_time();
+    for (int d = 0; d < 2; d++)
+        if (gtk_widget_has_css_class(X(w)->bars[d], "hovering"))
+            left = STAYS;
+    X(w)->wait = left > 0 ? g_timeout_add(left / 1000 + 1, bars_idle, w) : 0;
+    if (left <= 0)
+        start_fade(w, FALSE);
+    return G_SOURCE_REMOVE;
+}
+static void use_bars(GtkScrolledWindow *s) {
+    GtkScrolledWindowFields *x = X(s);
+    if (!W(s)->mapped || !(x->shown[0] || x->shown[1]))
+        return;
+    x->in_use = g_get_monotonic_time();
+    if (!x->wait) {
+        x->wait = g_timeout_add(STAYS / 1000, bars_idle, s);
+        start_fade(GTK_WIDGET(s), TRUE);
+    }
+}
+/* They are thin until the pointer is close. */
+static void bars_pointer(GtkEventController *c, double x, double y, GtkScrolledWindow *s) {
+    for (int d = 0; d < 2; d++) {
+        graphene_rect_t r;
+        GtkWidget *bar = X(s)->bars[d];
+        gboolean held = gtk_widget_get_state_flags(bar) & GTK_STATE_FLAG_ACTIVE;
+        gboolean near = X(s)->shown[d] && gtk_widget_compute_bounds(bar, GTK_WIDGET(s), &r) && x >= r.origin.x - 5 &&
+                        y >= r.origin.y - 5 && x < r.origin.x + r.size.width + 5 && y < r.origin.y + r.size.height + 5;
+        kg_class_if(bar, "hovering", held || near);
+    }
+    use_bars(s);
+}
+static void bars_leave(GtkEventController *c, GtkScrolledWindow *s) {
+    for (int d = 0; d < 2; d++)
+        if (!(gtk_widget_get_state_flags(X(s)->bars[d]) & GTK_STATE_FLAG_ACTIVE))
+            gtk_widget_remove_css_class(X(s)->bars[d], "hovering");
+}
+void gtk_scrolled_window__finalize(GtkScrolledWindow *s) {
+    g_clear_handle_id(&X(s)->wait, g_source_remove);
+}
 static void scrolled_adjusted(GtkAdjustment *a, GtkScrolledWindow *s) {
     if (!X(s)->busy && (bar_needed(s, 0) != X(s)->shown[0] || bar_needed(s, 1) != X(s)->shown[1]))
         gtk_widget_queue_allocate(GTK_WIDGET(s));
@@ -882,6 +943,8 @@ static void scrolled_moved(GtkAdjustment *a, GtkScrolledWindow *s) {
         else if (v >= end)
             g_signal_emit_by_name(s, "edge-reached", down ? GTK_POS_BOTTOM : GTK_POS_RIGHT);
     }
+    if (v != X(s)->last[down])
+        use_bars(s);
     X(s)->last[down] = v;
 }
 static gboolean scroll_by(GtkScrolledWindow *s, int down, double d, gboolean pixels) {
@@ -1010,7 +1073,8 @@ void gtk_scrolled_window__changed(GtkScrolledWindow *s, int prop) {
             break;
         case P_GTK_SCROLLED_WINDOW_OVERLAY_SCROLLING:
             for (int d = 0; d < 2; d++)
-                kg_class_if(X(s)->bars[d], "overlay-indicator", X(s)->overlay_scrolling);
+                kg_class_if(X(s)->bars[d], "overlay-indicator", X(s)->overlay_scrolling),
+                    gtk_widget_set_opacity(X(s)->bars[d], X(s)->overlay_scrolling ? X(s)->seen : 1);
             break;
     }
     gtk_widget_queue_resize(me);
@@ -1022,6 +1086,7 @@ void gtk_scrolled_window__init(GtkScrolledWindow *s) {
         X(s)->bars[d] = gtk_scrollbar_new(d ? DOWN : ACROSS, a);
         gtk_widget_add_css_class(X(s)->bars[d], d ? "right" : "bottom");
         gtk_widget_add_css_class(X(s)->bars[d], "overlay-indicator");
+        gtk_widget_set_opacity(X(s)->bars[d], 0);
         gtk_widget_set_child_visible(X(s)->bars[d], FALSE);
         gtk_widget_set_parent(X(s)->bars[d], me);
         if (d)
@@ -1031,6 +1096,11 @@ void gtk_scrolled_window__init(GtkScrolledWindow *s) {
     }
     GtkEventController *c = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
     g_signal_connect(c, "scroll", G_CALLBACK(scrolled_wheel), s);
+    gtk_widget_add_controller(me, c);
+    c = gtk_event_controller_motion_new();
+    gtk_event_controller_set_propagation_phase(c, GTK_PHASE_CAPTURE);
+    g_signal_connect(c, "motion", G_CALLBACK(bars_pointer), s);
+    g_signal_connect(c, "leave", G_CALLBACK(bars_leave), s);
     gtk_widget_add_controller(me, c);
     g_signal_connect(s, "scroll-child", G_CALLBACK(scroll_child), NULL);
     gtk_widget_set_overflow(me, GTK_OVERFLOW_HIDDEN);
@@ -1212,6 +1282,7 @@ void gtk_paned__changed(GtkPaned *p, int prop) {
 }
 void gtk_paned__init(GtkPaned *p) {
     P(p)->handle = gtk_separator_new(DOWN);
+    gtk_widget_remove_css_class(P(p)->handle, "vertical");
     gtk_widget_set_parent(P(p)->handle, GTK_WIDGET(p));
     kg_orientation_class(GTK_WIDGET(p));
     GtkGesture *g = gtk_gesture_drag_new();
@@ -1226,6 +1297,7 @@ void gtk_paned__init(GtkPaned *p) {
     gtk_widget_set_overflow(GTK_WIDGET(p), GTK_OVERFLOW_HIDDEN);
 }
 void gtk_paned__class_init(GtkWidgetClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     c->measure = paned_measure;
     c->size_allocate = paned_allocate;
     gtk_widget_class_set_css_name(c, "paned");
@@ -1263,6 +1335,9 @@ static void frame_allocate(GtkWidget *w, int width, int height, int baseline) {
         gtk_widget_size_allocate(F(w)->child, &a, -1);
     }
 }
+void gtk_frame__init(GtkFrame *f) {
+    gtk_widget_set_overflow(GTK_WIDGET(f), GTK_OVERFLOW_HIDDEN);
+}
 void gtk_frame__changed(GtkFrame *f, int prop) {
     if (prop == P_GTK_FRAME_LABEL) {
         GtkWidget *l = F(f)->label ? gtk_label_new(F(f)->label) : NULL;
@@ -1286,6 +1361,7 @@ float gtk_frame_get_label_align(GtkFrame *f) {
     return F(f)->label_xalign;
 }
 void gtk_frame__class_init(GtkFrameClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     GtkWidgetClass *w = GTK_WIDGET_CLASS(c);
     w->measure = frame_measure;
     w->size_allocate = frame_allocate;
@@ -1311,6 +1387,7 @@ static void aspect_allocate(GtkWidget *w, int width, int height, int baseline) {
     kg_put_at(c, Q(w)->xalign * (width - cw), Q(w)->yalign * (height - ch), cw, ch);
 }
 void gtk_aspect_frame__class_init(GtkWidgetClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     c->measure = kg_bin_measure;
     c->size_allocate = aspect_allocate;
     gtk_widget_class_set_css_name(c, "aspectframe");
@@ -1392,6 +1469,7 @@ void gtk_expander__init(GtkExpander *e) {
     gtk_widget_add_controller(E(e)->title, GTK_EVENT_CONTROLLER(g));
 }
 void gtk_expander__class_init(GtkWidgetClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     guint id = g_signal_lookup("activate", G_TYPE_FROM_CLASS(c));
     if (id) {
         g_signal_override_class_closure(id, G_TYPE_FROM_CLASS(c), g_cclosure_new(G_CALLBACK(expander_toggle), NULL, NULL));
@@ -1510,6 +1588,7 @@ void gtk_search_bar__finalize(GtkSearchBar *s) {
         g_object_remove_weak_pointer(G_OBJECT(H(s)->keys), (gpointer *) &H(s)->keys);
 }
 void gtk_search_bar__class_init(GtkWidgetClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     gtk_widget_class_set_layout_manager_type(c, GTK_TYPE_BIN_LAYOUT);
     gtk_widget_class_set_css_name(c, "searchbar");
 }

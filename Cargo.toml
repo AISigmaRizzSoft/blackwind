@@ -21,6 +21,7 @@ knight = { path = "knight/core" }
 accesskit = "0.25"
 drm = "0.15"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+unicode-linebreak = "0.1.5"
 input = { version = "0.10", default-features = false, features = ["udev", "libinput_1_19"] }
 libc = "0.2"
 libseat = "0.2"

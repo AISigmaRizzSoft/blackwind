@@ -364,7 +364,8 @@ void gtk_info_bar__init(GtkInfoBar *b) {
     IB(b)->box = gtk_box_new(ACROSS, 0);
     IB(b)->content = gtk_box_new(ACROSS, 0);
     IB(b)->actions = gtk_box_new(ACROSS, 6);
-    IB(b)->close = gtk_button_new_from_icon_name("window-close-symbolic");
+    IB(b)->close = gtk_button_new();
+    gtk_button_set_child(GTK_BUTTON(IB(b)->close), gtk_image_new_from_icon_name("window-close-symbolic"));
     gtk_widget_add_css_class(IB(b)->close, "close");
     gtk_widget_set_valign(IB(b)->close, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(IB(b)->close, FALSE);

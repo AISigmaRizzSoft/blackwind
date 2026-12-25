@@ -8,3 +8,4 @@ publish.workspace = true
 [dependencies]
 accesskit.workspace = true
 cosmic-text.workspace = true
+unicode-linebreak.workspace = true

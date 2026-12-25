@@ -114,6 +114,7 @@ static void controls_update(GtkWindowControls *c) {
         }
     }
     gtk_window_controls__put_empty(c, W(me)->first == NULL);
+    kg_class_if(me, "empty", W(me)->first == NULL);
     g_strfreev(names);
     g_strfreev(sides);
     g_free(layout);
@@ -130,6 +131,7 @@ void gtk_window_controls__class_init(GtkWindowControlsClass *c) {
 }
 void gtk_window_controls__init(GtkWindowControls *c) {
     C(c)->empty = TRUE;
+    gtk_widget_add_css_class(GTK_WIDGET(c), "empty");
 }
 void gtk_window_controls__changed(GtkWindowControls *c, int prop) {
     if (prop != P_GTK_WINDOW_CONTROLS_EMPTY && gtk_widget_get_root(GTK_WIDGET(c)))

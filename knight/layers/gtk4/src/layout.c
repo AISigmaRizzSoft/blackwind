@@ -297,6 +297,7 @@ static GtkBoxLayout *box_layout(gpointer b) {
     return GTK_BOX_LAYOUT(gtk_widget_get_layout_manager(b));
 }
 void gtk_box__class_init(GtkBoxClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(c), GTK_TYPE_BOX_LAYOUT);
     gtk_widget_class_set_css_name(GTK_WIDGET_CLASS(c), "box");
     gtk_widget_class_set_accessible_role(GTK_WIDGET_CLASS(c), GTK_ACCESSIBLE_ROLE_GENERIC);
@@ -570,6 +571,7 @@ static GtkGridLayoutChild *cell(gpointer grid, GtkWidget *w) {
     return GTK_GRID_LAYOUT_CHILD(gtk_layout_manager_get_layout_child(kg_layout_manager(grid), w));
 }
 void gtk_grid__class_init(GtkGridClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(c), GTK_TYPE_GRID_LAYOUT);
     gtk_widget_class_set_css_name(GTK_WIDGET_CLASS(c), "grid");
     gtk_widget_class_set_accessible_role(GTK_WIDGET_CLASS(c), GTK_ACCESSIBLE_ROLE_GENERIC);
@@ -822,6 +824,12 @@ void gtk_center_box__changed(GtkCenterBox *b, int prop) {
     to->orientation = f->orientation;
     to->base = f->baseline_position;
     to->shrink_center_last = f->shrink_center_last;
+    /* That is also the way of the keyboard. */
+    GtkWidget *me = GTK_WIDGET(b);
+    if (f->start_widget && W(f->start_widget)->parent == me && W(me)->first != f->start_widget)
+        gtk_widget_insert_after(f->start_widget, me, NULL);
+    if (f->end_widget && W(f->end_widget)->parent == me && W(me)->last != f->end_widget)
+        gtk_widget_insert_before(f->end_widget, me, NULL);
     gtk_widget_queue_resize(GTK_WIDGET(b));
 }
 
@@ -858,6 +866,15 @@ static void overlay_allocate(GtkLayoutManager *m, GtkWidget *w, int width, int h
         if (!placed)
             a = (GtkAllocation) {0, 0, MAX(width, kg_measure(c, GTK_ORIENTATION_HORIZONTAL, -1, FALSE)),
                                  MAX(height, kg_measure(c, GTK_ORIENTATION_VERTICAL, width, FALSE))};
+        /* How it looks can depend on the edges it is at. */
+        if (GTK_IS_OVERLAY(w)) {
+            GtkAlign x = gtk_widget_get_halign(c), y = gtk_widget_get_valign(c);
+            gboolean back = gtk_widget_get_direction(c) == GTK_TEXT_DIR_RTL;
+            kg_class_if(c, "left", x == (back ? GTK_ALIGN_END : GTK_ALIGN_START));
+            kg_class_if(c, "right", x == (back ? GTK_ALIGN_START : GTK_ALIGN_END));
+            kg_class_if(c, "top", y == GTK_ALIGN_START);
+            kg_class_if(c, "bottom", y == GTK_ALIGN_END);
+        }
         gtk_widget_size_allocate(c, &a, -1);
     }
 }
@@ -875,7 +892,13 @@ void gtk_overlay_layout_child__changed(GtkOverlayLayoutChild *c, int prop) {
 static GtkOverlayLayoutChild *over(GtkOverlay *o, GtkWidget *w) {
     return GTK_OVERLAY_LAYOUT_CHILD(gtk_layout_manager_get_layout_child(W(o)->layout_manager, w));
 }
+static void overlay_expand(GtkWidget *w, gboolean *h, gboolean *v) {
+    GtkWidget *c = GTK_OVERLAY_P(w)->child;
+    *h = c && gtk_widget_compute_expand(c, GTK_ORIENTATION_HORIZONTAL);
+    *v = c && gtk_widget_compute_expand(c, GTK_ORIENTATION_VERTICAL);
+}
 void gtk_overlay__class_init(GtkWidgetClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = overlay_expand;
     gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(c), GTK_TYPE_OVERLAY_LAYOUT);
     gtk_widget_class_set_css_name(GTK_WIDGET_CLASS(c), "overlay");
 }
@@ -945,7 +968,11 @@ void gtk_fixed_layout_child__changed(GtkFixedLayoutChild *c, int prop) {
     child_changed(c);
 }
 void gtk_fixed__class_init(GtkFixedClass *c) {
+    GTK_WIDGET_CLASS(c)->compute_expand = kg_children_expand;
     gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(c), GTK_TYPE_FIXED_LAYOUT);
+}
+void gtk_fixed__init(GtkFixed *f) {
+    gtk_widget_set_overflow(GTK_WIDGET(f), GTK_OVERFLOW_HIDDEN);
 }
 static GtkFixedLayoutChild *fixed(GtkFixed *f, GtkWidget *w) {
     return GTK_FIXED_LAYOUT_CHILD(gtk_layout_manager_get_layout_child(W(f)->layout_manager, w));
