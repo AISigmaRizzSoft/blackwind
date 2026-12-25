@@ -109,7 +109,8 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | Directory | What it is |
 |---|---|
 | `libs/bwos` | The only code that calls the operating system |
-| `libs/bwbus` | Messages and client for systemb's bus |
+| `libs/bw-abi` | Finds and loads our shared libraries, and checks that they fit |
+| `libs/bwbus` | Messages and client for systemb's bus. `shared` in it is the library itself, `libbwbus.so` |
 | `libs/bwwm` | Shared memory protocol between compositor and interface layers |
 | `libs/bw-app` | Connects the engine to a window, the keyboard and the user's settings |
 | `knight/core` | libknight's engine: widgets, CSS, layout, text, drawing, input, accessibility |

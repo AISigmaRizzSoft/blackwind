@@ -606,6 +606,7 @@ Create each directory when its first code lands.
 
 ```
 libs/bwos        OS abstraction
+libs/bw-abi      loads our shared libraries and checks their versions
 libs/bwbus       messages and client for the systemb bus
 libs/bwwm        shared memory protocol, used by layers and compositor
 libs/bw32        protocol between win32 programs and their layer
