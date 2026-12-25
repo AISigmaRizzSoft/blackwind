@@ -457,9 +457,18 @@ GTK layer until it is done.
 - **Between our own libraries: [stabby](https://github.com/ZettaScaleLabs/stabby).** Each has a small interface crate
   with its types, its imports and one number, the major version of its ABI. Programs compare that number first and
   end with a message that names the library and both versions, instead of crashing.
-- **Towards apps: plain `extern "C"`, not stabby.** This holds for everything that `libgtk-4.so.1` exports. Rust 1.97
-  can't define variadic functions, so those (54 in the headers of GTK 4.14) stay thin wrappers in C that pass on
-  their arguments. Qt's layer is in C++, so it reaches the engine through `extern "C"` as well.
+- **The Knight front ends (`gtk-shared`, `gtk4`, Qt's): plain `extern "C"`, not stabby,** both towards apps and
+  towards `libknight.so`. Rust 1.97 can't define variadic functions, so those (54 in the headers of GTK 4.14) stay thin
+  wrappers in C that pass on their arguments.
+- **The engine checks everything that comes in through `extern "C"`,** as no compiler does it there:
+  - the major version, before anything else works
+  - the size of each struct, which the caller fills in as its first field
+  - null pointers, lengths, text that isn't UTF-8, numbers that aren't in an enum
+  - handles: one that was freed or never existed is refused, not followed
+  - calls from the wrong thread, or before the library is open
+  - panics, which never cross into the caller
+  Each failure returns an error code, and what was wrong can be asked for as text. Nothing is ignored in silence.
+  Tests call every function with wrong arguments.
 
 **Tried out with a small library and program**
 
@@ -471,15 +480,16 @@ GTK layer until it is done.
 
 1. The interface crate, version check and shared library for the smallest one, `bwbus`. Installer, `run.sh` and tests
    learn to find libraries. An incompatible version becomes a test.
-2. The same for `knight/core`. Its Wayland client moves to a library of its own, and `knight/layers/c` becomes thin
-   or goes away. Check that no other file contains the engine.
+2. The same for `knight/core`. Its Wayland client moves to a library of its own, and `knight/layers/c` becomes
+   the checked `extern "C"` side of `libknight.so`. Check that no other file contains the engine.
 3. The other libraries.
 4. `gtk-shared` and `gtk4` in Rust. The C is replaced one file at a time in the same `libgtk-4.so.1`, so that it always
    runs, and the generator writes Rust. Each file is done when the comparison with stock GTK is no worse than before.
 5. Only then the rest of GTK 4 (printing, recent files, choosing apps and smaller things), and Qt 6.
 
-**To settle:** stabby is EPL-2.0 or Apache-2.0. Apache-2.0 fits MIT and LGPL-3.0, but the FSF considers it incompatible
-with GPL-2.0-only, and some apps that would load our libraries are GPL-2.0-only. This matters before step 4.
+**Decided 2026-12-25:** use stabby. It is EPL-2.0 or Apache-2.0, and the FSF considers Apache-2.0 incompatible with
+GPL-2.0-only. The front ends, which are what such apps link to, therefore don't use it themselves. `libknight.so`,
+which they load, still does.
 
 **Left out of M1 on purpose,** to be added when something needs it:
 

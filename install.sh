@@ -35,13 +35,21 @@ for p in systemb $programs; do
     [ -x "target/release/$p" ] || fail "target/release/$p is missing"
 done
 
+libraries=$(sed -n 's/^ *const NAME: .*"\(.*\)";$/\1/p' libs/*/src/abi.rs)
+for l in $libraries; do
+    [ -f "target/release/lib$l.so" ] || fail "target/release/lib$l.so is missing"
+done
+
 echo "Installing to $dir"
 [ ! -e "$dir" ] || $root "$dir/uninstall.sh" --quiet
 # First, so that whatever fails after this can be cleaned up.
 $root install -D -m 755 install/uninstall.sh "$dir/uninstall.sh"
-$root install -d -m 755 "$dir/bin" "$dir/sessions" "$(dirname "$entry")"
+$root install -d -m 755 "$dir/bin" "$dir/lib" "$dir/sessions" "$(dirname "$entry")"
 for p in systemb $programs; do
     $root install -m 755 "target/release/$p" "$dir/bin/$p"
+done
+for l in $libraries; do
+    $root install -m 644 "target/release/lib$l.so" "$dir/lib/lib$l.so"
 done
 $root install -m 755 sessions/start.sh "$dir/bin/blackwind"
 $root install -m 644 sessions/*.yaml "$dir/sessions/"

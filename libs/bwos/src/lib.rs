@@ -10,6 +10,7 @@
 //! - [`SharedMemory`]: memory two processes can map.
 //! - [`Pipe`]: a stream of bytes, whose ends can be sent as handles.
 //! - [`Process`]: a started program.
+//! - [`Library`]: functions from a shared library of ours.
 //! - [`wait`]: sleep until any [`Source`] is ready.
 //! - `console`: the computer's own screen and input, if that feature is on.
 //! - `gpu`: pictures in the memory of graphics cards. A computer may have none.

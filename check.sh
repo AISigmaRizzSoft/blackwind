@@ -5,8 +5,10 @@ set -e
 cd "$(dirname "$0")"
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked --quiet
+# Tests load our shared libraries, so those come first.
 cargo build --workspace --locked
+cargo test --workspace --locked --quiet
+testing/libraries.sh
 target/debug/bwtest testing/scenarios/*.yaml
 
 # Real apps, as far as they are installed.

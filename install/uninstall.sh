@@ -10,7 +10,7 @@ if [ "$(id -u)" != 0 ]; then
 fi
 cd /
 rm -f /usr/share/wayland-sessions/blackwind.desktop
-rm -rf /opt/blackwind/bin /opt/blackwind/sessions
+rm -rf /opt/blackwind/bin /opt/blackwind/lib /opt/blackwind/sessions
 rm -f /opt/blackwind/LICENSE /opt/blackwind/uninstall.sh
 rmdir /opt/blackwind 2>/dev/null || echo "Kept /opt/blackwind, it has files that aren't from BlackWind."
 if [ "$1" != --quiet ]; then

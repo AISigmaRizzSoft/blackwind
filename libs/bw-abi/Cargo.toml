@@ -1,0 +1,10 @@
+[package]
+name = "bw-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bwos.workspace = true
+stabby.workspace = true

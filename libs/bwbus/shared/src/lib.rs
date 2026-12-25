@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: MIT
+//! `libbwbus.so`: connections to systemb, and what messages look like on the way.
+mod value;
+
+use bw_abi::Outcome;
+use bwos::{wait, Channel, Handle, Received, Wait};
+use interface::abi::{unflatten, Answer, Functions, Node, Packet};
+use interface::{Kind, Message, Value};
+use stabby::{string::String as SString, vec::Vec as SVec};
+use std::collections::VecDeque;
+use std::io::{Error, ErrorKind, Result};
+use std::mem::ManuallyDrop;
+
+bw_abi::export!(
+    Functions,
+    Functions { connect, adopt, close, source, call, next_call, reply, encode: pack, decode: unpack }
+);
+
+fn encode(m: &Message) -> Vec<u8> {
+    let fields = Value::List(vec![
+        Value::Int(m.kind as i64),
+        Value::Int(m.serial as i64),
+        m.peer.as_str().into(),
+        m.member.as_str().into(),
+        Value::List(m.grants.iter().map(|g| g.as_str().into()).collect()),
+        m.body.clone(),
+    ]);
+    value::encode(&fields)
+}
+
+fn decode(bytes: &[u8]) -> Option<Message> {
+    let Value::List(fields) = value::decode(bytes)? else { return None };
+    let [Value::Int(kind), Value::Int(serial), Value::Str(peer), Value::Str(member), Value::List(grants), body]: [Value;
+        6] = fields.try_into().ok()?
+    else {
+        return None;
+    };
+    Some(Message {
+        kind: match kind {
+            0 => Kind::Call,
+            1 => Kind::Reply,
+            2 => Kind::Error,
+            _ => return None,
+        },
+        serial: serial.try_into().ok()?,
+        peer,
+        member,
+        grants: grants
+            .into_iter()
+            .map(|g| if let Value::Str(s) = g { Some(s) } else { None })
+            .collect::<Option<_>>()?,
+        body,
+    })
+}
+
+struct Bus {
+    channel: Channel,
+    serial: u32,
+    calls: VecDeque<(Message, Vec<Handle>)>,
+}
+
+impl Bus {
+    /// Call another program and wait for its answer. A refusal is an error of
+    /// kind `Other` holding the other side's text.
+    fn call(&mut self, to: &str, member: &str, body: Value, handles: &[&Handle]) -> Result<(Value, Vec<Handle>)> {
+        self.serial = self.serial.wrapping_add(1);
+        let serial = self.serial;
+        self.send(Kind::Call, serial, to, member, body, handles)?;
+        loop {
+            let Some((m, handles)) = self.receive()? else {
+                wait(&[Wait::read(&self.channel)], None)?;
+                continue;
+            };
+            match m.kind {
+                Kind::Call => self.queue(m, handles),
+                _ if m.serial != serial => {}
+                Kind::Reply => return Ok((m.body, handles)),
+                Kind::Error => return Err(Error::other(m.body.str().unwrap_or("unspecified error").to_string())),
+            }
+        }
+    }
+
+    /// The next waiting call, if any. Call until it returns None before
+    /// waiting on [`Bus::source`].
+    fn next_call(&mut self) -> Result<Option<(Message, Vec<Handle>)>> {
+        while self.calls.is_empty() {
+            match self.receive()? {
+                Some((m, handles)) if m.kind == Kind::Call => self.queue(m, handles),
+                Some(_) => {}
+                None => return Ok(None),
+            }
+        }
+        Ok(self.calls.pop_front())
+    }
+
+    fn reply(&self, m: Message, handles: &[&Handle]) -> Result<()> {
+        match self.send(m.kind, m.serial, &m.peer, "", m.body, handles) {
+            Err(e) if e.kind() == ErrorKind::InvalidInput && m.kind == Kind::Reply => {
+                self.send(Kind::Error, m.serial, &m.peer, "", "answer too large".into(), &[])
+            }
+            r => r,
+        }
+    }
+
+    fn send(&self, kind: Kind, serial: u32, to: &str, member: &str, body: Value, handles: &[&Handle]) -> Result<()> {
+        let m = Message { kind, serial, peer: to.into(), member: member.into(), grants: vec![], body };
+        self.channel.send(&encode(&m), handles)
+    }
+
+    fn receive(&mut self) -> Result<Option<(Message, Vec<Handle>)>> {
+        match self.channel.recv()? {
+            Received::Message(bytes, handles) => {
+                let m = decode(&bytes).ok_or(Error::new(ErrorKind::InvalidData, "bad bus message"))?;
+                Ok(Some((m, handles)))
+            }
+            Received::Empty => Ok(None),
+            Received::Closed => Err(Error::new(ErrorKind::BrokenPipe, "session ended")),
+        }
+    }
+
+    fn queue(&mut self, m: Message, handles: Vec<Handle>) {
+        self.calls.push_back((m, handles));
+    }
+}
+
+fn boxed(channel: Channel) -> *mut () {
+    Box::into_raw(Box::new(Bus { channel, serial: 0, calls: VecDeque::new() })).cast()
+}
+
+/// # Safety
+/// The interface crate only passes on what `boxed` made, until it closes that.
+unsafe fn bus<'a>(raw: *mut ()) -> &'a mut Bus {
+    unsafe { &mut *raw.cast() }
+}
+
+fn answer(r: Result<Answer>) -> Outcome<Answer> {
+    r.into()
+}
+
+fn damaged() -> Error {
+    Error::new(ErrorKind::InvalidInput, "bad bus message")
+}
+
+/// Handles of the caller, who keeps them.
+fn borrow(numbers: &[i64]) -> Vec<ManuallyDrop<Handle>> {
+    // SAFETY: the caller keeps them open for as long as it waits for us.
+    numbers.iter().map(|n| unsafe { Handle::borrowed(*n) }).collect()
+}
+
+extern "C" fn connect() -> Outcome<*mut ()> {
+    Channel::inherited().map(boxed).into()
+}
+
+extern "C" fn adopt(channel: i64) -> *mut () {
+    // SAFETY: the interface crate gives it away.
+    boxed(Channel::from_handle(unsafe { Handle::from_number(channel) }))
+}
+
+extern "C" fn close(raw: *mut ()) {
+    // SAFETY: as for `bus`, and it isn't used again.
+    drop(unsafe { Box::<Bus>::from_raw(raw.cast()) })
+}
+
+extern "C" fn source(raw: *mut ()) -> i64 {
+    bwos::number_of(&unsafe { bus(raw) }.channel)
+}
+
+extern "C" fn call(
+    raw: *mut (),
+    to: SString,
+    member: SString,
+    body: SVec<Node>,
+    handles: SVec<i64>,
+) -> Outcome<Answer> {
+    let handles = borrow(&handles);
+    let handles: Vec<&Handle> = handles.iter().map(|h| &**h).collect();
+    answer(unflatten(&body).ok_or_else(damaged).and_then(|body| {
+        let (body, handles) = unsafe { bus(raw) }.call(&to, &member, body, &handles)?;
+        let (peer, member) = (String::new(), String::new());
+        Ok(Answer::new(Message { kind: Kind::Reply, serial: 0, peer, member, grants: vec![], body }, handles))
+    }))
+}
+
+extern "C" fn next_call(raw: *mut ()) -> Outcome<Answer> {
+    answer(unsafe { bus(raw) }.next_call().map(|c| c.map_or_else(Answer::nothing, |(m, h)| Answer::new(m, h))))
+}
+
+extern "C" fn reply(raw: *mut (), packet: Packet, handles: SVec<i64>) -> Outcome<Answer> {
+    let handles = borrow(&handles);
+    let handles: Vec<&Handle> = handles.iter().map(|h| &**h).collect();
+    let sent = packet.message().ok_or_else(damaged).and_then(|m| unsafe { bus(raw) }.reply(m, &handles));
+    answer(sent.map(|_| Answer::nothing()))
+}
+
+extern "C" fn pack(packet: Packet) -> SVec<u8> {
+    packet.message().map(|m| encode(&m)).unwrap_or_default().as_slice().into()
+}
+
+extern "C" fn unpack(bytes: SVec<u8>) -> Outcome<Packet> {
+    let m = decode(&bytes).ok_or_else(damaged);
+    m.map(|m| Packet::new(m.kind, m.serial, &m.peer, &m.member, &m.grants, &m.body)).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use interface::map;
+
+    #[test]
+    fn message_round_trip_and_damage() {
+        let m = Message {
+            kind: Kind::Reply,
+            serial: 9,
+            peer: "shell".into(),
+            member: "open".into(),
+            grants: vec!["layer".into()],
+            body: map([("ok", true.into())]),
+        };
+        let bytes = encode(&m);
+        assert_eq!(decode(&bytes), Some(m));
+        for i in 0..bytes.len() {
+            assert_eq!(decode(&bytes[..i]), None);
+            for v in [0, 1, 0x7f, 0xff] {
+                let mut b = bytes.clone();
+                b[i] = v;
+                let _ = decode(&b); // must not panic
+            }
+        }
+    }
+}

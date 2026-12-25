@@ -22,6 +22,49 @@ fn check(r: i32) -> Result<i32> {
 
 pub struct Handle(pub(crate) OwnedFd);
 
+/// Handles are numbers between a program and our shared libraries, as each has its own copy of this crate.
+impl Handle {
+    pub fn number(&self) -> i64 {
+        self.0.as_raw_fd().into()
+    }
+    /// Whoever gets the number has to close it.
+    pub fn into_number(self) -> i64 {
+        std::os::fd::IntoRawFd::into_raw_fd(self.0).into()
+    }
+    /// # Safety
+    /// It has to come from [`Handle::into_number`], and only once.
+    pub unsafe fn from_number(n: i64) -> Handle {
+        Handle(unsafe { OwnedFd::from_raw_fd(n as RawFd) })
+    }
+    /// Use someone else's handle for a moment.
+    ///
+    /// # Safety
+    /// It has to stay open for as long.
+    pub unsafe fn borrowed(n: i64) -> std::mem::ManuallyDrop<Handle> {
+        std::mem::ManuallyDrop::new(unsafe { Handle::from_number(n) })
+    }
+}
+
+/// Something in a shared library to wait for.
+pub struct Elsewhere(RawFd);
+
+impl Elsewhere {
+    pub fn new(number: i64) -> Elsewhere {
+        Elsewhere(number as RawFd)
+    }
+}
+
+impl Source for Elsewhere {
+    fn raw(&self) -> RawFd {
+        self.0
+    }
+}
+
+/// The other way round, for [`Elsewhere`].
+pub fn number_of(source: &dyn Source) -> i64 {
+    source.raw().into()
+}
+
 /// Something [`wait`] can watch.
 pub trait Source {
     #[doc(hidden)]
@@ -433,4 +476,57 @@ pub fn local_time() -> LocalTime {
         minute: t.tm_min as u32,
         second: t.tm_sec as u32,
     }
+}
+
+/// One of our own shared libraries. It stays loaded until the program ends.
+pub struct Library {
+    handle: *mut libc::c_void,
+    path: std::path::PathBuf,
+}
+
+impl Library {
+    /// Find `x` as `libx.so`, next to the program or library that asks, or in the folder `lib` next to that one.
+    /// Nowhere else, so that nothing with the same name gets in the way.
+    pub fn open(name: &str) -> std::result::Result<Library, String> {
+        let file = format!("lib{name}.so");
+        let here = here().ok_or("can't find out where this program is")?;
+        let mut folders = vec![here.clone(), here.with_file_name("lib")];
+        // Tests are one folder further down.
+        if here.ends_with("deps") {
+            folders.extend(here.parent().map(Into::into));
+        }
+        let path = folders.iter().map(|f| f.join(&file)).find(|p| p.is_file());
+        let path = path.ok_or(format!("{file} is missing. It should be in {}", here.display()))?;
+        let text = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+        // SAFETY: loading runs the library's own start code. Rust libraries have none that matters.
+        let handle = unsafe { libc::dlopen(text.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if handle.is_null() {
+            let why = unsafe { libc::dlerror() };
+            let why = (!why.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(why) }.to_string_lossy().into_owned());
+            return Err(why.unwrap_or(format!("{file} can't be loaded")));
+        }
+        Ok(Library { handle, path })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn symbol(&self, name: &str) -> Option<*const std::ffi::c_void> {
+        let name = std::ffi::CString::new(name).ok()?;
+        let at = unsafe { libc::dlsym(self.handle, name.as_ptr()) };
+        (!at.is_null()).then_some(at.cast_const())
+    }
+}
+
+/// The folder of the program or library that this copy of the code is in.
+fn here() -> Option<std::path::PathBuf> {
+    let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+    let found = unsafe { libc::dladdr(here as *const libc::c_void, &mut info) };
+    let file =
+        (found != 0 && !info.dli_fname.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(info.dli_fname) })?;
+    let file: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(file.to_bytes());
+    // For a program this is only how it was called.
+    let real = std::fs::canonicalize(file).ok().filter(|_| Path::new(file).components().count() > 1);
+    real.or_else(|| std::env::current_exe().ok())?.parent().map(Into::into)
 }

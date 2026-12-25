@@ -1,0 +1,18 @@
+[package]
+name = "bwbus-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "bwbus"
+crate-type = ["cdylib"]
+doc = false
+doctest = false
+
+[dependencies]
+interface = { package = "bwbus", path = ".." }
+bw-abi.workspace = true
+bwos.workspace = true
+stabby.workspace = true

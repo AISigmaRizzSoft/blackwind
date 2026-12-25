@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["libs/*", "systemb", "compositor", "screen", "layers/*", "shell/*", "compat/*", "knight/core", "knight/layers/*", "testing"]
+members = ["libs/*", "libs/*/shared", "systemb", "compositor", "screen", "layers/*", "shell/*", "compat/*", "knight/core", "knight/layers/*", "testing"]
 # These are in C and have their own build.sh.
 exclude = ["knight/layers/gtk4", "compat/wine", "experiments"]
 
@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 bwos = { path = "libs/bwos" }
+bw-abi = { path = "libs/bw-abi" }
 bwbus = { path = "libs/bwbus" }
 bwwm = { path = "libs/bwwm" }
 bw32 = { path = "libs/bw32" }
@@ -21,6 +22,7 @@ knight = { path = "knight/core" }
 accesskit = "0.25"
 drm = "0.15"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+stabby = "72.1.16"
 unicode-linebreak = "0.1.5"
 input = { version = "0.10", default-features = false, features = ["udev", "libinput_1_19"] }
 libc = "0.2"
