@@ -1,14 +1,21 @@
 /* SPDX-License-Identifier: MIT */
 /* How win32 programs talk to bw-win32, the layer for their windows. What it all
- * means is explained in src/lib.rs.
+ * means is explained in src/lib.rs. The functions are in libbw32.so.
  *
  * Unless it says otherwise, functions return -1 if the layer is gone and can be
- * called from any thread. */
+ * called from any thread. They return the same for what makes no sense, which
+ * changes nothing and is printed. Texts are UTF-8.
+ *
+ * The first field of bw32_state and bw32_notice is their size, also if they are
+ * filled in here: struct bw32_notice notice = { .size = sizeof(notice) }; */
 #ifndef BW32_H
 #define BW32_H
 
 #include <stddef.h>
 #include <stdint.h>
+
+/* Goes up when something here changes that is not only an addition. */
+#define BW32_VERSION 1
 
 struct bw32_rect
 {
@@ -17,6 +24,7 @@ struct bw32_rect
 
 struct bw32_state
 {
+    uint32_t size;
     uint32_t owner, style, ex_style;
     struct bw32_rect window, client;
     uint32_t frame_top, frame_side;
@@ -46,6 +54,7 @@ enum bw32_kind
 
 struct bw32_notice
 {
+    uint32_t size;
     uint32_t kind, window;
     int32_t x, y;
     struct bw32_rect rect;
@@ -66,8 +75,9 @@ enum
 
 struct bw32_client;
 
-/* Null if that didn't work. A session of zero is a new one. */
-struct bw32_client *bw32_connect(const char *display, uint64_t session, const char *name);
+/* Null if that didn't work. version is BW32_VERSION. A session of zero is a new one.
+ * The connection stays for as long as the program. */
+const struct bw32_client *bw32_connect(uint32_t version, const char *display, uint64_t session, const char *name);
 uint64_t bw32_session(const struct bw32_client *);
 /* Can be read when there may be notices. Threads that somebody ends from outside
  * have to wait for that, and not in here. */
@@ -79,7 +89,7 @@ int bw32_next(const struct bw32_client *, struct bw32_notice *, int time);
 int bw32_window(const struct bw32_client *, uint32_t window, const struct bw32_state *);
 int bw32_destroy(const struct bw32_client *, uint32_t window);
 int bw32_title(const struct bw32_client *, uint32_t window, const char *utf8);
-/* Null for all of it. */
+/* Null for all of it. Only the first 2048 count. */
 int bw32_shape(const struct bw32_client *, uint32_t window, const struct bw32_rect *, size_t count);
 /* The key is 0xRRGGBB, or -1 for none. */
 int bw32_layered(const struct bw32_client *, uint32_t window, uint8_t alpha, int64_t key, int pixels);

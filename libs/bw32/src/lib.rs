@@ -13,7 +13,11 @@
 //!
 //! Only top-level windows are known here. What is inside them is up to the
 //! program.
-mod c;
+//!
+//! This crate is only the interface: the messages, and what calls `libbw32.so`, which is made from the folder
+//! `shared`. That library also has functions for C.
+#![recursion_limit = "512"]
+pub mod abi;
 mod client;
 pub mod keyboard;
 mod wire;
@@ -58,6 +62,7 @@ pub mod ex_style {
 pub const STACK_FRONT: u32 = 0;
 pub const STACK_BACK: u32 = 1;
 
+#[stabby::stabby]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
     pub left: i32,

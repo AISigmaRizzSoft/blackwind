@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! A program's end of the connection.
-use crate::{Layered, Notice, Rect, Request, VERSION};
-use bwos::unix::connect;
-use bwos::{wait, Channel, Handle, Received, SharedMemory, Wait};
-use std::collections::BTreeMap;
-use std::io::{Error, ErrorKind, Result};
+use crate::{abi, Layered, Notice, Rect, Request};
+use bwos::Handle;
+use std::io::{Error, Result};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 /// Pixels of a window that the program has drawn: 0xAARRGGBB, `width * height`
@@ -18,18 +15,21 @@ pub struct Frame<'a> {
     pub height: u32,
 }
 
-#[derive(Default)]
-struct Window {
-    memory: Option<(SharedMemory, u32, u32)>,
-    /// The layer hasn't said that it is done with the memory.
-    busy: bool,
-}
-
 /// Can be used from several threads, but only one may wait for notices.
 pub struct Client {
-    channel: Channel,
-    windows: Mutex<BTreeMap<u32, Window>>,
+    /// In the shared library
+    pub(crate) raw: *mut (),
     pub session: u64,
+}
+
+// SAFETY: the library makes sure of it. It only uses the object through shared references.
+unsafe impl Send for Client {}
+unsafe impl Sync for Client {}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        (abi::functions().drop_client)(self.raw)
+    }
 }
 
 /// Where the layer listens, by the name it was given. That goes to programs as
@@ -46,18 +46,10 @@ impl Client {
     /// Connect to the layer called `display`. The session is zero for a new one,
     /// and `name` that of the program.
     pub fn connect(display: &str, session: u64, name: &str) -> Result<Client> {
-        let channel = connect(&socket_path(display)?)?;
-        let mut client = Client { channel, windows: Mutex::default(), session };
-        client.send(&Request::Hello { version: VERSION, session, name: name.into() })?;
-        match client.next(None)? {
-            Some((Notice::Welcome { session }, _)) => client.session = session,
-            _ => return Err(ErrorKind::ConnectionRefused.into()),
-        }
+        let raw = (abi::functions().connect)(display.into(), session, name.into()).result()?;
+        let mut client = Client { raw, session };
+        client.session = client.given_session();
         Ok(client)
-    }
-
-    pub(crate) fn fd(&self) -> i32 {
-        bwos::unix::fd_of(&self.channel)
     }
 
     pub fn send(&self, request: &Request) -> Result<()> {
@@ -65,88 +57,22 @@ impl Client {
     }
 
     pub fn send_with(&self, request: &Request, handles: &[&Handle]) -> Result<()> {
-        self.channel.send(&request.pack(), handles)
-    }
-
-    fn windows(&self) -> MutexGuard<'_, BTreeMap<u32, Window>> {
-        self.windows.lock().unwrap_or_else(|e| e.into_inner())
+        self.send_bytes(&request.pack(), handles.iter().map(|h| h.number()).collect())
     }
 
     /// The next thing the layer says. None if the time is up, and an error if it
     /// is gone.
     pub fn next(&self, time: Option<Duration>) -> Result<Option<(Notice, Option<Handle>)>> {
-        loop {
-            match self.channel.recv()? {
-                Received::Message(bytes, mut handles) => {
-                    let Some(notice) = Notice::unpack(&bytes) else { continue };
-                    if let Notice::Shown { window } = notice {
-                        if let Some(w) = self.windows().get_mut(&window) {
-                            w.busy = false;
-                        }
-                    }
-                    return Ok(Some((notice, handles.pop())));
-                }
-                Received::Empty => {
-                    if !wait(&[Wait::read(&self.channel)], time)?[0] {
-                        return Ok(None);
-                    }
-                }
-                Received::Closed => return Err(ErrorKind::BrokenPipe.into()),
-            }
-        }
+        Ok(self.next_notice(time)?.and_then(abi::Told::parts))
     }
 
     /// Show what is new in a window. False if the layer is still busy with the
     /// last one: try again after [`Notice::Shown`], and include this part.
     pub fn show(&self, window: u32, frame: Frame, damage: Rect) -> Result<bool> {
-        let Frame { pixels, width, height } = frame;
-        let count = width as usize * height as usize;
-        if count == 0 || count > 1 << 28 || pixels.len() < count {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let mut windows = self.windows();
-        let w = windows.entry(window).or_default();
-        if w.busy {
-            return Ok(false);
-        }
-        let new = w.memory.as_ref().is_none_or(|m| (m.1, m.2) != (width, height));
-        let all = Rect::new(0, 0, width as i32, height as i32);
-        let damage = if new { all } else { damage.meet(&all) };
-        if damage.is_empty() {
-            return Ok(true);
-        }
-        if new {
-            w.memory = Some((SharedMemory::create(count * 4)?, width, height));
-        }
-        let memory = &w.memory.as_ref().unwrap().0;
-        for y in damage.top as usize..damage.bottom as usize {
-            let row = y * width as usize;
-            let part = row + damage.left as usize..row + damage.right as usize;
-            memory.copy_in(part.start, &pixels[part]);
-        }
-        let request = Request::Show { window, width, height, damage };
-        if new {
-            self.send_with(&request, &[&memory.handle()?])?;
-        } else {
-            self.send(&request)?;
-        }
-        w.busy = true;
-        Ok(true)
+        self.show_pixels(window, frame.pixels, (frame.width, frame.height), damage)
     }
 
     pub fn set_layered(&self, window: u32, layered: Layered) -> Result<()> {
         self.send(&Request::Layered { window, layered })
-    }
-
-    pub fn destroy(&self, window: u32) -> Result<()> {
-        self.windows().remove(&window);
-        self.send(&Request::Destroy { window })
-    }
-
-    /// Change the pointer to a picture of `size.0 * size.1` pixels.
-    pub fn point_with(&self, pixels: &[u32], size: (u32, u32), hot: (u32, u32)) -> Result<()> {
-        let memory = SharedMemory::create(pixels.len() * 4)?;
-        memory.copy_in(0, pixels);
-        self.send_with(&Request::Pointer(crate::Pointer::Image { size, hot }), &[&memory.handle()?])
     }
 }

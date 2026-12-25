@@ -38,7 +38,7 @@ enum
     WM_BW_SCREEN,
 };
 
-extern struct bw32_client *layer;
+extern const struct bw32_client *layer;
 
 static inline UINT number( HWND hwnd )
 {

@@ -179,7 +179,19 @@ dependencies = [
 name = "bw32"
 version = "0.1.0"
 dependencies = [
+ "bw-abi",
  "bwos",
+ "stabby",
+]
+
+[[package]]
+name = "bw32-shared"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "bw32",
+ "bwos",
+ "stabby",
 ]
 
 [[package]]

@@ -1,0 +1,18 @@
+[package]
+name = "bw32-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "bw32"
+crate-type = ["cdylib"]
+doc = false
+doctest = false
+
+[dependencies]
+interface = { package = "bw32", path = ".." }
+bw-abi.workspace = true
+bwos.workspace = true
+stabby.workspace = true

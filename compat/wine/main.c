@@ -7,7 +7,7 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(bw);
 
-struct bw32_client *layer;
+const struct bw32_client *layer;
 
 static const struct user_driver_funcs funcs =
 {
@@ -51,12 +51,12 @@ static void program_name( char *to, int size )
 static NTSTATUS init( void *arg )
 {
     const char *display = getenv( "WIN32_DISPLAY" );
-    struct bw32_notice notice;
+    struct bw32_notice notice = { .size = sizeof(notice) };
     char name[256];
 
     if (!display) return STATUS_UNSUCCESSFUL;
     program_name( name, sizeof(name) );
-    if (!(layer = bw32_connect( display, session_of_desktop(), name )))
+    if (!(layer = bw32_connect( BW32_VERSION, display, session_of_desktop(), name )))
     {
         ERR( "bw-win32 doesn't answer at %s\n", debugstr_a(display) );
         return STATUS_UNSUCCESSFUL;
@@ -119,7 +119,7 @@ static void got( const struct bw32_notice *notice )
 static NTSTATUS read_notices( void *arg )
 {
     struct pollfd wait = { .fd = bw32_fd( layer ), .events = POLLIN };
-    struct bw32_notice notice;
+    struct bw32_notice notice = { .size = sizeof(notice) };
     int ret;
 
     /* When the program ends, Wine ends this thread wherever it is, which Rust

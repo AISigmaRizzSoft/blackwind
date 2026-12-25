@@ -20,15 +20,17 @@ build() {
     arch=$1 wine=/usr/lib/$2/wine rust=$3 mingw=$4-w64-mingw32-gcc
     shift 4
     [ "$rust" = "$(rustc -vV | sed -n 's/^host: //p')" ] && target= dir=debug || target="--target $rust" dir=$rust/debug
-    (cd "$root" && cargo build -q --locked -p bw32 $target)
+    (cd "$root" && cargo build -q --locked -p bw32-shared $target)
     mkdir -p "$to/$arch-unix" "$to/$arch-windows"
     flags="$* -std=gnu11 -O2 -g -Wall -Wno-unknown-pragmas -Werror -fshort-wchar -D_GNU_SOURCE -D__WINESRC__
         -D_WIN32_WINNT=0x0a00 -Iinclude -I/usr/include/wine/wine/windows -I/usr/include/wine
         -I$root/libs/bw32/include"
+    # Next to the driver, which finds it there.
+    cp "$root/target/$dir/libbw32.so" "$to/$arch-unix/"
     gcc $flags -DWINE_UNIX_LIB -fPIC -fvisibility=hidden -shared -Wl,-soname,winebw.so -Wl,-z,defs \
-        -Wl,--exclude-libs,ALL -Wl,--gc-sections -o "$to/$arch-unix/winebw.so" \
-        main.c window.c screen.c input.c clipboard.c "$root/target/$dir/libbw32.a" \
-        -L"$wine/$arch-unix" -l:win32u.so -l:ntdll.so -lpthread -lm -ldl
+        -Wl,-rpath,'$ORIGIN' -o "$to/$arch-unix/winebw.so" \
+        main.c window.c screen.c input.c clipboard.c -L"$to/$arch-unix" -lbw32 \
+        -L"$wine/$arch-unix" -l:win32u.so -l:ntdll.so -lpthread
     libs=$wine/$arch-windows
     "$mingw" $flags -ffreestanding -shared -nostdlib -Wl,--entry,$entry -Wl,--kill-at \
         -o "$to/$arch-windows/winebw.drv" dll.c winebw.def "$libs/libwinecrt0.a" "$libs/libkernel32.a" "$libs/libntdll.a"

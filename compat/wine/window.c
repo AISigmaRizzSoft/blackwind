@@ -285,7 +285,7 @@ static void forget( HWND hwnd )
 /* Tell the layer all about a window, unless it was never visible. */
 static void tell( HWND hwnd )
 {
-    struct bw32_state state = { 0 };
+    struct bw32_state state = { .size = sizeof(state) };
     WCHAR title[1024];
     struct window *w;
     BOOL is_new, layered;

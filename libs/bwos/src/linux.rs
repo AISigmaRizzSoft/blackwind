@@ -281,6 +281,10 @@ pub struct SharedMemory {
 
 pub(crate) const FIXED_SIZE: i32 = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
 
+// SAFETY: the memory is only reached through atomics, and belongs to this until it is dropped.
+unsafe impl Send for SharedMemory {}
+unsafe impl Sync for SharedMemory {}
+
 impl SharedMemory {
     /// `bytes` is rounded up to a whole word.
     pub fn create(bytes: usize) -> Result<Self> {

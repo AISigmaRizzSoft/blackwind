@@ -44,6 +44,11 @@ pub fn fd_of(source: &dyn crate::Source) -> RawFd {
     source.raw()
 }
 
+/// Whether there is such a descriptor.
+pub fn is_open(fd: RawFd) -> bool {
+    unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+}
+
 /// # Safety
 /// It has to belong to the caller.
 pub unsafe fn from_fd(fd: RawFd) -> Option<Handle> {
