@@ -287,6 +287,10 @@ enforce security.
 
 ### 4.6 libknight (XL, the largest)
 
+**The goal, from the author:** one setting themes all apps. They run already, so running them isn't the point. What
+counts of a toolkit is what its apps can touch: functions, properties, signals, and their own CSS on top of the
+theme. How the original does it inside doesn't matter, and isn't copied.
+
 1. **Engine:** layout, CSS cascade and theming, text shaping, bidirectional text, images, animation,
    drawing, the versioned layout format
 2. **Interaction:** hit testing, focus, input methods, clipboard, drag-and-drop, accessibility
@@ -444,21 +448,23 @@ GTK layer until it is done.
   and `libknight.so` contains another copy. Our other libraries are static too.
 - `libknight.so` also contains a Wayland client, which is no business of the engine.
 - `knight/layers/gtk4` is 47,000 lines of C, plus C that `generate.py` writes. That goes against D1, which allows C
-  only for variadic functions. What other versions of GTK could use as well isn't kept apart.
+  only for variadic functions.
 
 **What it should be**
 
 | Library | Language | Contents |
 |---|---|---|
 | `knight/core`, `libknight.so` | Rust, MIT | The engine, once. Programs, the shell and all layers load this one |
-| `knight/layers/gtk-shared` | Rust, LGPL | What all versions of GTK have in common |
-| `knight/layers/gtk4`, `libgtk-4.so.1` | Rust, LGPL | What is particular to GTK 4: its classes, functions and behaviour. Other major versions become layers next to it |
+| `knight/layers/gtk4`, `libgtk-4.so.1` | Rust, LGPL | What is particular to GTK 4: its classes, functions and behaviour. Other major versions become layers next to it, each complete by itself |
 | `libs/*` and `layers/native`, except `bwos` | Rust, MIT | A shared library each. `bwos` stays static |
 
 - **Between our own libraries: [stabby](https://github.com/ZettaScaleLabs/stabby).** Each has a small interface crate
   with its types, its imports and one number, the major version of its ABI. Programs compare that number first and
   end with a message that names the library and both versions, instead of crashing.
-- **The Knight front ends (`gtk-shared`, `gtk4`, Qt's): plain `extern "C"`, not stabby,** both towards apps and
+- **No `gtk-shared` for now. Decided by the author on 2026-12-25:** the only reason to share is code that would exist
+  twice, and nobody can predict how much that will be. So it is decided once all layers for GTK are built, by looking
+  at what they really have in common.
+- **The Knight front ends (`gtk4`, Qt's): plain `extern "C"`, not stabby,** both towards apps and
   towards `libknight.so`. Rust 1.97 can't define variadic functions, so those (54 in the headers of GTK 4.14) stay thin
   wrappers in C that pass on their arguments.
 - **The engine checks everything that comes in through `extern "C"`,** as no compiler does it there:
@@ -519,7 +525,7 @@ GTK layer until it is done.
      version, sizes, pointers, texts, and whether a connection is one. `build.sh` puts the library next to the driver, for
      both 64-bit and 32-bit programs.
    - Two crates stay static: `bwos`, and `bw-abi`, which is what finds the libraries.
-4. `gtk-shared` and `gtk4` in Rust. The C is replaced one file at a time in the same `libgtk-4.so.1`, so that it always
+4. `gtk4` in Rust. The C is replaced one file at a time in the same `libgtk-4.so.1`, so that it always
    runs, and the generator writes Rust. Each file is done when the comparison with stock GTK is no worse than before.
 5. Native windows for the Knight front ends, see below.
 6. Only then the rest of GTK 4 (printing, recent files, choosing apps and smaller things), and Qt 6.
@@ -658,8 +664,8 @@ libs/bwwm        shared memory protocol, used by layers and compositor
 libs/bw32        protocol between win32 programs and their layer
 libs/tasklet     tasklet runtime and build step
 knight/core      libknight.so: interface crate, engine, and the library itself
-knight/layers/   what puts the engine in front of others: gtk-shared for all versions of GTK, gtk4 on
-                 that, later qt6 (being changed to this, see the next work item in section 5)
+knight/layers/   what puts the engine in front of others: gtk4, and later qt6 and other versions
+                 of GTK (being changed to this, see the next work item in section 5)
 systemb/         session broker
 compositor/
 layers/          native (a library), wayland, x11, win32
