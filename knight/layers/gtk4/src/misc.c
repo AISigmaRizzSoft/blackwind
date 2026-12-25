@@ -487,15 +487,18 @@ static void controls_show(GtkMediaControls *c) {
     GtkMediaStream *m = f->media_stream;
     f->busy = TRUE;
     gint64 at = m ? M(m)->timestamp : 0, all = m ? M(m)->duration : 0;
-    char *a = time_text(at), *b = time_text(all), *t = g_strdup_printf("%s / %s", a, b);
-    gtk_label_set_label(GTK_LABEL(f->time), t);
-    g_free(a), g_free(b), g_free(t);
+    char *a = time_text(at), *b = time_text(all - at), *left = g_strdup_printf("-%s", b);
+    gtk_label_set_label(GTK_LABEL(f->time), m ? a : "");
+    gtk_label_set_label(GTK_LABEL(f->left), m && all ? left : "");
+    g_free(a), g_free(b), g_free(left);
     gtk_button_set_icon_name(GTK_BUTTON(f->play),
                              m && M(m)->playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic");
     gtk_range_set_range(GTK_RANGE(f->bar), 0, MAX(all, 1) / 1e6);
     gtk_range_set_value(GTK_RANGE(f->bar), at / 1e6);
     gtk_widget_set_sensitive(f->bar, m && M(m)->seekable);
     gtk_widget_set_sensitive(f->play, m && !M(m)->error);
+    gtk_scale_button_set_value(GTK_SCALE_BUTTON(f->volume), !m ? 1 : M(m)->muted ? 0 : M(m)->volume);
+    gtk_widget_set_sensitive(f->volume, m && (!M(m)->prepared || M(m)->has_audio));
     f->busy = FALSE;
 }
 static void controls_play(GtkWidget *b, GtkMediaControls *c) {
@@ -506,6 +509,13 @@ static void controls_play(GtkWidget *b, GtkMediaControls *c) {
 static void controls_seek(GtkRange *r, GtkMediaControls *c) {
     if (!MC(c)->busy && MC(c)->media_stream)
         gtk_media_stream_seek(MC(c)->media_stream, gtk_range_get_value(r) * 1e6);
+}
+static void controls_volume(GtkScaleButton *b, double value, GtkMediaControls *c) {
+    GtkMediaStream *m = MC(c)->media_stream;
+    if (MC(c)->busy || !m)
+        return;
+    gtk_media_stream_set_muted(m, value == 0);
+    gtk_media_stream_set_volume(m, value);
 }
 static void media_notify(GtkMediaStream *m, GParamSpec *p, GtkMediaControls *c) {
     controls_show(c);
@@ -527,11 +537,19 @@ void gtk_media_controls__init(GtkMediaControls *c) {
     MC(c)->play = gtk_button_new();
     gtk_widget_add_css_class(MC(c)->play, "flat");
     MC(c)->time = gtk_label_new("");
+    MC(c)->left = gtk_label_new("");
     MC(c)->bar = gtk_scale_new(ACROSS, NULL);
+    MC(c)->volume = gtk_volume_button_new();
     gtk_widget_set_hexpand(MC(c)->bar, TRUE);
+    GtkWidget *times = gtk_box_new(ACROSS, 0);
+    gtk_box_append(GTK_BOX(times), MC(c)->time);
+    gtk_box_append(GTK_BOX(times), MC(c)->bar);
+    gtk_box_append(GTK_BOX(times), MC(c)->left);
     gtk_box_append(GTK_BOX(box), MC(c)->play);
-    gtk_box_append(GTK_BOX(box), MC(c)->bar);
-    gtk_box_append(GTK_BOX(box), MC(c)->time);
+    gtk_box_append(GTK_BOX(box), times);
+    gtk_box_append(GTK_BOX(box), MC(c)->volume);
+    gtk_widget_set_hexpand(GTK_WIDGET(c), FALSE);
+    g_signal_connect(MC(c)->volume, "value-changed", G_CALLBACK(controls_volume), c);
     gtk_widget_set_parent(box, GTK_WIDGET(c));
     g_signal_connect(MC(c)->play, "clicked", G_CALLBACK(controls_play), c);
     g_signal_connect(MC(c)->bar, "value-changed", G_CALLBACK(controls_seek), c);
@@ -585,8 +603,8 @@ void gtk_video__class_init(GtkVideoClass *c) {
 void gtk_video__init(GtkVideo *v) {
     GtkWidget *o = gtk_overlay_new();
     VI(v)->picture = gtk_picture_new();
-    gtk_widget_set_vexpand(VI(v)->picture, TRUE);
     VI(v)->controls = gtk_media_controls_new(NULL);
+    gtk_widget_add_css_class(VI(v)->controls, "osd");
     gtk_overlay_set_child(GTK_OVERLAY(o), VI(v)->picture);
     VI(v)->start = gtk_image_new_from_icon_name("media-playback-start-symbolic");
     const char *classes[] = {"circular", "large-icons", "osd", NULL};
@@ -634,6 +652,185 @@ GtkWidget *gtk_video_new_for_resource(const char *path) {
     GtkWidget *w = gtk_video_new();
     gtk_video_set_resource(GTK_VIDEO(w), path);
     return w;
+}
+
+/* ---- GtkScaleButton and GtkVolumeButton ---- */
+
+#undef SB
+#define SB(b) GTK_SCALE_BUTTON_P(b)
+#define ADJ(a) GTK_ADJUSTMENT_P(a)
+
+/* The first icon is for nothing, the second for all, the others are for what is between. */
+static void scale_icon(GtkScaleButton *b) {
+    char **icons = SB(b)->icons;
+    int n = icons ? g_strv_length(icons) : 0;
+    GtkAdjustmentFields *a = ADJ(SB(b)->adjustment);
+    double v = a->value;
+    if (!n) {
+        gtk_button_set_icon_name(GTK_BUTTON(SB(b)->button), "image-missing");
+        return;
+    }
+    int i = 0;
+    if (n > 1 && v >= a->upper && a->upper > a->lower)
+        i = 1;
+    else if (n > 2 && v > a->lower)
+        i = MIN(n - 1, 2 + (int) ((v - a->lower) / ((a->upper - a->lower) / (n - 2))));
+    gtk_button_set_icon_name(GTK_BUTTON(SB(b)->button), icons[i]);
+}
+static void scale_moved(GtkAdjustment *a, GtkScaleButton *b) {
+    double v = ADJ(a)->value;
+    if (gtk_scale_button__put_value(b, v))
+        g_signal_emit_by_name(b, "value-changed", v);
+    scale_icon(b);
+    gtk_widget_set_sensitive(SB(b)->more, v < ADJ(a)->upper);
+    gtk_widget_set_sensitive(SB(b)->less, v > ADJ(a)->lower);
+}
+static void scale_step(GtkWidget *w, GtkScaleButton *b) {
+    GtkAdjustment *a = SB(b)->adjustment;
+    double step = MAX(ADJ(a)->step_increment, (ADJ(a)->upper - ADJ(a)->lower) / 10);
+    gtk_adjustment_set_value(a, ADJ(a)->value + (w == SB(b)->more ? step : -step));
+}
+static void scale_toggled(GtkToggleButton *t, GtkScaleButton *b) {
+    if (gtk_toggle_button_get_active(t))
+        gtk_popover_popup(GTK_POPOVER(SB(b)->popover));
+    else
+        gtk_popover_popdown(GTK_POPOVER(SB(b)->popover));
+    gtk_scale_button__put_active(b, gtk_toggle_button_get_active(t));
+}
+static void scale_closed(GtkPopover *p, GtkScaleButton *b) {
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(SB(b)->button), FALSE);
+}
+static void scale_popup(GtkScaleButton *b) {
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(SB(b)->button), TRUE);
+}
+static void scale_popdown(GtkScaleButton *b) {
+    scale_closed(NULL, b);
+}
+static gboolean scale_scroll(GtkEventController *c, double dx, double dy, GtkScaleButton *b) {
+    GtkAdjustment *a = SB(b)->adjustment;
+    gtk_adjustment_set_value(a, ADJ(a)->value - dy * ADJ(a)->step_increment);
+    return TRUE;
+}
+void gtk_scale_button_set_adjustment(GtkScaleButton *b, GtkAdjustment *a) {
+    if (!a)
+        a = gtk_adjustment_new(0, 0, 100, 2, 20, 0);
+    if (a == SB(b)->adjustment)
+        return;
+    if (SB(b)->adjustment)
+        g_signal_handlers_disconnect_by_data(SB(b)->adjustment, b);
+    gtk_scale_button__put_adjustment(b, a);
+    g_signal_connect(a, "value-changed", G_CALLBACK(scale_moved), b);
+    if (SB(b)->scale)
+        gtk_range_set_adjustment(GTK_RANGE(SB(b)->scale), a);
+    scale_moved(a, b);
+}
+double gtk_scale_button_get_value(GtkScaleButton *b) {
+    return ADJ(SB(b)->adjustment)->value;
+}
+void gtk_scale_button_set_value(GtkScaleButton *b, double v) {
+    gtk_adjustment_set_value(SB(b)->adjustment, v);
+}
+GtkWidget *gtk_scale_button_get_popup(GtkScaleButton *b) {
+    return SB(b)->popover;
+}
+GtkWidget *gtk_scale_button_get_plus_button(GtkScaleButton *b) {
+    return SB(b)->more;
+}
+GtkWidget *gtk_scale_button_get_minus_button(GtkScaleButton *b) {
+    return SB(b)->less;
+}
+GtkWidget *gtk_scale_button_new(double min, double max, double step, const char **icons) {
+    GtkWidget *w = g_object_new(GTK_TYPE_SCALE_BUTTON, "icons", icons, NULL);
+    gtk_scale_button_set_adjustment(GTK_SCALE_BUTTON(w), gtk_adjustment_new(min, min, max, step, 10 * step, 0));
+    return w;
+}
+void gtk_scale_button__changed(GtkScaleButton *b, int prop) {
+    if (prop == P_GTK_SCALE_BUTTON_ICONS) {
+        scale_icon(b);
+    } else if (prop == P_GTK_SCALE_BUTTON_HAS_FRAME) {
+        gtk_button_set_has_frame(GTK_BUTTON(SB(b)->button), SB(b)->has_frame);
+    } else if (prop == P_GTK_SCALE_BUTTON_ORIENTATION) {
+        GtkOrientation o = SB(b)->orientation;
+        gboolean down = o == GTK_ORIENTATION_VERTICAL;
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(SB(b)->box), o);
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(SB(b)->scale), o);
+        gtk_range_set_inverted(GTK_RANGE(SB(b)->scale), down);
+        gtk_widget_set_size_request(SB(b)->scale, down ? -1 : 100, down ? 100 : -1);
+        /* More is up, or right. */
+        gtk_box_reorder_child_after(GTK_BOX(SB(b)->box), down ? SB(b)->less : SB(b)->more, SB(b)->scale);
+    }
+}
+static void scale_button_dispose(GObject *o) {
+    GtkScaleButton *b = GTK_SCALE_BUTTON(o);
+    if (SB(b)->button) {
+        g_signal_handlers_disconnect_by_data(SB(b)->adjustment, b);
+        g_clear_pointer(&SB(b)->popover, gtk_widget_unparent);
+        g_clear_pointer(&SB(b)->button, gtk_widget_unparent);
+    }
+    G_OBJECT_CLASS(g_type_class_peek(GTK_TYPE_WIDGET))->dispose(o);
+}
+void gtk_scale_button__class_init(GtkScaleButtonClass *c) {
+    G_OBJECT_CLASS(c)->dispose = scale_button_dispose;
+    g_signal_override_class_handler("popup", G_TYPE_FROM_CLASS(c), G_CALLBACK(scale_popup));
+    g_signal_override_class_handler("popdown", G_TYPE_FROM_CLASS(c), G_CALLBACK(scale_popdown));
+    gtk_widget_class_set_layout_manager_type(GTK_WIDGET_CLASS(c), GTK_TYPE_BIN_LAYOUT);
+    gtk_widget_class_set_css_name(GTK_WIDGET_CLASS(c), "scalebutton");
+}
+void gtk_scale_button__init(GtkScaleButton *b) {
+    GtkScaleButtonFields *f = SB(b);
+    f->orientation = GTK_ORIENTATION_VERTICAL;
+    f->button = gtk_toggle_button_new();
+    gtk_button_set_has_frame(GTK_BUTTON(f->button), FALSE);
+    gtk_widget_set_parent(f->button, GTK_WIDGET(b));
+    f->popover = gtk_popover_new();
+    gtk_widget_add_css_class(f->popover, "scale-popup");
+    gtk_widget_set_parent(f->popover, GTK_WIDGET(b));
+    f->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    f->more = gtk_button_new_from_icon_name("list-add-symbolic");
+    f->less = gtk_button_new_from_icon_name("list-remove-symbolic");
+    f->scale = gtk_scale_new(GTK_ORIENTATION_VERTICAL, NULL);
+    gtk_widget_set_size_request(f->scale, -1, 100);
+    gtk_range_set_inverted(GTK_RANGE(f->scale), TRUE);
+    gtk_scale_set_draw_value(GTK_SCALE(f->scale), FALSE);
+    GtkWidget *in[] = {f->more, f->scale, f->less};
+    for (int i = 0; i < 3; i++) {
+        if (i != 1) {
+            gtk_button_set_has_frame(GTK_BUTTON(in[i]), FALSE);
+            g_signal_connect(in[i], "clicked", G_CALLBACK(scale_step), b);
+        }
+        gtk_box_append(GTK_BOX(f->box), in[i]);
+    }
+    gtk_popover_set_child(GTK_POPOVER(f->popover), f->box);
+    gtk_widget_add_css_class(GTK_WIDGET(b), "scale");
+    g_signal_connect(f->button, "toggled", G_CALLBACK(scale_toggled), b);
+    g_signal_connect(f->popover, "closed", G_CALLBACK(scale_closed), b);
+    GtkEventController *c = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    g_signal_connect(c, "scroll", G_CALLBACK(scale_scroll), b);
+    gtk_widget_add_controller(GTK_WIDGET(b), c);
+    gtk_scale_button_set_adjustment(b, NULL);
+}
+
+static gboolean volume_tip(GtkWidget *w, int x, int y, gboolean keys, GtkTooltip *t, gpointer data) {
+    double v = gtk_scale_button_get_value(GTK_SCALE_BUTTON(w));
+    char *s = v <= 0 ? g_strdup("Muted") : v >= 1 ? g_strdup("Full Volume") : g_strdup_printf("%d %%", (int) (v * 100 + 0.5));
+    gtk_tooltip_set_text(t, s);
+    g_free(s);
+    return TRUE;
+}
+static void volume_changed(GtkWidget *w, double v, gpointer data) {
+    gtk_widget_trigger_tooltip_query(w);
+}
+void gtk_volume_button__init(GtkVolumeButton *b) {
+    const char *icons[] = {"audio-volume-muted-symbolic", "audio-volume-high-symbolic", "audio-volume-low-symbolic",
+                           "audio-volume-medium-symbolic", NULL};
+    gtk_scale_button_set_adjustment(GTK_SCALE_BUTTON(b), gtk_adjustment_new(0, 0, 1, 0.02, 0.2, 0));
+    gtk_scale_button_set_icons(GTK_SCALE_BUTTON(b), icons);
+    gtk_widget_set_has_tooltip(GTK_WIDGET(b), TRUE);
+    g_signal_connect(b, "query-tooltip", G_CALLBACK(volume_tip), NULL);
+    g_signal_connect(b, "value-changed", G_CALLBACK(volume_changed), NULL);
+}
+GtkWidget *gtk_volume_button_new(void) {
+    return g_object_new(GTK_TYPE_VOLUME_BUTTON, NULL);
 }
 
 /* ---- Shortcuts, for people to read ---- */

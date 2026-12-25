@@ -12,7 +12,7 @@ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 
 #define V(v) GTK_TREE_VIEW_P(v)
 #define C(c) GTK_TREE_VIEW_COLUMN_P(c)
-#define SIDE 4 /* left and right of the cells of a column */
+#define SIDE 2 /* left and right of the cells of a column */
 #define EXPANDER 18
 #define EDGE 5 /* how near to its end a header changes the width */
 
@@ -292,7 +292,9 @@ static void column_changed_button(GtkTreeViewColumn *c) {
     gtk_widget_set_halign(f->holder, f->alignment < 0.33 ? GTK_ALIGN_FILL : f->alignment < 0.67 ? GTK_ALIGN_CENTER : GTK_ALIGN_END);
     gtk_image_set_from_icon_name(GTK_IMAGE(f->arrow),
                                  f->sort_order == GTK_SORT_ASCENDING ? "pan-down-symbolic" : "pan-up-symbolic");
-    gtk_widget_set_visible(f->arrow, f->sort_indicator);
+    /* There is always room for the arrow of a column that can sort. */
+    gtk_widget_set_visible(f->arrow, f->sort_indicator || f->sort_column_id >= 0);
+    gtk_widget_set_opacity(f->arrow, f->sort_indicator ? 1 : 0);
     gtk_widget_set_can_target(f->button, can);
     gtk_widget_set_visible(f->button, f->visible);
 }
@@ -2508,7 +2510,7 @@ void gtk_tree_view__init(GtkTreeView *v) {
     Tree *t = f->t = g_new0(Tree, 1);
     t->flat = g_ptr_array_new();
     t->grain = 24;
-    t->separator = 4;
+    t->separator = 0;
     f->headers_visible = f->headers_clickable = f->enable_search = f->show_expanders = TRUE;
     f->search_column = f->tooltip_column = -1;
     t->header = kg_place("header", measure_header, place_header, v);
@@ -2542,8 +2544,10 @@ void gtk_tree_view__init(GtkTreeView *v) {
     g_signal_connect(d, "drag-end", G_CALLBACK(resize_end), v);
     gtk_widget_add_controller(t->header, GTK_EVENT_CONTROLLER(d));
 }
+static void no_expand(GtkWidget *w, gboolean *across, gboolean *down) {}
 void gtk_tree_view__class_init(GtkTreeViewClass *c) {
     GtkWidgetClass *w = GTK_WIDGET_CLASS(c);
+    w->compute_expand = no_expand;
     G_OBJECT_CLASS(c)->dispose = dispose;
     w->measure = measure;
     w->size_allocate = allocate;

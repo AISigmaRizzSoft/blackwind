@@ -168,6 +168,7 @@ static void show_title(GtkHeaderBar *h) {
 static void own_title(GtkHeaderBar *h) {
     H(h)->label = gtk_label_new(NULL);
     gtk_widget_add_css_class(H(h)->label, "title");
+    gtk_widget_set_valign(H(h)->label, GTK_ALIGN_CENTER);
     gtk_label_set_ellipsize(GTK_LABEL(H(h)->label), PANGO_ELLIPSIZE_END);
     gtk_label_set_single_line_mode(GTK_LABEL(H(h)->label), TRUE);
     gtk_label_set_width_chars(GTK_LABEL(H(h)->label), 5);

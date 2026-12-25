@@ -852,8 +852,14 @@ static void scrolled_allocate(GtkWidget *w, int width, int height, int baseline)
         gtk_widget_set_child_visible(x->bars[d], x->shown[d]);
     if (x->shown[0])
         kg_put_at(x->bars[0], left && x->shown[1] ? bw : 0, top ? 0 : height - bh, width - (x->shown[1] ? bw : 0), bh);
-    if (x->shown[1])
-        kg_put_at(x->bars[1], left ? 0 : width - bw, top && x->shown[0] ? bh : 0, bw, height - (x->shown[0] ? bh : 0));
+    if (x->shown[1]) {
+        /* Not beside what stays in its place, such as titles of columns. */
+        GtkBorder b = {0};
+        if (GTK_IS_SCROLLABLE(x->child))
+            gtk_scrollable_get_border(GTK_SCROLLABLE(x->child), &b);
+        kg_put_at(x->bars[1], left ? 0 : width - bw, b.top + (top && x->shown[0] ? bh : 0), bw,
+                  MAX(0, height - b.top - b.bottom - (x->shown[0] ? bh : 0)));
+    }
     x->busy = FALSE;
 }
 static void scrolled_adjusted(GtkAdjustment *a, GtkScrolledWindow *s) {

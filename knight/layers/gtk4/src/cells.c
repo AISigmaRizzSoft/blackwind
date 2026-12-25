@@ -922,13 +922,13 @@ static void progress_width(GtkCellRenderer *r, GtkWidget *w, int *min, int *nat)
     PangoLayout *l = gtk_widget_create_pango_layout(w, s);
     int wide;
     pango_layout_get_pixel_size(l, &wide, NULL);
-    *min = MAX(40, wide + 8) + 2 * R(r)->xpad;
-    *nat = MAX(80, wide + 8) + 2 * R(r)->xpad;
+    *min = wide + 8 + 2 * R(r)->xpad;
+    *nat = wide + 8 + 2 * R(r)->xpad;
     g_object_unref(l);
     g_free(s);
 }
 static void progress_height(GtkCellRenderer *r, GtkWidget *w, int *min, int *nat) {
-    *min = *nat = row_height(w, 1) + 4 + 2 * R(r)->ypad;
+    *min = *nat = row_height(w, 1) + 2 * R(r)->ypad;
 }
 static void progress_snapshot(GtkCellRenderer *r, GtkSnapshot *g, GtkWidget *w, const GdkRectangle *back,
                               const GdkRectangle *cell, GtkCellRendererState s) {
@@ -936,8 +936,8 @@ static void progress_snapshot(GtkCellRenderer *r, GtkSnapshot *g, GtkWidget *w, 
     gboolean down = f->orientation == DOWN, back_to = f->inverted;
     if (!down && gtk_widget_get_direction(w) == GTK_TEXT_DIR_RTL)
         back_to = !back_to;
-    graphene_rect_t in = GRAPHENE_RECT_INIT(cell->x + (int) R(r)->xpad, cell->y + (int) R(r)->ypad,
-                                            cell->width - 2 * (int) R(r)->xpad, cell->height - 2 * (int) R(r)->ypad);
+    graphene_rect_t in = GRAPHENE_RECT_INIT(cell->x + (int) R(r)->xpad, cell->y + (int) R(r)->ypad + 1,
+                                            cell->width - 2 * (int) R(r)->xpad, cell->height - 2 * (int) R(r)->ypad - 2);
     GskRoundedRect b;
     GdkRGBA trough, fill, c;
     gtk_widget_get_color(w, &c);

@@ -679,7 +679,10 @@ void gtk_grid_set_row_baseline_position(GtkGrid *g, int row, GtkBaselinePosition
 static void center_measure(GtkLayoutManager *m, GtkWidget *w, GtkOrientation o, int size, int *min, int *nat, int *mb, int *nb) {
     GtkCenterLayoutFields *f = CL(m);
     GtkWidget *all[3] = {f->start, f->center, f->end};
-    int mins[3] = {0}, nats[3] = {0};
+    int nats[3] = {0}, likes[3] = {0}, gaps = -1;
+    for (int i = 0; i < 3; i++)
+        gaps += all[i] && gtk_widget_should_layout(all[i]);
+    gaps = MAX(gaps, 0) * kg_css(w)->gap[f->orientation == GTK_ORIENTATION_VERTICAL];
     *min = *nat = 0;
     if (o != f->orientation && size >= 0) {
         GtkRequestedSize s[3] = {{0}};
@@ -689,7 +692,7 @@ static void center_measure(GtkLayoutManager *m, GtkWidget *w, GtkOrientation o, 
                 gtk_widget_measure(all[i], f->orientation, -1, &s[i].minimum_size, &s[i].natural_size, NULL, NULL);
                 sum += s[i].minimum_size;
             }
-        gtk_distribute_natural_allocation(MAX(0, size - sum), 3, s);
+        gtk_distribute_natural_allocation(MAX(0, size - gaps - sum), 3, s);
         for (int i = 0; i < 3; i++)
             nats[i] = s[i].minimum_size;
     }
@@ -699,9 +702,8 @@ static void center_measure(GtkLayoutManager *m, GtkWidget *w, GtkOrientation o, 
         int a, b, ab, bb;
         gtk_widget_measure(all[i], o, o == f->orientation || size < 0 ? size : nats[i], &a, &b, &ab, &bb);
         if (o == f->orientation) {
-            mins[i] = a;
             *min += a;
-            *nat += b;
+            likes[i] = b;
         } else {
             *min = MAX(*min, a);
             *nat = MAX(*nat, b);
@@ -709,7 +711,11 @@ static void center_measure(GtkLayoutManager *m, GtkWidget *w, GtkOrientation o, 
             *nb = MAX(*nb, bb);
         }
     }
-    (void) mins;
+    if (o == f->orientation) {
+        /* As much on both sides, for the middle to be in the middle. */
+        *min += gaps;
+        *nat = gaps + likes[1] + (all[1] && gtk_widget_should_layout(all[1]) ? 2 * MAX(likes[0], likes[2]) : likes[0] + likes[2]);
+    }
 }
 
 static void center_allocate(GtkLayoutManager *m, GtkWidget *w, int width, int height, int baseline) {
@@ -726,7 +732,9 @@ static void center_allocate(GtkLayoutManager *m, GtkWidget *w, int width, int he
         } else {
             all[i] = NULL;
         }
-    int extra = MAX(0, size - sum);
+    int gap = kg_css(w)->gap[down], first = all[0] ? gap : 0, last = all[2] ? gap : 0;
+    int gaps = all[1] ? first + last : first && last ? gap : 0;
+    int extra = MAX(0, size - gaps - sum);
     if (f->shrink_center_last && all[1]) {
         int more = MIN(extra, s[1].natural_size - s[1].minimum_size);
         s[1].minimum_size += more;
@@ -738,12 +746,12 @@ static void center_allocate(GtkLayoutManager *m, GtkWidget *w, int width, int he
     if (all[1]) {
         if (gtk_widget_compute_expand(all[1], f->orientation))
             /* As much as it can get while it stays in the middle. */
-            len[1] = MAX(len[1], size - 2 * MAX(len[0], len[2]));
-        at[1] = CLAMP((size - len[1]) / 2, len[0], MAX(len[0], size - len[2] - len[1]));
+            len[1] = MAX(len[1], size - 2 * MAX(len[0] + first, len[2] + last));
+        at[1] = CLAMP((size - len[1]) / 2, len[0] + first, MAX(len[0] + first, size - len[2] - last - len[1]));
         if (all[0] && gtk_widget_compute_expand(all[0], f->orientation))
-            len[0] = at[1];
+            len[0] = at[1] - first;
         if (all[2] && gtk_widget_compute_expand(all[2], f->orientation))
-            len[2] = size - at[1] - len[1];
+            len[2] = size - at[1] - len[1] - last;
     } else {
         at[1] = 0;
         gboolean a = all[0] && gtk_widget_compute_expand(all[0], f->orientation);
@@ -751,7 +759,7 @@ static void center_allocate(GtkLayoutManager *m, GtkWidget *w, int width, int he
         if (a)
             len[0] += b ? extra / 2 : extra;
         if (b)
-            len[2] += size - len[0] - len[2];
+            len[2] += size - gaps - len[0] - len[2];
     }
     at[0] = 0;
     at[2] = size - len[2];
@@ -802,8 +810,6 @@ void gtk_center_box__changed(GtkCenterBox *b, int prop) {
     to->orientation = f->orientation;
     to->base = f->baseline_position;
     to->shrink_center_last = f->shrink_center_last;
-    if (prop == P_GTK_CENTER_BOX_ORIENTATION)
-        orientation_class(GTK_WIDGET(b));
     gtk_widget_queue_resize(GTK_WIDGET(b));
 }
 

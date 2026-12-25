@@ -80,6 +80,9 @@ static void window_layout(GtkWidget *me) {
     KgWindow *k = KW(me);
     gboolean loose = !(k->state & (KN_MAXIMIZED | KN_FULLSCREEN));
     int mw, mh, xw = 0, xh = 0;
+    /* Pictures and such may have come since the size was asked for. */
+    if (F(w)->fresh && !F(w)->sized && loose)
+        wanted_size(w, &k->width, &k->height, FALSE);
     wanted_size(w, &mw, &mh, TRUE);
     if (!F(w)->resizable) {
         wanted_size(w, &mw, &mh, FALSE);
@@ -94,6 +97,8 @@ static void window_layout(GtkWidget *me) {
     if (loose) {
         k->width = MAX(k->width, mw);
         k->height = MAX(k->height, kg_measure(me, GTK_ORIENTATION_VERTICAL, k->width, FALSE));
+        gtk_window__put_default_width(w, k->width);
+        gtk_window__put_default_height(w, k->height);
     }
     if (W(me)->given_w != k->width || W(me)->given_h != k->height)
         gtk_widget_allocate(me, k->width, k->height, -1, NULL);
@@ -124,20 +129,17 @@ static void window_event(GtkWidget *me, const KnEvent *e) {
     }
     if (e->kind != KN_CONFIGURE)
         return;
-    gboolean first = !k->configured, loose = !(e->state & (KN_MAXIMIZED | KN_FULLSCREEN));
+    gboolean first = !k->configured;
     gboolean was_loose = !(k->state & (KN_MAXIMIZED | KN_FULLSCREEN));
     k->state = e->state;
     gtk_window__put_maximized(w, (e->state & KN_MAXIMIZED) != 0);
     gtk_window__put_fullscreened(w, (e->state & KN_FULLSCREEN) != 0);
     kg_class_if(me, "maximized", F(w)->maximized);
     kg_class_if(me, "fullscreen", F(w)->fullscreened);
-    if (e->width > 0 && e->height > 0) {
+    F(w)->sized = e->width > 0 && e->height > 0;
+    if (F(w)->sized) {
         k->width = e->width;
         k->height = e->height;
-        if (loose && !first && was_loose && F(w)->resizable) {
-            gtk_window__put_default_width(w, e->width);
-            gtk_window__put_default_height(w, e->height);
-        }
     } else if (first || !was_loose) {
         wanted_size(w, &k->width, &k->height, FALSE);
     }
