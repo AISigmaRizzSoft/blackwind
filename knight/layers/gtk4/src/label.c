@@ -91,6 +91,22 @@ static uint32_t argb(const PangoColor *c) {
     return 0xff000000u | (uint32_t) (c->red >> 8) << 16 | (uint32_t) (c->green >> 8) << 8 | c->blue >> 8;
 }
 
+static int line_kind(PangoUnderline u) {
+    switch (u) {
+    case PANGO_UNDERLINE_NONE:
+        return KN_LINE_NONE;
+    case PANGO_UNDERLINE_DOUBLE:
+    case PANGO_UNDERLINE_DOUBLE_LINE:
+        return KN_LINE_DOUBLE;
+    case PANGO_UNDERLINE_LOW:
+        return KN_LINE_LOW;
+    case PANGO_UNDERLINE_ERROR:
+    case PANGO_UNDERLINE_ERROR_LINE:
+        return KN_LINE_WAVE;
+    default:
+        return KN_LINE_SINGLE;
+    }
+}
 GArray *kg_spans_of(PangoAttrList *attrs, float font_size) {
     GArray *out = g_array_new(FALSE, FALSE, sizeof(KnSpan));
     PangoAttrIterator *i = attrs ? pango_attr_list_get_iterator(attrs) : NULL;
@@ -112,7 +128,32 @@ GArray *kg_spans_of(PangoAttrList *attrs, float font_size) {
                 s.italic = ((PangoAttrInt *) v)->value != PANGO_STYLE_NORMAL;
                 break;
             case PANGO_ATTR_UNDERLINE:
-                s.underline = ((PangoAttrInt *) v)->value != PANGO_UNDERLINE_NONE;
+                s.underline = line_kind(((PangoAttrInt *) v)->value);
+                break;
+            case PANGO_ATTR_UNDERLINE_COLOR:
+                s.underline_color = argb(&((PangoAttrColor *) v)->color);
+                break;
+            case PANGO_ATTR_OVERLINE:
+                s.overline = ((PangoAttrInt *) v)->value != PANGO_OVERLINE_NONE;
+                break;
+            case PANGO_ATTR_RISE:
+                s.rise += ((PangoAttrInt *) v)->value / (double) PANGO_SCALE / font_size;
+                break;
+            case PANGO_ATTR_BASELINE_SHIFT: {
+                int by = ((PangoAttrInt *) v)->value;
+                s.rise += by == PANGO_BASELINE_SHIFT_SUPERSCRIPT ? 0.48 : by == PANGO_BASELINE_SHIFT_SUBSCRIPT ? -0.14
+                          : by > 1024 || by < -1024 ? by / (double) PANGO_SCALE / font_size : 0;
+                break;
+            }
+            case PANGO_ATTR_FONT_SCALE:
+                if (((PangoAttrInt *) v)->value != PANGO_FONT_SCALE_NONE)
+                    scale *= ((PangoAttrInt *) v)->value == PANGO_FONT_SCALE_SMALL_CAPS ? 0.8 : 0.65;
+                break;
+            case PANGO_ATTR_LETTER_SPACING:
+                s.spacing = ((PangoAttrInt *) v)->value / (double) PANGO_SCALE / font_size;
+                break;
+            case PANGO_ATTR_LINE_HEIGHT:
+                s.high = ((PangoAttrFloat *) v)->value;
                 break;
             case PANGO_ATTR_STRIKETHROUGH:
                 s.strike = ((PangoAttrInt *) v)->value;
@@ -127,7 +168,7 @@ GArray *kg_spans_of(PangoAttrList *attrs, float font_size) {
                 scale = ((PangoAttrSize *) v)->size / (double) PANGO_SCALE / font_size;
                 break;
             case PANGO_ATTR_FAMILY:
-                s.monospace = strcasestr(((PangoAttrString *) v)->value, "mono") != NULL;
+                s.family = g_intern_string(((PangoAttrString *) v)->value);
                 break;
             case PANGO_ATTR_FONT_DESC:
                 f = ((PangoAttrFontDesc *) v)->desc;
@@ -136,7 +177,7 @@ GArray *kg_spans_of(PangoAttrList *attrs, float font_size) {
                 if (pango_font_description_get_set_fields(f) & PANGO_FONT_MASK_STYLE)
                     s.italic = pango_font_description_get_style(f) != PANGO_STYLE_NORMAL;
                 if (pango_font_description_get_set_fields(f) & PANGO_FONT_MASK_FAMILY)
-                    s.monospace = strcasestr(pango_font_description_get_family(f), "mono") != NULL;
+                    s.family = g_intern_string(pango_font_description_get_family(f));
                 if (pango_font_description_get_size(f) > 0)
                     scale = pango_font_description_get_size(f) / (double) PANGO_SCALE *
                             (pango_font_description_get_size_is_absolute(f) ? 1 : 96.0 / 72) / font_size;

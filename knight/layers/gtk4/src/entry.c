@@ -1782,7 +1782,6 @@ void gtk_editable_label__init(GtkEditableLabel *l) {
     L(l)->stack = gtk_stack_new();
     L(l)->label = gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(L(l)->label), 0);
-    gtk_label_set_ellipsize(GTK_LABEL(L(l)->label), PANGO_ELLIPSIZE_END);
     L(l)->inner = gtk_text_new();
     gtk_stack_add_named(GTK_STACK(L(l)->stack), L(l)->label, "label");
     gtk_stack_add_named(GTK_STACK(L(l)->stack), L(l)->inner, "entry");

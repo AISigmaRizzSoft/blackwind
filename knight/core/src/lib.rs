@@ -31,7 +31,7 @@ mod tree;
 pub use access::describe;
 pub use accesskit;
 pub use css::{Problem, States};
-pub use driven::{Cut, Drawing, Lines, Span};
+pub use driven::{Cut, Drawing, Lines, Span, Underline};
 pub use input::{Action, Event, Key, Modifiers, TextInput};
 pub use style::{Origin, Style};
 pub use text::Fonts;

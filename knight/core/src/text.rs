@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Fonts, and turning text into lines of glyphs.
-use crate::driven::{Cut, Lines, Span};
+use crate::driven::{Cut, Lines, Span, Underline};
 use crate::style::{Style, NORMAL};
 use cosmic_text::{
     fontdb, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping, SwashCache,
@@ -106,7 +106,14 @@ impl Loaded {
         buffer.set_size(width, None);
         match spans {
             [] => buffer.set_text(text, &attrs, Shaping::Advanced, None),
-            _ => buffer.set_rich_text(pieces(text, spans, &attrs, style, &line), &attrs, Shaping::Advanced, None),
+            _ => {
+                // Without a span, a piece would be taken to be like the one before it.
+                let rest = attrs.clone().metadata(usize::MAX);
+                let families: Vec<_> =
+                    spans.iter().map(|s| (!s.family.is_empty()).then(|| self.family(&s.family))).collect();
+                let pieces = pieces(text, spans, &families, &attrs, style, &line);
+                buffer.set_rich_text(pieces, &rest, Shaping::Advanced, None)
+            }
         }
         buffer.shape_until_scroll(&mut self.system, false);
         buffer
@@ -161,9 +168,50 @@ impl Loaded {
         let whole = size(&self.layout(text, spans, style, None)).0;
         // Lines also break inside of what people call a word, such as after a "/" or "-".
         let mut from = 0;
-        let parts = unicode_linebreak::linebreaks(text).map(|(at, _)| text[std::mem::replace(&mut from, at)..at].trim_end());
+        let parts =
+            unicode_linebreak::linebreaks(text).map(|(at, _)| text[std::mem::replace(&mut from, at)..at].trim_end());
         let word = parts.max_by_key(|w| w.chars().count()).unwrap_or("");
         (size(&self.layout(word, &[], style, None)).0.min(whole), whole)
+    }
+}
+
+/// What glyphs carry along to where they are drawn, as cosmic-text has no
+/// room for it but one number.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub(crate) struct Extra {
+    pub behind: u32,
+    pub rise: f32,
+    pub line: Underline,
+    pub overline: bool,
+    pub strike: bool,
+}
+
+impl Extra {
+    pub fn pack(self) -> usize {
+        let rise = ((self.rise * 8.0).round() as i16 as u16 as u64) << 32;
+        let lines = self.line as u64 | u64::from(self.overline) << 3 | u64::from(self.strike) << 4;
+        (u64::from(self.behind) | rise | lines << 48) as usize
+    }
+
+    pub fn unpack(v: usize) -> Extra {
+        // The rest of a text that has spans, see [`Loaded::layout`]
+        if v == usize::MAX {
+            return Extra::default();
+        }
+        let v = v as u64;
+        Extra {
+            behind: v as u32,
+            rise: f32::from((v >> 32) as u16 as i16) / 8.0,
+            line: match v >> 48 & 7 {
+                1 => Underline::Single,
+                2 => Underline::Double,
+                3 => Underline::Low,
+                4 => Underline::Wave,
+                _ => Underline::No,
+            },
+            overline: v >> 51 & 1 != 0,
+            strike: v >> 52 & 1 != 0,
+        }
     }
 }
 
@@ -171,6 +219,7 @@ impl Loaded {
 fn pieces<'a>(
     text: &'a str,
     spans: &[Span],
+    families: &[Option<Family<'a>>],
     attrs: &Attrs<'a>,
     style: &Style,
     height: &dyn Fn(f32) -> f32,
@@ -180,32 +229,41 @@ fn pieces<'a>(
     ends.sort_unstable();
     ends.dedup();
     let piece = |w: &[usize]| {
-        let (mut a, mut scale) = (attrs.clone(), 1.0);
+        let (mut a, mut scale, mut high, mut more) = (attrs.clone(), 1.0, None, Extra::default());
         let mut line = TextDecoration::new();
-        for s in spans.iter().filter(|s| s.range.start <= w[0] && s.range.end >= w[1]) {
+        let here = spans.iter().zip(families).filter(|(s, _)| s.range.start <= w[0] && s.range.end >= w[1]);
+        for (s, family) in here {
             a.weight = s.weight.map_or(a.weight, Weight);
             if let Some(i) = s.italic {
                 a.style = if i { cosmic_text::Style::Italic } else { cosmic_text::Style::Normal };
             }
-            if s.monospace {
-                a.family = Family::Monospace;
-            }
-            if s.underline {
+            a.family = family.unwrap_or(a.family);
+            if s.underline != Underline::No {
+                more.line = s.underline;
                 line.underline = UnderlineStyle::Single;
+                line.underline_color_opt = s.underline_color.map(cosmic_text::Color);
             }
+            more.overline |= s.overline;
+            more.rise += s.rise * style.font_size;
+            if s.spacing != 0.0 {
+                a = a.letter_spacing(s.spacing);
+            }
+            high = s.high.or(high);
             line.strikethrough |= s.strike;
+            more.strike |= s.strike;
             scale *= s.scale.unwrap_or(1.0);
             if let Some(c) = s.color {
                 a.color_opt = Some(cosmic_text::Color(c));
             }
             if let Some(c) = s.background {
-                a.metadata = c as usize;
+                more.behind = c;
             }
         }
         a.text_decoration = line;
-        if scale != 1.0 {
+        a.metadata = more.pack();
+        if scale != 1.0 || high.is_some() {
             let size = style.font_size * scale;
-            a.metrics_opt = Some(Metrics::new(size, height(size)).into());
+            a.metrics_opt = Some(Metrics::new(size, (height(size) * high.unwrap_or(1.0)).round()).into());
         }
         (&text[w[0]..w[1]], a)
     };

@@ -488,7 +488,6 @@ static void button_class(GtkWidgetClass *c) {
 
 #define DB(b) GTK_FONT_DIALOG_BUTTON_P(b)
 static void show_new(GtkFontDialogButton *b) {
-    gtk_widget_set_visible(DB(b)->number, DB(b)->level >= GTK_FONT_LEVEL_FONT);
     show_name(DB(b)->font_desc, DB(b)->name, DB(b)->number, DB(b)->use_font, DB(b)->use_size);
     gtk_widget_set_sensitive(DB(b)->button, DB(b)->dialog != NULL);
 }

@@ -14,6 +14,18 @@ use cosmic_text::Cursor;
 use std::ops::Range;
 use std::rc::Rc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Underline {
+    #[default]
+    No,
+    Single,
+    Double,
+    /// Below everything that hangs down
+    Low,
+    /// What a spelling error has
+    Wave,
+}
+
 /// How a part of a text differs from the rest.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Span {
@@ -21,9 +33,19 @@ pub struct Span {
     pub range: Range<usize>,
     pub weight: Option<u16>,
     pub italic: Option<bool>,
-    pub monospace: bool,
-    pub underline: bool,
+    /// Fonts to use, best first.
+    pub family: Vec<String>,
+    pub underline: Underline,
+    /// 0xAARRGGBB, not premultiplied. The same as the letters if there is none.
+    pub underline_color: Option<u32>,
     pub strike: bool,
+    pub overline: bool,
+    /// How much higher it is than the rest, compared to the font size.
+    pub rise: f32,
+    /// Room between letters, compared to the font size.
+    pub spacing: f32,
+    /// How high its lines are, compared to usual.
+    pub high: Option<f32>,
     /// Compared to the rest.
     pub scale: Option<f32>,
     /// 0xAARRGGBB, not premultiplied.
@@ -518,7 +540,11 @@ mod tests {
         assert!(ui.text_widths(t).1 > all);
         // Not on the border of a character, and beyond the end.
         ui.set_text(t, "é");
-        ui.set_spans(t, vec![Span { range: 1..400, underline: true, ..Default::default() }]);
+        // What goes along with letters comes out as it went in.
+        let more =
+            crate::text::Extra { behind: 0x80112233, rise: -2.5, line: Underline::Wave, overline: true, strike: false };
+        assert_eq!(crate::text::Extra::unpack(more.pack()), more);
+        ui.set_spans(t, vec![Span { range: 1..400, underline: Underline::Single, ..Default::default() }]);
         ui.text_size(t, None);
         ui.set_text(t, "a long text that is cut");
         ui.set_lines(t, Lines { cut: Cut::End, ..Default::default() });

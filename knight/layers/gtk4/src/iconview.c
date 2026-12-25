@@ -987,11 +987,13 @@ static void own_cells(GtkIconView *v) {
             gtk_cell_layout_add_attribute(l, t->text, "markup", V(v)->markup_column);
         else if (V(v)->text_column >= 0)
             gtk_cell_layout_add_attribute(l, t->text, "text", V(v)->text_column);
+        /* Unless it is told how wide they are, they are as wide as the widest. */
+        int wrap = V(v)->item_width > 0 ? MAX(V(v)->item_width - 2 * V(v)->item_padding, 1) : -1;
         if (V(v)->item_orientation == DOWN)
-            g_object_set(t->text, "alignment", PANGO_ALIGN_CENTER, "wrap-mode", PANGO_WRAP_WORD_CHAR, "wrap-width", 100,
+            g_object_set(t->text, "alignment", PANGO_ALIGN_CENTER, "wrap-mode", PANGO_WRAP_WORD_CHAR, "wrap-width", wrap,
                          "xalign", 0.5, "yalign", 0.0, NULL);
         else
-            g_object_set(t->text, "alignment", PANGO_ALIGN_LEFT, "wrap-mode", PANGO_WRAP_WORD_CHAR, "wrap-width", 100,
+            g_object_set(t->text, "alignment", PANGO_ALIGN_LEFT, "wrap-mode", PANGO_WRAP_WORD_CHAR, "wrap-width", wrap,
                          "xalign", 0.0, "yalign", 0.5, NULL);
     }
 }

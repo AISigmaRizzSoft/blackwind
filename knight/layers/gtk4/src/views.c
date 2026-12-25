@@ -1264,29 +1264,42 @@ void gtk_column_view_column__changed(GtkColumnViewColumn *c, int prop) {
 
 /* Places for the columns; how wide they all are comes out. */
 static int table_columns(GtkColumnView *t, int width) {
-    int all = 0, expand = 0, x = 0, n = column_count(t);
+    int all = 0, least = 0, expand = 0, x = 0, n = column_count(t);
+    GtkRequestedSize sizes[MAX(n, 1)];
     GPtrArray *rows = V(T(t)->list)->rows;
     for (int i = 0; i < n; i++) {
         GtkColumnViewColumn *c = column_at(t, i);
         if (!C(c)->visible) {
             C(c)->w = 0;
+            sizes[i] = (GtkRequestedSize) {c, 0, 0};
             continue;
         }
-        int w = C(c)->fixed_width;
+        int w = C(c)->fixed_width, min = w;
         if (w < 0) {
+            min = kg_measure(C(c)->title_button, ACROSS, -1, FALSE);
             w = kg_measure(C(c)->title_button, ACROSS, -1, TRUE);
             for (guint k = 0; k < rows->len; k++) {
                 Row *r = rows->pdata[k];
-                if (i < (int) r->cells->len)
-                    w = MAX(w, kg_measure(((Cell *) r->cells->pdata[i])->w, ACROSS, -1, TRUE));
+                if (i < (int) r->cells->len) {
+                    GtkWidget *cell = ((Cell *) r->cells->pdata[i])->w;
+                    w = MAX(w, kg_measure(cell, ACROSS, -1, TRUE));
+                    min = MAX(min, kg_measure(cell, ACROSS, -1, FALSE));
+                }
             }
             /* No jumping while they scroll by */
             w = MAX(w, width >= 0 && C(c)->dragged ? C(c)->dragged : 0);
             C(c)->dragged = w;
         }
         C(c)->w = w;
+        sizes[i] = (GtkRequestedSize) {c, min, w};
         all += w;
+        least += min;
         expand += C(c)->expand;
+    }
+    if (width >= 0 && width < all) {
+        gtk_distribute_natural_allocation(MAX(width - least, 0), n, sizes);
+        for (int i = 0; i < n; i++)
+            C(column_at(t, i))->w = sizes[i].minimum_size;
     }
     int left = MAX(width - all, 0);
     for (int i = 0; i < n; i++) {

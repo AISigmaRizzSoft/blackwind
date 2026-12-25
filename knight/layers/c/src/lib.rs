@@ -8,7 +8,9 @@ mod window;
 
 use bw_app::settings::Settings;
 use bwos::unix::{fd_of, into_fd};
-use engine::{Action, Cut, Drawing, Fonts, Id, Image, Key, Lines, Modifiers, Origin, Rect, Span, States, Ui};
+use engine::{
+    Action, Cut, Drawing, Fonts, Id, Image, Key, Lines, Modifiers, Origin, Rect, Span, States, Ui, Underline,
+};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::os::fd::IntoRawFd;
@@ -400,12 +402,17 @@ struct CSpan {
     end: c_int,
     weight: c_int,
     italic: c_int,
-    monospace: c_int,
     underline: c_int,
     strike: c_int,
+    overline: c_int,
     scale: f32,
+    rise: f32,
+    spacing: f32,
+    high: f32,
+    underline_color: u32,
     color: u32,
     background: u32,
+    family: *const c_char,
 }
 
 #[no_mangle]
@@ -433,9 +440,23 @@ unsafe extern "C" fn kn_set_spans(node: u64, spans: *const CSpan, count: c_int) 
         range: s.start.max(0) as usize..s.end.max(s.start).max(0) as usize,
         weight: u16::try_from(s.weight).ok(),
         italic: (s.italic >= 0).then_some(s.italic > 0),
-        monospace: s.monospace != 0,
-        underline: s.underline != 0,
+        family: match s.family.is_null() {
+            true => vec![],
+            false => unsafe { text(s.family) }.split(',').map(|n| n.trim().to_string()).collect(),
+        },
+        underline: match s.underline {
+            1 => Underline::Single,
+            2 => Underline::Double,
+            3 => Underline::Low,
+            4 => Underline::Wave,
+            _ => Underline::No,
+        },
+        underline_color: (s.underline_color != 0).then_some(s.underline_color),
         strike: s.strike != 0,
+        overline: s.overline != 0,
+        rise: s.rise,
+        spacing: s.spacing,
+        high: (s.high > 0.0).then_some(s.high),
         scale: (s.scale > 0.0).then_some(s.scale),
         color: (s.color != 0).then_some(s.color),
         background: (s.background != 0).then_some(s.background),

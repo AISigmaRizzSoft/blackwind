@@ -91,13 +91,18 @@ typedef struct {
     float x, y;   /* where it goes in the space that is left, from 0 to 1 */
     float justify; /* where a line goes next to a longer one, from 0 to 1 */
 } KnLines;
+enum { KN_LINE_NONE, KN_LINE_SINGLE, KN_LINE_DOUBLE, KN_LINE_LOW, KN_LINE_WAVE };
 typedef struct {
     int start, end;
     int weight, italic; /* -1 for like the rest */
-    int monospace, underline, strike;
+    int underline, strike, overline; /* the first is one of KN_LINE_… */
     float scale;    /* 0 for like the rest */
+    float rise, spacing; /* how much higher, and room between letters, compared to the font size */
+    float high;     /* how high its lines are compared to usual, or 0 */
+    uint32_t underline_color; /* 0 for like the letters */
     uint32_t color; /* 0 for like the rest */
     uint32_t background; /* 0 for none */
+    const char *family;  /* names with "," between them, or NULL */
 } KnSpan;
 void kn_set_text(KnNode, const char *text);
 void kn_set_lines(KnNode, const KnLines *);
