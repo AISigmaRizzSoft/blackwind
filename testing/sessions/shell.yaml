@@ -26,7 +26,7 @@ programs:
     launcher: Settings
     after: [compositor]
     grants: [layer]
-    env: {KNIGHT_FONTS: testing/fonts}
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}
   # Can't be started, to see what happens then.
   broken:
     run: no-such-program

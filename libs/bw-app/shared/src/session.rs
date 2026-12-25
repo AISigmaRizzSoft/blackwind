@@ -2,6 +2,7 @@
 //! Programs with libknight windows. The interface crate explains it.
 use crate::kana::Kana;
 use crate::keyboard::Keyboard;
+use crate::pictures::Pictures;
 use crate::settings::{css, load, theme_css};
 use bw_native::Shell;
 use bw_native::{Display, Event as Input, Incoming, Kind, Outgoing, Shape, MAXIMIZED};
@@ -61,6 +62,7 @@ pub struct Session {
     shape: Shape,
     /// The key being held, and when it repeats next.
     held: Option<(u32, Instant)>,
+    pictures: Option<Pictures>,
     news: VecDeque<News>,
 }
 
@@ -91,6 +93,7 @@ impl Session {
             waiting: VecDeque::new(),
             shape: Shape::Arrow,
             held: None,
+            pictures: None,
             news: VecDeque::new(),
         })
     }
@@ -199,6 +202,25 @@ impl Session {
         Ok(())
     }
 
+    // Pictures.
+
+    fn pictures(&mut self) -> Result<&mut Pictures> {
+        if self.pictures.is_none() {
+            self.pictures = Some(Pictures::new()?);
+        }
+        Ok(self.pictures.as_mut().unwrap())
+    }
+
+    pub fn look_for_pictures(&mut self) -> Result<()> {
+        self.pictures()?.find();
+        Ok(())
+    }
+
+    pub fn get_picture(&mut self, path: &str, width: u32, height: u32) -> Result<()> {
+        self.pictures()?.read(path, (width.clamp(1, MAX_SIDE), height.clamp(1, MAX_SIDE)));
+        Ok(())
+    }
+
     // Events.
 
     /// Wait until something happens, or for this long.
@@ -240,6 +262,9 @@ impl Session {
             if let Some(call) = self.bus.next_call()? {
                 return Ok(News::Call(call));
             }
+            if let Some(news) = self.pictures.as_ref().and_then(Pictures::next) {
+                return Ok(news);
+            }
             let now = Instant::now();
             if let Some((code, at)) = self.held.filter(|(_, at)| *at <= now) {
                 self.held = Some((code, now.max(at) + REPEAT_EVERY));
@@ -252,7 +277,8 @@ impl Session {
             self.draw()?;
             let next = self.held.map(|(_, at)| at).into_iter().chain(until);
             let next = next.chain(self.pasting.as_ref().map(|p| p.2)).min();
-            let more = self.outgoing.waits().chain(self.pasting.as_ref().map(|p| p.1.wait())).collect();
+            let more = self.outgoing.waits().chain(self.pasting.as_ref().map(|p| p.1.wait()));
+            let more = more.chain(self.pictures.as_ref().map(Pictures::wait)).collect();
             self.display.wait_with(&self.bus, more, next.map(|at| at.saturating_duration_since(now)))?;
         }
     }

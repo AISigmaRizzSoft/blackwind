@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Pictures of apps, and of anything else in a PNG file.
+//! Pictures of apps.
 use bw_app::{Align, Id, Image, Ui};
 use std::collections::BTreeMap;
 use std::io::BufReader;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! `bw-settings`: how BlackWind looks, and how to type in its windows.
 mod monitors;
+mod wallpaper;
 
 use bw_app::settings::{ACCENTS, HOVER_DELAYS, HOVER_MARGINS, TEXT_SIZES};
 use bw_app::{map, themes, Action, Align, App, Id, News, Press, Settings, SystemEvent, Ui};
@@ -25,6 +26,11 @@ const CSS: &str = "
 .monitor.chosen { outline: 2px solid @accent }
 .monitor.off { opacity: 0.45 }
 .place { min-width: 4px; border-radius: 2px; background: @accent }
+.pictures { padding: 12px 0 }
+.pictures.many { min-height: 169px }
+.pictures button { padding: 0; min-width: 142px; min-height: 80px; border-radius: 8px }
+.pictures button.chosen { outline: 3px solid @accent }
+.pictures button .short { margin: 0 8px }
 .new-row { min-height: 4px; border-radius: 2px; background: @accent }
 .moves { padding: 9px 0 }
 ";
@@ -73,6 +79,7 @@ struct Window {
     hover: Id,
     delay: Slider,
     margin: Slider,
+    wallpaper: wallpaper::Card,
     /// Holds a button for each theme.
     list: Id,
     themes: Vec<(Id, String)>,
@@ -167,6 +174,8 @@ fn build(ui: &mut Ui) -> Window {
     let about = "At the edges of windows";
     let margin = Slider::new(ui, windows, ("Safe zone", about), HOVER_MARGINS, 2.0);
 
+    let wallpaper = wallpaper::Card::new(ui, page);
+
     let theme = card(ui, page, "Theme");
     let list = ui.column(6.0);
     ui.set_class(list, "themes", true);
@@ -201,6 +210,7 @@ fn build(ui: &mut Ui) -> Window {
         hover,
         delay,
         margin,
+        wallpaper,
         list,
         themes: vec![],
         name,
@@ -260,9 +270,22 @@ fn run() -> std::io::Result<()> {
     let settings = app.session.settings().clone();
     show(app.ui(), &w, &settings);
     w.monitors.refresh(&mut app);
+    w.wallpaper.show(app.ui(), &settings.wallpaper);
+    app.session.find_pictures()?;
     loop {
+        let mut picture = None;
         let action = match app.next_news()? {
             News::Action(_, a) => a,
+            News::Pictures(all) => {
+                w.wallpaper.list(&mut app, all)?;
+                continue;
+            }
+            News::Picture { path, image, .. } => {
+                // One from the entry is used once we know that it can be read.
+                let Some(result) = w.wallpaper.arrived(app.ui(), path, image) else { continue };
+                picture = Some(result);
+                Action::Clicked(app.ui().root())
+            }
             News::Close(_) => break,
             // The last one when there are other monitors.
             News::System(SystemEvent::Screen { .. }) => {
@@ -283,7 +306,14 @@ fn run() -> std::io::Result<()> {
             }
             continue;
         }
+        if picture.is_none() {
+            picture = w.wallpaper.action(&mut app, &action)?;
+        }
         match action {
+            _ if picture.is_some() => match picture.unwrap() {
+                Ok(path) => s.wallpaper = path,
+                Err(why) => status = Some(why),
+            },
             Action::Clicked(id) if id == w.close => break,
             Action::Clicked(id) if id == w.reset => {
                 let Settings { desktop, wallpaper, panels, .. } = s;
@@ -338,6 +368,7 @@ fn run() -> std::io::Result<()> {
                 Err(e) => status = Some(format!("Can't save the settings: {e}")),
             }
             show(app.ui(), &w, &s);
+            w.wallpaper.show(app.ui(), &s.wallpaper);
             app.session.apply(s)?;
         }
         app.ui().set_visible(w.status, status.is_some());

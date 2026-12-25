@@ -6,7 +6,7 @@ use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -472,6 +472,32 @@ impl Drop for Process {
     }
 }
 
+/// Where the user keeps pictures, and where the system has some for the desktop.
+/// Not all of them have to exist.
+pub fn picture_folders() -> Vec<PathBuf> {
+    let var = |n| std::env::var_os(n).filter(|v| !v.is_empty());
+    let home = var("HOME").map(PathBuf::from).unwrap_or_default();
+    let settings = var("XDG_CONFIG_HOME").map_or(home.join(".config"), PathBuf::from);
+    let named = std::fs::read_to_string(settings.join("user-dirs.dirs")).ok();
+    let own = named.and_then(|t| pictures_in(&t, &home)).unwrap_or(home.join("Pictures"));
+    let data = var("XDG_DATA_HOME").map_or(home.join(".local/share"), PathBuf::from);
+    let system = var("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into());
+    // Programs say that a folder isn't used by naming all of the user's files.
+    let own = (own != home).then_some(own);
+    let system = std::iter::once(data).chain(std::env::split_paths(&system)).map(|d| d.join("backgrounds"));
+    own.into_iter().chain(system).filter(|f| f.is_absolute()).collect()
+}
+
+/// The folder for pictures in the text of `user-dirs.dirs`.
+fn pictures_in(text: &str, home: &Path) -> Option<PathBuf> {
+    let value = text.lines().rev().find_map(|l| l.trim().strip_prefix("XDG_PICTURES_DIR="))?;
+    let value = value.trim().trim_matches('"');
+    Some(match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_matches('/')),
+        None => value.into(),
+    })
+}
+
 /// A moment in the user's time zone. Months and weekdays count from 0, weekdays
 /// from Sunday.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -550,4 +576,20 @@ fn here() -> Option<std::path::PathBuf> {
     // For a program this is only how it was called.
     let real = std::fs::canonicalize(file).ok().filter(|_| Path::new(file).components().count() > 1);
     real.or_else(|| std::env::current_exe().ok())?.parent().map(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picture_folder() {
+        let read = |text| pictures_in(text, Path::new("/home/me"));
+        let text =
+            "# XDG_PICTURES_DIR=\"/old\"\nXDG_MUSIC_DIR=\"$HOME/Musik\"\nXDG_PICTURES_DIR=\"$HOME/Meine Bilder\"\n";
+        assert_eq!(read(text).unwrap(), Path::new("/home/me/Meine Bilder"));
+        assert_eq!(read("XDG_PICTURES_DIR=\"/data/pictures\"").unwrap(), Path::new("/data/pictures"));
+        assert_eq!(read("XDG_PICTURES_DIR=\"$HOME/\"").unwrap(), Path::new("/home/me"));
+        assert_eq!(read("XDG_MUSIC_DIR=\"$HOME/Musik\""), None);
+    }
 }

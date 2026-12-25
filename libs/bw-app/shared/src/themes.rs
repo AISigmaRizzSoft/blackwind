@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Themes in files. The interface crate says what they look like.
 use crate::panels;
+use crate::pictures::TYPES;
 use crate::settings::{folder, read_look, theme_css, VERSION};
 use interface::Settings;
 use std::io::{Error, ErrorKind, Result};
@@ -102,8 +103,8 @@ pub fn apply(name: &str, old: &Settings) -> Result<Settings> {
         Some((_, text)) => text.to_string(),
         None => {
             let folder = folder_of(name).ok_or_else(|| Error::other("no such theme"))?;
-            let picture = folder.join("wallpaper.png");
-            if picture.is_file() {
+            let pictures = TYPES.map(|t| folder.join(format!("wallpaper.{t}")));
+            if let Some(picture) = pictures.iter().find(|p| p.is_file()) {
                 new.wallpaper = picture.to_string_lossy().into();
             }
             read(&folder.join("theme.yaml"))?
@@ -140,7 +141,10 @@ fn save_in(themes: &Path, name: &str, look: &Settings) -> Result<PathBuf> {
             std::fs::write(new.join("theme.css"), css)?;
         }
         if !look.wallpaper.is_empty() {
-            std::fs::copy(&look.wallpaper, new.join("wallpaper.png"))
+            let end = Path::new(&look.wallpaper).extension().and_then(|e| e.to_str()).unwrap_or_default();
+            // What is in it says what it really is.
+            let end = TYPES.into_iter().find(|t| end.eq_ignore_ascii_case(t)).unwrap_or(TYPES[0]);
+            std::fs::copy(&look.wallpaper, new.join(format!("wallpaper.{end}")))
                 .map_err(|e| Error::new(e.kind(), format!("the wallpaper: {e}")))?;
         }
         std::fs::rename(&new, &to)
@@ -191,6 +195,16 @@ mod tests {
         read_look(&mut read, &parse(&text).unwrap());
         assert!(read.dark && read.panels == look.panels);
         assert!(save_in(&dir, "Mine", &look).is_err());
+        // A picture keeps its kind.
+        for (file, to) in [("a.JPG", "wallpaper.jpg"), ("b.webp", "wallpaper.webp"), ("c", "wallpaper.png")] {
+            let file = std::env::temp_dir().join(format!("bw-themes-{}-{file}", std::process::id()));
+            std::fs::write(&file, "x").unwrap();
+            let look = Settings { wallpaper: file.to_str().unwrap().into(), ..look.clone() };
+            let folder = save_in(&dir, "With a picture", &look).unwrap();
+            assert!(folder.join(to).is_file(), "{to}");
+            std::fs::remove_dir_all(folder).unwrap();
+            std::fs::remove_file(file).unwrap();
+        }
         assert!(save_in(&dir, "dock", &look).is_err());
         // Leaves nothing behind if it can't be done.
         assert!(save_in(&dir, "Other", &Settings { wallpaper: "/no/such.png".into(), ..look }).is_err());

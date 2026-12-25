@@ -44,6 +44,14 @@ pub enum News {
     System(SystemEvent),
     /// Another program calls. Answer with [`Session::reply`].
     Call(Call),
+    /// The answer to [`Session::find_pictures`]: their paths
+    Pictures(Vec<String>),
+    /// The answer to [`Session::read_picture`], without one if it can't be read
+    Picture {
+        path: String,
+        size: (u32, u32),
+        image: Option<Image>,
+    },
     /// The time given to [`Session::next`] has come.
     Time,
 }
@@ -115,6 +123,18 @@ impl Session {
         self.use_settings(&settings)?;
         self.settings = settings;
         Ok(())
+    }
+
+    /// Look for pictures of the user and the system. [`News::Pictures`] says what
+    /// there is.
+    pub fn find_pictures(&mut self) -> Result<()> {
+        self.look_for_pictures()
+    }
+
+    /// Read a PNG, JPEG or WebP file, enlarged or shrunk to cover this many pixels
+    /// exactly. It comes as [`News::Picture`], since large ones take a while.
+    pub fn read_picture(&mut self, path: &str, width: u32, height: u32) -> Result<()> {
+        self.get_picture(path, width, height)
     }
 
     /// Wait until something happens, or until this time.

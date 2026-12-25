@@ -10,6 +10,9 @@ programs:
     grants: [layer]
     env:
       KNIGHT_FONTS: testing/fonts
+      # No pictures from this computer.
+      HOME: /none
+      XDG_DATA_DIRS: /none
       # Alt+Shift switches between them.
       XKB_DEFAULT_LAYOUT: us,ru,ara
       XKB_DEFAULT_OPTIONS: grp:alt_shift_toggle

@@ -39,6 +39,7 @@ use bw_app::{
 use editor::Editor;
 use icons::Icons;
 use panels::{Area, Panel, Spot};
+use std::collections::BTreeSet;
 use std::io::{ErrorKind, Result};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -163,7 +164,8 @@ struct Desktop {
     /// The last one clicked, for double clicks.
     clicked: Option<(Id, Instant)>,
     /// The file with the user's own picture. None if it has to be read.
-    wallpaper: Option<String>,
+    /// The picture that was asked for, and whether it can be shown.
+    wallpaper: Option<(String, bool)>,
     panels: Vec<Panel>,
     /// What they leave free.
     work: Area,
@@ -229,7 +231,7 @@ impl Desktop {
         d.tell_habits()?;
         d.read_apps()?;
         d.place_backgrounds()?;
-        d.show_background();
+        d.show_background()?;
         d.build_panels()?;
         Ok(d)
     }
@@ -312,27 +314,47 @@ impl Desktop {
         Ok(())
     }
 
-    fn show_background(&mut self) {
+    fn show_background(&mut self) -> Result<()> {
         let path = self.s.settings().wallpaper.clone();
-        if self.wallpaper.as_ref() != Some(&path) {
-            let image = icons::read_png(&path);
-            if image.is_none() && !path.is_empty() {
-                eprintln!("shell: can't read the wallpaper {path}");
+        if self.wallpaper.as_ref().map(|w| &w.0) != Some(&path) {
+            // The old one stays until the new one is there.
+            let sizes: BTreeSet<_> = self.backgrounds.iter().map(|b| (b.area.w as u32, b.area.h as u32)).collect();
+            for (w, h) in sizes.into_iter().filter(|_| !path.is_empty()) {
+                self.s.read_picture(&path, w, h)?;
             }
-            // Once here, rather than each time something on top of it changes.
-            for b in &mut self.backgrounds {
-                b.wallpaper = image.as_ref().map(|i| i.covering(b.area.w as usize, b.area.h as usize));
+            let good = !path.is_empty();
+            if !good {
+                self.backgrounds.iter_mut().for_each(|b| b.wallpaper = None);
             }
-            self.wallpaper = Some(path);
+            self.wallpaper = Some((path, good));
         }
+        // Black until then, not the theme's background for a moment.
+        let expected = self.wallpaper.as_ref().is_some_and(|w| w.1);
         for b in &self.backgrounds {
             let ui = self.s.ui(b.window);
             let root = ui.root();
             ui.set_class(root, "desktop", true);
-            ui.set_class(root, "wallpaper", b.wallpaper.is_some());
+            ui.set_class(root, "wallpaper", b.wallpaper.is_some() || expected);
             ui.set_backdrop(root, b.wallpaper.clone());
         }
         self.show_icons();
+        Ok(())
+    }
+
+    /// The wallpaper was read, for all monitors of this size.
+    fn use_wallpaper(&mut self, path: String, size: (u32, u32), image: Option<Image>) {
+        let Some((_, good)) = self.wallpaper.as_mut().filter(|w| w.0 == path) else { return };
+        *good = image.is_some();
+        if image.is_none() {
+            eprintln!("shell: can't read the wallpaper {path}");
+        }
+        for b in self.backgrounds.iter_mut().filter(|b| (b.area.w as u32, b.area.h as u32) == size) {
+            b.wallpaper = image.clone();
+            let ui = self.s.ui(b.window);
+            let root = ui.root();
+            ui.set_class(root, "wallpaper", image.is_some());
+            ui.set_backdrop(root, image.clone());
+        }
     }
 
     fn show_icons(&mut self) {
@@ -779,7 +801,7 @@ impl Desktop {
         self.stop_dragging()?;
         self.s.apply(settings)?;
         self.tell_habits()?;
-        self.show_background();
+        self.show_background()?;
         self.build_panels()?;
         self.show_editor()
     }
@@ -848,7 +870,7 @@ impl Desktop {
                 self.close_launcher()?;
                 self.stop_dragging()?;
                 self.place_backgrounds()?;
-                self.show_background();
+                self.show_background()?;
                 self.arrange()?;
                 self.show_editor()?;
             }
@@ -1021,7 +1043,8 @@ impl Desktop {
                 }
                 News::System(e) => self.system(e)?,
                 News::Call(c) => self.call(c)?,
-                News::Time => {}
+                News::Picture { path, size, image } => self.use_wallpaper(path, size, image),
+                News::Pictures(_) | News::Time => {}
             }
             self.show_time();
             let now = Instant::now();

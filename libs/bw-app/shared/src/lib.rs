@@ -4,6 +4,7 @@
 mod kana;
 mod keyboard;
 mod panels;
+mod pictures;
 mod session;
 mod settings;
 mod themes;

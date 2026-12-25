@@ -4,7 +4,7 @@
 //!
 //! - `theme.yaml`: `dark`, `accent` and `panels`, as in the settings
 //! - `theme.css`: anything else about the look
-//! - `wallpaper.png`
+//! - `wallpaper.png`, `.jpg`, `.jpeg` or `.webp`
 //!
 //! They are in `blackwind/themes` in the configuration folder, and are only
 //! data. Nothing in one is ever run.

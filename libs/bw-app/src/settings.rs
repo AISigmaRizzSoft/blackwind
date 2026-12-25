@@ -26,7 +26,7 @@ pub struct Settings {
     pub hover_margin: i64,
     /// Linux apps get the stand-ins for their toolkits that draw with libknight.
     pub front_ends: bool,
-    /// PNG file to show behind everything. Empty for the theme's background.
+    /// PNG, JPEG or WebP file to show behind everything. Empty for the theme's background.
     pub wallpaper: String,
     /// Ids of the apps with an icon on the desktop.
     pub desktop: Vec<String>,

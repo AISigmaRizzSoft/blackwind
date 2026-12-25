@@ -24,4 +24,4 @@ programs:
     run: bw-settings
     after: [two]
     grants: [layer]
-    env: {KNIGHT_FONTS: testing/fonts}
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}

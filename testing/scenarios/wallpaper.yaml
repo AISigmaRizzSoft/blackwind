@@ -1,0 +1,58 @@
+# Photos as wallpaper: from the list, by path, and files that aren't pictures.
+session: ../sessions/wallpaper.yaml
+steps:
+  - wait-focus: Settings
+  - move: [450, 300]
+  - scroll: [0, 11]
+  # Day was taken with the camera on its side. Broken isn't a picture.
+  - expect-screen: list
+  - move: [450, 250]
+  - click: left
+  # On both monitors, in the shape of each.
+  - expect-screen: day
+  # The next page has only Dusk, from the system's folder.
+  - move: [331, 415]
+  - click: left
+  - expect-screen: more
+  - move: [300, 250]
+  - click: left
+  - expect-screen: dusk
+  # Type a path. The first is no picture, so everything stays.
+  - move: [510, 447]
+  - click: left
+  - key: 53
+  - key: 45
+  - key: 28
+  - move: [645, 447]
+  - click: left
+  - expect-screen: wrong
+  # This one is, whatever it's called.
+  - move: [500, 153]
+  - click: left
+  - key-down: 29
+  - key: 30
+  - key-up: 29
+  - key-down: 42
+  - key: 41
+  - key-up: 42
+  - key: 53
+  - key: 18
+  - key: 38
+  - key: 31
+  - key: 18
+  - key: 17
+  - key: 35
+  - key: 18
+  - key: 19
+  - key: 18
+  - move: [645, 153]
+  - click: left
+  - expect-screen: by-path
+  # A shell that starts later shows it too, and then there is none.
+  - call: {program: systemb, member: kill, name: shell}
+  - pause: 500
+  - scroll: [0, -3]
+  - expect-screen: again
+  - move: [620, 241]
+  - click: left
+  - expect-screen: none

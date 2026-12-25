@@ -7,8 +7,8 @@ use crate::themes::ThemeFunctions;
 use crate::titlebar::{Button, TitleBarFunctions, Used};
 use crate::{News, Session, Settings, SystemEvent};
 use bw_abi::{Lent, Outcome, Wired};
-use knight::abi::Happened;
-use knight::{Action, Key, Modifiers};
+use knight::abi::{Happened, Picture};
+use knight::{Action, Image, Key, Modifiers};
 use stabby::{string::String as SString, vec::Vec as SVec};
 use std::sync::OnceLock;
 
@@ -43,6 +43,10 @@ macro_rules! session_functions {
         /// See [`Session::apply`].
         fn use_settings[&mut](settings: $crate::Settings) -> std::io::Result<()>;
         /// See [`Session::next`].
+        /// See [`Session::find_pictures`].
+        fn look_for_pictures[&mut]() -> std::io::Result<()>;
+        /// See [`Session::read_picture`].
+        fn get_picture[&mut](path: str, width: u32, height: u32) -> std::io::Result<()>;
         fn next_news[&mut](time: Option<std::time::Duration>) -> std::io::Result<$crate::News>;
         }
     };
@@ -72,7 +76,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 4;
+    const MAJOR: u32 = 5;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -256,6 +260,8 @@ impl Wired for Used {
 pub struct Told {
     action: SVec<Happened>,
     call: SVec<bwbus::abi::Answer>,
+    names: SVec<SString>,
+    picture: SVec<Picture>,
     event: [u32; 6],
     window: u32,
     key: u32,
@@ -268,8 +274,8 @@ impl Wired for News {
     type Kept = News;
     type Rust<'a> = News;
     fn give(v: News) -> Told {
-        let (action, call) = (SVec::new(), SVec::new());
-        let mut to = Told { action, call, event: [0; 6], window: 0, key: 0, kind: 0, on: false };
+        let (action, call, names, picture) = (SVec::new(), SVec::new(), SVec::new(), SVec::new());
+        let mut to = Told { action, call, names, picture, event: [0; 6], window: 0, key: 0, kind: 0, on: false };
         match v {
             News::Action(w, a) => {
                 (to.kind, to.window) = (1, w);
@@ -285,6 +291,12 @@ impl Wired for News {
                 to.call.push(bwbus::Call::give(c));
             }
             News::Time => to.kind = 8,
+            News::Pictures(paths) => (to.kind, to.names) = (9, <[String]>::give(&paths)),
+            News::Picture { path, size, image } => {
+                (to.kind, to.event[0], to.event[1]) = (10, size.0, size.1);
+                to.names.push(str::give(&path));
+                to.picture.extend(image.map(Image::give));
+            }
         }
         to
     }
@@ -298,6 +310,12 @@ impl Wired for News {
             5 => News::Close(w.window),
             6 => News::System(SystemEvent::keep(w.event)),
             7 => News::Call(bwbus::Call::keep(w.call.pop().expect(known))),
+            9 => News::Pictures(Vec::<String>::keep(w.names)),
+            10 => News::Picture {
+                path: str::keep(w.names.pop().expect(known)),
+                size: (w.event[0], w.event[1]),
+                image: w.picture.pop().map(Image::keep),
+            },
             _ => News::Time,
         }
     }

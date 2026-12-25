@@ -15,4 +15,7 @@ programs:
     grants: [layer]
     env:
       KNIGHT_FONTS: testing/fonts
+      # No pictures from this computer.
+      HOME: /none
+      XDG_DATA_DIRS: /none
       LANG: C.UTF-8

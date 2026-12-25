@@ -156,8 +156,14 @@ is a complete session. systemb stamps every call with its sender and grants, so 
 
 ## Settings
 
-`~/.config/blackwind/settings.yaml` holds what the settings window saves, plus `wallpaper`, the path of a PNG
-file, `desktop`, the apps with an icon there, and `panels`.
+`~/.config/blackwind/settings.yaml` holds what the settings window saves, plus `desktop`, the apps with an icon
+there, and `panels`.
+
+![Choosing a wallpaper](testing/scenarios/wallpaper-day.png)
+
+`wallpaper` is the path of a PNG, JPEG or WebP file. The settings window lists those in your pictures folder, up to
+three folders deep, and in `backgrounds` where the system keeps data (`XDG_DATA_DIRS`). Each monitor shows as much of
+the picture as fits its shape. Color profiles are ignored, so photos in a wide gamut look a little pale.
 
 Two of them change how all apps are used, whatever they are made with:
 
@@ -191,7 +197,7 @@ Windows programs, and icons that exist only as SVG, which show the first letter 
 
 The settings window has three layouts to begin with, and saves the current look under a name. That makes a folder
 in `~/.config/blackwind/themes`. To share the theme, hand on the folder; to use someone else's, put it there. It
-holds `theme.yaml` (colors and panels), and maybe `theme.css` and `wallpaper.png`. Nothing in it is ever run.
+holds `theme.yaml` (colors and panels), and maybe `theme.css` and `wallpaper.png`, `.jpg` or `.webp`. Nothing in it is ever run.
 
 This format is provisional: a specification for themes is being designed, and will replace it.
 

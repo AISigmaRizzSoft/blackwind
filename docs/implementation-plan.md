@@ -22,12 +22,12 @@ Based on the [design thread of 2026-12-15](design-thread-2026-12-15.pdf). Anythi
 | # | Decision | Proposal | Why it blocks |
 |---|---|---|---|
 | D1 | Implementation language | **Decided 2026-12-23:** Rust for the core, C++ for the Qt interface, C shims for GTK's variadic functions. The GTK layer was written in C against this, which the next work item in section 5 corrects | Everything. Qt6 apps need the C++ ABI whatever the core uses. Check that the custom OS can host the chosen toolchain. |
-| D2 | Is NT a real target, or is the registry only an example? | Treat NT as out of scope until after the custom OS | On NT, the system's own window manager owns windows, so the compositor would need a different design. |
-| D3 | How far down does impersonation go? | Replace GTK4, libadwaita, QtGui and QtWidgets. Keep the real GLib/GObject/GIO and QtCore. Experiment 2 shows this split works. | Those lower libraries are not UI. Reimplementing them adds a lot of work and no visible result. |
+| D2 | Is NT a real target, or is the registry only an example? | **Decided 2026-12-25:** maybe one day, for the fun of it. Nothing waits for it. | On NT, the system's own window manager owns windows, so the compositor would need a different design. |
+| D3 | How far down does impersonation go? | **Decided 2026-12-25:** GTK 2, 3 and 4 and libadwaita first. Qt comes after them, and after much research: QtGui and QtWidgets. Keep the real GLib/GObject/GIO and QtCore. Experiment 2 shows this split works. | Those lower libraries are not UI. Reimplementing them adds a lot of work and no visible result. |
 | D4 | Licensing | **Decided 2026-12-23:** no clean-room rule. The GTK and Qt replacements keep the LGPL; everything else is MIT. See [LICENSING.md](../LICENSING.md). | It decides who may write the code and whether upstream source may be used. |
-| D5 | Custom OS: what does its kernel offer? | Fill in the OS abstraction checklist in 4.1 | It sets the lowest common denominator for shared memory, handle passing, executable mappings and GPU. |
+| D5 | Custom OS: what does its kernel offer? | **Said 2026-12-25:** layers for Linux's and NT's system calls at the moment. The checklist in 4.1 still has to be filled in. | It sets the lowest common denominator for shared memory, handle passing, executable mappings and GPU. |
 | D6 | Rewrite the toolkits, or fork them? | **Decided 2026-12-23:** rewrite. Upstream GTK and Qt source may be consulted and reused inside the replacement libraries only. No GPL-only Qt modules. | It sets how the replacements are written. Reading the source also lowers the biggest risk from experiment 2, undocumented behaviour. |
-| D7 | How far does native win32 go? | Windows, input and the clipboard first (4.4). Drawing win32 controls with libknight, as for GTK and Qt, is a possible second step. | It decides whether win32 is one more interface layer or also a third toolkit to replace. |
+| D7 | How far does native win32 go? | Windows, input and the clipboard first (4.4). **Decided 2026-12-25:** drawing win32 controls with libknight comes too, after Qt. | It decides whether win32 is one more interface layer or also a third toolkit to replace. |
 
 ## 3. Conflicts and gaps in the design
 
@@ -630,7 +630,6 @@ which they load, still does.
 - Buttons, icons and a history for notifications. `bw-dbus` reports one as closed only if the app closed it.
 - Controls for sound, network, Bluetooth and battery on the panel, which need hardware to test
 - More than one screen
-- A setting for the wallpaper in the settings window. It is in the settings file (`wallpaper`).
 - D-Bus services that start when called, which portals need
 - Windows of the shell appear and disappear without animation
 
