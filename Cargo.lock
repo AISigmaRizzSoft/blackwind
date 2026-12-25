@@ -166,6 +166,7 @@ dependencies = [
  "bwbus",
  "bwos",
  "png",
+ "yaml-rust2",
 ]
 
 [[package]]

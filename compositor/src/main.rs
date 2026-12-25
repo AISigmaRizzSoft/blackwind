@@ -21,6 +21,9 @@
 //!   there. Each monitor counts its own from 1.
 //! - `tile {monitor, tiled}` (needs `shell` or `debug`): have the windows of the workspace that it shows as tiles,
 //!   or not.
+//! - `session`, `restore {session}` (need `shell` or `debug`): how all windows are, and have those that open from now on
+//!   go where windows of the same apps were, on the same workspaces. The latter works once and says whether that was
+//!   the `first` time. What the session is like is only for the compositor to understand.
 //! - `habits {swap-escape, hover, hover-delay, hover-margin, lock-after, lock-asleep, tiling}` (needs `shell` or `debug`):
 //!   how the user likes to work. Whether Caps Lock and Escape change places, whether the pointer selects windows
 //!   without a click, after how many ms, and how many pixels around edges don't count. After how many seconds
@@ -88,7 +91,9 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         desktop.lock()?;
         return Ok((map([]), vec![]));
     }
-    const FOR_SHELL: [&str; 10] = [
+    const FOR_SHELL: [&str; 12] = [
+        "session",
+        "restore",
         "tile",
         "lock",
         "windows",
@@ -122,6 +127,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
                 map([
                     ("id", (w.id as i64).into()),
                     ("app", desktop.app(w).into()),
+                    ("order", (w.order as i64).into()),
                     ("ordinary", w.is_listed().into()),
                     ("minimized", w.minimized.into()),
                     ("title", w.record.title.as_str().into()),
@@ -189,6 +195,11 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         "move-to-workspace" => {
             let place = (unsigned("workspace")? as usize).checked_sub(1).ok_or("they count from 1")?;
             desktop.take_to_space(unsigned("id")?, place)?;
+        }
+        "session" => return Ok((desktop.describe(), vec![])),
+        "restore" => {
+            let first = desktop.restore(call.body.get("session").unwrap_or(&map([])));
+            return Ok((map([("first", first.into())]), vec![]));
         }
         "tile" => {
             let tiled = call.body.get("tiled").and_then(Value::bool).ok_or("tiled must be true or false")?;
@@ -335,7 +346,12 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
         desktop.flush();
         let next = is_due(&desktop, &output).then(|| shown + pace(&output));
         let next = next.into_iter().chain(output.as_ref().and_then(Output::patience)).chain(desktop.selects_at());
-        let next = next.chain(desktop.panels_at()).chain(desktop.unseen_at()).chain(desktop.locks_at()).min();
+        let next = next
+            .chain(desktop.forgets_at())
+            .chain(desktop.panels_at())
+            .chain(desktop.unseen_at())
+            .chain(desktop.locks_at())
+            .min();
         let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));
         let (ids, mut waits): (Vec<u32>, Vec<Wait>) = desktop.sources().map(|(id, s)| (id, Wait::read(s))).unzip();
         waits.extend([Wait::read(bus.source()), Wait::read(&naps)]);

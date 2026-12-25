@@ -105,12 +105,13 @@ steps:
   - wait-window: Menu
   - key: 58
   - wait-no-window: Menu
-  - wait-focus: One
+  # The one from before goes on.
+  - wait-focus: Two
   # The desktop and the panel select nothing.
   - move: [100, 450]
   - pause: 300
-  - wait-focus: One
+  - wait-focus: Two
   - call: {program: compositor, member: habits, swap-escape: false, hover: false, hover-delay: 0, hover-margin: 0, lock-after: 0, lock-asleep: false, tiling: false}
-  - move: [650, 330]
+  - move: [360, 200]
   - pause: 300
-  - wait-focus: One
+  - wait-focus: Two

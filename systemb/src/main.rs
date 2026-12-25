@@ -28,7 +28,9 @@
 //! - `apps {from}`: up to 100 apps starting with that one, and how many there
 //!   are in total.
 //! - `start-app {id}`
-//! - `end-session`
+//! - `running-apps`: the ids of those that were started and still run, the oldest first. One
+//!   that was started twice is there twice.
+//! - `end-session`: ask apps to end, and give them a moment for that. Then end everything.
 mod config;
 
 use bwbus::{map, Kind, Message, Value, SYSTEMB};
@@ -48,6 +50,8 @@ const MAX_APPS: usize = 256;
 const MAX_OFFERS: usize = 10_000;
 const RESTART_LIMIT: usize = 5;
 const RESTART_WINDOW: Duration = Duration::from_secs(10);
+/// How long apps have to save what they want.
+const APP_TIME: Duration = Duration::from_secs(4);
 const SHUTDOWN_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -80,14 +84,16 @@ struct Broker {
     peers: BTreeMap<String, Peer>,
     /// Apps by who offered them.
     offers: BTreeMap<String, Vec<App>>,
-    /// Those that were started.
-    running: Vec<Process>,
+    /// Those that were started, with their ids.
+    running: Vec<(String, Process)>,
     /// Unanswered calls: caller, serial, callee.
     pending: Vec<(String, u32, String)>,
     /// Who left, or will leave, and who wants to know.
     watched: BTreeSet<(String, String)>,
     /// Set when the session should end.
     result: Option<i32>,
+    /// The user wants that, so nothing is wrong and there is some time.
+    logs_out: bool,
 }
 
 fn log(text: std::fmt::Arguments) {
@@ -334,7 +340,8 @@ impl Broker {
         let env = self.programs.get(from).map(|p| p.env.clone()).unwrap_or_default();
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let (program, args) = app.command.split_first().unwrap();
-        self.running.push(Process::spawn_app(program, args, &env).map_err(|e| format!("{program}: {e}"))?);
+        let process = Process::spawn_app(program, args, &env).map_err(|e| format!("{program}: {e}"))?;
+        self.running.push((id.into(), process));
         log(format_args!("started app {id}"));
         Ok(map([]))
     }
@@ -385,7 +392,7 @@ impl Broker {
             "programs" | "kill" => Err("needs the debug grant".into()),
             "offer-apps" if self.has_grant(from, "apps") => self.offer_apps(from, body),
             "offer-apps" => Err("needs the apps grant".into()),
-            "apps" | "start-app" | "end-session" if !self.has_grant(from, "shell") => {
+            "apps" | "start-app" | "running-apps" | "end-session" if !self.has_grant(from, "shell") => {
                 Err("needs the shell grant".into())
             }
             "apps" => {
@@ -402,15 +409,27 @@ impl Broker {
                 Ok(map([("total", (all.len() as i64).into()), ("apps", Value::List(list.collect()))]))
             }
             "start-app" => self.start_app(body.get("id").and_then(Value::str).unwrap_or_default()),
+            "running-apps" => {
+                let is_running =
+                    |(n, p): &(&String, &Program)| p.launcher.is_some() && self.runtime[*n].process.is_some();
+                let own = self.programs.iter().filter(is_running).map(|(n, _)| n.as_str());
+                let mut room = MAX_MESSAGE / 2;
+                let fits = |id: &&str| {
+                    room = room.saturating_sub(id.len() + 16);
+                    room > 0
+                };
+                let all = own.chain(self.running.iter().map(|(id, _)| id.as_str()));
+                Ok(Value::List(all.take_while(fits).map(Value::from).collect()))
+            }
             "end-session" => {
-                self.result = Some(0);
+                (self.result, self.logs_out) = (Some(0), true);
                 Ok(map([]))
             }
             _ => Err(format!("systemb has no method {member}")),
         }
     }
 
-    fn turn(&mut self) -> Result<()> {
+    fn turn(&mut self, time: Option<Duration>) -> Result<()> {
         let peers: Vec<String> =
             self.peers.iter().filter(|(_, p)| p.channel.is_some()).map(|(n, _)| n.clone()).collect();
         let running: Vec<String> =
@@ -419,9 +438,9 @@ impl Broker {
             .iter()
             .map(|n| (&self.peers[n]).into())
             .chain(running.iter().map(|n| Wait::read(self.runtime[n].process.as_ref().unwrap())))
-            .chain(self.running.iter().map(|a| Wait::read(a)))
+            .chain(self.running.iter().map(|(_, a)| Wait::read(a)))
             .collect();
-        let ready = wait(&waits, None)?;
+        let ready = wait(&waits, time)?;
         for (name, _) in peers.iter().zip(&ready).filter(|(_, r)| **r) {
             self.flush(name);
             self.read(name);
@@ -436,7 +455,20 @@ impl Broker {
             }
         }
         // Forget apps that have exited.
-        self.running.retain_mut(|a| matches!(a.exit_code(), Ok(None)));
+        self.running.retain_mut(|(_, a)| matches!(a.exit_code(), Ok(None)));
+        Ok(())
+    }
+
+    /// Apps end while everything that they need is still there.
+    fn close_apps(&mut self) -> Result<()> {
+        self.running.iter().for_each(|(_, a)| a.ask_to_end());
+        let deadline = Instant::now() + APP_TIME;
+        while !self.running.is_empty() && Instant::now() < deadline {
+            self.turn(Some(deadline.saturating_duration_since(Instant::now())))?;
+        }
+        for (id, _) in &self.running {
+            log(format_args!("not waiting for {id} any longer"));
+        }
         Ok(())
     }
 
@@ -453,7 +485,7 @@ impl Broker {
             r.process = None; // kills it if still running
         }
         // Apps exit when the layer they were connected to is gone.
-        for app in std::mem::take(&mut self.running) {
+        for (_, app) in std::mem::take(&mut self.running) {
             wait(&[Wait::read(&app)], Some(deadline.saturating_duration_since(Instant::now())))?;
         }
         Ok(())
@@ -513,6 +545,7 @@ fn run() -> std::result::Result<i32, String> {
         offers: BTreeMap::new(),
         running: vec![],
         result: None,
+        logs_out: false,
     };
     extend_path();
     if debug {
@@ -523,7 +556,10 @@ fn run() -> std::result::Result<i32, String> {
     }
     b.start_waiting();
     while b.result.is_none() && (debug || b.runtime.values().any(|r| r.process.is_some())) {
-        b.turn().map_err(|e| e.to_string())?;
+        b.turn(None).map_err(|e| e.to_string())?;
+    }
+    if b.logs_out {
+        b.close_apps().map_err(|e| e.to_string())?;
     }
     b.shut_down().map_err(|e| e.to_string())?;
     Ok(b.result.unwrap_or(0))

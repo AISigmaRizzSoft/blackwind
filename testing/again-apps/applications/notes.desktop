@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Notes
+# Saves when it's asked to end, and shows how often it did.
+Exec=foot -a notes -T Notes sh -c "f=\\$XDG_RUNTIME_DIR/notes; cat \\$f 2>/dev/null; trap 'echo Saved >>\\$f; exit' HUP TERM; while :; do sleep 0.1; done"

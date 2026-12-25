@@ -1,0 +1,19 @@
+# Apps that could have ended the last session don't open by themselves.
+session: ../sessions/again-crash.yaml
+steps:
+  - wait-window: Notification
+  - expect-screen: not-opened
+  # What the user opens from then on does, even if there was no time to log out.
+  - move: [25, 95]
+  - click: left
+  - wait-window: Three
+  - pause: 3000
+  - call: {program: systemb, member: kill, name: compositor}
+  - log-in-again: 137
+  - wait-focus: Three
+  - pause: 300
+  - expect-screen: opened
+  # That one ended too soon again.
+  - call: {program: systemb, member: kill, name: compositor}
+  - log-in-again: 137
+  - wait-window: Notification

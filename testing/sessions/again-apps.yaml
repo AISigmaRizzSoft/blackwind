@@ -1,0 +1,48 @@
+# For testing/apps/again.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1000x600"]
+    essential: true
+  shell:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_CONFIG_HOME/blackwind"
+        cat >"$XDG_CONFIG_HOME/blackwind/settings.yaml" <<END
+        version: 3
+        panels:
+          - {edge: bottom, length: full, parts: [{app: notes}, {app: shell}, {app: old}, workspaces, windows, session]}
+        END
+        exec bw-shell --remember test
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  # What Linux apps need. BlackWind itself works without these.
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  x11:
+    run: bw-x11
+    args: [":59"]
+    after: [compositor]
+    grants: [layer]
+  dbus:
+    run: bw-dbus
+    args: [bus]
+    restart: true
+  linux-apps:
+    run: bw-linux-apps
+    after: [wayland, x11, dbus, shell]
+    grants: [apps]
+    # For the apps it offers.
+    env:
+      WAYLAND_DISPLAY: blackwind-0
+      DISPLAY: ":59"
+      XDG_DATA_DIRS: testing/again-apps
+      XDG_DATA_HOME: /nonexistent
+      LC_ALL: C.UTF-8

@@ -72,6 +72,11 @@ impl Spaces {
         self.rows.iter().flat_map(|r| &r.list).find(|s| s.id == id)
     }
 
+    /// Whether its windows are tiles, if that was decided.
+    pub fn chosen(&self, id: u32) -> Option<bool> {
+        self.get(id)?.tiled
+    }
+
     /// `new` is for those where nobody has decided it.
     pub fn is_tiled(&self, id: u32, new: bool) -> bool {
         self.get(id).is_some_and(|s| s.tiled.unwrap_or(new))
@@ -115,6 +120,23 @@ impl Spaces {
             }
         }
         changed
+    }
+
+    /// Have the workspaces that a monitor had in an earlier session, before the others, and
+    /// show the same one. If it isn't there, they wait on the main one. Says their ids.
+    pub fn recall(&mut self, monitors: &[u32], monitor: u32, shown: usize, tiled: &[Option<bool>]) -> Vec<u32> {
+        let here = monitors.iter().position(|m| *m == monitor);
+        let Some(row) = self.rows.get_mut(here.unwrap_or(0)) else { return vec![] };
+        let from = if here.is_some() { 0 } else { row.list.len() };
+        for (i, tiled) in tiled.iter().enumerate() {
+            self.last += 1;
+            let home = here.is_none().then_some((monitor, i == shown));
+            row.list.insert(from + i, Space { id: self.last, home, tiled: *tiled });
+        }
+        if here.is_some() {
+            row.shown = shown.min(row.list.len() - 1);
+        }
+        row.list[from..][..tiled.len()].iter().map(|s| s.id).collect()
     }
 
     /// There are other monitors. These are their ids, the main one first.
@@ -220,6 +242,21 @@ mod tests {
         // It goes with its monitor.
         s.arrange(&[7], &[8], &used);
         assert!(s.is_tiled(1, false));
+    }
+
+    #[test]
+    fn from_an_earlier_session() {
+        let mut s = Spaces::default();
+        s.arrange(&[], &[7], &BTreeSet::new());
+        assert_eq!(s.recall(&[7], 7, 1, &[None, Some(true), None]), [2, 3, 4]);
+        // The other monitor isn't there yet.
+        assert_eq!(s.recall(&[7], 8, 1, &[Some(false), None]), [5, 6]);
+        let used = BTreeSet::from([2, 3, 5, 6]);
+        s.tidy(&used);
+        assert_eq!(rows(&s), [(vec![2, 3, 5, 6, 7], 3)]);
+        assert_eq!((s.chosen(2), s.chosen(3), s.chosen(5)), (None, Some(true), Some(false)));
+        s.arrange(&[7], &[7, 8], &used);
+        assert_eq!(rows(&s), [(vec![2, 3, 7], 3), (vec![5, 6, 8], 6)]);
     }
 
     #[test]

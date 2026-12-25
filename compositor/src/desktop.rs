@@ -22,6 +22,8 @@
 //! | Super alone | Open the launcher, if a shell is running |
 //! | Super+left drag | Move |
 //! | Super+right drag | Resize by the nearest corner |
+mod earlier;
+
 use crate::memory::Memory;
 use crate::screen::{over_any, Rect};
 use crate::spaces::Spaces;
@@ -35,6 +37,7 @@ use bwwm::{
 };
 use bwwm::{Kind, Order, Shape, MAX_CURSOR};
 use bwwm::{Level, BOTTOM, FULLSCREEN, LEFT, MAXIMIZED, MINIMIZED, RESIZING, RIGHT, TILED, TOP};
+use earlier::Earlier;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -103,6 +106,8 @@ pub struct Window {
     key: Key,
     /// Never used again for another window.
     pub id: u32,
+    /// Those that were opened later have more, also if that was in an earlier session.
+    pub order: u32,
     pub minimized: bool,
     /// The geometry, on screen.
     pub rect: Rect,
@@ -292,11 +297,17 @@ pub struct Desktop {
     left: Option<(u32, Instant)>,
     /// The last window in use on each workspace.
     used: BTreeMap<u32, Key>,
+    /// And on all of them.
+    last_used: Option<Key>,
     spaces: Spaces,
     /// How the tiles are on each workspace that has them.
     trees: BTreeMap<u32, Tree>,
     /// While a window is dragged over tiles: on which workspace, and how that was before.
     aside: Option<(u32, Tree)>,
+    /// Windows of an earlier session that may come back, and whether there can't be any
+    /// others in this one.
+    earlier: Option<Earlier>,
+    restored: bool,
     /// When apps that nobody sees went on last.
     unseen: Option<Instant>,
     /// How the user likes to work.
@@ -976,6 +987,7 @@ impl Desktop {
                 calls: false,
                 key,
                 id: self.last_id,
+                order: earlier::MOST as u32 + self.last_id,
                 minimized: false,
                 rect,
                 record,
@@ -998,14 +1010,20 @@ impl Desktop {
                 seen: 0.0,
                 slid: Instant::now(),
             });
+            let recalled = self.recall(key);
             let passive = self.find(key).is_some_and(|w| w.record.passive);
-            if self.find(key).is_some_and(|w| w.is_listed() && self.is_elsewhere(w)) {
+            if recalled {
+                // It has its place among the others.
+            } else if self.find(key).is_some_and(|w| w.is_listed() && self.is_elsewhere(w)) {
                 self.call_from(key);
             } else if parent.is_none() && !passive && shell.is_none_or(|s| s.keyboard) {
                 self.set_focus(Some(key));
             }
-            self.raise(self.root(key));
+            if !recalled {
+                self.raise(self.root(key));
+            }
         } else {
+            let unknown = self.find(key).is_some_and(|w| w.record.app.is_empty()) && !record.app.is_empty();
             let before = self.find(key).map(|w| self.is_curtain(w));
             let dragged = self.find(key).is_some_and(|w| self.is_dragged(w));
             let resizing = matches!(self.drag, Some(Drag::Resize { .. }));
@@ -1056,6 +1074,9 @@ impl Desktop {
             self.ask(key);
             if self.find(key).map(|w| self.is_curtain(w)) != before {
                 self.restack();
+            }
+            if unknown {
+                self.recall(key);
             }
         }
         if joined {
@@ -1257,13 +1278,15 @@ impl Desktop {
         self.raise(key);
     }
 
-    /// The ordinary window in front.
+    /// The window to go on with: the last one in use, or else the one in front.
     fn top(&self) -> Option<Key> {
         if self.locked {
             let asks = |w: &&Window| self.is_present(w.key.0) && w.record.shell.is_some_and(|s| s.keyboard);
             return self.windows.iter().rfind(asks).map(|w| w.key);
         }
-        self.windows.iter().rfind(|w| w.is_listed() && !self.is_hidden(w)).map(|w| w.key)
+        let there = |w: &&Window| w.is_listed() && !self.is_hidden(w);
+        let last = self.last_used.and_then(|k| self.find(k)).filter(there);
+        last.or_else(|| self.windows.iter().rfind(there)).map(|w| w.key)
     }
 
     /// The app a window belongs to. For BlackWind's own programs, which are
@@ -1570,6 +1593,7 @@ impl Desktop {
         let Some(w) = window.and_then(|k| self.find(k)) else { return };
         let key = w.key;
         self.used.insert(self.space_of(key), key);
+        self.last_used = Some(key);
     }
 
     /// The window that the user is busy with on a monitor, or was before going to
@@ -1686,9 +1710,10 @@ impl Desktop {
         self.leads(key).last().and_then(|k| self.find(*k)).map_or(0, |w| w.space)
     }
 
-    /// Those that a window is on.
+    /// Those that a window is on, or will be.
     fn used_spaces(&self) -> BTreeSet<u32> {
-        self.windows.iter().filter(|w| w.is_ordinary()).map(|w| w.space).collect()
+        let waiting = self.earlier.iter().flat_map(Earlier::spaces);
+        self.windows.iter().filter(|w| w.is_ordinary()).map(|w| w.space).chain(waiting).collect()
     }
 
     pub fn is_here(&self, w: &Window) -> bool {
@@ -1860,6 +1885,11 @@ impl Desktop {
     /// Give each window its tile, and those that aren't tiles any more their old size.
     /// Whatever happens to windows, this makes up for it.
     pub fn arrange(&mut self) {
+        self.arrange_tiles();
+        self.forget_earlier();
+    }
+
+    fn arrange_tiles(&mut self) {
         self.settle_spaces();
         let mut all: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
         for w in self.windows.iter().filter(|w| w.is_listed() && self.is_tiled(w.space)) {
@@ -1891,6 +1921,10 @@ impl Desktop {
             let here = dragged.filter(|k| keys.contains(k));
             tree.keep(|k| keys.contains(&k) && Some(k) != here);
             keys.retain(|k| !tree.has(*k) && Some(*k) != here);
+            if let Some(planned) = self.follow_plan(space, &tree, &keys).filter(|_| here.is_none()) {
+                tree = planned;
+                keys.retain(|k| !tree.has(*k));
+            }
             // The oldest first.
             keys.sort_by_key(|k| self.find(*k).map(|w| w.id));
             let evenly = keys.len() > 1;

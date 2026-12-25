@@ -197,6 +197,19 @@ it would go: the others make room there. A tile is never smaller than its app al
 
 With `tiling: true` in the settings, workspaces have tiles from their first window on.
 
+## Open apps again
+
+After logging in, the apps that were open in the last session open again. Their windows go where they were: to the same
+monitor, workspace and tile, in the same size and order. What is open inside is up to each app; when you log out, they are
+asked to end and have 4 seconds to save it. "Open apps again" in the settings, or `reopen: false`, turns this off.
+
+- It works after a crash or a power cut too, as the shell writes down what is open whenever that changes, and once a
+  minute for windows that were only moved. The file is `~/.local/state/blackwind/session-screen.yaml`, and has the titles
+  of your windows in it. Sessions in a window have one of their own.
+- If the session ends within 20 seconds after opening them, one of them could be the reason. The next time none opens.
+- Apps that weren't started from BlackWind's launcher, but from a terminal for example, open again if the launcher has an
+  app with the name that their window goes by. What Steam has started doesn't, but Steam does.
+
 ## Lock screen
 
 ![A wrong password](testing/scenarios/lock-wrong.png)

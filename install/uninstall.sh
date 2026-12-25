@@ -15,6 +15,6 @@ rm -f /opt/blackwind/LICENSE /opt/blackwind/uninstall.sh
 rmdir /opt/blackwind 2>/dev/null || echo "Kept /opt/blackwind, it has files that aren't from BlackWind."
 if [ "$1" != --quiet ]; then
     echo "BlackWind is removed. Each user's own settings are still in ~/.config/blackwind,"
-    echo "and the log of the last session in ~/.local/state/blackwind."
+    echo "and what is known of the last session in ~/.local/state/blackwind."
 fi
 exit 0

@@ -34,6 +34,7 @@ need knight
 need foot foot wl-copy
 need linux-apps foot gdbus
 need xterm xterm xclip
+need again foot xterm
 need clipboard xterm xclip wl-copy
 need flameshot flameshot wl-paste
 need x11-compare Xvfb

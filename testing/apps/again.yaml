@@ -1,0 +1,66 @@
+# Linux apps open again in the next session, two of one kind as well.
+session: ../sessions/again-apps.yaml
+steps:
+  - pause: 1500
+  - key-down: 125
+  - key: 21
+  - key-up: 125
+  - move: [25, 580]
+  - click: left
+  - wait-focus: Notes
+  - pause: 500
+  - move: [72, 580]
+  - click: left
+  - wait-focus: Terminal
+  - pause: 500
+  - expect-screen: tiles
+  # The next workspace has the rest, with other sizes.
+  - key-down: 125
+  - key: 3
+  - pause: 300
+  - key-up: 125
+  - move: [118, 580]
+  - click: left
+  - wait-focus: Old
+  - pause: 500
+  - move: [600, 350]
+  - key-down: 125
+  - press: left
+  - move: [500, 300]
+  - move: [460, 220]
+  - release: left
+  - pause: 300
+  - key-up: 125
+  - move: [72, 580]
+  - click: left
+  # The other one has the same title.
+  - pause: 1000
+  - move: [600, 400]
+  - key-down: 125
+  - press: right
+  - move: [500, 350]
+  - move: [450, 300]
+  - release: right
+  - pause: 300
+  - key-up: 125
+  - pause: 500
+  - expect-screen: floating
+  - move: [974, 580]
+  - click: left
+  - wait-window: Menu
+  - key: 108
+  - key: 108
+  - key: 108
+  - key: 28
+  - pause: 300
+  - key: 108
+  - key: 28
+  # What the first one shows now it has saved when it was asked to end.
+  - log-in-again: 0
+  - pause: 3000
+  - expect-screen: floating
+  - key-down: 125
+  - key: 2
+  - key-up: 125
+  - pause: 500
+  - expect-screen: saved

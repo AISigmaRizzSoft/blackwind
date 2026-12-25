@@ -28,7 +28,7 @@ expect 1 "libbw_app.so: file too short"
 fake "int nothing;"
 expect 1 "isn't a library of BlackWind"
 fake "unsigned bw_abi_major(void) { return 999; }"
-expect 1 "has ABI version 999, but version 10 is needed"
+expect 1 "has ABI version 999, but version 11 is needed"
 # The right one, in the folder where the installer puts it. That one needs others.
 cp target/debug/libbw_app.so "$here/lib/"
 expect 1 "bw-settings: libbwbus.so is missing"

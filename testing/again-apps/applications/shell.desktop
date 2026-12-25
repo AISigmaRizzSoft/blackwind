@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Shell
+# Its windows go by another name than this file.
+Exec=foot -a terminal -T Terminal sleep 1000

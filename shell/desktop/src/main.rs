@@ -2,9 +2,10 @@
 //! The desktop: background and icons, panels and an editor for them, launcher,
 //! menus, Alt+Tab, and notifications.
 //!
-//!     bw-shell [--clock TEXT]
+//!     bw-shell [--remember NAME] [--clock TEXT]
 //!
-//! `--clock` shows this text in place of the time, for tests.
+//! With `--remember`, apps that were open in the last session with that name open again,
+//! if the user wants that. `--clock` shows this text in place of the time, for tests.
 //!
 //! It is an ordinary program with the `shell` grant, called `shell` in the
 //! session file. If it fails, windows and shortcuts keep working without it.
@@ -29,6 +30,7 @@
 //! - `apps-changed`: ask systemb for the apps again.
 mod editor;
 mod icons;
+mod memory;
 mod panels;
 mod shots;
 mod tray;
@@ -39,6 +41,7 @@ use bw_app::{
 };
 use editor::Editor;
 use icons::Icons;
+use memory::Memory;
 use panels::{Area, Panel, Spot};
 use shots::Shots;
 use std::collections::BTreeSet;
@@ -73,6 +76,8 @@ struct Info {
     focused: bool,
     minimized: bool,
     maximized: bool,
+    /// Those that were opened later have more.
+    order: u32,
     /// It shares the room with others, instead of floating above them.
     tiled: bool,
     /// The number of its monitor.
@@ -205,6 +210,7 @@ struct Desktop {
     toasts: Vec<Toast>,
     tray: Tray,
     shots: Shots,
+    memory: Memory,
 }
 
 /// A failed call must not take the desktop down, unless the session is over.
@@ -237,7 +243,7 @@ fn number(v: &Value, key: &str) -> u32 {
 }
 
 impl Desktop {
-    fn new(s: Session, monitors: Monitors, fixed_clock: Option<String>) -> Result<Desktop> {
+    fn new(s: Session, monitors: Monitors, fixed_clock: Option<String>, memory: Memory) -> Result<Desktop> {
         let screen = Area::from(monitors.main().place());
         let mut d = Desktop {
             s,
@@ -263,6 +269,7 @@ impl Desktop {
             toasts: vec![],
             tray: Tray::default(),
             shots: Shots::default(),
+            memory,
         };
         d.tell_habits()?;
         d.read_apps()?;
@@ -307,6 +314,7 @@ impl Desktop {
                 focused: flag(w, "focused"),
                 minimized: flag(w, "minimized"),
                 maximized: flag(w, "maximized"),
+                order: number(w, "order"),
                 tiled: flag(w, "tiled"),
                 monitor: number(w, "monitor") as usize,
                 shown: flag(w, "shown"),
@@ -683,7 +691,7 @@ impl Desktop {
                 let entries = vec![("Stay", Do::Nothing), ("Close everything and log out", Do::LogOut)];
                 self.open_menu(self.spot, entries)
             }
-            Do::LogOut => soft(self.s.call("systemb", "end-session", map([]))).map(drop),
+            Do::LogOut => self.log_out(),
             Do::Choose(icon, entry) => {
                 let body = map([("id", icon.id.into()), ("entry", entry.into())]);
                 self.s.post(&icon.owner, "tray-choose", body)
@@ -869,6 +877,7 @@ impl Desktop {
         // It may be about something that is gone now.
         self.stop_dragging()?;
         self.s.apply(settings)?;
+        self.memory.changed();
         self.tell_habits()?;
         self.show_background()?;
         self.build_panels()?;
@@ -932,6 +941,7 @@ impl Desktop {
             "apps-changed" => {
                 self.stop_dragging()?;
                 self.read_apps()?;
+                self.start_waiting()?;
                 self.show_icons();
                 self.build_panels()?;
                 self.show_editor()
@@ -944,6 +954,7 @@ impl Desktop {
         match event {
             SystemEvent::WindowsChanged => {
                 self.read_windows()?;
+                self.memory.changed();
                 self.show_tasks()?;
             }
             SystemEvent::Switch { id, done } => self.switch(id, done)?,
@@ -1105,11 +1116,14 @@ impl Desktop {
 
     fn run(&mut self) -> Result<()> {
         self.s.ready()?;
+        // Apps may need the shell.
+        self.open_again()?;
         loop {
             // Until the next minute, or a notification has been there long enough.
             let minute = Duration::from_secs(60 - bwos::local_time().second.min(59) as u64);
             let clock = self.fixed_clock.is_none().then(|| Instant::now() + minute);
-            let until = self.toasts.iter().map(|t| t.until).chain(clock).chain(self.shots.due()).min();
+            let until = self.toasts.iter().map(|t| t.until).chain(clock).chain(self.shots.due());
+            let until = until.chain(self.memory.due()).min();
             match self.s.next(until)? {
                 News::Action(w, a) => self.action(w, a)?,
                 News::Key(w, k) => self.key(w, k)?,
@@ -1145,6 +1159,7 @@ impl Desktop {
                 News::Typed(..) | News::Pictures(_) | News::Time => {}
             }
             self.finish_shots()?;
+            self.remember()?;
             self.show_time();
             let now = Instant::now();
             self.drop_toasts(|t| t.until <= now)?;
@@ -1154,11 +1169,14 @@ impl Desktop {
 
 fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let clock = match (args.next().as_deref(), args.next()) {
-        (None, _) => None,
-        (Some("--clock"), Some(text)) => Some(text),
-        _ => return Err(std::io::Error::other("usage: bw-shell [--clock TEXT]")),
-    };
+    let (mut clock, mut memory) = (None, Memory::default());
+    while let Some(flag) = args.next() {
+        match (flag.as_str(), args.next()) {
+            ("--clock", Some(text)) => clock = Some(text),
+            ("--remember", Some(name)) => memory = Memory::new(Some(memory::file(&name)?)),
+            _ => return Err(std::io::Error::other("usage: bw-shell [--remember NAME] [--clock TEXT]")),
+        }
+    }
     let mut s = Session::new(CSS)?;
     // Sent before anything else.
     let mut monitors = Monitors::default();
@@ -1169,7 +1187,7 @@ fn run() -> Result<()> {
             _ => {}
         }
     }
-    Desktop::new(s, monitors, clock)?.run()
+    Desktop::new(s, monitors, clock, memory)?.run()
 }
 
 fn main() -> Result<()> {

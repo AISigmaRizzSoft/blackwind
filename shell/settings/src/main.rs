@@ -82,6 +82,7 @@ struct Window {
     lock_after: Slider,
     lock_asleep: Id,
     tiling: Id,
+    reopen: Id,
     wallpaper: wallpaper::Card,
     /// Holds a button for each theme.
     list: Id,
@@ -185,6 +186,10 @@ fn build(ui: &mut Ui) -> Window {
     let lock_asleep = ui.switch(true);
     line(ui, lock, "Lock after sleep", "When the computer wakes up", lock_asleep);
 
+    let session = card(ui, page, "Session");
+    let reopen = ui.switch(true);
+    line(ui, session, "Open apps again", "After logging in, where they were", reopen);
+
     let wallpaper = wallpaper::Card::new(ui, page);
 
     let theme = card(ui, page, "Theme");
@@ -224,6 +229,7 @@ fn build(ui: &mut Ui) -> Window {
         lock_after,
         lock_asleep,
         tiling,
+        reopen,
         wallpaper,
         list,
         themes: vec![],
@@ -268,6 +274,7 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     }
     ui.set_on(w.lock_asleep, s.lock_asleep);
     ui.set_on(w.tiling, s.tiling);
+    ui.set_on(w.reopen, s.reopen);
     for slider in [&w.delay, &w.margin] {
         ui.set_visible(slider.row, s.hover);
     }
@@ -345,6 +352,7 @@ fn run() -> std::io::Result<()> {
             Action::Toggled(id, on) if id == w.hover => s.hover = on,
             Action::Toggled(id, on) if id == w.lock_asleep => s.lock_asleep = on,
             Action::Toggled(id, on) if id == w.tiling => s.tiling = on,
+            Action::Toggled(id, on) if id == w.reopen => s.reopen = on,
             Action::Toggled(id, on) if id == w.front_ends => s.front_ends = on,
             Action::Toggled(id, _) => {
                 if let Some(i) = w.accents.iter().position(|a| *a == id) {

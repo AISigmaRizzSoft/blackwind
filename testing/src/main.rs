@@ -56,23 +56,48 @@ struct Session {
     bus: Bus,
     systemb: Process,
     runtime: PathBuf,
+    file: PathBuf,
+    log: File,
 }
 
 impl Session {
     fn start(file: &Path, log: File) -> Res<Session> {
-        let systemb = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("systemb");
-        let (ours, theirs) = Channel::pair().map_err(|e| e.to_string())?;
-        let args = [file.display().to_string(), "--debug-channel".into()];
+        let runtime = Session::folder()?;
+        let (bus, systemb) = Session::run(file, &runtime, &log)?;
+        Ok(Session { bus, systemb, runtime, file: file.into(), log })
+    }
+
+    fn folder() -> Res<PathBuf> {
         // A private place for sockets, so that sessions can run side by side.
         let since = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
         let runtime = std::env::temp_dir().join(format!("bwtest-{}-{since}", std::process::id()));
         bwos::unix::private_dir(&runtime).map_err(|e| e.to_string())?;
+        Ok(runtime)
+    }
+
+    fn run(file: &Path, runtime: &Path, log: &File) -> Res<(Bus, Process)> {
+        let systemb = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("systemb");
+        let (ours, theirs) = Channel::pair().map_err(|e| e.to_string())?;
+        let args = [file.display().to_string(), "--debug-channel".into()];
         // Settings must not come from or end up in the user's own.
-        let (dir, config) = (runtime.to_string_lossy(), runtime.join("config"));
-        let env = [("XDG_RUNTIME_DIR", &*dir), ("XDG_CONFIG_HOME", &*config.to_string_lossy())];
-        let systemb = Process::spawn(&systemb, &args, &env, theirs, Some(log))
+        let (dir, config) = (runtime.to_string_lossy(), runtime.join("config").to_string_lossy().into_owned());
+        let state = runtime.join("state").to_string_lossy().into_owned();
+        let env = [("XDG_RUNTIME_DIR", &*dir), ("XDG_CONFIG_HOME", &config), ("XDG_STATE_HOME", &state)];
+        let systemb = Process::spawn(&systemb, &args, &env, theirs, Some(log.try_clone().map_err(|e| e.to_string())?))
             .map_err(|e| format!("{}: {e}", systemb.display()))?;
-        Ok(Session { bus: Bus::new(ours), systemb, runtime })
+        Ok((Bus::new(ours), systemb))
+    }
+
+    /// The session has ended. Start the same one again.
+    fn again(&mut self, code: i64) -> Res<()> {
+        bwos::wait(&[Wait::read(&self.systemb)], Some(TIME_LIMIT)).map_err(|e| e.to_string())?;
+        match self.systemb.exit_code().map_err(|e| e.to_string())? {
+            Some(c) if c as i64 == code => {}
+            Some(c) => return Err(format!("systemb exited with {c}")),
+            None => return Err("the session goes on".into()),
+        }
+        (self.bus, self.systemb) = Session::run(&self.file, &self.runtime, &self.log)?;
+        Ok(())
     }
 
     fn compositor(&mut self, member: &str, body: Value) -> Res<Value> {
@@ -100,7 +125,7 @@ impl Session {
 
     /// End the session and check that everything shut down.
     fn finish(self) -> Res<()> {
-        let Session { bus, mut systemb, runtime } = self;
+        let Session { bus, mut systemb, runtime, .. } = self;
         drop(bus);
         bwos::wait(&[Wait::read(&systemb)], Some(TIME_LIMIT)).map_err(|e| e.to_string())?;
         match systemb.exit_code().map_err(|e| e.to_string())? {
@@ -226,6 +251,9 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
                 Ok((!found).then(|| format!("{file} has no line {line:?}")))
             })
         }
+        // After a session that has ended with this code, 0 if the user has logged out: a
+        // second one with the same settings.
+        "log-in-again" => s.again(arg.as_i64().ok_or("log-in-again needs a number")?),
         "move" => s.compositor("pointer", point(arg)?).map(drop),
         "shake" => {
             // e.g. {at: [100, 100], times: 1000}, as a mouse does that reports often.

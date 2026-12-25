@@ -30,6 +30,8 @@ pub struct Settings {
     pub lock_asleep: bool,
     /// Windows are tiles on workspaces that are used for the first time.
     pub tiling: bool,
+    /// Apps that were open when the last session ended open again.
+    pub reopen: bool,
     /// Linux apps get the stand-ins for their toolkits that draw with libknight.
     pub front_ends: bool,
     /// PNG, JPEG or WebP file to show behind everything. Empty for the theme's background.
@@ -65,6 +67,7 @@ impl Default for Settings {
             lock_after: 0,
             lock_asleep: true,
             tiling: false,
+            reopen: true,
             front_ends: false,
             wallpaper: String::new(),
             desktop: vec![],

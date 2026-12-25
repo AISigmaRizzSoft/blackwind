@@ -34,6 +34,16 @@ pub struct Tree {
     pub last: Option<Key>,
 }
 
+/// As a number in a text.
+const WHOLE: f64 = 1e6;
+
+fn number(text: &mut &str) -> Option<u32> {
+    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (number, rest) = text.split_at(end);
+    *text = rest;
+    number.parse().ok()
+}
+
 fn is_across(edge: u32) -> bool {
     edge & (LEFT | RIGHT) != 0
 }
@@ -183,6 +193,48 @@ impl Node {
         }
     }
 
+    /// See [`Tree::write`].
+    fn write(&self, id: &dyn Fn(Key) -> Option<u32>, to: &mut String) {
+        match self {
+            Node::Window(k) => *to += &id(*k).unwrap_or_default().to_string(),
+            Node::Split(s) => {
+                to.push(if s.across { '[' } else { '(' });
+                for (i, (share, n)) in s.parts.iter().enumerate() {
+                    *to += &format!("{}{}:", if i > 0 { " " } else { "" }, ((share * WHOLE).round() as u32).max(1));
+                    n.write(id, to);
+                }
+                to.push(if s.across { ']' } else { ')' });
+            }
+        }
+    }
+
+    /// Takes it from the start of the text.
+    fn read(text: &mut &str, depth: usize) -> Option<Node> {
+        let across = text.starts_with('[');
+        if !across && !text.starts_with('(') {
+            return Some(Node::Window((0, number(text)?)));
+        }
+        let mut parts = vec![];
+        while !text.starts_with([']', ')']) {
+            // The bracket, or the space after the last one.
+            *text = text.get(1..)?;
+            let share = number(text).filter(|s| *s > 0)?;
+            *text = text.strip_prefix(':')?;
+            parts.push((share as f64, Node::read(text, depth.checked_sub(1)?)?));
+        }
+        *text = text.strip_prefix(if across { ']' } else { ')' })?;
+        let mut s = Split { across, parts };
+        s.even_out();
+        Some(Node::Split(s))
+    }
+
+    fn rename(&mut self, name: &dyn Fn(Key) -> Key) {
+        match self {
+            Node::Window(k) => *k = name(*k),
+            Node::Split(s) => s.parts.iter_mut().for_each(|(_, n)| n.rename(name)),
+        }
+    }
+
     /// Splits with a single part are none.
     fn tidy(self) -> Option<Node> {
         let Node::Split(Split { across, parts }) = self else { return Some(self) };
@@ -308,6 +360,38 @@ impl Tree {
         let mut all = vec![];
         self.root.iter().for_each(|r| r.places(area, least, &mut all));
         all
+    }
+
+    /// As text, with an id for each window. `[300000:7 700000:(500000:8 500000:9)]` means: 7
+    /// has three tenths of the width. The rest is for 8, and 9 below it.
+    pub fn write(&self, id: impl Fn(Key) -> Option<u32>) -> String {
+        let mut tree = self.clone();
+        tree.keep(|k| id(k).is_some());
+        let mut text = String::new();
+        tree.root.iter().for_each(|r| r.write(&id, &mut text));
+        text
+    }
+
+    /// The other way around. The keys have the ids, and 0.
+    pub fn read(mut text: &str) -> Option<Tree> {
+        let root = Node::read(&mut text, 50).filter(|_| text.is_empty())?.tidy();
+        let mut windows = root.as_ref()?.windows();
+        windows.sort();
+        let is_good = windows.windows(2).all(|w| w[0] != w[1]);
+        is_good.then_some(Tree { root, last: None })
+    }
+
+    /// The same for other windows, without those that there is none for.
+    pub fn with(&self, other: impl Fn(Key) -> Option<Key>) -> Tree {
+        let mut tree = Tree { root: self.root.clone(), last: None };
+        tree.keep(|k| other(k).is_some());
+        tree.root.iter_mut().for_each(|r| r.rename(&|k| other(k).unwrap_or(k)));
+        tree
+    }
+
+    /// Whether all windows have the same places.
+    pub fn is_like(&self, other: &Tree) -> bool {
+        self.root == other.root
     }
 
     fn tidy(&mut self) {
@@ -465,6 +549,35 @@ mod tests {
         assert_eq!(t, Tree::default());
         (1..=4).for_each(|i| t.add((0, i), AREA, NONE, true));
         assert_eq!(text(&t), "[(1 3) (2 4)]");
+    }
+
+    #[test]
+    fn as_text() {
+        let mut t = tree(4);
+        t.resize((0, 1), RIGHT, 308, AREA, NONE);
+        let all = t.write(|k| Some(k.1 + 10));
+        assert_eq!(all, "[300000:11 700000:(500000:12 500000:[500000:13 500000:14])]");
+        assert_eq!(t.write(|k| (k.1 != 2 && k.1 != 4).then_some(k.1)), "[300000:1 700000:3]");
+        assert_eq!((Tree::default().write(|_| None), Tree::read("")), (String::new(), None));
+        let same = Tree::read(&all).unwrap().with(|k| Some((0, k.1 - 10)));
+        assert_eq!(same.places(AREA, NONE), t.places(AREA, NONE));
+        assert!(same.with(|k| (k.1 == 3).then_some((1, 1))).is_like(&Tree::read("1").unwrap().with(|_| Some((1, 1)))));
+        for wrong in [
+            "[",
+            "[]",
+            "x",
+            "[1:1 1:1]",
+            "[1:1 1:2)",
+            "[1:1 1:2] ",
+            "[0:1 1:2]",
+            "[1:1  1:2]",
+            "[é:1]",
+            "[1:1é1:2]",
+            "99999999999",
+        ] {
+            assert_eq!(Tree::read(wrong), None, "{wrong}");
+        }
+        assert_eq!(Tree::read(&"[1:".repeat(100_000)), None);
     }
 
     #[test]

@@ -351,7 +351,7 @@ impl Desktop {
     pub fn show_tasks(&mut self) -> Result<()> {
         let mut sorted = self.windows.clone();
         // In the order they were opened.
-        sorted.sort_by_key(|w| w.id);
+        sorted.sort_by_key(|w| w.order);
         sorted.retain(|w| w.shown);
         let all: Vec<(Info, (String, String))> = sorted.into_iter().map(|w| (w.clone(), self.app_of(&w))).collect();
         let has_list = |p: &Panel| p.views.iter().any(|v| v.part == Part::Windows);
@@ -374,7 +374,7 @@ impl Desktop {
                     }
                     keep
                 });
-                for (w, (name, icon)) in sorted.iter().zip(apps.iter().copied()) {
+                for (i, (w, (name, icon))) in sorted.iter().zip(apps.iter().copied()).enumerate() {
                     let title = if w.title.is_empty() { name } else { &w.title };
                     let (button, label) = match tasks.iter().find(|t| t.window == w.id) {
                         Some(t) => (t.button, t.label),
@@ -390,7 +390,7 @@ impl Desktop {
                             ui.add(inside, icon);
                             ui.add(inside, label);
                             ui.add(button, inside);
-                            ui.add(v.id, button);
+                            ui.add_at(v.id, button, i);
                             tasks.push(Task { window: w.id, button, label });
                             (button, label)
                         }

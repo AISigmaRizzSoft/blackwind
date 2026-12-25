@@ -585,6 +585,11 @@ which they load, still does.
   has happened, the compositor compares what is on a workspace with its tiles and makes up for the difference, so
   that no single event has to. Layers hear that a window is a tile (`bwwm::TILED`) and say how small it can be
   (`Record::least`). Stacks of windows in one tile, as COSMIC has them, are still to do. `tiling*.yaml` test it.
+- Opening apps again. It came later. The compositor describes all windows in terms of its own, and takes that
+  description again in the next session (`compositor/src/desktop/earlier.rs`). It matches new windows by the name of
+  their app, then by title. systemb says which apps run and asks them to end, and the shell keeps the file and starts
+  the apps (`shell/desktop/src/memory.rs`). None of them knows of X11's or Wayland's own ways to do this. A live update
+  needs the same description. `again*.yaml` test it.
 - An overview of all workspaces, their names, and dragging windows between them. The workspaces themselves came later
   (`compositor/src/spaces.rs`): each monitor has a row of its own, which only the compositor knows. Layers don't, so
   for apps a hidden workspace is like being covered. `workspaces*.yaml` and `hidden.yaml` test them.

@@ -1,0 +1,104 @@
+# Apps open again in the next session, with their windows where they were.
+session: ../sessions/again.yaml
+steps:
+  # The first workspace has tiles, not all of the same size.
+  - move: [400, 300]
+  - pause: 500
+  - key-down: 125
+  - key: 21
+  - key-up: 125
+  - move: [25, 23]
+  - click: left
+  - wait-focus: One
+  - move: [25, 59]
+  - click: left
+  - wait-focus: Two
+  - move: [25, 95]
+  - click: left
+  - wait-focus: Three
+  - pause: 300
+  - move: [425, 300]
+  - press: left
+  - move: [500, 300]
+  - move: [325, 300]
+  - release: left
+  - pause: 300
+  - expect-screen: tiles
+  # On the second one, a window has another size, and then it is maximized.
+  - key-down: 125
+  - key: 3
+  - key-up: 125
+  - move: [25, 131]
+  - click: left
+  - wait-focus: Four
+  - move: [520, 400]
+  - key-down: 125
+  - press: right
+  - move: [590, 450]
+  - release: right
+  - key-up: 125
+  - pause: 500
+  - expect-screen: floating
+  - key-down: 125
+  - key: 50
+  - key-up: 125
+  - pause: 300
+  # Another one goes to the other monitor.
+  - move: [25, 167]
+  - click: left
+  - wait-focus: Five
+  - move: [560, 420]
+  - key-down: 125
+  - press: left
+  - move: [600, 400]
+  - move: [1200, 200]
+  - release: left
+  - key-up: 125
+  - pause: 300
+  - move: [400, 300]
+  - key-down: 125
+  - key: 2
+  - key-up: 125
+  - pause: 300
+  - expect-screen: first
+  - key-down: 125
+  - key: 3
+  - key-up: 125
+  - pause: 300
+  - expect-screen: second
+  # Log out, and in again. Each picture is the same as before.
+  - move: [774, 580]
+  - click: left
+  - wait-window: Menu
+  - key: 108
+  - key: 108
+  - key: 108
+  - key: 28
+  - pause: 300
+  - key: 108
+  - key: 28
+  - log-in-again: 0
+  - wait-window: One
+  - wait-window: Two
+  - wait-window: Three
+  - wait-window: Four
+  - wait-window: Five
+  - pause: 500
+  - expect-screen: second
+  - key-down: 125
+  - key: 2
+  - key-up: 125
+  - pause: 300
+  - expect-screen: first
+  # What was maximized has its old size then.
+  - key-down: 125
+  - key: 3
+  - key-up: 125
+  - move: [400, 300]
+  - click: left
+  - wait-focus: Four
+  - key-down: 125
+  - key: 50
+  - key-up: 125
+  - pause: 500
+  - expect-screen: smaller

@@ -31,6 +31,7 @@ fn parse(text: &str) -> Settings {
     s.lock_after = y["lock-after"].as_i64().filter(|m| LOCK_AFTER.contains(m)).unwrap_or(s.lock_after);
     s.lock_asleep = y["lock-asleep"].as_bool().unwrap_or(s.lock_asleep);
     s.tiling = y["tiling"].as_bool().unwrap_or(s.tiling);
+    s.reopen = y["reopen"].as_bool().unwrap_or(s.reopen);
     s.front_ends = y["front-ends"].as_bool().unwrap_or(s.front_ends);
     s.wallpaper = y["wallpaper"].as_str().unwrap_or_default().into();
     let apps = y["desktop"].as_vec().map(Vec::as_slice).unwrap_or_default();
@@ -61,12 +62,12 @@ pub fn read_look(s: &mut Settings, y: &Yaml) {
 
 fn write(s: &Settings) -> String {
     let Settings { dark, accent, text_size, kana, front_ends, wallpaper, desktop, panels, theme, .. } = s;
-    let Settings { swap_escape, hover, hover_delay, hover_margin, lock_after, lock_asleep, tiling, .. } = s;
+    let Settings { swap_escape, hover, hover_delay, hover_margin, lock_after, lock_asleep, tiling, reopen, .. } = s;
     let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
     format!(
         "version: {VERSION}\ndark: {dark}\naccent: {accent}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
          swap-escape: {swap_escape}\nhover: {hover}\nhover-delay: {hover_delay}\nhover-margin: {hover_margin}\n\
-         lock-after: {lock_after}\nlock-asleep: {lock_asleep}\ntiling: {tiling}\n\
+         lock-after: {lock_after}\nlock-asleep: {lock_asleep}\ntiling: {tiling}\nreopen: {reopen}\n\
          wallpaper: {}\ndesktop: [{}]\ntheme: {}\n{}",
         quote(wallpaper),
         desktop.join(", "),
@@ -147,6 +148,7 @@ mod tests {
             lock_after: 15,
             lock_asleep: false,
             tiling: true,
+            reopen: false,
             ..Default::default()
         };
         let s = Settings { wallpaper: "/a \"b\"\\: é\n#".into(), desktop: vec!["x y".into(), "yes".into()], ..s };

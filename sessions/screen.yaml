@@ -17,6 +17,8 @@ programs:
     restart: true
   shell:
     run: bw-shell
+    # Apps that were open in the last session of this name open again.
+    args: [--remember, screen]
     after: [compositor]
     grants: [layer, shell]
     restart: true

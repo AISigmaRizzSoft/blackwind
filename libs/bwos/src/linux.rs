@@ -459,6 +459,12 @@ impl Process {
         }
     }
 
+    /// Tell an app from [`Process::spawn_app`], and what it has started, that it should end.
+    pub fn ask_to_end(&self) {
+        // It leads a group of its own, and its number stays taken as long as we have it.
+        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGTERM) };
+    }
+
     /// None while running. Death by signal N is reported as 128 + N.
     pub fn exit_code(&mut self) -> Result<Option<i32>> {
         Ok(self.child.try_wait()?.map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))))
@@ -470,6 +476,17 @@ impl Drop for Process {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// A folder for what programs remember by themselves. Only the user can read it.
+pub fn state_folder() -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let var = |n| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let folder = var("XDG_STATE_HOME").or_else(|| Some(var("HOME")?.join(".local/state")));
+    let folder = folder.ok_or_else(|| Error::other("neither XDG_STATE_HOME nor HOME is set"))?.join("blackwind");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    Ok(folder)
 }
 
 /// A folder for files that only the user can read, and that are gone after they log out.
