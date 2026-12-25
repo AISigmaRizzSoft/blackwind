@@ -79,6 +79,11 @@ impl Devices {
         self.move_to(self.at)
     }
 
+    /// Where it was before this program started again.
+    fn start_at(&mut self, x: f64, y: f64) {
+        (self.at, self.moved) = ((x, y), true);
+    }
+
     /// From 0 to 1 across it.
     fn on_main(&self, x: f64, y: f64) -> (f64, f64) {
         let (left, top, w, h) = self.monitors.main().place();
@@ -215,12 +220,16 @@ fn run() -> Result<()> {
     let device = args.pop_if(|a| a.starts_with('/'));
     let mut arrangement = Arrangement::load();
     let mut console = Console::open(args, arrangement.off())?;
-    let (_, handles) = bus.call("compositor", "connect-screen", map([]), &[])?;
+    let (last, handles) = bus.call("compositor", "connect-screen", map([]), &[])?;
     let handle = handles.into_iter().next().ok_or_else(|| Error::other("the compositor sent no channel"))?;
     let channel = Channel::from_handle(handle);
     let send = |input: Input| channel.send(&encode(&input), &[]);
 
     let mut devices = Devices::default();
+    let last = |key: &str| last.get(key).and_then(Value::int);
+    if let (Some(x), Some(y)) = (last("x"), last("y")) {
+        devices.start_at(x as f64, y as f64);
+    }
     let mut memory: Option<Memory> = None;
     let mut own_pointer = !draw_pointer;
     let offer = |console: &Console, own: bool| {
@@ -422,6 +431,13 @@ mod tests {
         d.arrange(Monitors::one(1280, 720));
         assert_eq!(d.arrange(Monitors::one(801, 601)), Input::Pointer { x: 400, y: 300 });
         d
+    }
+
+    #[test]
+    fn starts_again_where_it_was() {
+        let mut d = Devices::default();
+        d.start_at(30.0, 40.0);
+        assert_eq!(d.arrange(Monitors::one(801, 601)), Input::Pointer { x: 30, y: 40 });
     }
 
     fn key(code: u32, pressed: bool) -> Event {

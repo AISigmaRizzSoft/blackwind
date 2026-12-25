@@ -358,6 +358,7 @@ def test(m):
     until(lambda: m.shows_desktop(large, "updated"), "the desktop is still there")
     until(lambda: number() not in ("", old), "with a new bw-screen")
     assert (m.root("pgrep -x systemb"), m.root("pgrep -x foot")) == (session, terminal), "something else ended"
+    until(lambda: pointer(m) == (-7, -2), "the pointer is where it was")
     typed("eight", "and the terminal")
 
     m.click("right")

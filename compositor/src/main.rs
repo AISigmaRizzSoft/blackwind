@@ -11,8 +11,8 @@
 //!
 //! - `connect-layer` (needs `layer`): returns the handles for `bwwm::Client`. With
 //!   the `shell` grant too, the layer may place panels and hears about windows.
-//! - `connect-screen` (needs `screen`): returns a channel as in [`bwwm::output`].
-//!   One program at a time can have it.
+//! - `connect-screen` (needs `screen`): returns a channel as in [`bwwm::output`], and where the pointer is, `x` and `y`,
+//!   if it was used before. One program at a time can have it.
 //! - `windows`, `thumbnail {id, width, height}`, `control {id, action}` (need
 //!   `shell` or `debug`): list windows from back to front, look at one, and
 //!   `activate`, `minimize`, `maximize` or `close` it, or `float` a tile, or not.
@@ -82,7 +82,11 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         }
         let (new, handle) = Output::new(screen, desktop.monitors()).map_err(|e| e.to_string())?;
         *output = Some(new);
-        return Ok((map([]), vec![handle]));
+        let body = match desktop.last_pointer() {
+            Some((x, y)) => map([("x", i64::from(x).into()), ("y", i64::from(y).into())]),
+            None => map([]),
+        };
+        return Ok((body, vec![handle]));
     }
     if call.member == "unlock" {
         need("lock")?;

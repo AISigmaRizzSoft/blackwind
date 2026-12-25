@@ -862,6 +862,11 @@ impl Desktop {
         self.carry.as_ref().is_some_and(|c| !c.dropped)
     }
 
+    /// Where the pointer is, if a program with a mouse was there before.
+    pub fn last_pointer(&self) -> Option<(i32, i32)> {
+        self.active.map(|_| self.pointer)
+    }
+
     /// Where the pointer is and what it looks like.
     pub fn pointer(&self) -> ((i32, i32), Look) {
         let shape = match (&self.drag, &self.carry) {
