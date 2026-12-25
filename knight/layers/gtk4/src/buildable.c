@@ -73,6 +73,8 @@ static gboolean known_tag(GtkBuildable *o, GObject *child, const char *tag) {
         return GTK_IS_SCALE(o);
     if (!strcmp(tag, "offsets"))
         return GTK_IS_LEVEL_BAR(o);
+    if (!strcmp(tag, "constraints"))
+        return GTK_IS_CONSTRAINT_LAYOUT(o);
     if (!strcmp(tag, "widgets"))
         return GTK_IS_SIZE_GROUP(o);
     if (!strcmp(tag, "action-widgets"))
@@ -97,6 +99,20 @@ static gboolean tag_start(GtkBuildable *o, GtkBuilder *b, GObject *child, const 
     return TRUE;
 }
 
+static const char *get_any(gconstpointer row, const char *key) {
+    return get(row, key);
+}
+static void put_constraints(GtkBuildable *o, GtkBuilder *b, Rows *r) {
+    void kg_constraint_from(GtkConstraintLayout *, GtkBuilder *, const char *tag,
+                            const char *(*get)(gconstpointer, const char *), gconstpointer row);
+    /* Guides first, as constraints are about them. */
+    for (int guides = 1; guides >= 0; guides--)
+        for (guint i = 1; i < r->rows->len; i++) {
+            const Row *row = r->rows->pdata[i];
+            if (guides == !strcmp(row->name, "guide"))
+                kg_constraint_from(GTK_CONSTRAINT_LAYOUT(o), b, row->name, get_any, row);
+        }
+}
 static void put_layout(GtkWidget *w, GtkBuilder *b, Rows *r) {
     GtkWidget *in = gtk_widget_get_parent(w);
     GtkLayoutManager *m = in ? gtk_widget_get_layout_manager(in) : NULL;
@@ -271,6 +287,8 @@ static void tag_finished(GtkBuildable *o, GtkBuilder *b, GObject *child, const c
         put_cell(o, b, GTK_CELL_RENDERER(child), tag, r);
     else if (!strcmp(tag, "columns") || !strcmp(tag, "data"))
         ;
+    else if (!strcmp(tag, "constraints"))
+        put_constraints(o, b, r);
     else if (!strcmp(tag, "action-widgets"))
         put_responses(o, b, r);
     else
@@ -442,8 +460,8 @@ static void add_child(GtkBuildable *o, GtkBuilder *b, GObject *c, const char *ty
             return;
         }
         if (GTK_IS_ASSISTANT(o) && GTK_IS_ASSISTANT_PAGE(c)) {
-            GtkWidget *in = gtk_assistant_page_get_child(GTK_ASSISTANT_PAGE(c));
-            gtk_assistant_append_page(GTK_ASSISTANT(o), in);
+            void kg_assistant_add_page(GtkAssistant *, GtkAssistantPage *, int at);
+            kg_assistant_add_page(GTK_ASSISTANT(o), GTK_ASSISTANT_PAGE(c), -1);
             return;
         }
         if (GTK_IS_COLUMN_VIEW(o) && GTK_IS_COLUMN_VIEW_COLUMN(c)) {
@@ -529,6 +547,7 @@ void gtk_widget__buildable(GtkBuildableIface *c) {
         setup(c); \
     }
 SAME(gtk_cell_area)
+SAME(gtk_constraint_layout)
 SAME(gtk_file_filter)
 SAME(gtk_list_store)
 SAME(gtk_multi_filter)

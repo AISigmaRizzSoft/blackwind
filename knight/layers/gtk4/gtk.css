@@ -423,3 +423,7 @@ flowboxchild.emoji { font-size: 20px; padding: 5px; min-width: 26px; min-height:
 flowboxchild.emoji:hover { background: alpha(@text, 0.1) }
 .emoji-toolbar { padding: 4px; border-top: 1px solid @border }
 button.emoji-section { padding: 4px; min-width: 24px; min-height: 26px }
+
+window.assistant .sidebar { background: @view_bg; padding: 5px; border-right: 1px solid @line }
+window.assistant .sidebar > label { padding: 6px 12px; border-radius: 6px }
+window.assistant .sidebar > label.highlight { background: alpha(@window_fg, 0.1) }

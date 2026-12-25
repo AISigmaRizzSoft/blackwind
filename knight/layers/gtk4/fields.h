@@ -70,6 +70,12 @@ typedef struct {
 #define GTK_REVEALER_FIELDS double at, from, to; gint64 since; guint tick;
 #define GTK_VIEWPORT_FIELDS gulong ids[2];
 #define GTK_SCROLLED_WINDOW_FIELDS GtkWidget *bars[2]; gboolean shown[2], busy, own_view, placed; double last[2], seen; gint64 in_use; guint wait, tick;
+#define GTK_CONSTRAINT_FIELDS GtkConstraintLayout *layout;
+#define GTK_CONSTRAINT_GUIDE_FIELDS GtkConstraintLayout *layout;
+#define GTK_CONSTRAINT_LAYOUT_FIELDS GListStore *constraints, *guides;
+#define GTK_ASSISTANT_FIELDS GListStore *list; GtkWidget *bar, *side, *stack, *area, *first, *buttons[6]; GtkAssistantPage *now; \
+    GSList *seen; gboolean done; GtkAssistantPageFunc next; gpointer data; GDestroyNotify gone;
+#define GTK_ASSISTANT_PAGE_FIELDS GtkAssistant *in; GtkWidget *label;
 #define GTK_PANED_FIELDS GtkWidget *handle; double grab; gboolean dragging; int space, last;
 #define GTK_ACTION_BAR_FIELDS GtkWidget *box, *start, *end, *revealer;
 #define GTK_WINDOW_CONTROLS_FIELDS GtkWidget *root;

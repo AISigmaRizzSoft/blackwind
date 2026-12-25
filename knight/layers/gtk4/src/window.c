@@ -575,7 +575,9 @@ void gtk_window_set_default_widget(GtkWindow *w, GtkWidget *d) {
         return;
     if (old)
         gtk_widget_remove_css_class(old, "default");
-    if (d)
+    GtkWidget *f = F(w)->focus_widget;
+    /* A button with the focus is what Enter presses. */
+    if (d && (!f || !gtk_widget_get_receives_default(f)))
         gtk_widget_add_css_class(d, "default");
     gtk_window__put_default_widget(w, d);
 }

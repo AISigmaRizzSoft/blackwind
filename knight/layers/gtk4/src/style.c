@@ -390,7 +390,7 @@ GtkSettings *gtk_settings_get_default(void) {
     static GtkSettings *s;
     if (!s && gdk_display_get_default()) {
         s = g_object_new(GTK_TYPE_SETTINGS, "gtk-decoration-layout", "icon:minimize,maximize,close",
-                         NULL);
+                         "gtk-dialogs-use-header", TRUE, NULL);
         const char *none = g_getenv("GTK_ENABLE_ANIMATIONS"), *icons = g_getenv("KG_ICONS");
         if (none && !strcmp(none, "0"))
             g_object_set(s, "gtk-enable-animations", FALSE, NULL);
