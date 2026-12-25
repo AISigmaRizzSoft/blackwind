@@ -16,3 +16,4 @@ gboolean kg_path_inserted(GtkTreePath *, const GtkTreePath *);
 gboolean kg_path_deleted(GtkTreePath *, const GtkTreePath *);
 gboolean kg_path_reordered(GtkTreePath *, const GtkTreePath *up, const int *order, int n);
 void kg_completion_entry(GtkEntryCompletion *, GtkWidget *entry);
+void kg_tree_sort_by(GtkTreeView *, GtkTreeSortable *); /* headers sort this, not the model that is shown */

@@ -23,7 +23,7 @@ static void squares(GtkSnapshot *g, int w, int h) {
 typedef struct {
     GtkWidget parent;
     GdkRGBA rgba;
-    gboolean filled, selectable, menu, can_drag;
+    gboolean filled, selectable, menu, can_drag, small;
 } GtkColorSwatch;
 typedef struct {
     GtkWidgetClass parent;
@@ -54,7 +54,7 @@ static void swatch_get(GObject *o, guint id, GValue *v, GParamSpec *p) {
         g_value_set_boolean(v, id == SW_SELECTABLE ? SW(o)->selectable : id == SW_MENU ? SW(o)->menu : SW(o)->can_drag);
 }
 static void swatch_measure(GtkWidget *w, GtkOrientation o, int f, int *min, int *nat, int *mb, int *nb) {
-    *min = *nat = o == ACROSS ? 48 : 32;
+    *min = *nat = o == ACROSS ? (SW(w)->small ? 32 : 48) : SW(w)->small ? 16 : 32;
 }
 static void swatch_snapshot(GtkWidget *w, GtkSnapshot *g) {
     int x = gtk_widget_get_width(w), y = gtk_widget_get_height(w);
@@ -509,7 +509,8 @@ void gtk_color_chooser_dialog__color_chooser(GtkColorChooserInterface *f) {
     f->add_palette = dialog_palette;
 }
 static void dialog_color(GtkColorChooserWidget *c, GParamSpec *p, GtkColorChooserDialog *d) {
-    gtk_color_chooser_dialog__put_rgba(d, CW(c)->rgba);
+    if (!CD(d)->rgba || !gdk_rgba_equal(CD(d)->rgba, CW(c)->rgba))
+        gtk_color_chooser_dialog__put_rgba(d, CW(c)->rgba);
 }
 static void dialog_used(GtkColorChooserWidget *c, GdkRGBA *rgba, GtkColorChooserDialog *d) {
     g_signal_emit_by_name(d, "color-activated", rgba);
@@ -520,7 +521,7 @@ static void dialog_response(GtkDialog *d, int id) {
         keep_custom(INNER(d));
 }
 void gtk_color_chooser_dialog__changed(GtkColorChooserDialog *d, int prop) {
-    if (prop == P_GTK_COLOR_CHOOSER_DIALOG_RGBA && CD(d)->rgba)
+    if (prop == P_GTK_COLOR_CHOOSER_DIALOG_RGBA && CD(d)->rgba && !gdk_rgba_equal(CD(d)->rgba, CW(CD(d)->inner)->rgba))
         gtk_color_chooser_widget__put_rgba(INNER(d), CD(d)->rgba);
     else if (prop == P_GTK_COLOR_CHOOSER_DIALOG_USE_ALPHA)
         gtk_color_chooser_widget__put_use_alpha(INNER(d), CD(d)->use_alpha);
@@ -594,7 +595,7 @@ static GtkWidget *color_button(GtkWidget *w, GtkWidget **sample, GCallback click
     *sample = swatch_new(&(GdkRGBA) {0, 0, 0, 1}, FALSE);
     gtk_widget_set_can_target(*sample, FALSE);
     gtk_widget_set_focusable(*sample, FALSE);
-    gtk_widget_set_size_request(*sample, 40, 16);
+    SW(*sample)->small = TRUE;
     gtk_widget_add_css_class(b, "color");
     gtk_button_set_child(GTK_BUTTON(b), *sample);
     gtk_widget_set_parent(b, w);

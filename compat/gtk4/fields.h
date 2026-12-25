@@ -217,3 +217,17 @@ typedef struct {
 #define GTK_COLOR_CHOOSER_DIALOG_FIELDS GtkWidget *inner;
 #define GTK_COLOR_DIALOG_BUTTON_FIELDS GtkWidget *button, *sample;
 #define GTK_COLOR_BUTTON_FIELDS GtkWidget *button, *sample;
+#define KG_FONT_FILTER GtkFontFilterFunc filter; gpointer filter_data; GDestroyNotify filter_free; PangoFontMap *map;
+#define GTK_FONT_CHOOSER_WIDGET_FIELDS \
+    GtkWidget *box, *search, *list, *preview, *size; GtkListStore *fonts; GtkTreeModel *filtered; gboolean quiet; KG_FONT_FILTER
+#define GTK_FONT_CHOOSER_DIALOG_FIELDS GtkWidget *inner;
+#define GTK_FONT_DIALOG_BUTTON_FIELDS GtkWidget *button, *name, *number;
+#define GTK_FONT_BUTTON_FIELDS GtkWidget *button, *name, *number; KG_FONT_FILTER
+#define GTK_FILE_CHOOSER_WIDGET_FIELDS \
+    GtkWidget *box, *name_row, *name, *places, *top, *way, *way_scroll, *location, *search, *message, *list, *extra, \
+        *choose_filter, *new_folder; \
+    GtkListStore *store; GtkTreeModel *filtered; GListStore *offered, *shortcuts; GPtrArray *choices; \
+    GFile *folder, *wanted, *typed; GCancellable *loading; GFileMonitor *monitor; GVolumeMonitor *volumes; guint reload; \
+    gboolean hidden, quiet, agreed;
+#define GTK_FILE_CHOOSER_DIALOG_FIELDS GtkWidget *inner;
+#define GTK_FILE_CHOOSER_NATIVE_FIELDS GtkWidget *dialog; gboolean labeled;

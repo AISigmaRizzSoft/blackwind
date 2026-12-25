@@ -32,6 +32,7 @@ typedef struct KgTree {
     gboolean flat_ok, tops_ok;
     int grain, header_h, wide, separator;
     GtkTreeModel *of;
+    GtkTreeSortable *sorts; /* sorted by the headers in place of `of` */
     gulong ids[2];
     GList *columns;
     GtkWidget *header;
@@ -318,12 +319,16 @@ static void sort_shown(GtkTreeSortable *m, GtkTreeViewColumn *c) {
     if (mine)
         gtk_tree_view_column_set_sort_order(c, order);
 }
+static GtkTreeSortable *sorted_model(GtkTreeView *v) {
+    return T(v)->sorts ? T(v)->sorts : GTK_IS_TREE_SORTABLE(T(v)->of) ? GTK_TREE_SORTABLE(T(v)->of) : NULL;
+}
 static void watch_sort(GtkTreeViewColumn *c) {
     if (C(c)->sortable)
         g_signal_handlers_disconnect_by_data(C(c)->sortable, c);
     g_clear_object(&C(c)->sortable);
-    if (C(c)->view && C(c)->sort_column_id >= 0 && GTK_IS_TREE_SORTABLE(T(C(c)->view)->of)) {
-        C(c)->sortable = G_OBJECT(g_object_ref(T(C(c)->view)->of));
+    GtkTreeSortable *m = C(c)->view ? sorted_model(C(c)->view) : NULL;
+    if (m && C(c)->sort_column_id >= 0) {
+        C(c)->sortable = G_OBJECT(g_object_ref(m));
         g_signal_connect(C(c)->sortable, "sort-column-changed", G_CALLBACK(sort_shown), c);
         sort_shown(GTK_TREE_SORTABLE(C(c)->sortable), c);
     }
@@ -353,8 +358,8 @@ void gtk_tree_view_column__changed(GtkTreeViewColumn *c, int prop) {
 }
 void gtk_tree_view_column_clicked(GtkTreeViewColumn *c) {
     GtkTreeView *v = C(c)->view;
-    if (v && C(c)->sort_column_id >= 0 && GTK_IS_TREE_SORTABLE(T(v)->of)) {
-        GtkTreeSortable *m = GTK_TREE_SORTABLE(T(v)->of);
+    GtkTreeSortable *m = v ? sorted_model(v) : NULL;
+    if (m && C(c)->sort_column_id >= 0) {
         int id;
         GtkSortType order;
         gboolean some = gtk_tree_sortable_get_sort_column_id(m, &id, &order);
@@ -2492,6 +2497,7 @@ void gtk_tree_view__finalize(GtkTreeView *v) {
         t->separates_free(t->separates_data);
     if (t->column_drop_free)
         t->column_drop_free(t->column_drop_data);
+    g_clear_object(&t->sorts);
     g_ptr_array_unref(t->flat);
     g_free(t->tops);
     g_free(t);
@@ -2561,6 +2567,11 @@ static gboolean border(GtkScrollable *s, GtkBorder *b) {
 }
 void gtk_tree_view__scrollable(GtkScrollableInterface *f) {
     f->get_border = border;
+}
+void kg_tree_sort_by(GtkTreeView *v, GtkTreeSortable *m) {
+    g_set_object(&T(v)->sorts, m);
+    for (GList *l = T(v)->columns; l; l = l->next)
+        watch_sort(l->data);
 }
 GtkWidget *gtk_tree_view_new_with_model(GtkTreeModel *m) {
     return g_object_new(GTK_TYPE_TREE_VIEW, "model", m, NULL);

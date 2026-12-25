@@ -1244,6 +1244,15 @@ void gtk_frame__changed(GtkFrame *f, int prop) {
     if (prop == P_GTK_FRAME_LABEL) {
         GtkWidget *l = F(f)->label ? gtk_label_new(F(f)->label) : NULL;
         gtk_frame__put_label_widget(f, l);
+    } else if (prop == P_GTK_FRAME_LABEL_WIDGET) {
+        GtkWidget *l = F(f)->label_widget;
+        for (GtkWidget *c = W(f)->first, *next; c; c = next) {
+            next = W(c)->next;
+            if (c != l && c != F(f)->child)
+                gtk_widget_unparent(c);
+        }
+        if (l && !W(l)->parent)
+            gtk_widget_set_parent(l, GTK_WIDGET(f));
     }
     gtk_widget_queue_resize(GTK_WIDGET(f));
 }
@@ -1862,6 +1871,7 @@ void gtk_notebook__init(GtkNotebook *n) {
     gtk_widget_set_hexpand(N(n)->scroll, TRUE);
     gtk_box_append(GTK_BOX(N(n)->header), N(n)->scroll);
     gtk_widget_set_vexpand(N(n)->header, FALSE);
+    gtk_widget_set_hexpand(N(n)->header, FALSE);
     gtk_widget_add_css_class(N(n)->header, "top");
     N(n)->stack = gtk_stack_new();
     gtk_widget_set_hexpand(N(n)->stack, TRUE);

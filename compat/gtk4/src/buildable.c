@@ -97,18 +97,6 @@ static gboolean tag_start(GtkBuildable *o, GtkBuilder *b, GObject *child, const 
     return TRUE;
 }
 
-/* Classes and places matter before the first picture, but not before now. */
-static void tag_end(GtkBuildable *o, GtkBuilder *b, GObject *child, const char *tag, gpointer data) {
-    Rows *r = data;
-    if (strcmp(tag, "style"))
-        return;
-    for (guint i = 1; i < r->rows->len; i++) {
-        const char *name = get(r->rows->pdata[i], "name");
-        if (name)
-            gtk_widget_add_css_class(GTK_WIDGET(o), name);
-    }
-}
-
 static void put_layout(GtkWidget *w, GtkBuilder *b, Rows *r) {
     GtkWidget *in = gtk_widget_get_parent(w);
     GtkLayoutManager *m = in ? gtk_widget_get_layout_manager(in) : NULL;
@@ -256,6 +244,23 @@ static void put_responses(GtkBuildable *o, GtkBuilder *b, Rows *r) {
     }
 }
 
+/* Classes and places matter before the first picture, but not before now. */
+static void tag_end(GtkBuildable *o, GtkBuilder *b, GObject *child, const char *tag, gpointer data) {
+    Rows *r = data;
+    /* Others may want the first row before everything is there. */
+    if (!strcmp(tag, "columns"))
+        put_columns(o, b, r);
+    else if (!strcmp(tag, "data"))
+        put_data(o, b, r);
+    if (strcmp(tag, "style"))
+        return;
+    for (guint i = 1; i < r->rows->len; i++) {
+        const char *name = get(r->rows->pdata[i], "name");
+        if (name)
+            gtk_widget_add_css_class(GTK_WIDGET(o), name);
+    }
+}
+
 static void tag_finished(GtkBuildable *o, GtkBuilder *b, GObject *child, const char *tag, gpointer data) {
     Rows *r = data;
     if (!strcmp(tag, "layout"))
@@ -264,10 +269,8 @@ static void tag_finished(GtkBuildable *o, GtkBuilder *b, GObject *child, const c
         put_attributes(o, r);
     else if (child && GTK_IS_CELL_RENDERER(child))
         put_cell(o, b, GTK_CELL_RENDERER(child), tag, r);
-    else if (!strcmp(tag, "columns"))
-        put_columns(o, b, r);
-    else if (!strcmp(tag, "data"))
-        put_data(o, b, r);
+    else if (!strcmp(tag, "columns") || !strcmp(tag, "data"))
+        ;
     else if (!strcmp(tag, "action-widgets"))
         put_responses(o, b, r);
     else
