@@ -133,8 +133,25 @@ steps:
   - move: [538, 378]
   - click: left
   - expect-screen: front-ends
-  # The close button.
-  - move: [575, 50]
+  # The scroll bar, by its middle, and by a click above it.
+  - move: [594, 350]
+  - press: left
+  - move: [594, 250]
+  - release: left
+  - expect-screen: bar-dragged
+  - move: [594, 100]
+  - click: left
+  - expect-screen: bar-clicked
+  # Its corner, from just outside. It doesn't get too small for what is in it.
+  - move: [603, 472]
+  - expect-pointer: corner
+  - press: left
+  - wait-drag: Settings
+  - move: [630, 440]
+  - expect-screen: resized
+  - release: left
+  - move: [605, 40]
+  - move: [606, 50]
   - click: left
   - wait-no-window: Settings
   - wait-program: {name: settings, state: exited, code: 0}

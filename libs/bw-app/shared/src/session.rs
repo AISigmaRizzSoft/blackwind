@@ -120,6 +120,7 @@ impl Session {
         style(&mut ui, &self.settings, &self.css);
         let id = self.display.create(title, width, height)?;
         self.display.set_transparent(id)?;
+        self.display.record_mut(id)?.grip = true;
         let size = (width, height);
         self.windows.insert(id, Window { ui, size, first_size: size, pixels: vec![], stale: true });
         Ok(id)

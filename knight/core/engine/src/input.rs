@@ -66,6 +66,16 @@ pub(crate) fn text_left(area: Rect, lines: &Buffer) -> f32 {
     area.x + if rtl && room > 0.0 && lines.size().0.is_none() { room } else { 0.0 }
 }
 
+/// How wide the part next to a scroll bar is that belongs to it.
+const BAR: f32 = 12.0;
+
+/// Where the bar of something is that shows this part of its content.
+pub(crate) fn scroll_bar(area: Rect, offset: f32, content: f32) -> Option<Rect> {
+    let part = area.h / content;
+    let (y, h) = (area.y + offset * part, area.h * part);
+    (content > area.h).then_some(Rect { x: area.x + area.w - 6.0, y: y + 2.0, w: 4.0, h: h - 4.0 })
+}
+
 /// Room for exactly one line, in the middle of where it goes.
 pub(crate) fn line_in(area: Rect, lines: &Buffer) -> Rect {
     let h = text::size(lines).1;
@@ -82,7 +92,10 @@ impl Ui {
     pub fn event(&mut self, event: Event) -> bool {
         match event {
             Event::PointerMove { x, y } => self.pointer_at(Some((x, y))),
-            Event::PointerLeave => self.pointer_at(None),
+            Event::PointerLeave => {
+                self.scrolling = None;
+                self.pointer_at(None);
+            }
             Event::Button { button: 1, pressed, x, y } => {
                 self.pointer_at(Some((x, y)));
                 if pressed {
@@ -183,6 +196,9 @@ impl Ui {
                 }
             }
         }
+        if let (Some((id, from)), Some((_, y))) = (self.scrolling, at) {
+            return self.drag_bar(id, y - from);
+        }
         let (Some(grab), Some((x, y))) = (self.grab, at) else { return };
         if let Some((from_x, from_y, moving)) = &mut self.drag {
             // A click is never quite still.
@@ -206,6 +222,12 @@ impl Ui {
         self.show_focus = false;
         self.drag = None;
         let over = self.find(x, y).map(|id| self.ancestors(id)).unwrap_or_default();
+        if let Some((id, bar)) = over.iter().find_map(|a| Some((*a, self.bar_at(*a, x)?))) {
+            // Beside it, its middle goes there.
+            let from = if y >= bar.y && y < bar.y + bar.h { y - bar.y } else { bar.h / 2.0 };
+            self.scrolling = Some((id, from));
+            return self.drag_bar(id, y - from);
+        }
         if let Some(id) = over.into_iter().find(|a| self.node(*a).draggable && self.can_use(*a)) {
             self.focus(Some(id));
             self.grab = Some(id);
@@ -235,7 +257,24 @@ impl Ui {
         }
     }
 
+    /// The scroll bar of a widget, if this is where it moves.
+    fn bar_at(&self, id: Id, x: f32) -> Option<Rect> {
+        let (n, area) = (self.node(id), self.node(id).content());
+        let Kind::Scroll { offset, content } = n.kind else { return None };
+        scroll_bar(area, offset, content).filter(|_| x >= area.x + area.w - BAR && self.can_use(id))
+    }
+
+    /// Scroll so that the bar begins here.
+    fn drag_bar(&mut self, id: Id, top: f32) {
+        let area = self.node(id).content();
+        let Kind::Scroll { offset, content } = self.node(id).kind else { return };
+        self.scroll_by(id, (top - 2.0 - area.y) / area.h.max(1.0) * content - offset);
+    }
+
     fn release(&mut self, x: f32, y: f32) {
+        if self.scrolling.take().is_some() {
+            return;
+        }
         let Some(id) = self.grab.take() else { return };
         self.set_state(id, States::ACTIVE, false);
         if let Some((_, _, moved)) = self.drag.take() {

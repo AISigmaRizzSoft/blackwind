@@ -43,6 +43,15 @@ if cc -O2 -Wall -Werror -o target/apps/opengl testing/apps/opengl.c -lGL -lX11 2
 else
     echo "skipped testing/apps/opengl.yaml and places.yaml: need the headers of OpenGL and X11"
 fi
+if pkg-config --exists gtk4 gtk4-unix-print 2>/dev/null; then
+    knight/layers/gtk4/build.sh target/debug
+    # shellcheck disable=SC2046
+    cc -O2 -Wall -Werror -o target/apps/front-end testing/apps/front-end.c $(pkg-config --cflags --libs gtk4) \
+        -Wl,-rpath,'$ORIGIN/../debug/front-ends'
+    need front-end
+else
+    echo "skipped testing/apps/front-end.yaml: needs GTK 4's files for developers"
+fi
 need gtk3-x11 gtk3-widget-factory
 need qt6-x11 /usr/lib/x86_64-linux-gnu/qt6/examples/widgets/widgets/calculator/calculator
 need gtk4-x11 zenity

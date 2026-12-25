@@ -1,0 +1,31 @@
+# The mouse in an app that uses the front end for GTK 4. While the desktop moves or
+# resizes a window, the app doesn't hear of the button coming up.
+session: ../sessions/front-end.yaml
+steps:
+  - wait-focus: Front end
+  - pause: 500
+  # By its title bar.
+  - move: [300, 170]
+  - press: left
+  - move: [310, 175]
+  - wait-drag: Front end
+  - move: [340, 190]
+  - release: left
+  - pause: 200
+  # From just outside of a corner.
+  - move: [643, 473]
+  - press: left
+  - wait-drag: Front end
+  - move: [699, 519]
+  - release: left
+  - pause: 500
+  # And from just inside of an edge.
+  - move: [242, 320]
+  - press: left
+  - wait-drag: Front end
+  - move: [222, 320]
+  - release: left
+  - pause: 500
+  - move: [460, 360]
+  - click: left
+  - wait-program: {name: app, state: exited, code: 0}

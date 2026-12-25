@@ -90,6 +90,7 @@ pub mod wire {
     pub const PLACED: u32 = 256;
     pub const INLAY: u32 = 512;
     pub const INLAY_ALPHA: u32 = 1024;
+    pub const GRIP: u32 = 2048;
 
     pub const COMMIT: u32 = 1;
     pub const ATTACH: u32 = 2;
@@ -328,6 +329,9 @@ pub struct Record {
     pub passive: bool,
     /// Stays in front of ordinary windows that don't have this.
     pub above: bool,
+    /// The user can resize it by its edges, from just outside of them. For windows
+    /// that have nothing of their own there.
+    pub grip: bool,
     /// Which app it belongs to: the id the app goes by in the launcher.
     pub app: String,
     /// At most 64 bytes are kept.
@@ -629,6 +633,7 @@ impl Record {
             | (self.place.is_some() as u32 * PLACED)
             | (self.passive as u32 * PASSIVE)
             | (self.above as u32 * ABOVE)
+            | (self.grip as u32 * GRIP)
             | (self.inlay.is_some() as u32 * INLAY)
             | (self.inlay.is_some_and(|i| i.alpha) as u32 * INLAY_ALPHA)
             | shell;
@@ -701,6 +706,7 @@ impl Record {
             place: (copy[1] & PLACED != 0).then_some(place),
             passive: copy[1] & PASSIVE != 0,
             above: copy[1] & ABOVE != 0,
+            grip: copy[1] & GRIP != 0,
             app: text(APP_AT, length),
             title: text(TITLE_AT, copy[6]),
         })

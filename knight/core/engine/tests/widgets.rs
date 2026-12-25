@@ -219,6 +219,42 @@ fn scrolling() {
 }
 
 #[test]
+fn dragging_a_scroll_bar() {
+    let mut ui = ui();
+    let (scroll, list) = (ui.scroll(), ui.column(0.0));
+    ui.set_expand(scroll, false, true);
+    ui.add(ui.root(), scroll);
+    ui.add(scroll, list);
+    let buttons: Vec<Id> = (0..20).map(|i| ui.button(&i.to_string())).collect();
+    buttons.iter().for_each(|b| ui.add(list, *b));
+    ui.layout(100.0, 100.0);
+    let top = |ui: &mut Ui| {
+        ui.layout(100.0, 100.0);
+        ui.rect(buttons[0]).y
+    };
+    let button = |pressed, y| Event::Button { button: 1, pressed, x: 96.0, y };
+    let first = top(&mut ui);
+    // Taking it doesn't move it.
+    ui.event(button(true, 5.0));
+    assert!((top(&mut ui) - first).abs() < 1.0);
+    ui.event(Event::PointerMove { x: 300.0, y: 25.0 });
+    let moved = top(&mut ui);
+    assert!(moved < first - 80.0, "{moved}");
+    ui.event(Event::PointerMove { x: 96.0, y: 900.0 });
+    let end = top(&mut ui);
+    let last = ui.rect(buttons[19]);
+    assert!(last.y > 0.0 && last.y + last.h <= 100.0, "{last:?}");
+    ui.event(button(false, 900.0));
+    ui.event(Event::PointerMove { x: 96.0, y: 5.0 });
+    assert_eq!(top(&mut ui), end);
+    // Above it: there at once. No button was pressed on the way.
+    ui.event(button(true, 3.0));
+    ui.event(button(false, 3.0));
+    assert_eq!(top(&mut ui), first);
+    assert!(ui.take_actions().is_empty());
+}
+
+#[test]
 fn text_wraps_to_the_width() {
     let mut ui = ui();
     let p = ui.paragraph("Several words that need more than one line in a narrow window");

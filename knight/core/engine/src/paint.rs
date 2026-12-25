@@ -2,7 +2,7 @@
 //! Drawing. Everything is a rounded rectangle, a shadow of one, or a glyph.
 use crate::driven::Drawing;
 use crate::driven::Underline;
-use crate::input::{cursor_x, line_in, text_left};
+use crate::input::{cursor_x, line_in, scroll_bar, text_left};
 use crate::style::{Color, Extent, Gradient, Picture, PictureSize, Shadow, Sides, Style};
 use crate::text::Extra;
 use crate::tree::{Id, Image, Kind, Rect, Ui};
@@ -790,11 +790,7 @@ impl Ui {
             }
             Kind::Scroll { offset, content } => {
                 inner_clip = clip.overlap(&canvas.scaled(area));
-                if *content > area.h {
-                    let part = area.h / content;
-                    let (y, h) = (area.y + offset * part, area.h * part);
-                    bar = Some(Rect { x: area.x + area.w - 6.0, y: y + 2.0, w: 4.0, h: h - 4.0 });
-                }
+                bar = scroll_bar(area, *offset, *content);
             }
             Kind::Box { .. } | Kind::Button { .. } => {}
         }

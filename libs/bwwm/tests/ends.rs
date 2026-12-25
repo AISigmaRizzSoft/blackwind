@@ -35,6 +35,7 @@ fn records_round_trip() {
         place: Some(Place { x: -5, y: 6, count: 7 }),
         passive: true,
         above: true,
+        grip: true,
         app: "a.b".into(),
         title,
     };

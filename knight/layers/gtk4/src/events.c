@@ -843,11 +843,10 @@ void kg_route(KgWindow *w, const KnEvent *e) {
         route_pointer(w, e);
         break;
     case KN_POINTER_LEFT:
-        if (over == w) {
-            if (!grab)
-                hover(NULL);
-            over = NULL;
-        }
+        /* With a button down this means that the desktop moves or resizes the window
+         * now, and keeps the release to itself. */
+        if (over == w)
+            kg_let_go();
         break;
     case KN_KEY:
         route_key(w, e);

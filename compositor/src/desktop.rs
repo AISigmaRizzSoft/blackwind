@@ -29,6 +29,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const CASCADE: i32 = 32;
+/// How far around a window its edges can be taken.
+const GRIP: i32 = 8;
+/// And how far from a corner two of them are taken together.
+const CORNER: i32 = 18;
 const MIN_SIZE: i32 = 40;
 /// An app that hasn't changed size by now probably won't.
 const RESIZE_TIME: Duration = Duration::from_millis(200);
@@ -260,6 +264,28 @@ impl Window {
             all.push(part(rect, memory, i.alpha, r.serial, true));
         }
         all
+    }
+
+    /// The edges that a place just outside is at, for a window that can be resized
+    /// there. 0 if it isn't.
+    fn edges(&self, x: i32, y: i32) -> u32 {
+        if !self.record.grip || !self.is_ordinary() || self.state != 0 {
+            return 0;
+        }
+        let r = &self.rect;
+        let near = |at: i32, from: i32, to: i32, limit: i32, less: u32, more: u32| match at {
+            _ if at < from - GRIP || at >= to + GRIP => 0,
+            _ if at < from + limit => less,
+            _ if at >= to - limit => more,
+            _ => 0,
+        };
+        let around = Rect { x: r.x - GRIP, y: r.y - GRIP, w: r.w + 2 * GRIP, h: r.h + 2 * GRIP };
+        if r.contains(x, y) || !around.contains(x, y) {
+            return 0;
+        }
+        // Near a corner it is both.
+        let corner = |size: i32| CORNER.min(size / 2);
+        near(x, r.x, r.x + r.w, corner(r.w), LEFT, RIGHT) | near(y, r.y, r.y + r.h, corner(r.h), TOP, BOTTOM)
     }
 
     fn takes(&self, x: i32, y: i32) -> bool {
@@ -565,7 +591,10 @@ impl Desktop {
                 bwwm::MOVE_HERE => Shape::Move,
                 _ => Shape::Copy,
             },
-            _ => return (self.pointer, self.look.clone()),
+            _ => match self.at_edges() {
+                Some((_, edges)) => Shape::for_edges(edges),
+                None => return (self.pointer, self.look.clone()),
+            },
         };
         (self.pointer, Look::Shape(shape))
     }
@@ -1249,10 +1278,26 @@ impl Desktop {
         self.leads(w.key).into_iter().any(|k| self.find(k).is_some_and(|w| w.minimized))
     }
 
-    /// The window under the pointer, or the one holding on to it.
-    fn target(&self) -> Option<Key> {
+    /// The window under the pointer, or whose edges it is at.
+    fn under_pointer(&self) -> Option<(Key, u32)> {
         let (x, y) = self.pointer;
-        self.grab.or_else(|| self.windows.iter().rev().find(|w| w.takes(x, y) && !self.is_minimized(w)).map(|w| w.key))
+        let at = |w: &Window| {
+            let edges = if w.takes(x, y) { 0 } else { w.edges(x, y) };
+            ((edges != 0 || w.takes(x, y)) && !self.is_minimized(w)).then_some((w.key, edges))
+        };
+        self.windows.iter().rev().find_map(at)
+    }
+
+    /// The window that gets to know about the pointer: the one that is holding on to
+    /// it, or the one that it is on.
+    fn target(&self) -> Option<Key> {
+        self.grab.or_else(|| self.under_pointer().filter(|(_, edges)| *edges == 0).map(|(k, _)| k))
+    }
+
+    /// The edges to resize a window by if the user presses a button now.
+    fn at_edges(&self) -> Option<(Key, u32)> {
+        let free = self.grab.is_none() && self.buttons == 0 && self.drag.is_none() && !self.is_carrying();
+        self.under_pointer().filter(|(_, edges)| free && *edges != 0)
     }
 
     /// Pointer position within a window's pixels.
@@ -1322,6 +1367,7 @@ impl Desktop {
 
     pub fn press_button(&mut self, button: u32, pressed: bool) {
         self.update_pointer(false);
+        let edges = self.at_edges();
         let bit = 1 << (button & 31);
         if !pressed {
             self.buttons &= !bit;
@@ -1353,6 +1399,14 @@ impl Desktop {
         let popups: Vec<Key> = self.windows.iter().filter(|w| w.is_popup()).map(|w| w.key).collect();
         for k in popups.into_iter().rev().filter(|k| !spared.contains(k)) {
             self.send(k, Event::Close { window: k.1 });
+        }
+        if let Some((k, edges)) = edges.filter(|_| button == 1) {
+            self.pressed_at = self.pointer;
+            self.raise(k);
+            if !self.find(k).is_some_and(|w| w.record.passive) {
+                self.set_focus(Some(k));
+            }
+            return self.start_resize(k, edges);
         }
         let Some(k) = self.hover else { return };
         if self.grab.is_none() {

@@ -144,6 +144,8 @@ pub struct Ui {
     /// Where it went down on a draggable widget, and whether that is being
     /// dragged by now.
     pub(crate) drag: Option<(f32, f32, bool)>,
+    /// Whose scroll bar the user drags, and how far from its top.
+    pub(crate) scrolling: Option<(Id, f32)>,
     pub(crate) pointer: (f32, f32),
     /// Show where the focus is, because the keyboard was used last.
     pub(crate) show_focus: bool,
@@ -183,6 +185,7 @@ impl Ui {
             hover: None,
             grab: None,
             drag: None,
+            scrolling: None,
             pointer: (0.0, 0.0),
             show_focus: false,
             actions: vec![],
@@ -362,6 +365,7 @@ impl Ui {
             for gone in [&mut self.focus, &mut self.hover, &mut self.grab] {
                 gone.take_if(|g| *g == id);
             }
+            self.scrolling.take_if(|s| s.0 == id);
         }
     }
 

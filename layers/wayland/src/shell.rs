@@ -101,6 +101,9 @@ pub struct Window {
     pub at: (i32, i32),
     /// The monitors that it was told to be on, each as a bit.
     on: u32,
+    /// The smallest and largest size. Zero is no limit.
+    least: (i32, i32),
+    most: (i32, i32),
 }
 
 const NOWHERE: Rect = Rect { x: 0, y: 0, w: 0, h: 0 };
@@ -132,6 +135,8 @@ impl Window {
             area: NOWHERE,
             at: (0, 0),
             on: 0,
+            least: (0, 0),
+            most: (0, 0),
         }
     }
 
@@ -481,6 +486,8 @@ impl State {
             Kind::Toplevel { title, app, parent, .. } => {
                 (record.title, record.app) = (title.clone(), app.clone());
                 record.owner = parent.and_then(|p| self.windows.get(&p)?.slot);
+                // Apps with a shadow have their edges there.
+                record.grip = geometry == area && (w.least != w.most || w.most == (0, 0));
             }
             Kind::Popup { parent, rect, .. } => {
                 // `hide` takes popups down before their parent.
@@ -781,7 +788,9 @@ impl Dispatch<XdgToplevel, Id> for State {
                     w.changed |= slot.is_some();
                 }
             }
-            // Size limits mean nothing here yet.
+            // They count from the next commit on, but nobody would notice.
+            xdg_toplevel::Request::SetMinSize { width, height } => w.least = (width, height),
+            xdg_toplevel::Request::SetMaxSize { width, height } => w.most = (width, height),
             _ => {}
         }
     }

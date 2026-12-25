@@ -1,0 +1,15 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-9]
+    after: [compositor]
+    grants: [layer]
+  app:
+    run: target/apps/front-end
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-9, GSETTINGS_BACKEND: memory, GTK_A11Y: none, LC_ALL: C.UTF-8}
