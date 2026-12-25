@@ -2566,7 +2566,7 @@ void gtk_tree_view__class_init(GtkTreeViewClass *c) {
 }
 /* The header scrolls with the rows, so it is there for them. */
 static gboolean border(GtkScrollable *s, GtkBorder *b) {
-    b->top = T(s)->header_h;
+    b->top = V(s)->headers_visible && T(s)->columns ? kg_measure(T(s)->header, DOWN, -1, FALSE) : 0;
     return TRUE;
 }
 void gtk_tree_view__scrollable(GtkScrollableInterface *f) {

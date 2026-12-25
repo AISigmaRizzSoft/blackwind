@@ -3,7 +3,7 @@
  * with libknight: mostly sizes. Colors come from there and from the theme. */
 
 /* Names that apps know. */
-@define-color accent_color lighter(@accent);
+@define-color accent_color mix(@accent, white, 0.2);
 @define-color accent_bg_color @accent;
 @define-color accent_fg_color @accent_fg;
 @define-color destructive_color #ff7b72;
@@ -141,14 +141,14 @@ button.flat { padding: 6px 12px }
 button.flat.image-button, button.flat.circular { padding: 6px }
 button.flat:active, button.flat:checked { background: alpha(@window_fg, 0.2) }
 button.suggested-action, button.default { background: @accent; color: @accent_fg }
-button.suggested-action:hover { background: lighter(@accent) }
-button.suggested-action:active { background: darker(@accent) }
+button.suggested-action:hover { background: mix(@accent, white, 0.2) }
+button.suggested-action:active { background: mix(@accent, black, 0.2) }
 button.destructive-action { background: @destructive_bg_color; color: @destructive_fg_color }
-button.destructive-action:hover { background: lighter(@destructive_bg_color) }
+button.destructive-action:hover { background: mix(@destructive_bg_color, white, 0.2) }
 button.opaque { background: mix(@window_bg, @window_fg, 0.15) }
 button.osd, .osd { background: rgba(0, 0, 0, 0.7); color: white }
 button.link { background: transparent; padding: 6px 4px }
-button.link:hover { color: lighter(@accent_color) }
+button.link:hover { color: mix(@accent_color, white, 0.2) }
 .linked > button, .linked > menubutton > button, .linked > entry { border-radius: 0 }
 .linked > button:first-child, .linked > entry:first-child { border-radius: 7px 0 0 7px }
 .linked > button:last-child, .linked > entry:last-child { border-radius: 0 7px 7px 0 }
@@ -189,6 +189,7 @@ scale > trough > highlight { min-width: 6px; min-height: 6px }
 scale > value { opacity: 0.6; font-size: 90% }
 scale marks { opacity: 0.6; font-size: 90% }
 scale indicator { background: alpha(@window_fg, 0.4); min-width: 1px; min-height: 6px }
+scale.vertical indicator { min-width: 6px; min-height: 1px }
 
 progressbar > trough { background: alpha(@window_fg, 0.15); border-radius: 4px; min-width: 60px; min-height: 8px }
 progressbar.vertical > trough { min-width: 8px; min-height: 60px }

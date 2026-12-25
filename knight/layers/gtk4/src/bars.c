@@ -499,25 +499,49 @@ static void around(GtkScale *s, int room[4]) {
     static const int sides[] = {[GTK_POS_TOP] = 0, [GTK_POS_RIGHT] = 1, [GTK_POS_BOTTOM] = 2, [GTK_POS_LEFT] = 3};
     if (L(s)->value) {
         int side = sides[L(s)->value_pos];
-        room[side] += kg_measure(L(s)->value, side % 2 ? ACROSS : DOWN, -1, TRUE) + (side % 2 ? 8 : 0);
+        room[side] += kg_measure(L(s)->value, side % 2 ? ACROSS : DOWN, -1, TRUE);
     }
     int marks[4] = {0};
     for (guint i = 0; L(s)->marks && i < L(s)->marks->len; i++) {
         Mark *m = L(s)->marks->pdata[i];
         int side = sides[m->side];
-        marks[side] = MAX(marks[side], kg_measure(m->mark, side % 2 ? ACROSS : DOWN, -1, TRUE) + 6);
+        marks[side] = MAX(marks[side], kg_measure(m->mark, side % 2 ? ACROSS : DOWN, -1, TRUE));
     }
     for (int i = 0; i < 4; i++)
         room[i] += marks[i];
+}
+/* What the real one adds so that the trough can be in the middle. */
+static int balance(GtkScale *s) {
+    gboolean x = across(s);
+    int value = 0, marks[2] = {0};
+    if (L(s)->value && x == (L(s)->value_pos == GTK_POS_TOP || L(s)->value_pos == GTK_POS_BOTTOM))
+        value = kg_measure(L(s)->value, x ? DOWN : ACROSS, -1, TRUE);
+    for (guint i = 0; L(s)->marks && i < L(s)->marks->len; i++) {
+        Mark *m = L(s)->marks->pdata[i];
+        int *side = &marks[is_before(m->side)];
+        if (m->text)
+            return value;
+        *side = MAX(*side, kg_measure(m->mark, x ? DOWN : ACROSS, -1, TRUE));
+    }
+    return MAX(value, marks[0] + marks[1]);
 }
 static void scale_measure(GtkWidget *w, GtkOrientation o, int f, int *min, int *nat, int *mb, int *nb) {
     int room[4];
     range_measure(w, o, f, min, nat, mb, nb);
     around(GTK_SCALE(w), room);
     int more = o == ACROSS ? room[1] + room[3] : room[0] + room[2];
+    if ((o == ACROSS) != across(w))
+        more += balance(GTK_SCALE(w));
+    else {
+        if (L(w)->value && across(w) == (L(w)->value_pos <= GTK_POS_RIGHT))
+            more += kg_measure(L(w)->value, o, -1, TRUE);
+        for (int i = 0; i < 2; i++)
+            for (GtkWidget *m = L(w)->holders[i] ? W(L(w)->holders[i])->first : NULL; m; m = W(m)->next)
+                *min = MAX(*min, kg_measure(m, o, -1, TRUE));
+    }
+    *min += more;
     if (L(w)->value && (o == ACROSS) != (L(w)->value_pos <= GTK_POS_RIGHT))
         *min = MAX(*min, kg_measure(L(w)->value, o, -1, TRUE));
-    *min += more;
     *nat = MAX(*nat + more, *min);
 }
 static void scale_allocate(GtkWidget *w, int width, int height, int baseline) {
@@ -526,10 +550,16 @@ static void scale_allocate(GtkWidget *w, int width, int height, int baseline) {
     int room[4], n = kg_measure(R(w)->trough, across(w) ? DOWN : ACROSS, -1, FALSE), at, length;
     around(s, room);
     int x = room[3], y = room[0], tw = MAX(1, width - room[1] - room[3]), th = MAX(1, height - room[0] - room[2]);
-    if (across(w))
-        y += (th - n) / 2, th = n;
-    else
-        x += (tw - n) / 2, tw = n;
+    if (L(s)->value) {
+        if (across(w))
+            y += (th - n) / 2, th = n;
+        else
+            x += (tw - n) / 2, tw = n;
+    } else if (across(w)) {
+        y = MAX(room[0], MIN((height - n) / 2, height - room[2] - n)), th = n;
+    } else {
+        x = MAX(room[3], MIN((width - n) / 2, width - room[1] - n)), tw = n;
+    }
     kg_put_at(R(w)->trough, x, y, tw, th);
     slider_place(r, &at, &length);
     if (L(s)->value) {
@@ -545,15 +575,18 @@ static void scale_allocate(GtkWidget *w, int width, int height, int baseline) {
             vx = across(w) ? x + middle - vw / 2 : (width - vw) / 2;
             vy = L(s)->value_pos == GTK_POS_TOP ? 0 : height - vh;
         }
-        kg_put_at(L(s)->value, CLAMP(vx, 0, MAX(0, width - vw)), CLAMP(vy, 0, MAX(0, height - vh)), vw, vh);
+        /* It may stick out as far as the slider does. */
+        float *pad = kg_css(w)->padding;
+        kg_put_at(L(s)->value, CLAMP(vx, -pad[3], MAX(0, width - vw) + pad[1]),
+                  CLAMP(vy, -pad[0], MAX(0, height - vh) + pad[2]), vw, vh);
     }
     /* The holders are as long as the trough, next to it. */
     int from_x[2] = {0}, from_y[2] = {0};
     for (int i = 0; i < 2; i++)
         if (L(s)->holders[i]) {
             int n = kg_measure(L(s)->holders[i], across(w) ? DOWN : ACROSS, -1, TRUE);
-            from_x[i] = across(w) ? x : i ? x + tw + 6 : x - 6 - n;
-            from_y[i] = across(w) ? (i ? y + th + 6 : y - 6 - n) : y;
+            from_x[i] = across(w) ? x : i ? x + tw : x - n;
+            from_y[i] = across(w) ? (i ? y + th : y - n) : y;
             kg_put_at(L(s)->holders[i], from_x[i], from_y[i], across(w) ? tw : n, across(w) ? n : th);
         }
     GtkAdjustment *a = R(w)->adjustment;
@@ -566,9 +599,9 @@ static void scale_allocate(GtkWidget *w, int width, int height, int baseline) {
         int side = !is_before(m->side), dx = from_x[side], dy = from_y[side];
         if (across(w))
             kg_put_at(m->mark, CLAMP(x + length / 2 + round((tw - length) * part) - mw / 2, 0, MAX(0, width - mw)) - dx,
-                      (m->side == GTK_POS_TOP ? y - 6 - mh : y + th + 6) - dy, mw, mh);
+                      (m->side == GTK_POS_TOP ? y - mh : y + th) - dy, mw, mh);
         else
-            kg_put_at(m->mark, (m->side == GTK_POS_LEFT ? x - 6 - mw : x + tw + 6) - dx,
+            kg_put_at(m->mark, (m->side == GTK_POS_LEFT ? x - mw : x + tw) - dx,
                       CLAMP(y + length / 2 + round((th - length) * part) - mh / 2, 0, MAX(0, height - mh)) - dy, mw, mh);
     }
 }
@@ -884,6 +917,9 @@ static void level_update(GtkLevelBar *l) {
         gtk_widget_set_parent(b, f->trough);
         g_ptr_array_add(f->blocks, b);
     }
+    /* The full one is above the empty one, which is as long as all of it. */
+    if (blocks_of(l) == 1)
+        gtk_widget_insert_after(f->blocks->pdata[0], f->trough, f->blocks->pdata[1]);
     const char *level = NULL;
     double best = G_MAXDOUBLE;
     GHashTableIter i;

@@ -811,6 +811,10 @@ static void scrolled_measure(GtkWidget *w, GtkOrientation o, int f, int *min, in
         gtk_widget_measure(x->child, o, policy(s, across) == GTK_POLICY_NEVER ? f : -1, &a, &b, NULL, NULL);
     if (p != GTK_POLICY_NEVER) {
         int least = p == GTK_POLICY_EXTERNAL ? 0 : kg_measure(x->bars[down], o, -1, FALSE);
+        GtkBorder in = {0};
+        if (GTK_IS_SCROLLABLE(x->child))
+            gtk_scrollable_get_border(GTK_SCROLLABLE(x->child), &in);
+        least += down ? in.top + in.bottom : in.left + in.right;
         b = whole ? b : MIN(b, MAX(lowest, least));
         a = MIN(a, least);
     }

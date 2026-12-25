@@ -51,8 +51,8 @@ button {
 button:hover { background: alpha(@window_fg, 0.15) }
 button:active, button:checked { background: alpha(@window_fg, 0.24) }
 button.suggested { background: @accent; color: @accent_fg }
-button.suggested:hover { background: lighter(@accent) }
-button.suggested:active { background: darker(@accent) }
+button.suggested:hover { background: mix(@accent, white, 0.2) }
+button.suggested:active { background: mix(@accent, black, 0.2) }
 button.flat { background: transparent; padding: 4px 9px }
 button.flat:hover { background: @control }
 button:focus-visible, switch:focus-visible, scale:focus-visible { outline: 2px solid @accent }

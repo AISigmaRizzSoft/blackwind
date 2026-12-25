@@ -319,12 +319,9 @@ impl Values<'_> {
                     }
                     ("alpha", [c, a]) => Some(color(c)?.fade(number(a)?)),
                     ("mix", [a, b, amount]) => Some(color(a)?.mix(color(b)?, number(amount)?.clamp(0.0, 1.0))),
-                    ("shade", [c, by]) => {
-                        let ([r, g, b, a], by) = (color(c)?.0, number(by)?);
-                        Some(Color([r * by, g * by, b * by, a].map(|c| c.clamp(0.0, 1.0))))
-                    }
-                    ("lighter", [c]) => Some(color(c)?.mix_rgb(1.0, 0.2)),
-                    ("darker", [c]) => Some(color(c)?.mix_rgb(0.0, 0.2)),
+                    ("shade", [c, by]) => Some(color(c)?.shade(number(by)?)),
+                    ("lighter", [c]) => Some(color(c)?.shade(1.3)),
+                    ("darker", [c]) => Some(color(c)?.shade(0.7)),
                     _ => None,
                 }
             }
@@ -579,9 +576,23 @@ impl Color {
         Color([r, g, b, a.clamp(0.0, 1.0)])
     }
 
-    /// Move towards black (0) or white (1).
-    fn mix_rgb(self, to: f32, amount: f32) -> Color {
-        self.mix(Color([to, to, to, self.0[3]]), amount)
+    /// More or less light and colorful, as GTK does it.
+    fn shade(self, by: f32) -> Color {
+        let [r, g, b, a] = self.0;
+        let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+        let (light, range) = ((most + least) / 2.0, most - least);
+        let full = |l: f32| 1.0 - (2.0 * l - 1.0).abs();
+        let saturation = if range > 0.0 { range / full(light) } else { 0.0 };
+        let (light, saturation) = ((light * by).clamp(0.0, 1.0), (saturation * by).clamp(0.0, 1.0));
+        let new = full(light) * saturation;
+        // The hue stays, so each part keeps its place between the least and the most.
+        let part = |c: f32| if range > 0.0 { (c - least) / range } else { 0.0 };
+        Color([
+            light - new / 2.0 + part(r) * new,
+            light - new / 2.0 + part(g) * new,
+            light - new / 2.0 + part(b) * new,
+            a,
+        ])
     }
 }
 
@@ -757,6 +768,15 @@ mod tests {
         let button = s.style(&[element("window", none), element("button", States::HOVER)], &window);
         problems.append(&mut s.problems);
         (window, button, problems)
+    }
+
+    #[test]
+    fn shades() {
+        // Worked out by hand from the same formula as GTK's.
+        let bytes = |c: Color| c.0.map(|v| (v * 255.0).round() as u8);
+        assert_eq!(bytes(Color::rgb8(100, 100, 100).shade(1.3)), [130, 130, 130, 255]);
+        assert_eq!(bytes(Color::rgb8(255, 0, 0).shade(0.5)), [96, 32, 32, 255]);
+        assert_eq!(bytes(Color::rgb8(255, 255, 255).shade(1.3)), [255; 4]);
     }
 
     #[test]

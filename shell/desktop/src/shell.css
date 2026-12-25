@@ -26,7 +26,7 @@ window.panel button.task { padding: 4px 10px; max-width: 190px; border-bottom: 2
 window.panel button.task.focused { background: alpha(@window_fg, 0.15); border-bottom-color: @accent }
 window.panel button.task.minimized { opacity: 0.55 }
 window.panel button.start { background: @accent; color: @accent_fg; font-weight: bold }
-window.panel button.start:hover { background: lighter(@accent) }
+window.panel button.start:hover { background: mix(@accent, white, 0.2) }
 .clock { padding: 0 8px }
 .vertical .clock { padding: 6px 0 }
 .space { min-width: 8px; min-height: 8px }
