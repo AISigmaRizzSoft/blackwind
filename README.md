@@ -185,13 +185,18 @@ A panel can also hide until the pointer rests at its edge for a moment. Windows 
 one of its menus is open, and the launcher brings it too. Between two monitors, where the pointer doesn't stop, it
 takes a little longer to appear, so that just passing by doesn't bring it.
 
-The same as text, where `app` takes an app's id:
+With several monitors, each panel can be on all of them, on the main one, or on a certain one. A panel that is on all
+is the same everywhere, so changing one changes them all. Dragging a panel to another monitor moves it there. If its
+monitor isn't connected, a panel isn't shown until it is again, unless no other panel is left.
+
+The same as text, where `app` takes an app's id, and `monitor` is `main` (also if it is missing), `all` or a name such
+as `HDMI-A-1`:
 
 ```yaml
 version: 2
 panels:
   - {edge: top, length: full, parts: [session, space, clock, space, tray]}
-  - {edge: bottom, length: fit, hides: true, parts: [launcher, {app: foot}, windows]}
+  - {edge: bottom, monitor: all, length: fit, hides: true, parts: [launcher, {app: foot}, windows]}
 ```
 
 The tray has the icons of apps that go on running without a window. Files without `version: 2` are from before there

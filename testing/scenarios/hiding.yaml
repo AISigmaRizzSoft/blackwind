@@ -68,7 +68,7 @@ steps:
   - key: 28
   - wait-focus: Edit panels
   - expect-screen: editing
-  - move: [615, 354]
+  - move: [615, 380]
   - click: left
   - key: 1
   - wait-no-window: Edit panels

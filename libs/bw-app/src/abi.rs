@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What crosses between programs and `libbw_app.so`. Programs use the rest of this crate instead.
 use crate::keyboard::{KeyboardFunctions, Stroke};
-use crate::panels::{Edge, Panel, Part};
+use crate::panels::{Edge, On, Panel, Part};
 use crate::settings::SettingsFunctions;
 use crate::themes::ThemeFunctions;
 use crate::titlebar::{Button, TitleBarFunctions, Used};
@@ -76,7 +76,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 6;
+    const MAJOR: u32 = 7;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -101,6 +101,7 @@ pub struct Item {
 #[stabby::stabby]
 pub struct Bar {
     parts: SVec<Item>,
+    monitor: SString,
     edge: u8,
     full: bool,
     hides: bool,
@@ -136,7 +137,13 @@ impl Wired for Panel {
                 Item { text: SString::new(), kind: kind as u8 }
             }
         };
-        Bar { parts: v.parts.iter().map(item).collect(), edge: v.edge as u8, full: v.full, hides: v.hides }
+        Bar {
+            parts: v.parts.iter().map(item).collect(),
+            monitor: v.monitor.name().into(),
+            edge: v.edge as u8,
+            full: v.full,
+            hides: v.hides,
+        }
     }
     fn keep(w: Bar) -> Panel {
         let part = |i: &Item| match Part::PLAIN.get(i.kind as usize) {
@@ -144,7 +151,13 @@ impl Wired for Panel {
             None => Part::App(i.text.to_string()),
         };
         let edge = Edge::ALL.into_iter().find(|e| *e as u8 == w.edge).expect("a panel from a library has an edge");
-        Panel { edge, full: w.full, hides: w.hides, parts: w.parts.iter().map(part).collect() }
+        Panel {
+            edge,
+            monitor: On::named(&w.monitor),
+            full: w.full,
+            hides: w.hides,
+            parts: w.parts.iter().map(part).collect(),
+        }
     }
 }
 

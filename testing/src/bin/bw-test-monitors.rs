@@ -5,9 +5,10 @@
 #[allow(dead_code)]
 mod arrange;
 
-use arrange::{id_of, Arrangement, Real};
+use arrange::{Arrangement, Real};
 use bwbus::{map, until_session_ends, Bus};
 use bwos::{wait, Channel, Received, Wait};
+use bwwm::monitors::id_of;
 use bwwm::output::{encode, Input};
 use std::io::{Error, Result};
 

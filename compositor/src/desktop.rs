@@ -900,6 +900,7 @@ impl Desktop {
         let one = |(i, m): (usize, &bwwm::monitors::Monitor)| Event::Monitor {
             number: i as u32,
             count: all.len() as u32,
+            id: m.id,
             area: m.area,
         };
         let size = Event::Screen { width: w as u32, height: h as u32 };

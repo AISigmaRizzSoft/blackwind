@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Panels in files.
 use crate::settings::quote;
-use interface::panels::{Edge, Panel, Part, MAX_PANELS, MAX_PARTS};
+use interface::panels::{Edge, On, Panel, Part, MAX_PANELS, MAX_PARTS};
 use yaml_rust2::Yaml;
 
 fn parse_part(y: &Yaml) -> Option<Part> {
@@ -27,6 +27,7 @@ pub(crate) fn parse(y: &Yaml) -> Option<Vec<Panel>> {
         let parts = parts.iter().filter_map(parse_part).take(MAX_PARTS).collect();
         Some(Panel {
             edge,
+            monitor: On::named(y["monitor"].as_str().unwrap_or_default()),
             full: y["length"].as_str() != Some("fit"),
             hides: y["hides"].as_bool() == Some(true),
             parts,
@@ -56,7 +57,12 @@ pub(crate) fn write(panels: &[Panel]) -> String {
         let parts: Vec<String> = p.parts.iter().map(write_part).collect();
         let length = if p.full { "full" } else { "fit" };
         let hides = if p.hides { "hides: true, " } else { "" };
-        format!("  - {{edge: {}, length: {length}, {hides}parts: [{}]}}\n", p.edge.name(), parts.join(", "))
+        let monitor = match &p.monitor {
+            On::Main => String::new(),
+            On::All => "monitor: all, ".into(),
+            On::Only(name) => format!("monitor: {}, ", quote(name)),
+        };
+        format!("  - {{edge: {}, {monitor}length: {length}, {hides}parts: [{}]}}\n", p.edge.name(), parts.join(", "))
     };
     "panels:\n".to_string() + &panels.iter().map(line).collect::<String>()
 }

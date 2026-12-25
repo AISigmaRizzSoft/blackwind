@@ -151,7 +151,7 @@ struct Background {
 struct Desktop {
     s: Session,
     monitors: Monitors,
-    /// The main one, which has everything but windows.
+    /// The main one, which has the icons and what comes by itself.
     screen: Area,
     fixed_clock: Option<String>,
     icons: Icons,
@@ -166,10 +166,10 @@ struct Desktop {
     /// The picture that was asked for, and whether it can be shown.
     wallpaper: Option<(String, bool)>,
     panels: Vec<Panel>,
-    /// What they leave to windows.
-    work: Area,
+    /// What they leave to windows, for each monitor.
+    work: Vec<Area>,
     /// The same without those that hide, for what must not be behind one.
-    clear: Area,
+    clear: Vec<Area>,
     editor: Option<Editor>,
     launcher: Option<Launcher>,
     menu: Option<Menu>,
@@ -220,8 +220,8 @@ impl Desktop {
             clicked: None,
             wallpaper: None,
             panels: vec![],
-            work: screen,
-            clear: screen,
+            work: vec![screen],
+            clear: vec![screen],
             editor: None,
             launcher: None,
             menu: None,
@@ -368,7 +368,7 @@ impl Desktop {
         let root = ui.root();
         ui.clear(root);
         self.pins.clear();
-        let (beside, above) = (self.work.x - self.screen.x, self.work.y - self.screen.y);
+        let (beside, above) = (self.work[0].x - self.screen.x, self.work[0].y - self.screen.y);
         // Clear of the panels.
         let room = |ui: &mut Ui, w: i32, h: i32| ui.image(Image::new(1, 1, vec![0]).unwrap(), w as f32, h as f32);
         if above > 0 {
@@ -382,7 +382,7 @@ impl Desktop {
         }
         ui.add(root, columns);
         // Columns from the top left, as many as it takes.
-        let rows = ((self.work.h - 40).max(0) / 110).max(1) as usize;
+        let rows = ((self.work[0].h - 40).max(0) / 110).max(1) as usize;
         let pinned: Vec<&App> =
             settings.desktop.iter().filter_map(|id| self.apps.iter().find(|a| a.id == *id)).collect();
         for some in pinned.chunks(rows) {
@@ -410,18 +410,19 @@ impl Desktop {
     fn open_launcher(&mut self, by: Option<Spot>) -> Result<()> {
         self.close_menu()?;
         self.read_apps()?;
-        let height = 440.min((self.clear.h - 2 * GAP).max(100) as u32);
-        let width = 380.min(self.screen.w as u32);
         let button = self
             .panels
             .iter()
             .enumerate()
             .find_map(|(i, p)| Some((i, p.views.iter().find(|v| v.part == Part::Launcher)?.id)));
         let by = by.or_else(|| button.map(|(i, id)| self.beside(i, id)));
+        let room = by.map_or(self.work[0], |spot| self.clear_at(spot));
+        let height = 440.min((room.h - 2 * GAP).max(100) as u32);
+        let width = 380.min(room.w as u32);
         let (w, h) = (width as i32, height as i32);
         let (x, y) = match by {
             Some(spot) => self.corner(spot, (w, h)),
-            None => (self.work.x + (self.work.w - w) / 2, self.work.y + (self.work.h - h) / 2),
+            None => (room.x + (room.w - w) / 2, room.y + (room.h - h) / 2),
         };
         let window = self.s.open("Launcher", width, height)?;
         self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true, hides: 0, held: false })?;
@@ -536,6 +537,7 @@ impl Desktop {
         self.close_menu()?;
         self.tray.asked = None;
         let window = self.s.open("Menu", 1, 1)?;
+        let room = self.clear_at(spot).h;
         let ui = self.s.ui(window);
         ui.set_class(ui.root(), "menu", true);
         let page = ui.column(0.0);
@@ -577,7 +579,7 @@ impl Desktop {
         ui.add(scroll, page);
         ui.add(ui.root(), scroll);
         let (_, (w, h)) = ui.wanted_size();
-        let h = h.min((self.clear.h - 2 * GAP).max(100) as f32);
+        let h = h.min((room - 2 * GAP).max(100) as f32);
         ui.focus(list.first().map(|e| e.0));
         let w = w.max(150.0);
         self.s.resize(window, w as u32, h as u32)?;
@@ -689,8 +691,8 @@ impl Desktop {
     /// Show the page with this window.
     fn open_switcher(&mut self, id: u32) -> Result<()> {
         let window = self.s.open("Switcher", 1, 1)?;
-        let columns = ((self.work.w as usize).saturating_sub(60) / (THUMBNAIL.0 as usize + 24)).max(1);
-        let rows = (self.work.h as usize / (THUMBNAIL.1 as usize + 60)).max(1);
+        let columns = ((self.work[0].w as usize).saturating_sub(60) / (THUMBNAIL.0 as usize + 24)).max(1);
+        let rows = (self.work[0].h as usize / (THUMBNAIL.1 as usize + 60)).max(1);
         // The one in use, then those in front, like Alt+Tab goes through them.
         let mut list: Vec<Info> = self.windows.iter().rev().cloned().collect();
         list.sort_by_key(|w| !w.focused);
@@ -729,7 +731,8 @@ impl Desktop {
         }
         let (_, (w, h)) = self.s.ui(window).wanted_size();
         self.s.resize(window, w as u32, h as u32)?;
-        let (x, y) = (self.work.x + (self.work.w - w as i32) / 2, self.work.y + (self.work.h - h as i32) / 2);
+        let (x, y) =
+            (self.work[0].x + (self.work[0].w - w as i32) / 2, self.work[0].y + (self.work[0].h - h as i32) / 2);
         self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: false, hides: 0, held: false })?;
         self.switcher = Some(Switcher { window, tiles });
         Ok(())
@@ -778,10 +781,10 @@ impl Desktop {
     }
 
     fn place_toasts(&mut self) -> Result<()> {
-        let mut y = self.work.y + GAP;
+        let mut y = self.work[0].y + GAP;
         for t in &self.toasts {
             let (w, h) = self.s.size(t.window);
-            let x = self.work.right() - w as i32 - GAP;
+            let x = self.work[0].right() - w as i32 - GAP;
             self.s.place(t.window, Shell { level: Level::Overlay, x, y, keyboard: false, hides: 0, held: false })?;
             y += h as i32 + GAP;
         }
@@ -876,7 +879,8 @@ impl Desktop {
                 self.stop_dragging()?;
                 self.place_backgrounds()?;
                 self.show_background()?;
-                self.arrange()?;
+                self.read_names();
+                self.build_panels()?;
                 self.show_editor()?;
             }
             _ => {}

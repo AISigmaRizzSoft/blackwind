@@ -11,6 +11,8 @@ pub type Place = (i32, i32, i32, i32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Monitor {
+    /// By which it is known again. 0 if it has no name.
+    pub id: u32,
     pub area: Area,
     /// The part that isn't taken by panels
     pub work: Area,
@@ -31,6 +33,11 @@ impl Default for Monitors {
     }
 }
 
+/// The id of a monitor with this name, such as `HDMI-A-1`.
+pub fn id_of(name: &str) -> u32 {
+    name.bytes().fold(0x811c_9dc5, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
+}
+
 fn place(a: Area) -> Place {
     (a.x as i32, a.y as i32, a.w as i32, a.h as i32)
 }
@@ -49,8 +56,8 @@ impl Monitor {
         (x.clamp(mx, mx + w - 1), y.clamp(my, my + h - 1))
     }
 
-    fn whole(area: Area) -> Monitor {
-        Monitor { area, work: area }
+    fn whole(id: u32, area: Area) -> Monitor {
+        Monitor { id, area, work: area }
     }
 }
 
@@ -63,8 +70,14 @@ pub fn are_possible(areas: &[Area]) -> bool {
 impl Monitors {
     /// The main one comes first.
     pub fn new(areas: &[Area]) -> Monitors {
-        assert!(!areas.is_empty(), "there is always a monitor");
-        Monitors { all: areas.iter().copied().map(Monitor::whole).collect(), coming: vec![] }
+        Monitors::with_ids(areas.iter().map(|a| (0, *a)))
+    }
+
+    /// The same, for those that have a name.
+    pub fn with_ids(all: impl IntoIterator<Item = (u32, Area)>) -> Monitors {
+        let all: Vec<Monitor> = all.into_iter().map(|(id, area)| Monitor::whole(id, area)).collect();
+        assert!(!all.is_empty(), "there is always a monitor");
+        Monitors { all, coming: vec![] }
     }
 
     /// One that is as large as the screen
@@ -75,15 +88,15 @@ impl Monitors {
     /// Learn from an event. True if something is different now.
     pub fn hear(&mut self, event: &Event) -> bool {
         match *event {
-            Event::Monitor { number, count, area } => {
+            Event::Monitor { number, count, id, area } => {
                 self.coming.truncate(number as usize);
-                self.coming.push(Monitor::whole(area));
+                self.coming.push(Monitor::whole(id, area));
                 if self.coming.len() < count as usize {
                     return false;
                 }
                 // Their free parts follow, and stay until then if nothing else changed.
                 let new = std::mem::take(&mut self.coming);
-                if self.all.iter().map(|m| m.area).eq(new.iter().map(|m| m.area)) {
+                if self.all.iter().map(|m| (m.id, m.area)).eq(new.iter().map(|m| (m.id, m.area))) {
                     return false;
                 }
                 self.all = new;
@@ -163,7 +176,7 @@ mod tests {
 
     /// The main one on the right, and lower.
     fn two() -> Monitors {
-        Monitors::new(&[area(100, 50, 200, 100), area(0, 0, 100, 80)])
+        Monitors::with_ids([(7, area(100, 50, 200, 100)), (id_of("DP-1"), area(0, 0, 100, 80))])
     }
 
     #[test]
@@ -183,7 +196,7 @@ mod tests {
     fn news() {
         let mut m = Monitors::one(10, 10);
         let new = two();
-        let event = |i: usize| Event::Monitor { number: i as u32, count: 2, area: new.all[i].area };
+        let event = |i: usize| Event::Monitor { number: i as u32, count: 2, id: new.all[i].id, area: new.all[i].area };
         assert!(!m.hear(&event(0)) && m.hear(&event(1)));
         assert_eq!(m, new);
         let work = Event::Workspace { monitor: 1, x: 0, y: 5, width: 100, height: 75 };

@@ -602,8 +602,7 @@ which they load, still does.
   it with the methods `monitors` and `arrange`. Each monitor has pictures of its own on the graphics card, so a fast
   one doesn't wait for a slow one. Wayland apps get a `wl_output` for each, X11 apps RANDR and Xinerama, and win32
   programs a display for each, with the main one at 0, 0. `two-monitors.yaml`, `monitors*.yaml` and
-  `testing/vm/screen.py` test it. Still to do: more than one graphics card, panels on each monitor, the same picture
-  on two
+  `testing/vm/screen.py` test it. Still to do: more than one graphics card, the same picture on two
 - Choosing a resolution, scaling, rotation, and turning the monitor off when idle
 - Settings for mice and touchpads, other than selecting windows by hovering. Touchpads tap to click and scroll naturally.
 - The lights on the keyboard, touch screens, drawing tablets and gestures
@@ -639,8 +638,7 @@ which they load, still does.
   small provisional one, which shouldn't grow and needn't stay compatible.
 - Parts made by others, as separate programs that send widgets over the bus
 - Desktop widgets, and icons that can be dragged. Those on the desktop are in the order they were added.
-- Settings for shortcuts, window placement and corners of the screen. Panels and wallpaper per screen need more
-  than one screen first.
+- Settings for shortcuts, window placement and corners of the screen, and a wallpaper for each monitor.
 - Changing the panels with the keyboard alone, other than in the settings file. The editor's own buttons work,
   but selecting a part takes the mouse.
 - Title bars of Linux and Windows apps keep the theme they started with until the next session

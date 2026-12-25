@@ -39,11 +39,6 @@ fn file() -> Option<PathBuf> {
     Some(var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))?.join("blackwind/monitors.yaml"))
 }
 
-/// Something for the desktop to know a monitor by.
-pub fn id_of(name: &str) -> u32 {
-    name.bytes().fold(0x811c_9dc5, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
-}
-
 impl Arrangement {
     pub fn load() -> Arrangement {
         parse(&file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())

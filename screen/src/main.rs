@@ -25,12 +25,12 @@
 //!   needs no sizes. Answers like `monitors`.
 mod arrange;
 
-use arrange::{id_of, Arrangement, Real};
+use arrange::{Arrangement, Real};
 use bwbus::{map, until_session_ends, Bus, Call, Value};
 use bwos::console::{Console, Event, Found, Pointer};
 use bwos::gpu::RenderDevice;
 use bwos::{wait, Access, Channel, SharedMemory, Wait};
-use bwwm::monitors::Monitors;
+use bwwm::monitors::{id_of, Monitors};
 use bwwm::output::{encode, next_whole, Input, Show, FRAMES};
 use bwwm::scene::Card;
 use bwwm::Area;

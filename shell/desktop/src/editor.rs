@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Changing the panels with the mouse. Every change is used and saved at once,
 //! and can be undone until the editor is closed.
-use crate::panels::Area;
+use crate::panels::{Area, Spot};
 use crate::Desktop;
-use bw_app::panels::{self, Edge, Panel, Part};
-use bw_app::{Action, Align, Id, Key, Level, Press, Shell, Ui};
+use bw_app::monitors::id_of;
+use bw_app::panels::{self, Edge, On, Panel, Part};
+use bw_app::{map, Action, Align, Id, Key, Level, Press, Shell, Ui, Value};
 use std::io::Result;
 
 const MAX_UNDO: usize = 100;
@@ -14,6 +15,10 @@ const NEAR: i32 = 24;
 pub struct Editor {
     pub window: u32,
     area: Area,
+    /// Where it was opened, to be on that monitor.
+    spot: Spot,
+    /// The names of the monitors, as far as they have any.
+    names: Vec<Option<String>>,
     chips: Vec<(Id, Part)>,
     /// The panel, and maybe one of its parts by its place in the settings.
     selected: (usize, Option<usize>),
@@ -27,6 +32,9 @@ struct Widgets {
     about_panel: Id,
     panel: Id,
     edges: [Id; 4],
+    /// Which monitors it is on, with a button for each choice.
+    monitors: Id,
+    choices: Vec<(Id, On)>,
     full: Id,
     hides: Id,
     remove_panel: Id,
@@ -60,9 +68,10 @@ struct Drag {
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
     None,
-    /// Before this part of this panel.
+    /// Before this part of the panel that is at this place on the screen.
     Place(usize, usize),
-    Edge(Edge),
+    /// Of the monitor with this number.
+    Edge(Edge, usize),
 }
 
 fn name_of(part: &Part) -> &str {
@@ -145,6 +154,8 @@ fn build(ui: &mut Ui) -> (Vec<(Id, Part)>, Widgets) {
         ui.add(first, b);
         b
     });
+    let (monitors, about) = line(ui, card);
+    ui.set_text(about, "Monitor");
     let (second, whole) = line(ui, card);
     ui.set_text(whole, "Along the whole edge");
     let full = ui.switch(true);
@@ -173,6 +184,8 @@ fn build(ui: &mut Ui) -> (Vec<(Id, Part)>, Widgets) {
         about_panel: card,
         panel,
         edges,
+        monitors,
+        choices: vec![],
         full,
         hides,
         remove_panel,
@@ -197,7 +210,10 @@ impl Desktop {
         let window = self.s.open("Edit panels", 1, 1)?;
         let (chips, w) = build(self.s.ui(window));
         let area = Area::default();
-        self.editor = Some(Editor { window, area, chips, selected: (0, None), undo: vec![], drag: None, w });
+        let (spot, names) = (self.spot, vec![]);
+        self.editor =
+            Some(Editor { window, area, spot, names, chips, selected: (0, None), undo: vec![], drag: None, w });
+        self.read_names();
         self.build_panels()?;
         self.show_editor()
     }
@@ -207,6 +223,17 @@ impl Desktop {
         let Some(e) = self.editor.take() else { return Ok(()) };
         self.s.close(e.window)?;
         self.build_panels()
+    }
+
+    /// Ask what the monitors are called, which only the user has to know.
+    pub fn read_names(&mut self) {
+        let Some(e) = &mut self.editor else { return };
+        // In a window on another desktop there is no such program.
+        let list = self.s.call("screen", "monitors", map([])).map(|r| r.0).unwrap_or(Value::List(vec![]));
+        let names = list.list().unwrap_or_default().iter().filter_map(|m| m.get("name")?.str());
+        let names: Vec<&str> = names.collect();
+        let name = |id: u32| names.iter().find(|n| id_of(n) == id).map(|n| n.to_string());
+        e.names = self.monitors.all().iter().map(|m| name(m.id)).collect();
     }
 
     /// Make the editor match the panels, and keep it in the middle.
@@ -228,6 +255,30 @@ impl Desktop {
             ui.set_on(e.w.full, p.full);
             ui.set_on(e.w.hides, p.hides);
         }
+        // The one it is on is there even if it isn't connected.
+        let mut choices = vec![On::All, On::Main];
+        choices.extend(e.names.iter().flatten().cloned().map(On::Only));
+        choices.extend(panel.map(|p| p.monitor.clone()).filter(|on| !choices.contains(on)));
+        ui.set_visible(e.w.monitors, self.monitors.all().len() > 1 || choices.len() > 3);
+        if !e.w.choices.iter().map(|c| &c.1).eq(&choices) {
+            for (old, _) in e.w.choices.drain(..) {
+                ui.remove(old);
+            }
+            for on in choices {
+                let button = ui.empty_button(Press::Radio);
+                let label = ui.text(match &on {
+                    On::All => "All",
+                    On::Main => "Main",
+                    On::Only(name) => name,
+                });
+                ui.add(button, label);
+                ui.add(e.w.monitors, button);
+                e.w.choices.push((button, on));
+            }
+        }
+        if let Some((button, _)) = e.w.choices.iter().find(|c| Some(&c.1) == panel.map(|p| &p.monitor)) {
+            ui.set_on(*button, true);
+        }
         let app = |id: &String| self.apps.iter().find(|a| a.id == *id).map(|a| a.name.as_str());
         let name = match part {
             Some(Part::App(id)) => app(id).unwrap_or(id),
@@ -244,7 +295,8 @@ impl Desktop {
         ui.set_enabled(e.w.reset, panels != panels::standard());
         let (_, (w, h)) = ui.wanted_size();
         let (w, h) = (w as i32, h as i32);
-        let room = self.clear;
+        let (Spot::Above(x, y) | Spot::Beside(_, Area { x, y, .. })) = e.spot;
+        let room = self.clear[self.monitors.at(x, y)];
         let area = Area { x: room.x + (room.w - w) / 2, y: room.y + (room.h - h) / 2, w, h };
         if std::mem::replace(&mut e.area, area) != area {
             self.s.resize(e.window, w as u32, h as u32)?;
@@ -253,11 +305,11 @@ impl Desktop {
                 Shell { level: Level::Overlay, x: area.x, y: area.y, keyboard: true, hides: 0, held: false },
             )?;
         }
-        for (i, p) in self.panels.iter().enumerate() {
+        for p in &self.panels {
             let ui = self.s.ui(p.window);
-            ui.set_class(ui.root(), "selected", e.selected == (i, None));
+            ui.set_class(ui.root(), "selected", e.selected == (p.which, None));
             for v in &p.views {
-                ui.set_class(v.id, "selected", e.selected == (i, Some(v.at)));
+                ui.set_class(v.id, "selected", e.selected == (p.which, Some(v.at)));
             }
         }
         Ok(())
@@ -313,6 +365,14 @@ impl Desktop {
                     p.hides = on;
                 }
             }),
+            Action::Toggled(id, _) if e.w.choices.iter().any(|c| c.0 == id) => {
+                let on = e.w.choices.iter().find(|c| c.0 == id).map(|c| c.1.clone()).unwrap_or_default();
+                self.change(|all| {
+                    if let Some(p) = all.get_mut(panel) {
+                        p.monitor = on;
+                    }
+                })
+            }
             Action::Toggled(id, _) => {
                 let Some(i) = e.w.edges.iter().position(|b| *b == id) else { return Ok(()) };
                 self.change(|all| {
@@ -332,10 +392,10 @@ impl Desktop {
                 self.change(|all| *all = panels::standard())
             }
             Action::Clicked(id) if id == e.w.add_panel => {
-                let used = |e: &Edge| self.panels.iter().any(|p| p.edge == *e);
+                let used = |e: &Edge| self.panels.iter().any(|p| p.monitor == 0 && p.edge == *e);
                 let edge = Edge::ALL.into_iter().find(|e| !used(e)).unwrap_or(Edge::Top);
-                self.select(self.panels.len(), None);
-                self.change(|all| all.push(Panel { edge, full: true, hides: false, parts: vec![] }))
+                self.select(self.s.settings().panels.len(), None);
+                self.change(|all| all.push(Panel { edge, monitor: On::Main, full: true, hides: false, parts: vec![] }))
             }
             Action::Clicked(id) if id == e.w.remove_panel => {
                 e.selected.1 = None;
@@ -382,12 +442,12 @@ impl Desktop {
         let part = |id: Id| p.views.iter().find(|v| v.id == id).map(|v| v.at);
         match action {
             Action::Clicked(id) => {
-                let part = part(id);
-                self.select(panel, part);
+                let (which, part) = (p.which, part(id));
+                self.select(which, part);
                 self.show_editor()
             }
             Action::Drag(id, x, y) => {
-                let what = part(id).map_or(What::Panel(panel), |at| What::Part(panel, at));
+                let what = part(id).map_or(What::Panel(p.which), |at| What::Part(p.which, at));
                 let (window, x, y) = (p.window, x as i32 + p.area.x, y as i32 + p.area.y);
                 self.drag(what, window, x, y)
             }
@@ -417,7 +477,10 @@ impl Desktop {
             let label = ui.text("");
             ui.add(ui.root(), label);
             let source = match what {
-                What::Part(p, at) => self.panels[p].views.iter().find(|v| v.at == at).map(|v| v.id),
+                What::Part(_, at) => {
+                    let panel = self.panels.iter().find(|p| p.window == from);
+                    panel.and_then(|p| p.views.iter().find(|v| v.at == at)).map(|v| v.id)
+                }
                 _ => None,
             };
             if let Some(id) = source {
@@ -427,14 +490,23 @@ impl Desktop {
             self.editor.as_mut().unwrap().drag = Some(drag);
         }
         let target = match &what {
-            What::Panel(_) => Target::Edge(self.nearest_edge(x, y)),
+            What::Panel(p) => self.edge_at(*p, x, y),
             _ => self.place_at(x, y),
         };
         let panels = &self.s.settings().panels;
         let text = match (&what, target) {
-            (What::Panel(p), Target::Edge(e)) if self.panels[*p].edge == e => "Panel".to_string(),
-            (_, Target::Edge(e)) => format!("Panel to the {}", e.name()),
-            (What::Part(p, at), _) => {
+            (What::Panel(p), Target::Edge(edge, monitor)) => {
+                let on = self.moved_to(&panels[*p].monitor, monitor);
+                match (on == panels[*p].monitor, edge == panels[*p].edge) {
+                    (true, true) => "Panel".to_string(),
+                    (true, false) => format!("Panel to the {}", edge.name()),
+                    (false, _) => {
+                        let name = self.name_of_monitor(monitor).map_or("", String::as_str);
+                        format!("Panel to the {} of {name}", edge.name())
+                    }
+                }
+            }
+            (What::Part(p, at), Target::None | Target::Place(..)) => {
                 let part = &panels[*p].parts[*at];
                 let app = self.apps.iter().find(|a| matches!(part, Part::App(id) if *id == a.id));
                 let name = app.map_or(name_of(part), |a| &a.name);
@@ -444,8 +516,8 @@ impl Desktop {
                     name.to_string()
                 }
             }
-            (What::New(part), _) => name_of(part).to_string(),
-            (What::Panel(_), _) => String::new(),
+            (What::New(part), Target::None | Target::Place(..)) => name_of(part).to_string(),
+            (What::Panel(_), _) | (_, Target::Edge(..)) => String::new(),
         };
         self.mark(target)?;
         let Some(d) = self.editor.as_mut().and_then(|e| e.drag.as_mut()) else { return Ok(()) };
@@ -470,10 +542,34 @@ impl Desktop {
         self.s.place(d.ghost, Shell { level: Level::Overlay, x, y, keyboard: false, hides: 0, held: false })
     }
 
-    fn nearest_edge(&self, x: i32, y: i32) -> Edge {
-        let Area { w, h, .. } = self.screen;
-        // On another monitor, the side that is next to it.
-        let (x, y) = ((x - self.screen.x).clamp(0, w), (y - self.screen.y).clamp(0, h));
+    fn name_of_monitor(&self, monitor: usize) -> Option<&String> {
+        self.editor.as_ref()?.names.get(monitor)?.as_ref()
+    }
+
+    /// Where a panel belongs after the user dropped it on this monitor.
+    fn moved_to(&self, from: &On, monitor: usize) -> On {
+        match (from, self.name_of_monitor(monitor)) {
+            (On::All, _) | (_, None) => from.clone(),
+            (On::Main, _) if monitor == 0 => On::Main,
+            (_, Some(name)) => On::Only(name.clone()),
+        }
+    }
+
+    /// The nearest edge, for this panel.
+    fn edge_at(&self, panel: usize, x: i32, y: i32) -> Target {
+        let mut monitor = self.monitors.at(x, y);
+        let here = |p: &&crate::panels::Panel| p.which == panel;
+        if self.name_of_monitor(monitor).is_none() && !self.panels.iter().filter(here).any(|p| p.monitor == monitor) {
+            // It can't go there. Take the side that is next to it.
+            monitor = self.panels.iter().find(here).map_or(0, |p| p.monitor);
+        }
+        let on = Area::from(self.monitors.all()[monitor].place());
+        Target::Edge(Desktop::nearest_edge(on, x, y), monitor)
+    }
+
+    fn nearest_edge(on: Area, x: i32, y: i32) -> Edge {
+        let Area { w, h, .. } = on;
+        let (x, y) = ((x - on.x).clamp(0, w), (y - on.y).clamp(0, h));
         // Relative to the size, or a wide screen would hardly have sides.
         let far = |e: &Edge| match e {
             Edge::Top => y * w,
@@ -495,7 +591,7 @@ impl Desktop {
                 return Target::Place(panel, *at);
             }
         }
-        Target::Place(panel, self.s.settings().panels[panel].parts.len())
+        Target::Place(panel, self.s.settings().panels[self.panels[panel].which].parts.len())
     }
 
     /// Show where it would go.
@@ -538,12 +634,17 @@ impl Desktop {
 
     fn drop_dragged(&mut self) -> Result<()> {
         let Some(d) = self.editor.as_ref().and_then(|e| e.drag.as_ref()) else { return Ok(()) };
-        let (what, target) = (d.what.clone(), d.target);
+        let (what, mut target) = (d.what.clone(), d.target);
+        // From here on, this is about the settings.
+        if let Target::Place(panel, _) = &mut target {
+            *panel = self.panels[*panel].which;
+        }
         self.stop_dragging()?;
         match (what, target) {
-            (What::Panel(p), Target::Edge(edge)) => {
+            (What::Panel(p), Target::Edge(edge, monitor)) => {
                 self.select(p, None);
-                self.change(|all| all[p].edge = edge)
+                let on = self.moved_to(&self.s.settings().panels[p].monitor, monitor);
+                self.change(|all| (all[p].edge, all[p].monitor) = (edge, on))
             }
             (What::New(part), Target::Place(p, at)) => {
                 self.select(p, Some(at));

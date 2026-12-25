@@ -222,7 +222,7 @@ impl Output {
             }
         }
         if let Some((areas, ids)) = monitors {
-            let new = Monitors::new(&areas);
+            let new = Monitors::with_ids(ids.iter().copied().zip(areas));
             let (w, h) = new.around();
             if new != self.monitors {
                 // Their numbers may mean others now.

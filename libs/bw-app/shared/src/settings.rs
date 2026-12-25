@@ -122,7 +122,7 @@ pub(crate) fn folder() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use interface::panels::{Edge, Panel, Part};
+    use interface::panels::{Edge, On, Panel, Part};
 
     #[test]
     fn files() {
@@ -141,8 +141,8 @@ mod tests {
         let s = Settings { wallpaper: "/a \"b\"\\: é\n#".into(), desktop: vec!["x y".into(), "yes".into()], ..s };
         let parts = vec![Part::Space, Part::App("a: \"b\"".into()), Part::Session];
         let panels = vec![
-            Panel { edge: Edge::Left, full: false, hides: true, parts },
-            Panel { edge: Edge::Top, full: true, hides: false, parts: vec![] },
+            Panel { edge: Edge::Left, monitor: On::Only("a: \"b".into()), full: false, hides: true, parts },
+            Panel { edge: Edge::Top, monitor: On::All, full: true, hides: false, parts: vec![] },
         ];
         let s = Settings { theme: "My: own".into(), panels, ..s };
         assert_eq!(parse(&write(&s)), s);
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(parse(&write(&none)), none);
         let some = "version: 2\npanels: [5, {edge: up}, {edge: top, parts: [clock, future, {app: 1}, {app: x}]}]";
         let parts = vec![Part::Clock, Part::App("x".into())];
-        assert_eq!(parse(some).panels, [Panel { edge: Edge::Top, full: true, hides: false, parts }]);
+        assert_eq!(parse(some).panels, [Panel { edge: Edge::Top, monitor: On::Main, full: true, hides: false, parts }]);
         let old = |parts: &str| parse(&format!("panels: [{{edge: left}}, {{edge: top, parts: [{parts}]}}]")).panels;
         assert_eq!(old("clock, session")[1].parts, [Part::Tray, Part::Clock, Part::Session]);
         assert_eq!(old("session, tray")[1].parts, [Part::Session, Part::Tray]);

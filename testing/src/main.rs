@@ -113,6 +113,21 @@ impl Session {
 }
 
 /// Retry until `check` returns no complaint. Returns the last complaint.
+/// The same for the bus.
+fn value(y: &Yaml) -> Result<Value, String> {
+    Ok(match y {
+        Yaml::String(s) => s.as_str().into(),
+        Yaml::Integer(i) => (*i).into(),
+        Yaml::Boolean(b) => (*b).into(),
+        Yaml::Array(all) => Value::List(all.iter().map(value).collect::<Result<_, _>>()?),
+        Yaml::Hash(all) => {
+            let one = |(k, v): (&Yaml, &Yaml)| Ok((k.as_str().ok_or("names must be text")?.into(), value(v)?));
+            Value::Map(all.iter().map(one).collect::<Result<_, String>>()?)
+        }
+        _ => return Err("only text, whole numbers, true, false, lists and maps can be sent".into()),
+    })
+}
+
 fn eventually(mut check: impl FnMut() -> Res<Option<String>>) -> Res<()> {
     let deadline = Instant::now() + TIME_LIMIT;
     loop {
@@ -250,12 +265,7 @@ fn step(s: &mut Session, name: &str, arg: &Yaml, dir: &Path, stem: &str, update:
         }
         "call" => {
             // Any method of any program, e.g. {program: shell, member: notify, title: Hi}
-            let mut body = map([]);
-            for (k, v) in arg.as_hash().into_iter().flatten() {
-                let (Value::Map(m), Some(k)) = (&mut body, k.as_str()) else { return Err("names must be text".into()) };
-                let v = v.as_str().map(Value::from).or(v.as_i64().map(Value::from)).or(v.as_bool().map(Value::from));
-                m.insert(k.into(), v.ok_or(format!("{k} must be text, a number or true/false"))?);
-            }
+            let body = value(arg)?;
             let (program, member) = (text(arg, "program")?, text(arg, "member")?);
             s.bus.call(program, member, body, &[]).map(drop).map_err(|e| format!("{program}: {e}"))
         }

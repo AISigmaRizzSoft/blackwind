@@ -431,6 +431,8 @@ pub enum Event {
     Monitor {
         number: u32,
         count: u32,
+        /// See [`monitors::id_of`].
+        id: u32,
         area: Area,
     },
     /// Size of the screen that all monitors are on. Sent after the monitors.
@@ -556,7 +558,7 @@ impl Event {
             Event::Settled { window } => [27, window, 0, 0, 0, 0],
             Event::Workspace { monitor, x, y, width, height } => [28, monitor, x as u32, y as u32, width, height],
             Event::Direct { direct } => [29, 0, direct as u32, 0, 0, 0],
-            Event::Monitor { number, count, area: a } => [30, number << 16 | count, a.x, a.y, a.w, a.h],
+            Event::Monitor { number, count, id, area: a } => [30, number << 16 | count, a.x, a.y, a.w << 16 | a.h, id],
         }
     }
 
@@ -593,8 +595,8 @@ impl Event {
             28 => Event::Workspace { monitor: window, x: a as i32, y: b as i32, width: c, height: d },
             29 => Event::Direct { direct: a != 0 },
             30 => {
-                let area = Area { x: a, y: b, w: c, h: d };
-                Event::Monitor { number: window >> 16, count: window & 0xffff, area }
+                let area = Area { x: a, y: b, w: c >> 16, h: c & 0xffff };
+                Event::Monitor { number: window >> 16, count: window & 0xffff, id: d, area }
             }
             _ => return None,
         })

@@ -2,7 +2,8 @@
 //! The panels: what is on them, how large they are, and where they go.
 use crate::tray::Icon;
 use crate::{Desktop, Do, GAP};
-use bw_app::panels::{Edge, Part};
+use bw_app::monitors::id_of;
+use bw_app::panels::{self, Edge, On, Part};
 use bw_app::{Action, Align, Id, Level, Press, Shell};
 use std::io::Result;
 
@@ -59,8 +60,13 @@ pub struct View {
     pub kind: Kind,
 }
 
+/// On one monitor. The same panel can be on several.
 pub struct Panel {
     pub window: u32,
+    /// Its place in the settings.
+    pub which: usize,
+    /// The number of the monitor.
+    pub monitor: usize,
     pub edge: Edge,
     full: bool,
     hides: bool,
@@ -81,22 +87,43 @@ pub enum Spot {
     Beside(Edge, Area),
 }
 
+/// Where to show panels, on monitors with these ids: the numbers of a panel and of a
+/// monitor. The user always has one, even if none of theirs belongs on these monitors.
+fn spread(panels: &[panels::Panel], ids: &[u32]) -> Vec<(usize, usize)> {
+    let on = |p: &panels::Panel| match &p.monitor {
+        On::Main => vec![0],
+        On::All => (0..ids.len()).collect(),
+        On::Only(name) => ids.iter().position(|id| *id == id_of(name)).into_iter().collect(),
+    };
+    let each = panels.iter().enumerate();
+    let shown: Vec<_> = each.flat_map(|(i, p)| on(p).into_iter().map(move |m| (i, m))).collect();
+    match shown.is_empty() {
+        true => (0..panels.len()).map(|i| (i, 0)).collect(),
+        false => shown,
+    }
+}
+
 impl Desktop {
     /// Fill the panels as the settings say.
     pub fn build_panels(&mut self) -> Result<()> {
-        let wanted = self.s.settings().panels.clone();
+        let all = self.s.settings().panels.clone();
+        let ids: Vec<u32> = self.monitors.all().iter().map(|m| m.id).collect();
+        let wanted = spread(&all, &ids);
         let editing = self.editor.is_some();
         while self.panels.len() > wanted.len() {
             let gone = self.panels.pop().unwrap();
             self.s.close(gone.window)?;
         }
-        for (i, panel) in wanted.iter().enumerate() {
+        for (i, (which, monitor)) in wanted.into_iter().enumerate() {
+            let panel = &all[which];
             if i == self.panels.len() {
                 let window = self.s.open("Panel", 1, 1)?;
                 let bar = self.s.ui(window).root();
                 let (edge, area) = (panel.edge, Area::default());
                 self.panels.push(Panel {
                     window,
+                    which,
+                    monitor,
                     edge,
                     full: true,
                     hides: false,
@@ -133,7 +160,7 @@ impl Desktop {
             // Something else than where it is may be different.
             let same = (hides, editing) == (self.panels[i].hides, self.panels[i].held);
             let area = if same { self.panels[i].area } else { Area::default() };
-            self.panels[i] = Panel { window, edge, full, hides, held: editing, area, bar, views };
+            self.panels[i] = Panel { window, which, monitor, edge, full, hides, held: editing, area, bar, views };
         }
         self.show_time();
         self.show_tasks()?;
@@ -205,11 +232,28 @@ impl Desktop {
     /// Give every panel its size and place. The first ones get the corners, and
     /// short ones never cut anything off the long ones.
     pub fn arrange(&mut self) -> Result<()> {
-        let Area { w: sw, h: sh, .. } = self.screen;
-        let mut free = self.screen;
+        let screens: Vec<Area> = self.monitors.all().iter().map(|m| Area::from(m.place())).collect();
+        self.clear.clear();
+        let mut works = vec![];
+        for (monitor, screen) in screens.into_iter().enumerate() {
+            works.push(self.arrange_on(monitor, screen)?);
+        }
+        // The rest is on the main one.
+        let old = std::mem::replace(&mut self.work, works);
+        if old.first() != self.work.first() {
+            self.show_icons();
+            self.place_toasts()?;
+        }
+        Ok(())
+    }
+
+    /// Returns what windows can use.
+    fn arrange_on(&mut self, monitor: usize, screen: Area) -> Result<Area> {
+        let Area { w: sw, h: sh, .. } = screen;
+        let mut free = screen;
         // Those that hide go on top of windows, next to the ones that stay.
         let mut work = None;
-        let mut order: Vec<usize> = (0..self.panels.len()).collect();
+        let mut order: Vec<usize> = (0..self.panels.len()).filter(|i| self.panels[*i].monitor == monitor).collect();
         order.sort_by_key(|i| (self.panels[*i].hides, !self.panels[*i].full));
         for i in order {
             let Panel { window, edge, full, hides, held, .. } = self.panels[i];
@@ -250,13 +294,8 @@ impl Desktop {
                 self.s.place(window, Shell { level: Level::Panel, x, y, keyboard: false, hides, held })?;
             }
         }
-        self.clear = free;
-        let work = work.unwrap_or(free);
-        if std::mem::replace(&mut self.work, work) != work {
-            self.show_icons();
-            self.place_toasts()?;
-        }
-        Ok(())
+        self.clear.push(free);
+        Ok(work.unwrap_or(free))
     }
 
     pub fn show_time(&mut self) {
@@ -386,17 +425,15 @@ impl Desktop {
         )
     }
 
+    /// What panels leave free on the monitor where this is.
+    pub fn clear_at(&self, spot: Spot) -> Area {
+        let (Spot::Above(x, y) | Spot::Beside(_, Area { x, y, .. })) = spot;
+        self.clear[self.monitors.at(x, y)]
+    }
+
     /// The top left corner for something of this size, as near as it fits.
     pub fn corner(&self, spot: Spot, (w, h): (i32, i32)) -> (i32, i32) {
-        let near = match spot {
-            Spot::Above(x, y) => (x, y),
-            Spot::Beside(_, a) => (a.x, a.y),
-        };
-        let work = match self.monitors.at(near.0, near.1) {
-            0 => self.clear,
-            // It has no panels.
-            i => Area::from(self.monitors.all()[i].place()),
-        };
+        let work = self.clear_at(spot);
         let (x, y) = match spot {
             Spot::Above(x, y) => (x, y - h),
             Spot::Beside(Edge::Bottom, a) => (a.x, a.y - GAP - h),
@@ -456,7 +493,8 @@ impl Desktop {
             }
             Part::App(app) if !menu => self.start(&app),
             Part::App(app) => {
-                let entries = vec![("Open", Do::Start(app)), ("Remove from panel", Do::Unplace(panel, at))];
+                let entries =
+                    vec![("Open", Do::Start(app)), ("Remove from panel", Do::Unplace(self.panels[panel].which, at))];
                 self.open_menu(spot, entries)
             }
             _ => self.open_menu(spot, vec![("Edit panels…", Do::Edit)]),
@@ -471,5 +509,20 @@ impl Desktop {
         entries.push(("Edit panels…", Do::Edit));
         entries.push(("Log out…", Do::AskToLogOut));
         entries
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitors() {
+        let on = |monitor: &str| panels::Panel { monitor: On::named(monitor), ..panels::standard().remove(0) };
+        let ids = [id_of("B"), id_of("A")];
+        assert_eq!(spread(&[on("all"), on("main"), on("A")], &ids), [(0, 0), (0, 1), (1, 0), (2, 1)]);
+        assert_eq!(spread(&[on("gone"), on("A")], &ids), [(1, 1)]);
+        assert_eq!(spread(&[on("gone"), on("A")], &[0]), [(0, 0), (1, 0)]);
+        assert_eq!(spread(&[], &ids), []);
     }
 }
