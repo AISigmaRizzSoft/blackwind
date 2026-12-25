@@ -2,7 +2,7 @@
 //! Drawing. Everything is a rounded rectangle, a shadow of one, or a glyph.
 use crate::driven::Drawing;
 use crate::input::{cursor_x, line_in, text_left};
-use crate::style::{Color, Gradient, Shadow, Sides, Style};
+use crate::style::{Color, Extent, Gradient, Picture, PictureSize, Shadow, Sides, Style};
 use crate::tree::{Id, Image, Kind, Rect, Ui};
 use cosmic_text::{Buffer, Cursor};
 
@@ -56,36 +56,58 @@ fn fit(radius: [f32; 4], r: &Rect) -> [f32; 4] {
     radius.map(|v| v * shrink)
 }
 
-impl Gradient {
-    fn at(&self, t: f32) -> Color {
-        let after = self.stops.iter().position(|s| s.0 > t).unwrap_or(self.stops.len());
-        match (after.checked_sub(1).map(|i| self.stops[i]), self.stops.get(after)) {
-            (Some((a, from)), Some((b, to))) => {
-                let part = (t - a) / (b - a);
-                Color(std::array::from_fn(|i| from.0[i] + (to.0[i] - from.0[i]) * part))
-            }
-            (Some((_, c)), None) => c,
-            (None, Some((_, c))) => *c,
-            (None, None) => Color::TRANSPARENT,
+fn between(stops: &[(f32, Color)], t: f32) -> Color {
+    let after = stops.iter().position(|s| s.0 > t).unwrap_or(stops.len());
+    match (after.checked_sub(1).map(|i| stops[i]), stops.get(after)) {
+        (Some((a, from)), Some((b, to))) => {
+            let part = (t - a) / (b - a);
+            Color(std::array::from_fn(|i| from.0[i] + (to.0[i] - from.0[i]) * part))
         }
+        (Some((_, c)), None) => c,
+        (None, Some((_, c))) => *c,
+        (None, None) => Color::TRANSPARENT,
+    }
+}
+
+impl Gradient {
+    /// Where the colors are, from 0 to 1, if it's this long.
+    fn places(&self, length: f32, scale: f32) -> Vec<(f32, Color)> {
+        let last = self.stops.len().saturating_sub(1);
+        let known = |i: usize| match self.stops[i].0 {
+            Extent::Auto => (i == 0).then_some(0.0).or((i == last).then_some(1.0)),
+            Extent::Px(v) => Some(v * scale / length.max(1.0)),
+            Extent::Part(p) => Some(p),
+        };
+        let mut out: Vec<(f32, Color)> = vec![];
+        for (i, (_, color)) in self.stops.iter().enumerate() {
+            let before = out.last().map_or(0.0, |s| s.0);
+            // Others share the way to the next one that has a place.
+            let at = known(i).unwrap_or_else(|| {
+                let (steps, next) = (i + 1..=last).find_map(|j| Some((j - i + 1, known(j)?))).unwrap_or((1, 1.0));
+                before + (next.max(before) - before) / steps as f32
+            });
+            out.push((at.max(before), *color));
+        }
+        out
     }
 
     /// Color at each point of a box.
-    fn over(&self, r: Rect) -> impl Fn(f32, f32) -> Color + '_ {
+    fn over(&self, r: Rect, scale: f32) -> impl Fn(f32, f32) -> Color {
         let (sin, cos) = self.angle.to_radians().sin_cos();
         // Corners get exactly the first and last color.
         let length = (r.w * sin).abs() + (r.h * cos).abs();
         let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let stops = self.places(length, scale);
         // Looking colors up is much faster, but only worth it for large areas.
         // Every half pixel is close enough even for hard edges.
         let last = if length > 256.0 { (length * 2.0).min(8192.0) } else { 0.0 };
-        let table: Vec<Color> = (0..=last as usize).map(|i| self.at(i as f32 / last)).collect();
+        let table: Vec<Color> = (0..=last as usize).map(|i| between(&stops, i as f32 / last)).collect();
         move |x, y| {
             let t = ((x - cx) * sin - (y - cy) * cos) / length.max(1.0) + 0.5;
             if last > 0.0 {
                 table[((t * last + 0.5) as usize).min(table.len() - 1)]
             } else {
-                self.at(t)
+                between(&stops, t)
             }
         }
     }
@@ -228,7 +250,7 @@ impl Canvas<'_> {
     }
 
     /// Background, border, shadows and outline of a box given in layout units.
-    fn decorate(&mut self, r: Rect, s: &Style, clip: Rect) {
+    fn decorate(&mut self, r: Rect, s: &Style, clip: Rect, find: &dyn Fn(&str) -> Option<Image>) {
         let r = self.scaled(r);
         if r.w <= 0.0 || r.h <= 0.0 {
             return;
@@ -240,10 +262,7 @@ impl Canvas<'_> {
         if s.background.is_visible() {
             self.fill_plain(r, radius, clip, s.background);
         }
-        if let Some(g) = &s.gradient {
-            let color = g.over(r);
-            self.fill(r, radius, clip, |x, y| color(x, y));
-        }
+        self.backdrop(r, radius, s, clip, find);
         let widths = s.border.0.map(|w| self.thickness(w));
         for shadow in s.shadows.iter().rev().filter(|s| s.inset) {
             let least = widths.iter().fold(f32::MAX, |a, b| a.min(*b));
@@ -273,6 +292,84 @@ impl Canvas<'_> {
                 let p = image.pixels[row + (x as f32 - at.x) as usize];
                 let to = &mut self.pixels[y * width + x];
                 *to = if p >> 24 == 255 { p } else { over(p, *to) };
+            }
+        }
+    }
+
+    /// Pictures that a style sheet puts behind a node.
+    fn backdrop(&mut self, r: Rect, radius: [f32; 4], s: &Style, clip: Rect, find: &dyn Fn(&str) -> Option<Image>) {
+        let b = &*s.backdrop;
+        let widths = s.border.0.map(|w| self.thickness(w));
+        let area = r.shrink(widths);
+        if area.w <= 0.0 || area.h <= 0.0 {
+            return;
+        }
+        for (i, p) in b.pictures.iter().enumerate().rev() {
+            let image = match p {
+                Picture::Url(u) => match find(u) {
+                    Some(i) => Some(i),
+                    None => continue,
+                },
+                Picture::Gradient(_) => None,
+            };
+            let own = image.as_ref().map(|i| (i.width as f32 * self.scale, i.height() as f32 * self.scale));
+            let size = (!b.sizes.is_empty()).then(|| b.sizes[i % b.sizes.len()]);
+            let whole = (area.w, area.h);
+            let fitted = |cover: bool| {
+                own.map_or(whole, |(w, h)| {
+                    let (x, y) = (area.w / w, area.h / h);
+                    let by = if cover { x.max(y) } else { x.min(y) };
+                    (w * by, h * by)
+                })
+            };
+            let given = |e: Extent, all: f32| match e {
+                Extent::Px(v) => Some(v * self.scale),
+                e => e.of(all),
+            };
+            let (w, h) = match size {
+                Some(PictureSize::Cover) => fitted(true),
+                Some(PictureSize::Contain) => fitted(false),
+                Some(PictureSize::Sides(w, h)) => match (given(w, area.w), given(h, area.h), own) {
+                    (Some(w), Some(h), _) => (w, h),
+                    (Some(w), None, Some((iw, ih))) => (w, ih * w / iw),
+                    (None, Some(h), Some((iw, ih))) => (iw * h / ih, h),
+                    (w, h, None) => (w.unwrap_or(area.w), h.unwrap_or(area.h)),
+                    (None, None, Some(own)) => own,
+                },
+                None => own.unwrap_or(whole),
+            };
+            let (w, h) = (w.round().max(1.0), h.round().max(1.0));
+            let zero = Extent::Part(0.0);
+            let (px, py) = if b.places.is_empty() { (zero, zero) } else { b.places[i % b.places.len()] };
+            let x = area.x + given(px, area.w - w).unwrap_or(0.0).round();
+            let y = area.y + given(py, area.h - h).unwrap_or(0.0).round();
+            let repeat = if b.repeats.is_empty() { (true, true) } else { b.repeats[i % b.repeats.len()] };
+            // Without a border the edge is smooth where the corners are.
+            let mut inside = if widths == [0.0; 4] { clip } else { clip.overlap(&r) };
+            if !repeat.0 {
+                inside = inside.overlap(&Rect { x, w, ..r });
+            }
+            if !repeat.1 {
+                inside = inside.overlap(&Rect { y, h, ..r });
+            }
+            match (p, &image) {
+                (Picture::Gradient(g), _) => {
+                    let color = g.over(Rect { x, y, w, h }, self.scale);
+                    if (w, h) == whole && (x, y) == (area.x, area.y) && widths == [0.0; 4] {
+                        self.fill(r, radius, inside, color);
+                    } else {
+                        self.fill(r, radius, inside, |a, b| {
+                            color(x + (a - x).rem_euclid(w), y + (b - y).rem_euclid(h))
+                        });
+                    }
+                }
+                (_, Some(image)) => {
+                    let (sx, sy) = (image.width as f32 / w, image.height() as f32 / h);
+                    self.fill(r, radius, inside, |a, b| {
+                        image.near((a - x).rem_euclid(w) * sx, (b - y).rem_euclid(h) * sy, sx, sy)
+                    });
+                }
+                _ => {}
             }
         }
     }
@@ -396,7 +493,41 @@ impl Canvas<'_> {
     }
 }
 
+impl Image {
+    /// The color around a point, averaged over what a pixel covers.
+    fn near(&self, x: f32, y: f32, sx: f32, sy: f32) -> Color {
+        let n = |s: f32| (s.ceil() as usize).clamp(if s == 1.0 { 1 } else { 2 }, 6);
+        let (nx, ny, mut sum) = (n(sx), n(sy), [0.0; 4]);
+        for j in 0..ny {
+            for i in 0..nx {
+                let at = |v: f32, i: usize, n: usize, s: f32, size: usize| {
+                    ((v + ((i as f32 + 0.5) / n as f32 - 0.5) * s).max(0.0) as usize).min(size - 1)
+                };
+                let p = self.pixels[at(y, j, ny, sy, self.height()) * self.width + at(x, i, nx, sx, self.width)];
+                [16, 8, 0, 24].iter().zip(&mut sum).for_each(|(s, v)| *v += (p >> s & 255) as f32);
+            }
+        }
+        let a = sum[3].max(0.01);
+        Color([sum[0] / a, sum[1] / a, sum[2] / a, sum[3] / ((nx * ny) as f32 * 255.0)].map(|v| v.min(1.0)))
+    }
+}
+
 impl Ui {
+    /// Who gets the pictures that style sheets name. They are only asked once for each.
+    pub fn set_picture_source(&mut self, find: impl Fn(&str) -> Option<Image> + 'static) {
+        self.pictures = (Some(Box::new(find)), Default::default());
+        self.redraw = true;
+    }
+    fn picture_at(&self, url: &str) -> Option<Image> {
+        let find = self.pictures.0.as_ref()?;
+        if let Some(known) = self.pictures.1.borrow().get(url) {
+            return known.clone();
+        }
+        let found = find(url);
+        self.pictures.1.borrow_mut().insert(url.into(), found.clone());
+        found
+    }
+
     /// Whether [`Ui::paint`] would draw something different from last time.
     /// Call [`Ui::layout`] first.
     pub fn needs_paint(&self) -> bool {
@@ -420,9 +551,9 @@ impl Ui {
     }
 
     /// Everywhere a widget and what is in it draw.
-    fn reach(&self, id: Id, scale: f32) -> Rect {
+    pub(crate) fn reach(&self, id: Id, scale: f32) -> Rect {
         let n = self.node(id);
-        if !n.visible {
+        if !n.visible || n.elsewhere {
             return Rect { w: 0.0, h: 0.0, ..n.rect };
         }
         let shadows = n.style.shadows.iter().filter(|s| !s.inset);
@@ -443,7 +574,7 @@ impl Ui {
     fn paint_node(&mut self, id: Id, canvas: &mut Canvas, clip: Rect) {
         let n = self.node(id);
         let fade = n.style.opacity * n.fade;
-        if !n.visible || fade <= 0.0 {
+        if !n.visible || n.elsewhere || fade <= 0.0 {
             return;
         }
         if fade >= 1.0 {
@@ -475,7 +606,7 @@ impl Ui {
         self.lay_out_entry(id);
         let n = self.node(id);
         let (style, area, focused) = (n.style.clone(), n.content(), self.focus == Some(id));
-        canvas.decorate(n.rect, &style, clip);
+        canvas.decorate(n.rect, &style, clip, &|url| self.picture_at(url));
         if let Some(image) = &n.backdrop {
             canvas.image(n.rect, &style, image, true, clip);
         }
@@ -506,16 +637,16 @@ impl Ui {
                 let part = n.part("slider");
                 let x = if *on { area.x + area.w / 2.0 } else { area.x };
                 let half = Rect { x, w: area.w / 2.0, ..area };
-                canvas.decorate(half.shrink(part.margin.0), part, clip);
+                canvas.decorate(half.shrink(part.margin.0), part, clip, &|_| None);
             }
             Kind::Slider { min, max, value, .. } => {
                 let [trough, highlight, handle] = ["trough", "highlight", "slider"].map(|p| n.part(p));
                 let at = ((value - min) / (max - min)) as f32 * (area.w - handle.min_width);
                 let line = |x: f32, w: f32, h: f32| Rect { x: area.x + x, y: area.y + (area.h - h) / 2.0, w, h };
-                canvas.decorate(line(0.0, area.w, trough.min_height), trough, clip);
+                canvas.decorate(line(0.0, area.w, trough.min_height), trough, clip, &|_| None);
                 let half = handle.min_width / 2.0;
-                canvas.decorate(line(0.0, at + half, trough.min_height), highlight, clip);
-                canvas.decorate(line(at, handle.min_width, handle.min_height), handle, clip);
+                canvas.decorate(line(0.0, at + half, trough.min_height), highlight, clip, &|_| None);
+                canvas.decorate(line(at, handle.min_width, handle.min_height), handle, clip, &|_| None);
             }
             Kind::Entry(f) => {
                 let (shown, cursor) = f.shown();
@@ -532,7 +663,9 @@ impl Ui {
                 };
                 let chosen = f.selection();
                 if !chosen.is_empty() && f.preedit.0.is_empty() {
-                    spans(chosen.start, chosen.end).iter().for_each(|r| canvas.decorate(*r, selection, clip));
+                    spans(chosen.start, chosen.end)
+                        .iter()
+                        .for_each(|r| canvas.decorate(*r, selection, clip, &|_| None));
                 }
                 // A line below text that isn't finished.
                 let thin = 1.0 / canvas.scale.min(1.0);
@@ -574,7 +707,7 @@ impl Ui {
         canvas.drawings(&above, corner, inner_clip);
         if let Some(bar) = bar {
             let look = Style { background: style.color.fade(0.3), radius: Sides([2.0; 4]), ..Style::default() };
-            canvas.decorate(bar, &look, inner_clip);
+            canvas.decorate(bar, &look, inner_clip, &|_| None);
         }
     }
 }

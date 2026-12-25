@@ -966,6 +966,100 @@ static void mask(cairo_t *c, const GskRenderNode *n) {
     cairo_surface_destroy(m);
 }
 
+/* A few averages in a row are close to a normal distribution. */
+static void average(guint32 *p, int n, int step, int size, guint32 *copy) {
+    int left = size / 2;
+    guint sum[4] = {0};
+    for (int i = 0; i < n; i++)
+        copy[i] = p[(gsize) i * step];
+    for (int i = -left; i < n + left; i++) {
+        /* What comes in, and what goes out */
+        int in = i - left + size - 1, out = i - left - 1;
+        for (int k = 0; k < 4; k++) {
+            sum[k] += in >= 0 && in < n ? copy[in] >> (8 * k) & 255 : 0;
+            sum[k] -= i > -left && out >= 0 && out < n ? copy[out] >> (8 * k) & 255 : 0;
+        }
+        if (i >= 0 && i < n) {
+            guint32 v = 0;
+            for (int k = 0; k < 4; k++)
+                v |= (sum[k] + size / 2) / size << (8 * k);
+            p[(gsize) i * step] = v;
+        }
+    }
+}
+static void blur(cairo_t *c, const GskRenderNode *n) {
+    int x, y, size = (int) (n->v[0] / 2 * 1.88f + 0.5f) | 1;
+    cairo_surface_t *s = pixels(n->kids[0], &n->bounds, &x, &y);
+    int w = cairo_image_surface_get_width(s), h = cairo_image_surface_get_height(s);
+    int stride = cairo_image_surface_get_stride(s) / 4;
+    guint32 *p = (guint32 *) cairo_image_surface_get_data(s), *copy = g_new(guint32, MAX(w, h));
+    for (int i = 0; i < 3 && size > 1; i++) {
+        for (int j = 0; j < h; j++)
+            average(p + (gsize) j * stride, w, 1, size, copy);
+        for (int j = 0; j < w; j++)
+            average(p + j, h, stride, size, copy);
+    }
+    g_free(copy);
+    cairo_surface_mark_dirty(s);
+    cairo_set_source_surface(c, s, x, y);
+    cairo_paint(c);
+    cairo_surface_destroy(s);
+}
+
+/* With depth: every point on the screen is looked up in the flat picture. */
+static void turned(cairo_t *c, const GskRenderNode *n) {
+    int x, y, ox, oy;
+    float v[16];
+    graphene_matrix_t m;
+    graphene_rect_t most = GRAPHENE_RECT_INIT(-4096, -4096, 8192, 8192), b;
+    if (!graphene_rect_intersection(&n->bounds, &most, &b))
+        return;
+    cairo_surface_t *from = pixels(n->kids[0], &n->kids[0]->bounds, &x, &y);
+    int w = cairo_image_surface_get_width(from), h = cairo_image_surface_get_height(from);
+    int stride = cairo_image_surface_get_stride(from) / 4;
+    const guint32 *p = (const guint32 *) cairo_image_surface_get_data(from);
+    ox = floorf(b.origin.x), oy = floorf(b.origin.y);
+    int tw = CLAMP((int) ceilf(b.size.width) + 1, 1, 4096), th = CLAMP((int) ceilf(b.size.height) + 1, 1, 4096);
+    cairo_surface_t *to = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
+    gsk_transform_to_matrix(n->transform, &m);
+    graphene_matrix_to_float(&m, v);
+    for (int j = 0; j < th; j++) {
+        guint32 *row = (guint32 *) (cairo_image_surface_get_data(to) + j * cairo_image_surface_get_stride(to));
+        for (int i = 0; i < tw; i++) {
+            double px = ox + i + 0.5, py = oy + j + 0.5;
+            double a1 = v[0] - v[3] * px, b1 = v[4] - v[7] * px, c1 = v[15] * px - v[12];
+            double a2 = v[1] - v[3] * py, b2 = v[5] - v[7] * py, c2 = v[15] * py - v[13], det = a1 * b2 - b1 * a2;
+            if (fabs(det) < 1e-9)
+                continue;
+            double fx = (c1 * b2 - b1 * c2) / det, fy = (a1 * c2 - c1 * a2) / det;
+            /* Behind who looks at it */
+            if (v[3] * fx + v[7] * fy + v[15] <= 0)
+                continue;
+            fx -= x + 0.5, fy -= y + 0.5;
+            int ix = (int) floor(fx), iy = (int) floor(fy);
+            if (ix < -1 || iy < -1 || ix >= w || iy >= h)
+                continue;
+            double rx = fx - ix, ry = fy - iy, all[4] = {0};
+            for (int k = 0; k < 4; k++) {
+                int sx = ix + (k & 1), sy = iy + (k >> 1);
+                if (sx < 0 || sy < 0 || sx >= w || sy >= h)
+                    continue;
+                double part = (k & 1 ? rx : 1 - rx) * (k >> 1 ? ry : 1 - ry);
+                guint32 s = p[(gsize) sy * stride + sx];
+                for (int q = 0; q < 4; q++)
+                    all[q] += part * (s >> (8 * q) & 255);
+            }
+            for (int q = 0; q < 4; q++)
+                row[i] |= (guint32) (all[q] + 0.5) << (8 * q);
+        }
+    }
+    cairo_surface_mark_dirty(to);
+    cairo_set_source_surface(c, to, ox, oy);
+    cairo_paint(c);
+    cairo_surface_destroy(to);
+    cairo_surface_destroy(from);
+}
+
 static const cairo_operator_t blends[] = {
     CAIRO_OPERATOR_OVER,       CAIRO_OPERATOR_MULTIPLY,   CAIRO_OPERATOR_SCREEN,     CAIRO_OPERATOR_OVERLAY,
     CAIRO_OPERATOR_DARKEN,     CAIRO_OPERATOR_LIGHTEN,    CAIRO_OPERATOR_COLOR_DODGE, CAIRO_OPERATOR_COLOR_BURN,
@@ -977,8 +1071,10 @@ void gsk_render_node_draw(GskRenderNode *n, cairo_t *c) {
     cairo_pattern_t *p = NULL;
     cairo_save(c);
     switch (n->type) {
-    case GSK_CONTAINER_NODE:
     case GSK_BLUR_NODE:
+        blur(c, n);
+        break;
+    case GSK_CONTAINER_NODE:
     case GSK_DEBUG_NODE:
     case GSK_SUBSURFACE_NODE:
         for (guint i = 0; i < n->count; i++)
@@ -1046,6 +1142,10 @@ void gsk_render_node_draw(GskRenderNode *n, cairo_t *c) {
         break;
     case GSK_TRANSFORM_NODE: {
         float v[6];
+        if (gsk_transform_get_category(n->transform) < GSK_TRANSFORM_CATEGORY_2D) {
+            turned(c, n);
+            break;
+        }
         gsk_transform_to_2d(n->transform, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
         cairo_matrix_t m = {v[0], v[1], v[2], v[3], v[4], v[5]};
         if (fabs(m.xx * m.yy - m.xy * m.yx) > 1e-9) {
@@ -1574,6 +1674,19 @@ GdkPaintable *gtk_snapshot_free_to_paintable(GtkSnapshot *s, const graphene_size
     return p;
 }
 
+/* What is drawn with it goes into a window. Apps make others for what they do more with. */
+void kg_snapshot_live(GtkSnapshot *s) {
+    S(s)->live = TRUE;
+}
+/* Whether what is added now ends up as it is. */
+gboolean kg_snapshot_is_plain(GtkSnapshot *s) {
+    if (!S(s)->live || top(s)->transform)
+        return FALSE;
+    for (guint i = 1; i < S(s)->states->len; i++)
+        if (g_array_index(S(s)->states, State, i).kind != SAVED)
+            return FALSE;
+    return TRUE;
+}
 /* Children draw themselves, so what comes after them is a picture of its own. */
 void kg_snapshot_children(GtkSnapshot *s) {
     if (S(s)->split < 0)

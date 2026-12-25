@@ -860,6 +860,8 @@ static void snapshot(GtkWidget *w, GtkSnapshot *g) {
     gtk_snapshot_pop(g);
     for (GtkWidget *k = W(w)->first; k; k = W(k)->next)
         gtk_widget_snapshot_child(w, k, g);
+    for (GtkWidget *c = W(w)->first; c; c = W(c)->next)
+        gtk_widget_snapshot_child(w, c, g);
 }
 
 /* ---- Sizes ---- */

@@ -6,6 +6,8 @@ use crate::input::Action;
 use crate::style::{Origin, Style, Styles};
 use crate::text::Fonts;
 use cosmic_text::Buffer;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Names a widget. Stays valid until the widget is removed, and is never
@@ -110,7 +112,15 @@ impl Image {
         good.then(|| Image { width, pixels: Rc::new(pixels) })
     }
 
-    pub(crate) fn height(&self) -> usize {
+    /// 0xAARRGGBB, premultiplied, row by row.
+    pub fn pixels(&self) -> &[u32] {
+        &self.pixels
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+    pub fn height(&self) -> usize {
         self.pixels.len() / self.width
     }
 
@@ -193,6 +203,8 @@ pub(crate) struct Node {
     /// Where a toolkit put it, counted from its parent.
     pub local: Rect,
     pub clip: bool,
+    /// Something else draws a picture of it.
+    pub elsewhere: bool,
     pub fade: f32,
     pub below: Vec<Drawing>,
     pub above: Vec<Drawing>,
@@ -223,12 +235,16 @@ impl Node {
     }
 }
 
+/// What finds pictures by their name, and those that it found.
+pub(crate) type Pictures = (Option<Box<dyn Fn(&str) -> Option<Image>>>, RefCell<HashMap<String, Option<Image>>>);
+
 pub struct Ui {
     nodes: Vec<(u32, Option<Node>)>,
     free: Vec<u32>,
     root: Id,
     pub(crate) styles: Styles,
     pub(crate) fonts: Fonts,
+    pub(crate) pictures: Pictures,
     pub(crate) focus: Option<Id>,
     pub(crate) hover: Option<Id>,
     /// The widget the mouse button went down on.
@@ -270,6 +286,7 @@ impl Ui {
             root: Id { index: 0, age: 0 },
             styles: Styles::default(),
             fonts,
+            pictures: Default::default(),
             focus: None,
             hover: None,
             grab: None,
@@ -316,6 +333,7 @@ impl Ui {
             rect: Rect::default(),
             local: Rect::default(),
             clip: false,
+            elsewhere: false,
             fade: 1.0,
             below: vec![],
             above: vec![],

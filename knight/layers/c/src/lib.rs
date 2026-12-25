@@ -23,6 +23,8 @@ struct Library {
     windows: Windows,
     settings: Settings,
     pixels: Vec<u32>,
+    /// What [`kn_paint`] returned last.
+    picture: Option<Image>,
     copied: CString,
     /// What [`kn_text`] returned last.
     text: CString,
@@ -104,7 +106,15 @@ fn open(app: &str) -> std::io::Result<Library> {
     ui.set_css(Origin::App, &settings.css());
     ui.set_css(Origin::Theme, &settings.theme_css());
     let windows = Windows::open(app)?;
-    Ok(Library { ui, windows, settings, pixels: vec![], copied: CString::default(), text: CString::default() })
+    Ok(Library {
+        ui,
+        windows,
+        settings,
+        pixels: vec![],
+        picture: None,
+        copied: CString::default(),
+        text: CString::default(),
+    })
 }
 
 /// # Safety
@@ -205,6 +215,22 @@ extern "C" fn kn_set_states(node: u64, states: c_uint) {
 #[no_mangle]
 extern "C" fn kn_set_visible(node: u64, visible: c_int) {
     on(node, (), |l, id| l.ui.set_visible(id, visible != 0))
+}
+
+#[no_mangle]
+extern "C" fn kn_set_elsewhere(node: u64, on_: c_int) {
+    on(node, (), |l, id| l.ui.set_elsewhere(id, on_ != 0))
+}
+
+#[no_mangle]
+unsafe extern "C" fn kn_paint(node: u64, scale: f64, to: *mut CPicture) {
+    let found = on(node, CPicture::NONE, |l, id| {
+        let Some(d) = l.ui.picture(id, scale.clamp(0.01, 16.0) as f32) else { return CPicture::NONE };
+        let (width, height) = (d.image.width() as c_int, d.image.height() as c_int);
+        let image = l.picture.insert(d.image);
+        CPicture { x: d.x as c_int, y: d.y as c_int, width, height, pixels: image.pixels().as_ptr() }
+    });
+    unsafe { *to = found };
 }
 
 #[no_mangle]
@@ -322,14 +348,34 @@ struct CPicture {
     pixels: *const u32,
 }
 
+impl CPicture {
+    const NONE: CPicture = CPicture { x: 0, y: 0, width: 0, height: 0, pixels: std::ptr::null() };
+
+    unsafe fn copy(&self) -> Option<Image> {
+        let count = self.width.max(0).checked_mul(self.height.max(0))?;
+        let pixels = unsafe { list(self.pixels, count) }.to_vec();
+        Image::new(self.width.max(0) as usize, self.height.max(0) as usize, pixels)
+    }
+}
+
+type Find = unsafe extern "C" fn(*const c_char, *mut CPicture, *mut c_void) -> c_int;
+
+#[no_mangle]
+extern "C" fn kn_set_picture_source(find: Option<Find>, data: *mut c_void) {
+    let Some(find) = find else { return };
+    with((), |l| {
+        l.ui.set_picture_source(move |url| {
+            let (url, mut to) = (c_text(url), CPicture::NONE);
+            let found = unsafe { find(url.as_ptr(), &mut to, data) } != 0;
+            found.then(|| unsafe { to.copy() })?
+        });
+        Some(())
+    })
+}
+
 #[no_mangle]
 unsafe extern "C" fn kn_set_pictures(node: u64, below: *const CPicture, nb: c_int, above: *const CPicture, na: c_int) {
-    let read = |p: &CPicture| {
-        let count = p.width.max(0).checked_mul(p.height.max(0))?;
-        let pixels = unsafe { list(p.pixels, count) }.to_vec();
-        let image = Image::new(p.width.max(0) as usize, p.height.max(0) as usize, pixels)?;
-        Some(Drawing { image, x: p.x as f32, y: p.y as f32 })
-    };
+    let read = |p: &CPicture| Some(Drawing { image: unsafe { p.copy() }?, x: p.x as f32, y: p.y as f32 });
     let below = unsafe { list(below, nb) }.iter().filter_map(read).collect();
     let above = unsafe { list(above, na) }.iter().filter_map(read).collect();
     on(node, (), |l, id| l.ui.set_drawings(id, below, above))

@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* GtkWidget: the tree, sizes and places, states and focus. Every widget has a
  * node in libknight, which styles and draws it. */
+#define _GNU_SOURCE
 #include "internal.h"
+#include <dlfcn.h>
+#include <math.h>
 #include <math.h>
 #include <string.h>
 
@@ -42,6 +45,9 @@ static GHashTable *widgets;
 GtkWidget *kg_widget_of(KnNode n) {
     return widgets ? g_hash_table_lookup(widgets, &n) : NULL;
 }
+
+/* Who shows a widget? */
+enum { NOBODY, ENGINE, PARENT };
 
 static unsigned engine_states(GtkStateFlags s) {
     static const struct {
@@ -462,6 +468,11 @@ void gtk_widget_unparent(GtkWidget *w) {
     root_changed(w, NULL);
     unlink_child(w);
     gtk_widget__put_parent(w, NULL);
+    /* Nobody has a picture of it now. */
+    if (f->node && !f->window)
+        kn_set_elsewhere(f->node, FALSE);
+    f->shown_by = NOBODY;
+    g_clear_pointer(&f->bend, gsk_transform_unref);
     GtkStateFlags own = f->states & ~(GTK_STATE_FLAG_INSENSITIVE | GTK_STATE_FLAG_BACKDROP | GTK_STATE_FLAG_PRELIGHT);
     set_states(w, f->sensitive ? own : own | GTK_STATE_FLAG_INSENSITIVE);
     if (f->visible && !W(p)->dying)
@@ -840,16 +851,27 @@ static void align(GtkAlign how, double *at, double *size, double natural) {
     *size = natural;
 }
 
+/* Whether any widget ever was turned or made larger, as that needs more work everywhere. */
+static gboolean any_bends;
+
 void gtk_widget_allocate(GtkWidget *w, int width, int height, int baseline, GskTransform *t) {
     GtkWidgetFields *f = W(w);
     float dx = 0, dy = 0;
-    if (t) {
-        float a, b, c, d;
-        if (gsk_transform_get_category(t) >= GSK_TRANSFORM_CATEGORY_2D_TRANSLATE)
+    if (!t || gsk_transform_get_category(t) >= GSK_TRANSFORM_CATEGORY_2D_TRANSLATE) {
+        if (t)
             gsk_transform_to_translate(t, &dx, &dy);
-        else if (gsk_transform_get_category(t) >= GSK_TRANSFORM_CATEGORY_2D)
-            gsk_transform_to_2d(t, &a, &b, &c, &d, &dx, &dy);
         gsk_transform_unref(t);
+        t = NULL;
+    }
+    if (t || f->bend) {
+        /* What isn't only somewhere else is drawn as a picture. */
+        if (!gsk_transform_equal(t, f->bend))
+            wants_frame(w);
+        any_bends |= t != NULL;
+        gsk_transform_unref(f->bend);
+        f->bend = t;
+        if (f->parent && t)
+            W(f->parent)->bends = 1;
     }
     f->given_x = dx;
     f->given_y = dy;
@@ -942,7 +964,7 @@ void kg_sync(GtkWidget *w) {
         return;
     if (f->stale) {
         gtk_widget_allocate(w, f->given_w, f->given_h, f->given_base,
-                            gsk_transform_translate(NULL, &GRAPHENE_POINT_INIT(f->given_x, f->given_y)));
+                            f->bend ? gsk_transform_ref(f->bend) : gsk_transform_translate(NULL, &GRAPHENE_POINT_INIT(f->given_x, f->given_y)));
     } else if (f->stale_child) {
         f->stale_child = 0;
         for (GtkWidget *c = f->first; c; c = W(c)->next)
@@ -985,12 +1007,54 @@ static void corner(GtkWidget *w, double *x, double *y) {
     }
 }
 
+/* From what a widget draws in to what the one above does. */
+static void one_up(GtkWidget *w, graphene_matrix_t *m) {
+    const KnStyle *s = kg_css(w);
+    GtkWidgetFields *f = W(w);
+    graphene_matrix_init_translate(m, &GRAPHENE_POINT3D_INIT(f->x + f->given_x + kg_side(s, 3), f->y + f->given_y + kg_side(s, 0), 0));
+    if (f->bend) {
+        graphene_matrix_t bend, all;
+        gsk_transform_to_matrix(f->bend, &bend);
+        graphene_matrix_multiply(m, &bend, &all);
+        *m = all;
+    }
+}
+static void to_window(GtkWidget *w, graphene_matrix_t *m) {
+    graphene_matrix_init_identity(m);
+    for (; w; w = W(w)->window ? NULL : W(w)->parent) {
+        graphene_matrix_t one, all;
+        one_up(w, &one);
+        graphene_matrix_multiply(m, &one, &all);
+        *m = all;
+    }
+}
+/* Where a point of the window is on a flat thing that was turned. */
+static gboolean back(const graphene_matrix_t *m, const graphene_point_t *p, graphene_point_t *out) {
+    float v[16];
+    graphene_matrix_to_float(m, v);
+    double a = v[0] - v[3] * p->x, b = v[4] - v[7] * p->x, c = v[15] * p->x - v[12];
+    double d = v[1] - v[3] * p->y, e = v[5] - v[7] * p->y, f = v[15] * p->y - v[13], det = a * e - b * d;
+    if (fabs(det) < 1e-9)
+        return FALSE;
+    out->x = (c * e - b * f) / det;
+    out->y = (a * f - c * d) / det;
+    return TRUE;
+}
+
 gboolean gtk_widget_compute_point(GtkWidget *w, GtkWidget *to, const graphene_point_t *p, graphene_point_t *out) {
     double ax, ay, bx, by;
     if (kg_window_of(w) != kg_window_of(to) && gtk_widget_get_ancestor(w, GTK_TYPE_NATIVE) !=
                                                    gtk_widget_get_ancestor(to, GTK_TYPE_NATIVE)) {
         *out = GRAPHENE_POINT_INIT(0, 0);
         return FALSE;
+    }
+    if (any_bends) {
+        graphene_matrix_t up, down;
+        graphene_point_t in_window;
+        to_window(w, &up);
+        to_window(to, &down);
+        graphene_matrix_transform_point(&up, p, &in_window);
+        return back(&down, &in_window, out);
     }
     corner(w, &ax, &ay);
     corner(to, &bx, &by);
@@ -1001,6 +1065,15 @@ gboolean gtk_widget_compute_point(GtkWidget *w, GtkWidget *to, const graphene_po
 gboolean gtk_widget_compute_transform(GtkWidget *w, GtkWidget *to, graphene_matrix_t *out) {
     graphene_point_t p;
     gboolean ok = gtk_widget_compute_point(w, to, &GRAPHENE_POINT_INIT(0, 0), &p);
+    if (any_bends && ok) {
+        graphene_matrix_t up, down, other;
+        to_window(w, &up);
+        to_window(to, &down);
+        if (!graphene_matrix_inverse(&down, &other))
+            return FALSE;
+        graphene_matrix_multiply(&up, &other, out);
+        return TRUE;
+    }
     graphene_matrix_init_translate(out, &GRAPHENE_POINT3D_INIT(p.x, p.y, 0));
     return ok;
 }
@@ -1008,6 +1081,16 @@ gboolean gtk_widget_compute_transform(GtkWidget *w, GtkWidget *to, graphene_matr
 gboolean gtk_widget_compute_bounds(GtkWidget *w, GtkWidget *to, graphene_rect_t *out) {
     graphene_point_t p;
     const KnStyle *s = kg_css(w);
+    if (any_bends) {
+        graphene_matrix_t m;
+        gboolean ok = gtk_widget_compute_transform(w, to, &m);
+        graphene_rect_t r = GRAPHENE_RECT_INIT(-kg_side(s, 3), -kg_side(s, 0), W(w)->width + around(w, FALSE),
+                                               W(w)->height + around(w, TRUE));
+        graphene_rect_init(out, 0, 0, 0, 0);
+        if (ok)
+            graphene_matrix_transform_bounds(&m, &r, out);
+        return ok;
+    }
     gboolean ok = gtk_widget_compute_point(w, to, &GRAPHENE_POINT_INIT(-kg_side(s, 3), -kg_side(s, 0)), &p);
     if (ok)
         graphene_rect_init(out, p.x, p.y, W(w)->width + around(w, FALSE), W(w)->height + around(w, TRUE));
@@ -1052,10 +1135,34 @@ static int skip_picking(KnNode n, void *data) {
            (!(flags & GTK_PICK_INSENSITIVE) && W(w)->states & GTK_STATE_FLAG_INSENSITIVE) || !W(w)->mapped;
 }
 
+/* The same without the engine, which doesn't know what is turned. */
+static GtkWidget *pick_bent(GtkWidget *w, graphene_point_t p, GtkPickFlags flags) {
+    GtkWidgetFields *f = W(w);
+    if (!f->mapped || (!(flags & GTK_PICK_NON_TARGETABLE) && !f->can_target) ||
+        (!(flags & GTK_PICK_INSENSITIVE) && f->states & GTK_STATE_FLAG_INSENSITIVE))
+        return NULL;
+    gboolean in = p.x >= 0 && p.y >= 0 && p.x < f->width && p.y < f->height;
+    if (!in && f->overflow == GTK_OVERFLOW_HIDDEN)
+        return NULL;
+    for (GtkWidget *c = f->last; c; c = W(c)->prev) {
+        graphene_matrix_t m;
+        graphene_point_t q;
+        if (W(c)->window)
+            continue;
+        one_up(c, &m);
+        GtkWidget *found = back(&m, &p, &q) ? pick_bent(c, q, flags) : NULL;
+        if (found)
+            return found;
+    }
+    return gtk_widget_contains(w, p.x, p.y) ? w : NULL;
+}
+
 GtkWidget *gtk_widget_pick(GtkWidget *w, double x, double y, GtkPickFlags flags) {
     KgWindow *window = kg_window_of(w);
     if (!window || !W(w)->mapped)
         return NULL;
+    if (any_bends)
+        return pick_bent(w, GRAPHENE_POINT_INIT(x, y), flags);
     /* From the top, as that is what has a place. */
     double cx, cy;
     corner(w, &cx, &cy);
@@ -1476,14 +1583,78 @@ void gtk_widget_trigger_tooltip_query(GtkWidget *w) {}
 
 /* ---- Drawing ---- */
 
+/* A widget as it looks now, larger or smaller. It's placed around its border. */
+GskRenderNode *kg_widget_node(GtkWidget *w, double scale) {
+    GdkTexture *kg_texture_of(cairo_surface_t *);
+    GtkWidgetFields *f = W(w);
+    KnPicture p;
+    if (f->painting || !f->mapped)
+        return NULL;
+    f->painting = 1;
+    kg_draw_below(w);
+    f->painting = 0;
+    kn_paint(kg_node(w), scale, &p);
+    if (!p.pixels)
+        return NULL;
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, p.width, p.height);
+    unsigned char *to = cairo_image_surface_get_data(s);
+    for (int y = 0; to && y < p.height; y++)
+        memcpy(to + y * cairo_image_surface_get_stride(s), p.pixels + (gsize) y * p.width, p.width * 4);
+    cairo_surface_mark_dirty(s);
+    GdkTexture *t = kg_texture_of(s);
+    GskRenderNode *n = gsk_texture_node_new(t, &GRAPHENE_RECT_INIT(p.x, p.y, p.width / scale, p.height / scale));
+    g_object_unref(t);
+    return n;
+}
+
 void gtk_widget_snapshot_child(GtkWidget *w, GtkWidget *child, GtkSnapshot *s) {
     void kg_snapshot_children(GtkSnapshot *);
-    kg_snapshot_children(s);
+    gboolean kg_snapshot_is_plain(GtkSnapshot *);
+    GtkWidgetFields *f = W(child);
+    if (f->window || !f->mapped)
+        return;
+    /* The engine draws it, unless something was done to it. */
+    if (!f->bend && kg_snapshot_is_plain(s)) {
+        kg_snapshot_children(s);
+        f->shown_by = ENGINE;
+        return;
+    }
+    float sx = 1, sy = 1, dx, dy;
+    if (f->bend && gsk_transform_get_category(f->bend) >= GSK_TRANSFORM_CATEGORY_2D_AFFINE)
+        gsk_transform_to_affine(f->bend, &sx, &sy, &dx, &dy);
+    GskRenderNode *n = kg_widget_node(child, f->opacity > 0 ? CLAMP(MAX(fabsf(sx), fabsf(sy)), 1, 4) : 1);
+    f->shown_by = PARENT;
+    if (!n)
+        return;
+    gtk_snapshot_save(s);
+    if (f->bend)
+        gtk_snapshot_transform(s, f->bend);
+    gtk_snapshot_translate(s, &GRAPHENE_POINT_INIT(f->given_x + f->x, f->given_y + f->y));
+    gtk_snapshot_append_node(s, n);
+    gtk_snapshot_restore(s);
+    gsk_render_node_unref(n);
 }
 
 static void real_snapshot(GtkWidget *w, GtkSnapshot *s) {
     for (GtkWidget *c = W(w)->first; c; c = W(c)->next)
         gtk_widget_snapshot_child(w, c, s);
+}
+
+/* Our own widgets leave their children to the engine without saying so. */
+static gboolean is_ours(gpointer f) {
+    static GHashTable *known;
+    static Dl_info me;
+    gpointer yes;
+    if (!known) {
+        known = g_hash_table_new(NULL, NULL);
+        dladdr((void *) is_ours, &me);
+    }
+    if (!g_hash_table_lookup_extended(known, f, NULL, &yes)) {
+        Dl_info i;
+        yes = GINT_TO_POINTER(dladdr(f, &i) && i.dli_fbase == me.dli_fbase);
+        g_hash_table_insert(known, f, yes);
+    }
+    return yes != NULL;
 }
 
 /* Draw what widgets draw by themselves, if they asked for it. */
@@ -1492,13 +1663,28 @@ void kg_draw_below(GtkWidget *w) {
     if (!f->mapped)
         return;
     GtkWidgetClass *c = GTK_WIDGET_GET_CLASS(w);
-    if (f->redraw) {
+    /* Pictures of widgets have to follow what those do. */
+    if (f->redraw || f->pictured || f->bends) {
         f->redraw = 0;
-        if (c->snapshot != real_snapshot) {
+        if (c->snapshot != real_snapshot || f->bends || f->pictured) {
             void kg_snapshot_split(GtkSnapshot *, GskRenderNode **, GskRenderNode **);
+            void kg_snapshot_live(GtkSnapshot *);
             GtkSnapshot *s = gtk_snapshot_new();
+            kg_snapshot_live(s);
             GskRenderNode *below, *above;
+            gboolean all = is_ours(c->snapshot), any = FALSE, bends = FALSE;
+            for (GtkWidget *i = f->first; i; i = W(i)->next)
+                W(i)->shown_by = all && !W(i)->bend ? ENGINE : NOBODY;
             c->snapshot(w, s);
+            for (GtkWidget *i = f->first; i; i = W(i)->next) {
+                if (W(i)->window || !W(i)->mapped)
+                    continue;
+                kn_set_elsewhere(kg_node(i), W(i)->shown_by != ENGINE);
+                any |= W(i)->shown_by == PARENT;
+                bends |= W(i)->bend != NULL;
+            }
+            f->pictured = any;
+            f->bends = bends;
             kg_snapshot_split(s, &below, &above);
             const KnStyle *css = kg_css(w);
             int left = kg_side(css, 3), top = kg_side(css, 0);
@@ -1512,8 +1698,80 @@ void kg_draw_below(GtkWidget *w) {
         }
     }
     for (GtkWidget *i = f->first; i; i = W(i)->next)
-        if (!W(i)->window)
+        if (!W(i)->window && (W(i)->shown_by == ENGINE || !W(i)->shown_by))
             kg_draw_below(i);
+}
+
+/* ---- Pictures of widgets ---- */
+
+static GList *paintables;
+
+static int widget_width(GdkPaintable *p) {
+    GtkWidget *w = GTK_WIDGET_PAINTABLE_P(p)->widget;
+    return w && W(w)->mapped ? gtk_widget_get_allocated_width(w) : 0;
+}
+static int widget_height(GdkPaintable *p) {
+    GtkWidget *w = GTK_WIDGET_PAINTABLE_P(p)->widget;
+    return w && W(w)->mapped ? gtk_widget_get_allocated_height(w) : 0;
+}
+static void widget_picture(GdkPaintable *p, GdkSnapshot *to, double width, double height) {
+    GtkSnapshot *s = GTK_SNAPSHOT(to);
+    int w = widget_width(p), h = widget_height(p);
+    if (w <= 0 || h <= 0)
+        return;
+    GskRenderNode *n = kg_widget_node(GTK_WIDGET_PAINTABLE_P(p)->widget, CLAMP(MAX(width / w, height / h), 0.1, 4));
+    if (!n)
+        return;
+    gtk_snapshot_push_clip(s, &GRAPHENE_RECT_INIT(0, 0, width, height));
+    gtk_snapshot_save(s);
+    gtk_snapshot_scale(s, width / w, height / h);
+    gtk_snapshot_append_node(s, n);
+    gtk_snapshot_restore(s);
+    gtk_snapshot_pop(s);
+    gsk_render_node_unref(n);
+}
+static GdkPaintable *widget_still(GdkPaintable *p) {
+    GdkPaintable *kg_node_paintable(GskRenderNode *, const graphene_size_t *);
+    int w = widget_width(p), h = widget_height(p);
+    GskRenderNode *n = w > 0 && h > 0 ? kg_widget_node(GTK_WIDGET_PAINTABLE_P(p)->widget, 1) : NULL;
+    return kg_node_paintable(n, &GRAPHENE_SIZE_INIT(w, h));
+}
+void gtk_widget_paintable__GdkPaintable(GdkPaintableInterface *i) {
+    i->snapshot = widget_picture;
+    i->get_current_image = widget_still;
+    i->get_intrinsic_width = widget_width;
+    i->get_intrinsic_height = widget_height;
+}
+void gtk_widget_paintable__init(GtkWidgetPaintable *p) {
+    paintables = g_list_prepend(paintables, p);
+}
+void gtk_widget_paintable__finalize(GtkWidgetPaintable *p) {
+    paintables = g_list_remove(paintables, p);
+}
+void gtk_widget_paintable__changed(GtkWidgetPaintable *p, int prop) {
+    gdk_paintable_invalidate_size(GDK_PAINTABLE(p));
+    gdk_paintable_invalidate_contents(GDK_PAINTABLE(p));
+}
+/* A window was drawn: tell those that show parts of it, if they changed. */
+void kg_paintables_check(KgWindow *window) {
+    GList *all = g_list_copy_deep(paintables, (GCopyFunc) g_object_ref, NULL);
+    for (GList *i = all; i; i = i->next) {
+        GtkWidgetPaintableFields *f = GTK_WIDGET_PAINTABLE_P(i->data);
+        KnPicture p;
+        if (!f->widget || !W(f->widget)->mapped || kg_window_of(f->widget) != window)
+            continue;
+        int w = widget_width(i->data), h = widget_height(i->data);
+        kn_paint(kg_node(f->widget), 1, &p);
+        guint sum = 5381;
+        for (gsize k = 0; p.pixels && k < (gsize) p.width * p.height; k++)
+            sum = sum * 33 + p.pixels[k];
+        if (w != f->seen_w || h != f->seen_h)
+            gdk_paintable_invalidate_size(i->data);
+        if (sum != f->seen)
+            gdk_paintable_invalidate_contents(i->data);
+        f->seen_w = w, f->seen_h = h, f->seen = sum;
+    }
+    g_list_free_full(all, g_object_unref);
 }
 
 /* ---- What the generated part asks for ---- */
@@ -1643,6 +1901,7 @@ static void dispose(GObject *o) {
 void gtk_widget__finalize(GtkWidget *w) {
     GtkWidgetFields *f = W(w);
     kg_unparent_all(w);
+    gsk_transform_unref(f->bend);
     drop_ticks(w, TRUE);
     kg_forget(w);
     if (f->node) {

@@ -442,6 +442,8 @@ static gboolean draw(gpointer data) {
             w->waiting = TRUE;
         }
         kg_pointer_check();
+        void kg_paintables_check(KgWindow *);
+        kg_paintables_check(w);
     }
     g_object_unref(widget);
     return G_SOURCE_REMOVE;

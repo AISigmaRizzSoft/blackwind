@@ -72,6 +72,14 @@ typedef struct {
 /* What to draw below and above the widgets in one. Pixels are copied. */
 void kn_set_pictures(KnNode, const KnPicture *below, int n_below, const KnPicture *above, int n_above);
 
+/* Find the pictures that style sheets name. It may not use this library, and pixels are copied. */
+typedef int (*KnFind)(const char *url, KnPicture *, void *data);
+void kn_set_picture_source(KnFind, void *data);
+/* A widget with all that is in it, at a scale. Pixels are there until the next call. */
+void kn_paint(KnNode, double scale, KnPicture *);
+/* Don't draw it with the rest, as something else has a picture of it. */
+void kn_set_elsewhere(KnNode, int on);
+
 /* ---- Text ---- */
 
 enum { KN_CUT_NOTHING, KN_CUT_START, KN_CUT_MIDDLE, KN_CUT_END };

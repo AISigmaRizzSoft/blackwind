@@ -1010,6 +1010,8 @@ static void snapshot(GtkWidget *w, GtkSnapshot *g) {
         gtk_widget_snapshot_child(w, t->header, g);
     if (t->search && gtk_widget_get_visible(t->search))
         gtk_widget_snapshot_child(w, t->search, g);
+    for (GtkWidget *c = W(w)->first; c; c = W(c)->next)
+        gtk_widget_snapshot_child(w, c, g);
 }
 GdkPaintable *gtk_tree_view_create_row_drag_icon(GtkTreeView *v, GtkTreePath *p) {
     Node *n = node_of(v, p);

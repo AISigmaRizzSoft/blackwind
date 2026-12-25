@@ -229,8 +229,11 @@ impl Ui {
 
     /// Work out where everything in a tree is. Its top is at the corner.
     pub fn settle(&mut self, top: Id) {
-        self.update_tree(top);
-        let mut todo = vec![(top, 0.0, 0.0)];
+        self.settle_from(top, 0.0, 0.0);
+    }
+    fn settle_from(&mut self, top: Id, x: f32, y: f32) {
+        self.update_tree(self.top(top));
+        let mut todo = vec![(top, x, y)];
         while let Some((id, x, y)) = todo.pop() {
             let focused = self.focus == Some(id);
             let n = self.node_mut(id);
@@ -250,6 +253,31 @@ impl Ui {
     /// Draw a tree. See [`Ui::paint`]. Call [`Ui::settle`] first.
     pub fn paint_tree(&mut self, top: Id, pixels: &mut [u32], width: usize, scale: f32) {
         self.paint_from(top, pixels, width, scale);
+    }
+
+    /// Leave drawing a widget to something that uses [`Ui::picture`].
+    pub fn set_elsewhere(&mut self, id: Id, on: bool) {
+        if std::mem::replace(&mut self.node_mut(id).elsewhere, on) != on {
+            self.redraw = true;
+        }
+    }
+
+    /// A widget with all that is in it, and what sticks out, counted from its corner.
+    pub fn picture(&mut self, id: Id, scale: f32) -> Option<Drawing> {
+        let (was, redraw) = (std::mem::take(&mut self.node_mut(id).elsewhere), self.redraw);
+        self.settle(id);
+        let (all, at) = (self.reach(id, scale), self.node(id).rect);
+        let (left, top) = ((at.x - all.x).max(0.0).ceil(), (at.y - all.y).max(0.0).ceil());
+        let side = |v: f32| (v * scale).ceil().clamp(0.0, 8192.0) as usize;
+        let (w, h) = (side(all.x + all.w - at.x + left), side(all.y + all.h - at.y + top));
+        let mut pixels = vec![0; w * h];
+        if !pixels.is_empty() {
+            self.settle_from(id, left - at.x, top - at.y);
+            self.paint_from(id, &mut pixels, w, scale);
+        }
+        self.node_mut(id).elsewhere = was;
+        self.redraw = redraw;
+        Some(Drawing { image: Image::new(w, h, pixels)?, x: -left, y: -top })
     }
 
     /// Whether any tree looks different from when this was last called.
@@ -392,6 +420,29 @@ mod tests {
         ui.put(e, at(0.0, 0.0, 100.0, 30.0));
         ui.settle(top);
         assert!(ui.caret(e).x > ui.node(e).content().x);
+    }
+
+    #[test]
+    fn pictures_of_widgets() {
+        let mut ui = ui();
+        ui.set_css(Origin::App, "red { background: #ff0000 }");
+        let (top, red) = (ui.plain("window"), ui.plain("red"));
+        ui.add(top, red);
+        ui.put(top, Rect { x: 0.0, y: 0.0, w: 20.0, h: 20.0 });
+        ui.put(red, Rect { x: 10.0, y: 5.0, w: 3.0, h: 4.0 });
+        let p = ui.picture(red, 1.0).unwrap();
+        let red_ones = |pixels: &[u32]| pixels.iter().filter(|p| **p == 0xffff0000).count();
+        assert_eq!(red_ones(&p.image.pixels), 12);
+        assert_eq!(p.image.pixels[(-p.y) as usize * p.image.width + (-p.x) as usize], 0xffff0000);
+        // Then it isn't drawn with the others.
+        let mut pixels = vec![0; 400];
+        for (on, count) in [(false, 12), (true, 0)] {
+            ui.set_elsewhere(red, on);
+            ui.settle(top);
+            ui.paint_tree(top, &mut pixels, 20, 1.0);
+            assert_eq!(red_ones(&pixels), count);
+        }
+        assert!(ui.picture(red, 1.0).is_some_and(|p| red_ones(&p.image.pixels) == 12));
     }
 
     #[test]

@@ -505,6 +505,7 @@ void gtk_window__changed(GtkWindow *w, int prop) {
         /* Its actions too. */
         if (F(w)->transient_for && F(F(w)->transient_for)->application && !F(w)->application)
             gtk_window_set_application(w, F(F(w)->transient_for)->application);
+        kg_window_controls(w);
         break;
     /* An app that sets them wishes for it. */
     case P_GTK_WINDOW_MAXIMIZED:

@@ -79,8 +79,51 @@ impl Sides<f32> {
 pub struct Gradient {
     /// In degrees. 0 goes up, 90 goes right.
     pub angle: f32,
-    /// Positions from 0 to 1.
-    pub stops: Vec<(f32, Color)>,
+    pub stops: Vec<(Extent, Color)>,
+}
+
+/// How far, of something whose length isn't known yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Extent {
+    #[default]
+    Auto,
+    Px(f32),
+    /// From 0 to 1.
+    Part(f32),
+}
+
+impl Extent {
+    pub(crate) fn of(self, all: f32) -> Option<f32> {
+        match self {
+            Extent::Auto => None,
+            Extent::Px(v) => Some(v),
+            Extent::Part(p) => Some(p * all),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Picture {
+    Gradient(Gradient),
+    /// The app has to know what is there.
+    Url(Rc<str>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PictureSize {
+    Cover,
+    Contain,
+    Sides(Extent, Extent),
+}
+
+/// Pictures behind a node, the first one on top. The other lists start over when they end.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Backdrop {
+    pub pictures: Vec<Picture>,
+    pub sizes: Vec<PictureSize>,
+    pub places: Vec<(Extent, Extent)>,
+    /// Across and down.
+    pub repeats: Vec<(bool, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,7 +160,7 @@ pub struct Style {
 
     // Not inherited:
     pub background: Color,
-    pub gradient: Option<Rc<Gradient>>,
+    pub backdrop: Rc<Backdrop>,
     pub margin: Sides<f32>,
     pub padding: Sides<f32>,
     pub border: Sides<f32>,
@@ -149,7 +192,7 @@ impl Default for Style {
             icon_symbolic: None,
             variables: Rc::default(),
             background: Color::TRANSPARENT,
-            gradient: None,
+            backdrop: Rc::default(),
             margin: Sides::default(),
             padding: Sides::default(),
             border: Sides::default(),
@@ -345,10 +388,109 @@ impl Values<'_> {
         }))
     }
 
+    fn extent(&self, t: &Token) -> Option<Extent> {
+        match t {
+            Token::Number(n, u) if u == "%" => Some(Extent::Part(n / 100.0)),
+            Token::Ident(w) if w == "auto" => Some(Extent::Auto),
+            t => self.length(t).map(Extent::Px),
+        }
+    }
+
+    fn picture(&self, t: &[Token]) -> Option<Picture> {
+        match t {
+            [Token::Function(f, a)] if f == "linear-gradient" => self.gradient(a).map(Picture::Gradient),
+            [Token::Function(f, a)] if f == "url" => match trim(a) {
+                [Token::Str(s)] => Some(Picture::Url(s.as_str().into())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn picture_size(&self, words: &[&[Token]]) -> Option<PictureSize> {
+        let one = |w: &[Token]| if let [t] = w { self.extent(t) } else { None };
+        match words {
+            [[Token::Ident(w)]] if w == "cover" => Some(PictureSize::Cover),
+            [[Token::Ident(w)]] if w == "contain" => Some(PictureSize::Contain),
+            [w] => Some(PictureSize::Sides(one(w)?, Extent::Auto)),
+            [w, h] => Some(PictureSize::Sides(one(w)?, one(h)?)),
+            _ => None,
+        }
+    }
+    fn picture_place(&self, words: &[&[Token]]) -> Option<(Extent, Extent)> {
+        let (mut across, mut down, mut middle) = (None, None, false);
+        for w in words {
+            let [t] = w else { return None };
+            match t {
+                Token::Ident(w) => match w.as_str() {
+                    "left" => across = Some(Extent::Part(0.0)),
+                    "right" => across = Some(Extent::Part(1.0)),
+                    "top" => down = Some(Extent::Part(0.0)),
+                    "bottom" => down = Some(Extent::Part(1.0)),
+                    "center" => middle = true,
+                    _ => return None,
+                },
+                t if across.is_none() && !middle => across = self.extent(t),
+                t => down = self.extent(t),
+            }
+        }
+        (middle || across.is_some() || down.is_some()).then_some(())?;
+        Some((across.unwrap_or(Extent::Part(0.5)), down.unwrap_or(Extent::Part(0.5))))
+    }
+    fn picture_repeat(&self, words: &[&[Token]]) -> Option<(bool, bool)> {
+        let one = |w: &&[Token]| match w {
+            [Token::Ident(w)] if w == "repeat" => Some((true, true)),
+            [Token::Ident(w)] if w == "no-repeat" => Some((false, false)),
+            [Token::Ident(w)] if w == "repeat-x" => Some((true, false)),
+            [Token::Ident(w)] if w == "repeat-y" => Some((false, true)),
+            _ => None,
+        };
+        match words {
+            [w] => one(w),
+            [a, b] => Some((one(a)?.0, one(b)?.1)),
+            _ => None,
+        }
+    }
+
+    /// `background` with everything in it.
+    fn background(&self, value: &[Token]) -> Option<(Color, Backdrop)> {
+        let (mut color, mut b) = (Color::TRANSPARENT, Backdrop::default());
+        for layer in split(value, ',') {
+            let (mut picture, mut repeat, mut after, mut place, mut size) = (None, None, false, vec![], vec![]);
+            for w in words(layer) {
+                match w {
+                    [Token::Ident(n)] if n == "none" => {}
+                    [Token::Char('/')] => after = true,
+                    w if self.picture(w).is_some() => picture = self.picture(w),
+                    w if self.picture_repeat(&[w]).is_some() => repeat = self.picture_repeat(&[w]),
+                    w if after && self.picture_size(&[w]).is_some() => size.push(w),
+                    w if self.picture_place(&[w]).is_some() => place.push(w),
+                    w => color = self.color(w, 0)?,
+                }
+            }
+            if let Some(p) = picture {
+                b.pictures.push(p);
+                b.repeats.push(repeat.unwrap_or((true, true)));
+                b.places.push(self.picture_place(&place).unwrap_or((Extent::Part(0.0), Extent::Part(0.0))));
+                b.sizes.push(self.picture_size(&size).unwrap_or(PictureSize::Sides(Extent::Auto, Extent::Auto)));
+            }
+        }
+        Some((color, b))
+    }
+
     fn gradient(&self, arguments: &[Token]) -> Option<Gradient> {
         let mut parts: Vec<&[Token]> = split(arguments, ',').collect();
         let angle = match parts.first()? {
             [Token::Number(a, u)] if u == "deg" => Some(*a),
+            [Token::Ident(to), Token::Space, Token::Ident(a), Token::Space, Token::Ident(b)] if to == "to" => {
+                // Not exactly to the corner if it isn't a square.
+                Some(match (a.as_str(), b.as_str()) {
+                    ("top", "right") | ("right", "top") => 45.0,
+                    ("bottom", "right") | ("right", "bottom") => 135.0,
+                    ("bottom", "left") | ("left", "bottom") => 225.0,
+                    ("top", "left") | ("left", "top") => 315.0,
+                    _ => return None,
+                })
+            }
             [Token::Ident(to), Token::Space, Token::Ident(side)] if to == "to" => Some(match side.as_str() {
                 "top" => 0.0,
                 "right" => 90.0,
@@ -361,16 +503,15 @@ impl Values<'_> {
         if angle.is_some() {
             parts.remove(0);
         }
-        let last = parts.len().checked_sub(1).filter(|l| *l > 0)?;
-        let mut stops: Vec<(f32, Color)> = vec![];
-        for (i, p) in parts.iter().enumerate() {
+        let stop = |p: &&[Token]| {
             let (color, at) = match p {
-                [color @ .., Token::Space, Token::Number(n, u)] if u == "%" => (color, n / 100.0),
-                _ => (*p, i as f32 / last as f32),
+                [color @ .., Token::Space, at] if self.extent(at).is_some() => (color, self.extent(at)?),
+                _ => (*p, Extent::Auto),
             };
-            let at = at.clamp(stops.last().map_or(0.0, |s| s.0), 1.0);
-            stops.push((at, self.color(trim(color), 0)?));
-        }
+            Some((at, self.color(trim(color), 0)?))
+        };
+        let stops: Vec<_> = parts.iter().map(stop).collect::<Option<_>>()?;
+        (stops.len() > 1).then_some(())?;
         Some(Gradient { angle: angle.unwrap_or(180.0), stops })
     }
 
@@ -483,18 +624,30 @@ impl Values<'_> {
                 .clamp(0.5, 10.0);
             }
             "background-color" => s.background = color(value)?,
-            "background-image" | "background" => {
-                let (mut gradient, mut plain) = (None, None);
-                match value {
-                    [Token::Ident(n)] if n == "none" => {}
-                    [Token::Function(f, a)] if f == "linear-gradient" => gradient = Some(Rc::new(self.gradient(a)?)),
-                    _ if name == "background" => plain = Some(color(value)?),
-                    _ => return None,
+            "background" => {
+                let (color, backdrop) = self.background(value)?;
+                (s.background, s.backdrop) = (color, Rc::new(backdrop));
+            }
+            "background-image" => {
+                let pictures = match value {
+                    [Token::Ident(n)] if n == "none" => vec![],
+                    _ => split(value, ',').map(|t| self.picture(trim(t))).collect::<Option<_>>()?,
+                };
+                if !(pictures.is_empty() && s.backdrop.pictures.is_empty()) {
+                    Rc::make_mut(&mut s.backdrop).pictures = pictures;
                 }
-                s.gradient = gradient;
-                if name == "background" {
-                    s.background = plain.unwrap_or(Color::TRANSPARENT);
-                }
+            }
+            "background-size" => {
+                let each = split(value, ',').map(|t| self.picture_size(&self::words(t).collect::<Vec<_>>()));
+                Rc::make_mut(&mut s.backdrop).sizes = each.collect::<Option<_>>()?;
+            }
+            "background-position" => {
+                let each = split(value, ',').map(|t| self.picture_place(&self::words(t).collect::<Vec<_>>()));
+                Rc::make_mut(&mut s.backdrop).places = each.collect::<Option<_>>()?;
+            }
+            "background-repeat" => {
+                let each = split(value, ',').map(|t| self.picture_repeat(&self::words(t).collect::<Vec<_>>()));
+                Rc::make_mut(&mut s.backdrop).repeats = each.collect::<Option<_>>()?;
             }
             "margin" => s.margin = self.sides(&words, |t| if let [t] = t { self.length(t) } else { None })?,
             "padding" => s.padding = self.sides(&words, width)?,
@@ -625,8 +778,8 @@ fn copy(name: &str, from: &Style, to: &mut Style) -> Option<()> {
         "line-height" => to.line_height = from.line_height,
         "opacity" => to.opacity = from.opacity,
         "background-color" => to.background = from.background,
-        "background-image" => to.gradient = from.gradient.clone(),
-        "background" => (to.background, to.gradient) = (from.background, from.gradient.clone()),
+        "background-image" => to.backdrop = from.backdrop.clone(),
+        "background" => (to.background, to.backdrop) = (from.background, from.backdrop.clone()),
         "margin" => to.margin = from.margin,
         "padding" => to.padding = from.padding,
         "border" => (to.border, to.border_color) = (from.border, from.border_color),
@@ -726,6 +879,16 @@ impl Styles {
 
         let mut style = parent.inherit();
         let is_root = path.len() == 1;
+        // What came before `all` doesn't count.
+        let all = ordered.iter().rposition(|d| d.name == "all").filter(|_| !is_root);
+        if let Some(at) = all {
+            match ordered[at].value[..] {
+                [Token::Ident(ref w)] if w == "initial" => style = Style::default(),
+                [Token::Ident(ref w)] if w == "inherit" => style = (**parent).clone(),
+                _ => {}
+            }
+        }
+        let ordered = &ordered[all.map_or(0, |at| at + 1)..];
         let custom = |d: &&&Declaration| d.name.starts_with("--");
         if ordered.iter().any(|d| custom(&d)) {
             let mut variables = (*style.variables).clone();
@@ -844,13 +1007,34 @@ mod tests {
              font-family: Noto Sans, \"A, B\", sans-serif; margin: -3px 0; color: mix(black, white, .5) }",
         );
         assert_eq!(p, []);
-        let g = b.gradient.as_ref().unwrap();
-        assert_eq!((g.angle, g.stops.len(), g.stops[1].0), (90.0, 3, 0.4));
+        let Picture::Gradient(g) = &b.backdrop.pictures[0] else { panic!() };
+        assert_eq!((g.angle, g.stops.len(), g.stops[1].0), (90.0, 3, Extent::Part(0.4)));
         assert_eq!(b.shadows.len(), 2);
         assert!(b.shadows[0].inset && b.shadows[0].spread == 3.0);
         assert_eq!(b.border, Sides([0.0, 0.0, 3.0, 0.0]));
         assert_eq!(*b.font_family, ["Noto Sans", "A, B", "sans-serif"]);
         assert_eq!((b.margin.0[0], b.color.0[0]), (-3.0, 0.5));
+    }
+
+    #[test]
+    fn pictures() {
+        let (_, b, p) = styles(
+            "button { background: url(\"a.png\") center / cover no-repeat, red; padding: 3px }
+             button { background-image: url(\"a.png\"), linear-gradient(red, blue 3px); background-size: 20px auto, 50% }",
+        );
+        assert_eq!(p, []);
+        assert_eq!((b.background, b.backdrop.pictures.len()), (Color::rgb8(255, 0, 0), 2));
+        assert_eq!(b.backdrop.places, [(Extent::Part(0.5), Extent::Part(0.5))]);
+        assert_eq!(b.backdrop.sizes[1], PictureSize::Sides(Extent::Part(0.5), Extent::Auto));
+        assert_eq!(b.backdrop.repeats, [(false, false)]);
+        let (w, b, p) = styles(
+            "window { color: red } button { padding: 9px; color: blue; background: red; all: unset; margin: 1px }",
+        );
+        assert_eq!(p, []);
+        assert_eq!((b.padding.0[0], b.color, b.background), (0.0, w.color, Color::TRANSPARENT));
+        assert_eq!(b.margin.0[0], 1.0);
+        let (_, b, _) = styles("button { all: unset; color: red }");
+        assert_eq!(b.color, Color::rgb8(255, 0, 0));
     }
 
     #[test]

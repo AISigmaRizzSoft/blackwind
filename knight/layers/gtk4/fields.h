@@ -22,6 +22,7 @@ typedef struct {
     int x, y, width, height, baseline; \
     int given_w, given_h, given_base; \
     double given_x, given_y; \
+    GskTransform *bend; unsigned bends : 1, pictured : 1, shown_by : 2, painting : 1; \
     KgSize sizes[2][4]; \
     unsigned char n_sizes[2]; \
     KnStyle css; \
@@ -73,7 +74,7 @@ typedef struct {
 #define GTK_ACTION_BAR_FIELDS GtkWidget *box, *start, *end, *revealer;
 #define GTK_WINDOW_CONTROLS_FIELDS GtkWidget *root;
 #define GTK_HEADER_BAR_FIELDS GtkWidget *handle, *center, *start, *end, *label, *controls[2];
-#define GTK_SNAPSHOT_FIELDS GArray *states; int split;
+#define GTK_SNAPSHOT_FIELDS GArray *states; int split; gboolean live;
 #define GDK_TEXTURE_FIELDS cairo_surface_t *surface;
 #define GTK_ICON_THEME_FIELDS GPtrArray *paths, *resources, *chain; GHashTable *found;
 #define GTK_ICON_PAINTABLE_FIELDS cairo_surface_t *many; GdkRGBA colors[4]; gboolean plain; char *resource; int size; cairo_surface_t *surface; gboolean tried;
@@ -236,3 +237,4 @@ typedef struct {
 
 #define GTK_EMOJI_CHOOSER_FIELDS \
     GtkWidget *search, *scroll, *grid, *none, *groups[10]; int group;
+#define GTK_WIDGET_PAINTABLE_FIELDS int seen_w, seen_h; guint seen;

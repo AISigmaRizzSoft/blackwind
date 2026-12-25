@@ -3,6 +3,8 @@
  * then what apps say. Style sheets of toolkits, such as that of libadwaita, are left
  * out, since how things look is up to the desktop. */
 #include "internal.h"
+static int find_picture(const char *, KnPicture *, void *);
+static char *with_places(char *, GFile *);
 #include <string.h>
 
 extern const char kg_look[];
@@ -47,6 +49,7 @@ static gboolean apply(gpointer data) {
     if (!given)
         given = g_ptr_array_new_with_free_func(g_free);
     kn_set_css(0, kg_look, say, NULL);
+    kn_set_picture_source(find_picture, NULL);
     guint level = 0;
     for (guint i = 0; uses && i < uses->len; i++) {
         Use *u = &g_array_index(uses, Use, i);
@@ -175,6 +178,14 @@ void gtk_css_provider__finalize(GtkCssProvider *p) {
 /* Put what @import names in its place. */
 static char *with_imports(char *text, GFile *base, int depth) {
     char *at;
+    /* They may be talked about in comments. Those become spaces, so that lines keep their numbers. */
+    for (at = text; (at = strstr(at, "/*"));) {
+        char *end = strstr(at + 2, "*/");
+        end = end ? end + 2 : at + strlen(at);
+        for (; at < end; at++)
+            if (*at != '\n')
+                *at = ' ';
+    }
     while (depth < 8 && (at = strstr(text, "@import"))) {
         char *end = strchr(at, ';');
         if (!end)
@@ -188,7 +199,7 @@ static char *with_imports(char *text, GFile *base, int depth) {
                 GFile *f = strstr(name, "://") || !folder ? g_file_new_for_uri(name) : g_file_resolve_relative_path(folder, name);
                 g_file_load_contents(f, NULL, &more, NULL, NULL, NULL);
                 if (more)
-                    more = with_imports(more, f, depth + 1);
+                    more = with_places(with_imports(more, f, depth + 1), f);
                 g_object_unref(f);
                 g_clear_object(&folder);
                 g_free(name);
@@ -202,9 +213,61 @@ static char *with_imports(char *text, GFile *base, int depth) {
     }
     return text;
 }
+/* Pictures are named from the folder of the style sheet, and always in quotes for the engine. */
+static char *with_places(char *text, GFile *base) {
+    GString *out = g_string_new(NULL);
+    GFile *folder = base ? g_file_get_parent(base) : NULL;
+    char *at = text, *next;
+    while ((next = strstr(at, "url("))) {
+        char *from = next + 4, *end = strchr(from, ')');
+        if (!end)
+            break;
+        g_string_append_len(out, at, from - at);
+        char *name = g_strstrip(g_strndup(from, end - from));
+        gsize n = strlen(name);
+        if (n > 1 && (*name == '"' || *name == '\'') && name[n - 1] == *name) {
+            name[n - 1] = 0;
+            memmove(name, name + 1, n - 1);
+        }
+        GFile *f = !folder || strstr(name, "://") || g_str_has_prefix(name, "data:") ? NULL
+                                                                                      : g_file_resolve_relative_path(folder, name);
+        char *uri = f ? g_file_get_uri(f) : g_strdup(name);
+        g_string_append_printf(out, "\"%s\"", uri);
+        g_clear_object(&f);
+        g_free(uri);
+        g_free(name);
+        at = end;
+    }
+    g_string_append(out, at);
+    g_clear_object(&folder);
+    g_free(text);
+    return g_string_free(out, FALSE);
+}
+static int find_picture(const char *url, KnPicture *to, void *data) {
+    static guint32 *pixels;
+    GFile *f = g_file_new_for_uri(url);
+    GInputStream *in = G_INPUT_STREAM(g_file_read(f, NULL, NULL));
+    GdkPixbuf *b = in ? gdk_pixbuf_new_from_stream(in, NULL, NULL) : NULL;
+    g_clear_object(&in);
+    g_object_unref(f);
+    if (!b)
+        return FALSE;
+    int w = gdk_pixbuf_get_width(b), h = gdk_pixbuf_get_height(b), n = gdk_pixbuf_get_n_channels(b);
+    const guchar *data_ = gdk_pixbuf_read_pixels(b);
+    pixels = g_renew(guint32, pixels, (gsize) w * h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const guchar *p = data_ + (gsize) y * gdk_pixbuf_get_rowstride(b) + x * n;
+            guint a = n > 3 ? p[3] : 255;
+            pixels[(gsize) y * w + x] = a << 24 | (p[0] * a + 127) / 255 << 16 | (p[1] * a + 127) / 255 << 8 | (p[2] * a + 127) / 255;
+        }
+    *to = (KnPicture) {0, 0, w, h, pixels};
+    g_object_unref(b);
+    return TRUE;
+}
 static void load(GtkCssProvider *p, char *take, GFile *from) {
     g_free(C(p)->text);
-    C(p)->text = with_imports(take, from, 0);
+    C(p)->text = with_places(with_imports(take, from, 0), from);
     g_signal_emit_by_name(p, "gtk-private-changed");
 }
 void gtk_css_provider_load_from_data(GtkCssProvider *p, const char *data, gssize n) {

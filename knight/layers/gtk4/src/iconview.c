@@ -307,6 +307,8 @@ static void snapshot(GtkWidget *w, GtkSnapshot *g) {
     if (t->edit)
         gtk_widget_snapshot_child(w, t->edit, g);
     gtk_snapshot_pop(g);
+    for (GtkWidget *c = W(w)->first; c; c = W(c)->next)
+        gtk_widget_snapshot_child(w, c, g);
 }
 GdkPaintable *gtk_icon_view_create_drag_icon(GtkIconView *v, GtkTreePath *p) {
     int n = number(v, p);

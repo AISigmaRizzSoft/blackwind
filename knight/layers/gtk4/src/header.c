@@ -102,7 +102,7 @@ static void controls_update(GtkWindowControls *c) {
     guint side = C(c)->side == GTK_PACK_START ? 0 : 1;
     char **names = g_strsplit(w && g_strv_length(sides) > side ? sides[side] : "", ",", 0);
     for (char **n = names; *n; n++) {
-        gboolean dialog = w && gtk_window_get_transient_for(w) && gtk_window_get_modal(w);
+        gboolean dialog = w && gtk_window_get_transient_for(w);
         if (!strcmp(*n, "close") && gtk_window_get_deletable(w)) {
             add_control(me, "close", "window-close-symbolic", G_CALLBACK(press_close));
         } else if (!strcmp(*n, "minimize") && !dialog) {
@@ -146,7 +146,7 @@ static void update_all(GtkWidget *w) {
 }
 void kg_window_controls(GtkWindow *w) {
     int now = 1 | gtk_window_is_maximized(w) << 1 | gtk_window_get_resizable(w) << 2 | gtk_window_get_deletable(w) << 3 |
-              gtk_window_get_modal(w) << 4;
+              (gtk_window_get_transient_for(w) != NULL) << 4;
     if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "kg-controls")) == now)
         return;
     g_object_set_data(G_OBJECT(w), "kg-controls", GINT_TO_POINTER(now));
