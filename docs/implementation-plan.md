@@ -36,8 +36,9 @@ The greeter uses "special compositor APIs", alt-tab needs the window list and th
 test framework needs surface and event data.
 *Done in M1:* a fourth interface layer, `native`, beside X11, Wayland and win32. It is a library, so each
 component using it is a layer of its own. Only components that systemb started and granted `layer` may
-use it. The test tool uses a separate `debug` grant. The
-compositor still never sees an ordinary app.
+use it. The test tool uses a separate `debug` grant.
+*Changed 2026-12-25:* apps whose toolkit is libknight will be small layers of their own too, with a weaker grant (see
+the work item in section 5). All other apps still go through the layer for their protocol.
 
 **3.2 "Writes its own records" and "has full access to the records" are different rules.**
 With full access, one bug in the X11 layer exposes every window, including the lock screen.
@@ -533,13 +534,16 @@ Qt get lazy drawing in the compositor (M6) without a private Wayland extension.
   of the screen by the library, which Wayland leaves to the layer.
 - What is missing is the way in. `bw-native` gets its connection through the bus, with the `layer` grant. Apps from the
   launcher have neither, and those started in a terminal couldn't inherit it.
-- **Open:** the design says that the compositor takes connections from layers only (3.1). Either
-  1. each app becomes a small layer of its own, with a new and weaker grant, `app`, or
-  2. a program between them, `bw-native`, takes the connections and passes everything on.
-
-  *Proposal: the first.* Layers can't reach each other's memory already, there is no further step for each picture and
-  event, and the compositor checks what it reads in both cases. The price is that a hostile app talks to the compositor
-  itself, so the limits for each layer have to hold for apps, and the format for lazy drawing needs fuzzing.
+- **Decided by the author on 2026-12-25: apps connect directly.** Each one is a small layer of its own, with a new and
+  weaker grant, `app`, instead of going through a program in between. Layers can't reach each other's memory already,
+  and there is no further step for each picture and event.
+- So a hostile app can talk to the compositor itself. Before any app gets the grant:
+  - `app` allows only what an ordinary app needs: nothing of the shell, and no list of windows
+  - the limits for each layer hold for apps, and there is one for how many can connect
+  - the `hostile` scenarios run with this grant too
+  - the format for lazy drawing gets fuzzed, once there is one
+- Still to design: how systemb hands the connection to apps from the launcher, and what those started in a terminal
+  do. Until then the latter use Wayland.
 
 **Decided 2026-12-25:** use stabby. It is EPL-2.0 or Apache-2.0, and the FSF considers Apache-2.0 incompatible with
 GPL-2.0-only. The front ends, which are what such apps link to, therefore don't use it themselves. `libknight.so`,
