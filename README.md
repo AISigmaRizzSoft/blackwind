@@ -130,9 +130,9 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `layers/x11` | `bw-x11`, our own X server and window manager, which X11 apps connect to |
 | `layers/win32` | `bw-win32`, windows as win32 programs know them: owners, styles, frames of their own |
 | `libs/bw32` | `libbw32.so`: how win32 programs talk to `bw-win32`, for Rust and C |
-| `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications |
+| `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications, tray |
 | `shell/settings` | The settings window |
-| `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb |
+| `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb, with notifications and tray icons |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps, and starts them with the front ends if the user wants that |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
 | `sessions` | The session to use, and the script that starts it |
@@ -168,10 +168,16 @@ or off them. Drag a panel to another edge. Every change can be undone. There can
 whole edge or only as long as they need. The same as text, where `app` takes an app's id:
 
 ```yaml
+version: 2
 panels:
-  - {edge: top, length: full, parts: [session, space, clock, space]}
+  - {edge: top, length: full, parts: [session, space, clock, space, tray]}
   - {edge: bottom, length: fit, parts: [launcher, {app: foot}, windows]}
 ```
+
+The tray has the icons of apps that go on running without a window. Files without `version: 2` are from before there
+was one, so it is added next to the clock. Any program on systemb's bus can put an icon there, with `tray-set`; apps
+for Linux do it over D-Bus (StatusNotifierItem). Not supported yet are the older way over X11 (XEMBED), icons of
+Windows programs, and icons that exist only as SVG, which show the first letter of the app instead.
 
 ## Themes
 

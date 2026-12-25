@@ -1,0 +1,45 @@
+# Icons of apps in the tray: over D-Bus, and straight from a program on the bus.
+session: ../sessions/tray.yaml
+steps:
+  - expect-screen: icons
+  # The first one does something of its own when clicked.
+  - move: [543, 580]
+  - click: left
+  - expect-screen: clicked
+  - click: right
+  - wait-focus: Menu
+  - expect-screen: menu
+  # By keyboard to the menu below, and there to the second entry.
+  - key: 108
+  - key: 28
+  - expect-screen: below
+  - key: 108
+  - key: 108
+  - key: 28
+  - wait-no-window: Menu
+  # The second one has nothing but the menu.
+  - move: [573, 580]
+  - click: left
+  - wait-focus: Menu
+  - key: 108
+  - key: 28
+  - expect-screen: chosen
+  # Back, and to the first entry, which has the icon ask for attention.
+  - key: 28
+  - pause: 200
+  - key: 28
+  - expect-screen: attention
+  # One without a picture.
+  - call: {program: shell, member: tray-set, id: 1, title: Own}
+  - expect-screen: own
+  # The shell has to get everything again when it restarts.
+  - call: {program: systemb, member: kill, name: shell}
+  - expect-screen: attention
+  # And everything goes when the app does.
+  - move: [543, 580]
+  - click: right
+  - wait-focus: Menu
+  - key: 103
+  - key: 28
+  - wait-program: {name: icons, state: exited, code: 0}
+  - expect-screen: none

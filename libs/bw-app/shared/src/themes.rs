@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Themes in files. The interface crate says what they look like.
 use crate::panels;
-use crate::settings::{folder, read_look, theme_css};
+use crate::settings::{folder, read_look, theme_css, VERSION};
 use interface::Settings;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
@@ -13,14 +13,14 @@ const MAX_TEXT: u64 = 256 << 10;
 
 /// Layouts that come with BlackWind. They leave colors and wallpaper alone.
 const BUILT_IN: [(&str, &str); 3] = [
-    ("Classic", "panels: [{edge: bottom, parts: [launcher, windows, clock, session]}]"),
+    ("Classic", "panels: [{edge: bottom, parts: [launcher, windows, tray, clock, session]}]"),
     (
         "Dock",
         "panels:
-          - {edge: top, parts: [session, space, clock, space]}
+          - {edge: top, parts: [session, space, clock, space, tray]}
           - {edge: bottom, length: fit, parts: [launcher, windows]}",
     ),
-    ("Sidebar", "panels: [{edge: left, parts: [launcher, windows, clock, session]}]"),
+    ("Sidebar", "panels: [{edge: left, parts: [launcher, windows, tray, clock, session]}]"),
 ];
 
 fn themes() -> Result<PathBuf> {
@@ -132,7 +132,8 @@ fn save_in(themes: &Path, name: &str, look: &Settings) -> Result<PathBuf> {
     std::fs::create_dir_all(&new)?;
     let write = || -> Result<()> {
         let accent = &look.accent;
-        let text = format!("dark: {}\naccent: {accent}\n{}", look.dark, panels::write(&look.panels));
+        let text =
+            format!("version: {VERSION}\ndark: {}\naccent: {accent}\n{}", look.dark, panels::write(&look.panels));
         std::fs::write(new.join("theme.yaml"), text)?;
         let css = theme_css(look);
         if !css.is_empty() {

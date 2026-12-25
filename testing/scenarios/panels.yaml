@@ -46,7 +46,7 @@ steps:
   - release: left
   - expect-screen: left
   # Undo everything, one after the other.
-  - move: [331, 442]
+  - move: [289, 452]
   - click: left
   - move: [276, 434]
   - expect-screen: undone
@@ -64,7 +64,7 @@ steps:
   - move: [700, 300]
   - expect-screen: two
   # Only as long as it needs, in the middle.
-  - move: [469, 352]
+  - move: [505, 350]
   - click: left
   - move: [700, 300]
   - expect-screen: fit

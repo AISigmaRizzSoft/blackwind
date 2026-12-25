@@ -13,6 +13,9 @@ const LIGHT: &str = "
     @define-color headerbar_bg #ece8f6;
 ";
 
+/// 1: before there was a tray.
+pub const VERSION: i64 = 2;
+
 /// Unknown or wrong entries are ignored, so that old and new versions can
 /// share a file.
 fn parse(text: &str) -> Settings {
@@ -38,6 +41,10 @@ pub fn read_look(s: &mut Settings, y: &Yaml) {
     }
     if let Some(p) = panels::parse(&y["panels"]) {
         s.panels = p;
+        // Older files couldn't say whether there should be one.
+        if y["version"].as_i64().unwrap_or(1) < VERSION {
+            panels::add_tray(&mut s.panels);
+        }
     }
 }
 
@@ -45,7 +52,7 @@ fn write(s: &Settings) -> String {
     let Settings { dark, accent, text_size, kana, front_ends, wallpaper, desktop, panels, theme } = s;
     let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
     format!(
-        "dark: {dark}\naccent: {accent}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
+        "version: {VERSION}\ndark: {dark}\naccent: {accent}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
          wallpaper: {}\ndesktop: [{}]\ntheme: {}\n{}",
         quote(wallpaper),
         desktop.join(", "),
@@ -133,9 +140,13 @@ mod tests {
         }
         let none = Settings { panels: vec![], ..Default::default() };
         assert_eq!(parse(&write(&none)), none);
-        let some = "panels: [5, {edge: up}, {edge: top, parts: [clock, future, {app: 1}, {app: x}]}]";
+        let some = "version: 2\npanels: [5, {edge: up}, {edge: top, parts: [clock, future, {app: 1}, {app: x}]}]";
         let parts = vec![Part::Clock, Part::App("x".into())];
         assert_eq!(parse(some).panels, [Panel { edge: Edge::Top, full: true, parts }]);
+        let old = |parts: &str| parse(&format!("panels: [{{edge: left}}, {{edge: top, parts: [{parts}]}}]")).panels;
+        assert_eq!(old("clock, session")[1].parts, [Part::Tray, Part::Clock, Part::Session]);
+        assert_eq!(old("session, tray")[1].parts, [Part::Session, Part::Tray]);
+        assert_eq!((&old("space")[0].parts[..], old("space")[1].parts.len()), (&[Part::Tray][..], 1));
         let dir = std::env::temp_dir().join(format!("bw-settings-{}", std::process::id()));
         save_in(&s, &dir).unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);

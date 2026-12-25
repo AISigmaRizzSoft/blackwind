@@ -1,0 +1,20 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  dbus:
+    run: bw-dbus
+    args: [bus]
+  icons:
+    run: bw-test-tray
+    args: [bus]
+    after: [dbus]

@@ -14,11 +14,23 @@
 //!   if not given. With an `id`, a number, it replaces the caller's earlier one
 //!   with the same `id`.
 //! - `close-notification {id}`
+//! - `tray-set {id, title, attention, icon, width, height}`: show an icon in the
+//!   tray, or change it. `id` is a number of the caller's choice. `icon` is the
+//!   path of a PNG file. Or else shared memory comes along, with the pixels as
+//!   0xAARRGGBB, premultiplied. It goes with `tray-remove {id}` and when the
+//!   caller leaves the bus. The shell calls back, without waiting:
+//!   `tray-click {id, menu, x, y}`, where `menu` means the right button, and the
+//!   place is that of the icon on screen.
+//! - `tray-menu {id, entries}`: in answer to a click, open a menu there. Entries
+//!   are `{name, id, enabled, on, round, entries}`. One without a name is a line.
+//!   `on` puts a mark on it, or shows that there could be one; a dot if `round`.
+//!   With `entries`, it leads to more. Then follows `tray-choose {id, entry}`.
 //! - `settings-changed`: read the settings file again.
 //! - `apps-changed`: ask systemb for the apps again.
 mod editor;
 mod icons;
 mod panels;
+mod tray;
 
 use bw_app::panels::Part;
 use bw_app::{
@@ -28,7 +40,9 @@ use editor::Editor;
 use icons::Icons;
 use panels::{Area, Panel, Spot};
 use std::io::{ErrorKind, Result};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
+use tray::{Icon, Tray};
 
 const CSS: &str = include_str!("shell.css");
 /// Space between things and the edge of the screen.
@@ -72,7 +86,29 @@ enum Do {
     Edit,
     AskToLogOut,
     LogOut,
+    /// Tell a program that this entry was chosen in the menu of its icon.
+    Choose(Icon, i64),
+    /// The last of these menus, which all lead to the next.
+    Open(Vec<Rc<Vec<Entry>>>),
     Nothing,
+}
+
+/// An entry of a menu.
+#[derive(Clone)]
+struct Entry {
+    name: String,
+    what: Do,
+    enabled: bool,
+    /// What is in front of it. Some if there can be a mark.
+    mark: Option<&'static str>,
+    /// Show that it leads to another menu.
+    more: bool,
+}
+
+impl Entry {
+    fn new(name: &str, what: Do) -> Entry {
+        Entry { name: name.into(), what, enabled: true, mark: None, more: false }
+    }
 }
 
 struct Launcher {
@@ -138,6 +174,7 @@ struct Desktop {
     spot: Spot,
     switcher: Option<Switcher>,
     toasts: Vec<Toast>,
+    tray: Tray,
 }
 
 /// A failed call must not take the desktop down, unless the session is over.
@@ -187,6 +224,7 @@ impl Desktop {
             spot: Spot::Above(0, 0),
             switcher: None,
             toasts: vec![],
+            tray: Tray::default(),
         };
         d.read_apps()?;
         d.place_backgrounds()?;
@@ -463,19 +501,55 @@ impl Desktop {
     // Menus.
 
     fn open_menu(&mut self, spot: Spot, entries: Vec<(&str, Do)>) -> Result<()> {
+        self.show_menu(spot, &entries.into_iter().map(|(name, what)| Entry::new(name, what)).collect::<Vec<_>>())
+    }
+
+    fn show_menu(&mut self, spot: Spot, entries: &[Entry]) -> Result<()> {
         self.close_menu()?;
+        self.tray.asked = None;
         let window = self.s.open("Menu", 1, 1)?;
         let ui = self.s.ui(window);
         ui.set_class(ui.root(), "menu", true);
+        let page = ui.column(0.0);
+        ui.set_expand(page, true, false);
         let mut list = vec![];
-        for (name, what) in entries {
+        let marks = entries.iter().any(|e| e.mark.is_some());
+        for e in entries {
+            if e.name.is_empty() {
+                let line = ui.row(0.0);
+                ui.set_class(line, "line", true);
+                ui.add(page, line);
+                continue;
+            }
             let button = ui.empty_button(bw_app::Press::Click);
-            let label = ui.text(name);
-            ui.add(button, label);
-            ui.add(ui.root(), button);
-            list.push((button, what));
+            let inside = ui.row(8.0);
+            ui.set_expand(inside, true, false);
+            if marks {
+                let mark = ui.text(e.mark.unwrap_or_default());
+                ui.set_class(mark, "mark", true);
+                ui.add(inside, mark);
+            }
+            let label = ui.text(&e.name);
+            ui.set_expand(label, true, false);
+            ui.add(inside, label);
+            if e.more {
+                let more = ui.text("›");
+                ui.add(inside, more);
+            }
+            ui.set_label(button, &e.name);
+            ui.add(button, inside);
+            ui.add(page, button);
+            ui.set_enabled(button, e.enabled);
+            if e.enabled {
+                list.push((button, e.what.clone()));
+            }
         }
+        let scroll = ui.scroll();
+        ui.set_expand(scroll, true, true);
+        ui.add(scroll, page);
+        ui.add(ui.root(), scroll);
         let (_, (w, h)) = ui.wanted_size();
+        let h = h.min((self.work.h - 2 * GAP).max(100) as f32);
         ui.focus(list.first().map(|e| e.0));
         let w = w.max(150.0);
         self.s.resize(window, w as u32, h as u32)?;
@@ -519,6 +593,11 @@ impl Desktop {
                 self.open_menu(self.spot, entries)
             }
             Do::LogOut => soft(self.s.call("systemb", "end-session", map([]))).map(drop),
+            Do::Choose(icon, entry) => {
+                let body = map([("id", icon.id.into()), ("entry", entry.into())]);
+                self.s.post(&icon.owner, "tray-choose", body)
+            }
+            Do::Open(path) => self.open_path(self.spot, path),
             Do::Nothing => Ok(()),
         }
     }
@@ -707,6 +786,8 @@ impl Desktop {
         let answer = match call.member.as_str() {
             "notify" if text(&call.body, "title").is_empty() => Err("title must be text".into()),
             "notify" | "close-notification" | "settings-changed" | "apps-changed" => Ok(map([])),
+            "tray-set" => tray::check(&call.body).map(|_| map([])),
+            "tray-remove" | "tray-menu" | "gone" => Ok(map([])),
             m => Err(format!("shell has no method {m}")),
         };
         let good = answer.is_ok();
@@ -718,6 +799,13 @@ impl Desktop {
                 self.notify(key, &text(&call.body, "title"), &text(&call.body, "text"), seconds as u64)
             }
             "close-notification" => self.drop_toasts(|t| key.is_some() && t.key == key),
+            "tray-set" if good => self.tray_set(call),
+            "tray-remove" => self.tray_remove(|i| Some((i.owner.clone(), i.id)) == key),
+            "tray-menu" => self.tray_menu(key, &call.body),
+            "gone" if call.from == "systemb" => {
+                let left = text(&call.body, "program");
+                self.tray_remove(|i| i.owner == left)
+            }
             "settings-changed" => self.use_settings(Settings::load()),
             "apps-changed" => {
                 self.stop_dragging()?;
@@ -857,13 +945,13 @@ impl Desktop {
                 _ => {}
             }
         } else if let Some(m) = self.menu.as_ref().filter(|m| m.window == window) {
-            let n = m.entries.len();
+            let n = m.entries.len().max(1);
             let ui = self.s.ui(window);
             let at = m.entries.iter().position(|e| Some(e.0) == ui.focused()).unwrap_or(0);
             match key {
                 Key::Escape => self.close_menu()?,
-                Key::Down => ui.focus(Some(m.entries[(at + 1) % n].0)),
-                Key::Up => ui.focus(Some(m.entries[(at + n - 1) % n].0)),
+                Key::Down => ui.focus(m.entries.get((at + 1) % n).map(|e| e.0)),
+                Key::Up => ui.focus(m.entries.get((at + n - 1) % n).map(|e| e.0)),
                 _ => {}
             }
         } else if self.editor.as_ref().is_some_and(|e| e.window == window) {
@@ -874,6 +962,7 @@ impl Desktop {
 
     /// Menus and the launcher close when the user turns to something else.
     fn left(&mut self, pressed_on: Option<u32>) -> Result<()> {
+        self.tray.asked = None;
         // The button that opens the launcher also closes it.
         let of_launcher = pressed_on.is_some_and(|w| self.panel_of(w).is_some())
             || pressed_on.is_some() && pressed_on == self.menu.as_ref().map(|m| m.window);

@@ -437,3 +437,34 @@ fn dragging() {
     ui.event(Event::Button { button: 3, pressed: true, x: 199.0, y: 300.0 });
     assert_eq!(ui.take_actions(), [Action::Menu(ui.root())]);
 }
+
+#[test]
+fn moving_away_from_a_resting_pointer() {
+    let mut ui = ui();
+    assert!(ui.set_css(Origin::App, "button:hover { min-height: 80px }").is_empty());
+    let list = ui.column(0.0);
+    ui.add(ui.root(), list);
+    let first = ui.empty_button(Press::Click);
+    let inside = ui.text("1");
+    ui.add(first, inside);
+    ui.add(list, first);
+    // Being under the pointer shows in the size.
+    let large = |ui: &mut Ui, id: Id| {
+        (0..2).for_each(|_| ui.layout(200.0, 400.0));
+        ui.rect(id).h >= 80.0
+    };
+    assert!(!large(&mut ui, first));
+    let (x, y) = middle(&ui, inside);
+    ui.event(Event::PointerMove { x, y });
+    assert!(large(&mut ui, first));
+    // Another one takes its place.
+    let second = ui.button("2");
+    ui.add_at(list, second, 0);
+    assert!(large(&mut ui, second) && !large(&mut ui, first));
+    ui.remove(second);
+    assert!(large(&mut ui, first));
+    // What the pointer is on goes away, but not the button around it.
+    ui.clear(first);
+    ui.event(Event::PointerLeave);
+    assert!(!large(&mut ui, first));
+}

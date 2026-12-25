@@ -27,6 +27,9 @@ window.panel button.task.focused { background: alpha(@window_fg, 0.15); border-b
 window.panel button.task.minimized { opacity: 0.55 }
 window.panel button.start { background: @accent; color: @accent_fg; font-weight: bold }
 window.panel button.start:hover { background: mix(@accent, white, 0.2) }
+.tray { min-width: 0 }
+window.panel .tray button { padding: 3px 5px; border-radius: 7px }
+window.panel .tray button.attention { background: alpha(@accent, 0.45) }
 .clock { padding: 0 8px }
 .vertical .clock { padding: 6px 0 }
 .space { min-width: 8px; min-height: 8px }
@@ -38,7 +41,7 @@ window.panel.editing.selected { outline: 3px solid @accent; outline-offset: -3px
 .editing .part:hover { background: alpha(@accent, 0.3) }
 .editing .part.selected { outline: 2px solid @accent; outline-offset: -2px }
 .editing .part.dragged { opacity: 0.35 }
-.editing .space, .editing .windows { min-width: 44px; min-height: 26px; background: alpha(@window_fg, 0.06) }
+.editing .space, .editing .windows, .editing .tray { min-width: 44px; min-height: 26px; background: alpha(@window_fg, 0.06) }
 .marker { background: @accent; border-radius: 2px; min-width: 4px; min-height: 4px }
 
 window.editor { padding: 18px 20px }
@@ -58,6 +61,9 @@ window.launcher button.chosen { background: alpha(@accent, 0.38) }
 window.menu { padding: 5px; border-radius: 10px }
 window.menu button { background: transparent; padding: 6px 12px; outline-offset: -2px }
 window.menu button:hover, window.menu button:focus { background: @control }
+
+window.menu .line { min-height: 1px; background: @line; margin: 5px 6px }
+window.menu .mark { min-width: 14px }
 
 window.switcher { padding: 12px }
 window.switcher button { background: transparent; padding: 8px; border-radius: 10px }

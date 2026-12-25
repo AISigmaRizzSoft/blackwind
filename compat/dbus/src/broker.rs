@@ -127,6 +127,11 @@ pub struct Broker {
     pub out: Vec<(u32, Vec<u8>, Handles)>,
     /// Calls to the services we provide, with who made them.
     pub calls: Vec<(u32, Message)>,
+    /// What came back for our own calls, by their numbers.
+    pub answers: Vec<(u32, Message)>,
+    /// Signals with an interface from `listen`, and who sent them.
+    pub heard: Vec<(u32, Message)>,
+    listen: &'static [&'static str],
 }
 
 fn unique(peer: u32) -> String {
@@ -134,8 +139,9 @@ fn unique(peer: u32) -> String {
 }
 
 impl Broker {
-    /// `services` are names that belong to us.
-    pub fn new(id: &str, services: &[&str]) -> Broker {
+    /// `services` are names that belong to us. We also get signals of these
+    /// interfaces.
+    pub fn new(id: &str, services: &[&str], listen: &'static [&'static str]) -> Broker {
         let us = || vec![Owner { peer: US, replaceable: false }];
         Broker {
             id: id.into(),
@@ -145,6 +151,9 @@ impl Broker {
             waiting: BTreeSet::new(),
             out: vec![],
             calls: vec![],
+            answers: vec![],
+            heard: vec![],
+            listen,
         }
     }
 
@@ -180,7 +189,8 @@ impl Broker {
         }
     }
 
-    fn find(&self, name: &str) -> Option<u32> {
+    /// Who has this name, or is called that.
+    pub fn find(&self, name: &str) -> Option<u32> {
         if let Some(n) = name.strip_prefix(":1.") {
             let peer = n.parse().ok().filter(|p| unique(*p) == name)?;
             return (peer == US || self.peers.get(&peer)?.said_hello).then_some(peer);
@@ -197,6 +207,10 @@ impl Broker {
 
     /// False if the app can't get this message. It would close the connection.
     fn send(&mut self, to: u32, m: &Message) -> bool {
+        if to == US && m.expects == 0 {
+            self.answers.push((m.reply_to, m.clone()));
+            return true;
+        }
         let fits = m.expects == 0 || self.peers.get(&to).is_some_and(|p| p.handles);
         if fits {
             self.out.push((to, m.encode(), m.handles.clone()));
@@ -212,6 +226,38 @@ impl Broker {
             let m = Message { serial, sender, reply_to: call.serial, destination: unique(to), flags: NO_REPLY, ..m };
             self.send(to, &m);
         }
+    }
+
+    /// Call an app. The answer comes to `answers` with the number that this
+    /// returns, sooner or later: apps can take as long as they want.
+    pub fn call(&mut self, to: u32, path: &str, method: (&str, &str), signature: &str, body: Vec<u8>) -> u32 {
+        let serial = self.tell(to, path, method, signature, body, 0);
+        self.waiting.insert((to, US, serial));
+        serial
+    }
+
+    /// Call an app that doesn't have to answer.
+    pub fn post(&mut self, to: u32, path: &str, method: (&str, &str), signature: &str, body: Vec<u8>) {
+        self.tell(to, path, method, signature, body, NO_REPLY);
+    }
+
+    fn tell(&mut self, to: u32, path: &str, method: (&str, &str), signature: &str, body: Vec<u8>, flags: u8) -> u32 {
+        let serial = self.next_serial();
+        let m = Message {
+            kind: CALL,
+            flags,
+            serial,
+            path: path.into(),
+            interface: method.0.into(),
+            member: method.1.into(),
+            sender: unique(US),
+            destination: unique(to),
+            signature: signature.into(),
+            body,
+            ..Default::default()
+        };
+        self.send(to, &m);
+        serial
     }
 
     pub fn answer(&mut self, to: u32, call: &Message, signature: &str, body: Vec<u8>) {
@@ -367,7 +413,12 @@ impl Broker {
                     }
                 }
             }
-            SIGNAL if m.destination.is_empty() => self.broadcast(from, &m),
+            SIGNAL if m.destination.is_empty() => {
+                self.broadcast(from, &m);
+                if self.listen.contains(&&*m.interface) {
+                    self.heard.push((from, m));
+                }
+            }
             SIGNAL => {
                 if let Some(to) = self.find(&m.destination).filter(|t| *t != US) {
                     self.send(to, &m);
@@ -539,7 +590,7 @@ mod tests {
     }
 
     fn with(peers: u32) -> Broker {
-        let mut b = Broker::new("0123", &["our.Service"]);
+        let mut b = Broker::new("0123", &["our.Service"], &["our.Ear"]);
         for p in 1..=peers {
             b.join(p, 1000, 50);
             assert!(b.receive(p, call(DRIVER, "Hello", 1, "", vec![])));
@@ -604,6 +655,29 @@ mod tests {
     }
 
     #[test]
+    fn our_own_calls() {
+        let mut b = with(2);
+        let ask = |b: &mut Broker| b.call(1, "/a", ("a.b", "Do"), "", vec![]);
+        let (first, second) = (ask(&mut b), ask(&mut b));
+        let got = sent(&mut b);
+        assert_eq!((got[0].0, &*got[0].1.sender, got[1].1.serial), (1, ":1.0", second));
+        let reply =
+            |n| Message { kind: REPLY, serial: 2, reply_to: n, destination: ":1.0".into(), ..Default::default() };
+        // Not from someone else, and not twice.
+        for (from, n) in [(2, first), (1, first), (1, first), (1, 999)] {
+            b.receive(from, reply(n));
+        }
+        assert_eq!(b.answers.iter().map(|a| (a.0, a.1.kind)).collect::<Vec<_>>(), [(first, REPLY)]);
+        b.leave(1);
+        assert_eq!((b.answers[1].0, b.answers[1].1.kind), (second, ERROR));
+        for interface in ["our.Ear", "a.b"] {
+            let m = Message { kind: SIGNAL, interface: interface.into(), ..call("", "Sig", 3, "", vec![]) };
+            b.receive(2, m);
+        }
+        assert_eq!(b.heard.iter().map(|h| (h.0, &*h.1.interface)).collect::<Vec<_>>(), [(2, "our.Ear")]);
+    }
+
+    #[test]
     fn handles() {
         let mut b = with(2);
         let body = Writer::default().u32(0).done();
@@ -656,7 +730,7 @@ mod tests {
 
     #[test]
     fn hello_comes_first() {
-        let mut b = Broker::new("0", &[]);
+        let mut b = Broker::new("0", &[], &[]);
         b.join(1, 0, 0);
         assert!(!b.receive(1, call(DRIVER, "ListNames", 1, "", vec![])));
     }

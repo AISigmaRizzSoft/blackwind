@@ -75,6 +75,11 @@ impl Session {
         self.call_program(to, member, &body)
     }
 
+    /// Tell another program something without waiting for it. See [`bwbus::Bus::post`].
+    pub fn post(&mut self, to: &str, member: &str, body: Value) -> Result<()> {
+        self.post_program(to, member, &body)
+    }
+
     pub fn reply(&self, call: &Call, result: std::result::Result<Value, String>) -> Result<()> {
         match result {
             Ok(v) => self.answer(call, Some(&v), ""),

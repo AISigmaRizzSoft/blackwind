@@ -185,9 +185,7 @@ impl Ui {
         self.ancestors(self.find(x, y)?).into_iter().find(|id| self.is_control(*id))
     }
 
-    fn pointer_at(&mut self, at: Option<(f32, f32)>) {
-        self.pointer = at.unwrap_or(self.pointer);
-        let new = at.and_then(|(x, y)| self.find(x, y));
+    fn hover_over(&mut self, new: Option<Id>) {
         if new != self.hover {
             let old = std::mem::replace(&mut self.hover, new);
             for (id, on) in [(old, false), (new, true)] {
@@ -196,6 +194,18 @@ impl Ui {
                 }
             }
         }
+    }
+
+    /// Widgets may have moved while the pointer rests.
+    pub(crate) fn hover_again(&mut self) {
+        if self.hover.is_some() && self.grab.is_none() {
+            self.hover_over(self.find(self.pointer.0, self.pointer.1));
+        }
+    }
+
+    fn pointer_at(&mut self, at: Option<(f32, f32)>) {
+        self.pointer = at.unwrap_or(self.pointer);
+        self.hover_over(at.and_then(|(x, y)| self.find(x, y)));
         if let (Some((id, from)), Some((_, y))) = (self.scrolling, at) {
             return self.drag_bar(id, y - from);
         }

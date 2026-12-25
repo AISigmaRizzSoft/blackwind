@@ -131,6 +131,12 @@ impl Bus {
         Ok((a.packet.message().ok_or_else(abi::damaged)?.body, handles))
     }
 
+    /// Call another program without waiting. Whether that worked, or what it answered, remains unknown. For telling
+    /// something to a program that may be busy, or that may be calling us right now.
+    pub fn post(&mut self, to: &str, member: &str, body: Value) -> Result<()> {
+        (abi::functions().post)(self.raw, to.into(), member.into(), abi::flatten(&body)).result().map(|_| ())
+    }
+
     /// The next waiting call, if any. Call until it returns None before
     /// waiting on [`Bus::source`].
     pub fn next_call(&mut self) -> Result<Option<Call>> {

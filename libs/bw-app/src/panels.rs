@@ -3,7 +3,7 @@
 //!
 //! ```yaml
 //! panels:
-//!   - {edge: bottom, length: full, parts: [launcher, windows, clock, session]}
+//!   - {edge: bottom, length: full, parts: [launcher, windows, tray, clock, session]}
 //!   - {edge: left, length: fit, parts: [{app: foot}, space]}
 //! ```
 /// More than this isn't a desktop but a mistake.
@@ -46,18 +46,21 @@ pub enum Part {
     Session,
     /// Takes what is left on the panel, to push others apart.
     Space,
+    /// Small icons of apps that are running, maybe without a window.
+    Tray,
     /// Starts an app, by its id.
     App(String),
 }
 
 impl Part {
     /// Those that need nothing else, with their names in files.
-    pub const PLAIN: [(&str, Part); 5] = [
+    pub const PLAIN: [(&str, Part); 6] = [
         ("launcher", Part::Launcher),
         ("windows", Part::Windows),
         ("clock", Part::Clock),
         ("session", Part::Session),
         ("space", Part::Space),
+        ("tray", Part::Tray),
     ];
 }
 
@@ -71,7 +74,7 @@ pub struct Panel {
 
 /// What a new user gets.
 pub fn standard() -> Vec<Panel> {
-    let parts = vec![Part::Launcher, Part::Windows, Part::Clock, Part::Session];
+    let parts = vec![Part::Launcher, Part::Windows, Part::Tray, Part::Clock, Part::Session];
     vec![Panel { edge: Edge::Bottom, full: true, parts }]
 }
 

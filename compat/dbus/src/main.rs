@@ -10,10 +10,11 @@
 //! find it by themselves if NAME is `bus`. Otherwise, or if there is a
 //! `DBUS_SESSION_BUS_ADDRESS` from elsewhere, set that to `unix:path=...`.
 //!
-//! So far it provides notifications. It doesn't
-//! start services when they are called.
+//! So far it provides notifications and the tray. It doesn't start services when
+//! they are called.
 mod broker;
 mod notifications;
+mod tray;
 mod wire;
 
 use broker::Broker;
@@ -28,9 +29,13 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
+use tray::Tray;
 use wire::{Handles, Message};
 
 const MAX_APPS: usize = 512;
+/// How often to look whether the shell is back.
+const RETRY: Duration = Duration::from_secs(1);
 /// Longest line while an app introduces itself.
 const MAX_LINE: usize = 4096;
 /// Handles that wait for the rest of their message, or for an app to take them.
@@ -179,6 +184,7 @@ struct Server {
     broker: Broker,
     apps: BTreeMap<u32, App>,
     notifications: Notifications,
+    tray: Tray,
 }
 
 impl Server {
@@ -214,9 +220,17 @@ impl Server {
 
     /// Do what the messages led to, until there is nothing more.
     fn deliver(&mut self, bus: &mut Bus) -> Result<()> {
-        while !self.broker.calls.is_empty() || !self.broker.out.is_empty() {
+        loop {
             for (from, m) in std::mem::take(&mut self.broker.calls) {
-                self.notifications.call(&mut self.broker, bus, from, &m)?;
+                if m.path == tray::PATH {
+                    self.tray.call(&mut self.broker, from, &m);
+                } else {
+                    self.notifications.call(&mut self.broker, bus, from, &m)?;
+                }
+            }
+            self.tray.follow(&mut self.broker, bus)?;
+            if self.broker.out.is_empty() {
+                return Ok(());
             }
             for (to, bytes, handles) in std::mem::take(&mut self.broker.out) {
                 if let Some(app) = self.apps.get_mut(&to) {
@@ -229,7 +243,6 @@ impl Server {
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -259,14 +272,17 @@ fn run() -> Result<()> {
     let listener = Watch(listen(&socket_path(name)?)?);
     // Only has to be different from other buses.
     let id = format!("{:032x}", std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos());
-    let broker = Broker::new(&id, &[notifications::NAME]);
-    let mut s = Server { id, broker, apps: BTreeMap::new(), notifications: Notifications::default() };
+    let broker = Broker::new(&id, &[notifications::NAME, tray::NAME], &tray::LISTEN);
+    let mut s =
+        Server { id, broker, apps: BTreeMap::new(), notifications: Notifications::default(), tray: Tray::default() };
     let mut last = 0u32;
     bus.ready()?;
     loop {
         while let Some(call) = bus.next_call()? {
-            bus.reply(&call, Err("no methods here".into()))?;
+            bus.reply(&call, Ok((bwbus::map([]), vec![])))?;
+            s.tray.told(&mut s.broker, &call);
         }
+        s.deliver(&mut bus)?;
         let ids: Vec<u32> = s.apps.keys().copied().collect();
         let mut sources = vec![Wait::read(bus.source())];
         sources.extend(s.apps.values().map(|a| Wait {
@@ -277,7 +293,7 @@ fn run() -> Result<()> {
         if s.apps.len() < MAX_APPS {
             sources.push(Wait::read(&listener));
         }
-        let ready = wait(&sources, None)?;
+        let ready = wait(&sources, s.tray.waits().then_some(RETRY))?;
         for (id, _) in ids.iter().zip(&ready[1..]).filter(|(_, r)| **r) {
             let result = s.serve(*id).and_then(|here| {
                 if here {

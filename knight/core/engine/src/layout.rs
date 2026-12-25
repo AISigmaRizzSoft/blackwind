@@ -265,6 +265,7 @@ impl Ui {
         self.redraw = true;
         self.place(self.root(), Rect { x: 0.0, y: 0.0, w: width, h: height });
         self.show_cursor();
+        self.hover_again();
     }
 
     /// The height that shows everything at this width.

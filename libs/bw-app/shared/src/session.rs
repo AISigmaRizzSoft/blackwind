@@ -108,6 +108,10 @@ impl Session {
     }
 
     /// With what was asked for, or why not.
+    pub fn post_program(&mut self, to: &str, member: &str, body: &Value) -> Result<()> {
+        self.bus.post(to, member, body.clone())
+    }
+
     pub fn answer(&self, call: &Call, fine: Option<&Value>, why: &str) -> Result<()> {
         self.bus.reply(call, fine.map(|v| (v.clone(), vec![])).ok_or(why.into()))
     }

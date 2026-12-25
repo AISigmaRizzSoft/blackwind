@@ -175,6 +175,52 @@ impl<'a> Reader<'a> {
         Ok(s)
     }
 
+    fn i32(&mut self) -> Res<i64> {
+        self.u32().map(|v| v as i32 as i64)
+    }
+
+    /// Read any value. `left` is how many more there may be.
+    pub fn any(&mut self, kind: &str, left: &mut usize) -> Res<Any> {
+        *left = left.checked_sub(1).ok_or(Invalid)?;
+        let start = kind.as_bytes()[0];
+        self.align(alignment(start))?;
+        Ok(match start {
+            b'b' | b'u' => Any::Number(self.u32()?.into()),
+            b'i' => Any::Number(self.i32()?),
+            b's' | b'o' => Any::Text(self.string()?.into()),
+            b'v' => {
+                let kind = self.signature()?;
+                self.any(kind, left)?
+            }
+            b'a' => {
+                let n = self.u32()? as usize;
+                let inner = &kind[1..];
+                self.align(alignment(inner.as_bytes()[0]))?;
+                if inner == "y" {
+                    return Ok(Any::Bytes(self.take(n)?.to_vec()));
+                }
+                let (end, mut list) = (self.at + n, vec![]);
+                while self.at < end {
+                    list.push(self.any(inner, left)?);
+                }
+                Any::List(list)
+            }
+            b'(' | b'{' => {
+                let (mut rest, mut list) = (&kind[1..kind.len() - 1], vec![]);
+                while !rest.is_empty() {
+                    let n = type_length(rest.as_bytes(), 0)?;
+                    list.push(self.any(&rest[..n], left)?);
+                    rest = &rest[n..];
+                }
+                Any::List(list)
+            }
+            _ => {
+                self.skip(kind)?;
+                Any::Other
+            }
+        })
+    }
+
     /// Go past a value, checking it.
     fn value(&mut self, kind: &[u8], depth: usize) -> Res<()> {
         ensure(depth < MAX_DEPTH)?;
@@ -225,6 +271,47 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A value, without what we have no use for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Any {
+    Number(i64),
+    Text(String),
+    Bytes(Vec<u8>),
+    /// A structure too, and a dictionary is a list of names with values. What is
+    /// in a variant takes its place.
+    List(Vec<Any>),
+    Other,
+}
+
+impl Any {
+    pub fn number(&self) -> Option<i64> {
+        match self {
+            Any::Number(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Any::Text(t) => t,
+            _ => "",
+        }
+    }
+
+    pub fn list(&self) -> &[Any] {
+        match self {
+            Any::List(l) => l,
+            _ => &[],
+        }
+    }
+
+    /// From a dictionary, by name.
+    pub fn get(&self, name: &str) -> &Any {
+        let pair = |p: &'_ Any| p.list().first().is_some_and(|n| n.text() == name);
+        self.list().iter().find(|p| pair(p)).and_then(|p| p.list().get(1)).unwrap_or(&Any::Other)
+    }
+}
+
 #[derive(Default)]
 pub struct Writer {
     bytes: Vec<u8>,
@@ -246,30 +333,50 @@ impl Writer {
         self
     }
 
-    pub fn strings<'s>(mut self, list: impl Iterator<Item = &'s str>) -> Self {
+    pub fn strings<'s>(self, list: impl Iterator<Item = &'s str>) -> Self {
+        self.array('s', |w| list.fold(w, Writer::string))
+    }
+
+    /// A list of values that begin with this type.
+    pub fn array(mut self, of: char, fill: impl FnOnce(Self) -> Self) -> Self {
         self.put_u32(0);
+        let length_at = self.bytes.len() - 4;
+        self.align(alignment(of as u8));
         let start = self.bytes.len();
-        list.for_each(|s| self.put_string(s));
-        let n = (self.bytes.len() - start) as u32;
-        self.bytes[start - 4..start].copy_from_slice(&n.to_le_bytes());
+        let mut w = fill(self);
+        let n = (w.bytes.len() - start) as u32;
+        w.bytes[length_at..length_at + 4].copy_from_slice(&n.to_le_bytes());
+        w
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // For tests here and elsewhere.
+    pub fn byte(mut self, b: u8) -> Self {
+        self.bytes.push(b);
+        self
+    }
+
+    /// The type of a variant. Its value follows.
+    pub fn signature(mut self, s: &str) -> Self {
+        self.bytes.push(s.len() as u8);
+        self.bytes.extend(s.as_bytes());
+        self.bytes.push(0);
+        self
+    }
+
+    /// The name in an entry of `a{sv}`, and the type of the value that follows.
+    pub fn entry(self, name: &str, kind: &str) -> Self {
+        self.structure().string(name).signature(kind)
+    }
+
+    /// The parts of a structure follow.
+    pub fn structure(mut self) -> Self {
+        self.align(8);
         self
     }
 
     /// Names with numbers, as `a{sv}`.
-    pub fn numbers(mut self, list: &[(&str, u32)]) -> Self {
-        self.put_u32(0);
-        let length_at = self.bytes.len() - 4;
-        self.align(8);
-        let start = self.bytes.len();
-        for (name, v) in list {
-            self.align(8);
-            self.put_string(name);
-            self.bytes.extend([1, b'u', 0]);
-            self.put_u32(*v);
-        }
-        let n = (self.bytes.len() - start) as u32;
-        self.bytes[length_at..length_at + 4].copy_from_slice(&n.to_le_bytes());
-        self
+    pub fn numbers(self, list: &[(&str, u32)]) -> Self {
+        self.array('{', |w| list.iter().fold(w, |w, (name, v)| w.entry(name, "u").u32(*v)))
     }
 
     fn put_u32(&mut self, v: u32) {
@@ -414,6 +521,20 @@ impl Message {
         Reader { handles: self.expects, ..Reader::new(&self.body, self.big_endian) }
     }
 
+    /// One of the arguments. None if there is no such one, or far too much in it.
+    pub fn argument(&self, number: usize) -> Option<Any> {
+        let (mut r, mut rest, mut left) = (self.arguments(), self.signature.as_str(), 50_000);
+        for i in 0.. {
+            let n = type_length(rest.as_bytes(), 0).ok()?;
+            let value = r.any(&rest[..n], &mut left).ok()?;
+            if i == number {
+                return Some(value);
+            }
+            rest = &rest[n..];
+        }
+        None
+    }
+
     /// The arguments that are text, up to the first that isn't there.
     pub fn texts(&self) -> Vec<Option<&str>> {
         let (mut r, mut rest, mut out) = (self.arguments(), self.signature.as_str(), vec![]);
@@ -452,6 +573,39 @@ mod tests {
             body: w.done(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn any_value() {
+        let w = Writer::default().u32(5).array('{', |w| {
+            w.entry("n", "i")
+                .u32(-1i32 as u32)
+                .entry("s", "s")
+                .string("é")
+                .entry("d", "g")
+                .signature("s")
+                .entry("p", "a(iay)")
+                .array('(', |w| w.u32(3).array('y', |w| w.byte(7).byte(8)))
+        });
+        let m = Message {
+            kind: SIGNAL,
+            serial: 1,
+            path: "/a".into(),
+            interface: "a.b".into(),
+            member: "C".into(),
+            signature: "ua{sv}".into(),
+            body: w.done(),
+            ..Default::default()
+        };
+        let m = Message::parse(&m.encode()).unwrap();
+        let v = m.argument(1).unwrap();
+        assert_eq!((v.get("n").number(), v.get("s").text(), v.get("d")), (Some(-1), "é", &Any::Other));
+        assert_eq!(v.get("p").list()[0].list(), [Any::Number(3), Any::Bytes(vec![7, 8])]);
+        assert_eq!((m.argument(0), m.argument(2)), (Some(Any::Number(5)), None));
+        let mut left = 3;
+        let mut r = m.arguments();
+        r.u32().unwrap();
+        assert!(r.any("a{sv}", &mut left).is_err());
     }
 
     #[test]

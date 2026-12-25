@@ -71,6 +71,7 @@ fn name_of(part: &Part) -> &str {
         Part::Clock => "Clock",
         Part::Session => "Session menu",
         Part::Space => "Space",
+        Part::Tray => "Tray",
         Part::App(id) => id,
     }
 }

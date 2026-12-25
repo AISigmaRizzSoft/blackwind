@@ -17,6 +17,12 @@
 //!   path of a PNG file. Such apps aren't on the bus. They get the environment
 //!   that the session file gives the caller.
 //!
+//! Methods for any program:
+//!
+//! - `ready`: programs that start after the caller can start now.
+//! - `tell-when-gone {program}`: call the caller's `gone {program}` once that
+//!   one has left the bus. It must be there now.
+//!
 //! Methods for programs with the `shell` grant:
 //!
 //! - `apps {from}`: up to 100 apps starting with that one, and how many there
@@ -28,13 +34,16 @@ mod config;
 use bwbus::{map, Kind, Message, Value, SYSTEMB};
 use bwos::{wait, Channel, Handle, Process, Received, Wait, MAX_MESSAGE};
 use config::{Program, DEBUGGER};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Result;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// A peer this far behind is stuck; dropping it protects everyone else.
 const MAX_QUEUE: usize = 1024;
+/// Calls from one program that another one hasn't answered. Those that wait for
+/// answers never have more than one.
+const MAX_UNANSWERED: usize = 256;
 const MAX_APPS: usize = 256;
 const MAX_OFFERS: usize = 10_000;
 const RESTART_LIMIT: usize = 5;
@@ -75,6 +84,8 @@ struct Broker {
     running: Vec<Process>,
     /// Unanswered calls: caller, serial, callee.
     pending: Vec<(String, u32, String)>,
+    /// Who left, or will leave, and who wants to know.
+    watched: BTreeSet<(String, String)>,
     /// Set when the session should end.
     result: Option<i32>,
 }
@@ -166,6 +177,14 @@ impl Broker {
         for (caller, serial, callee) in gone {
             self.answer(&caller, serial, Err(format!("{callee} disconnected")));
         }
+        self.watched.retain(|(_, watcher)| watcher != name);
+        let (told, kept) = std::mem::take(&mut self.watched).into_iter().partition(|(left, _)| left == name);
+        self.watched = kept;
+        let told: BTreeSet<(String, String)> = told;
+        for (_, watcher) in told {
+            let (peer, member, body) = (SYSTEMB.into(), "gone".into(), map([("program", name.into())]));
+            self.send(&watcher, Message { kind: Kind::Call, serial: 0, peer, member, grants: vec![], body }, vec![]);
+        }
     }
 
     fn send(&mut self, to: &str, message: Message, handles: Vec<Handle>) {
@@ -248,6 +267,9 @@ impl Broker {
         if self.pending.iter().filter(|(a, ..)| a == from).count() >= MAX_QUEUE {
             return self.answer(from, m.serial, Err("too many unanswered calls".into()));
         }
+        if self.pending.iter().filter(|(a, _, b)| a == from && *b == to).count() >= MAX_UNANSWERED {
+            return self.answer(from, m.serial, Err(format!("{to} doesn't answer")));
+        }
         m.grants = self.peers[from].grants.clone();
         // The sender's name and grants were added here, so a message that
         // reached us may no longer fit. That is the sender's problem.
@@ -326,6 +348,14 @@ impl Broker {
                 }
                 Ok(map([]))
             }
+            "tell-when-gone" => {
+                let program = body.get("program").and_then(Value::str).unwrap_or_default();
+                if self.peers.get(program).is_none_or(|p| p.channel.is_none()) {
+                    return Err(format!("{program} is not running"));
+                }
+                self.watched.insert((program.into(), from.into()));
+                Ok(map([]))
+            }
             "programs" if self.peers[from].grants.iter().any(|g| g == "debug") => Ok(Value::Map(
                 self.runtime
                     .iter()
@@ -344,7 +374,15 @@ impl Broker {
                     })
                     .collect(),
             )),
-            "programs" => Err("needs the debug grant".into()),
+            // As if it had crashed.
+            "kill" if self.has_grant(from, "debug") => {
+                let name = body.get("name").and_then(Value::str).unwrap_or_default();
+                let running = self.runtime.get_mut(name).and_then(|r| r.process.take());
+                drop(running.ok_or_else(|| format!("{name} is not running"))?);
+                self.exited(name, 128 + 9);
+                Ok(map([]))
+            }
+            "programs" | "kill" => Err("needs the debug grant".into()),
             "offer-apps" if self.has_grant(from, "apps") => self.offer_apps(from, body),
             "offer-apps" => Err("needs the apps grant".into()),
             "apps" | "start-app" | "end-session" if !self.has_grant(from, "shell") => {
@@ -471,6 +509,7 @@ fn run() -> std::result::Result<i32, String> {
         runtime,
         peers: BTreeMap::new(),
         pending: vec![],
+        watched: BTreeSet::new(),
         offers: BTreeMap::new(),
         running: vec![],
         result: None,

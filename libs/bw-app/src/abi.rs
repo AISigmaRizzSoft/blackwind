@@ -23,6 +23,8 @@ macro_rules! session_functions {
         fn ready[&mut]() -> std::io::Result<()>;
         /// See [`Session::call`].
         fn call_program[&mut](to: str, member: str, body: bwbus::Value) -> std::io::Result<bwbus::abi::Replied>;
+        /// See [`Session::post`].
+        fn post_program[&mut](to: str, member: str, body: bwbus::Value) -> std::io::Result<()>;
         /// See [`Session::reply`].
         fn answer[&](call: bwbus::abi::Asked, fine: Option<bwbus::Value>, why: str) -> std::io::Result<()>;
         /// See [`Session::open`].
@@ -70,7 +72,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 2;
+    const MAJOR: u32 = 3;
 }
 
 pub(crate) fn functions() -> &'static Functions {

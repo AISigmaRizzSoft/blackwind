@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The panels: what is on them, how large they are, and where they go.
+use crate::tray::Icon;
 use crate::{Desktop, Do, GAP};
 use bw_app::panels::{Edge, Part};
 use bw_app::{Action, Align, Id, Level, Press, Shell};
@@ -44,6 +45,8 @@ pub struct Task {
 pub enum Kind {
     Plain,
     Windows(Vec<Task>),
+    /// Buttons, and which icons they have.
+    Tray(Vec<(Id, Icon)>),
 }
 
 /// A part, as it is on screen.
@@ -53,7 +56,7 @@ pub struct View {
     pub at: usize,
     pub part: Part,
     pub id: Id,
-    kind: Kind,
+    pub kind: Kind,
 }
 
 pub struct Panel {
@@ -118,7 +121,7 @@ impl Desktop {
         }
         self.show_time();
         self.show_tasks()?;
-        self.arrange()
+        self.show_tray()
     }
 
     fn view(&mut self, window: u32, bar: Id, at: usize, part: Part, vertical: bool, full: bool) -> Option<View> {
@@ -155,6 +158,12 @@ impl Desktop {
                 ui.set_class(space, "space", true);
                 ui.set_expand(space, !vertical && full, vertical && full);
                 space
+            }
+            Part::Tray => {
+                let row = if vertical { ui.column(2.0) } else { ui.row(2.0) };
+                ui.set_class(row, "tray", true);
+                kind = Kind::Tray(vec![]);
+                row
             }
             Part::App(id) => {
                 let app = self.apps.iter().find(|a| a.id == *id);
@@ -383,6 +392,14 @@ impl Desktop {
             let at = Area { x: area.x + x as i32, y: area.y + y as i32, w: 0, h: 0 };
             let at = if edge.is_vertical() { Area { y: at.y, h: 0, ..area } } else { Area { x: at.x, w: 0, ..area } };
             return self.open_menu(Spot::Beside(edge, at), vec![("Edit panels…", Do::Edit)]);
+        }
+        let mut trays = self.panels[panel].views.iter().filter_map(|v| match &v.kind {
+            Kind::Tray(icons) => icons.iter().find(|(button, _)| *button == id),
+            _ => None,
+        });
+        if let Some((_, icon)) = trays.next().cloned() {
+            let spot = self.beside(panel, id);
+            return self.tray_clicked(icon, menu, spot);
         }
         for v in &self.panels[panel].views {
             if let Kind::Windows(tasks) = &v.kind {

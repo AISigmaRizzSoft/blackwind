@@ -20,6 +20,8 @@ pub struct Functions {
     pub source: extern "C" fn(Bus) -> i64,
     /// Handles that go in are only borrowed.
     pub call: extern "C" fn(Bus, SString, SString, SVec<Node>, SVec<i64>) -> Answered,
+    /// The same without waiting. The answer is nothing.
+    pub post: extern "C" fn(Bus, SString, SString, SVec<Node>) -> Answered,
     pub next_call: extern "C" fn(Bus) -> Answered,
     pub reply: extern "C" fn(Bus, Packet, SVec<i64>) -> Answered,
     pub encode: extern "C" fn(Packet) -> SVec<u8>,
@@ -28,7 +30,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bwbus";
-    const MAJOR: u32 = 1;
+    const MAJOR: u32 = 2;
 }
 
 pub(crate) fn functions() -> &'static Functions {

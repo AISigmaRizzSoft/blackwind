@@ -13,7 +13,7 @@ use std::mem::ManuallyDrop;
 
 bw_abi::export!(
     Functions,
-    Functions { connect, adopt, close, source, call, next_call, reply, encode: pack, decode: unpack }
+    Functions { connect, adopt, close, source, call, post, next_call, reply, encode: pack, decode: unpack }
 );
 
 fn encode(m: &Message) -> Vec<u8> {
@@ -60,12 +60,17 @@ struct Bus {
 }
 
 impl Bus {
+    /// Send a call. Its answer is dropped unless someone waits for this number.
+    fn post(&mut self, to: &str, member: &str, body: Value, handles: &[&Handle]) -> Result<u32> {
+        self.serial = self.serial.wrapping_add(1);
+        self.send(Kind::Call, self.serial, to, member, body, handles)?;
+        Ok(self.serial)
+    }
+
     /// Call another program and wait for its answer. A refusal is an error of
     /// kind `Other` holding the other side's text.
     fn call(&mut self, to: &str, member: &str, body: Value, handles: &[&Handle]) -> Result<(Value, Vec<Handle>)> {
-        self.serial = self.serial.wrapping_add(1);
-        let serial = self.serial;
-        self.send(Kind::Call, serial, to, member, body, handles)?;
+        let serial = self.post(to, member, body, handles)?;
         loop {
             let Some((m, handles)) = self.receive()? else {
                 wait(&[Wait::read(&self.channel)], None)?;
@@ -179,6 +184,11 @@ extern "C" fn call(
         let (peer, member) = (String::new(), String::new());
         Ok(Answer::new(Message { kind: Kind::Reply, serial: 0, peer, member, grants: vec![], body }, handles))
     }))
+}
+
+extern "C" fn post(raw: *mut (), to: SString, member: SString, body: SVec<Node>) -> Outcome<Answer> {
+    let sent = unflatten(&body).ok_or_else(damaged).and_then(|b| unsafe { bus(raw) }.post(&to, &member, b, &[]));
+    answer(sent.map(|_| Answer::nothing()))
 }
 
 extern "C" fn next_call(raw: *mut ()) -> Outcome<Answer> {

@@ -30,6 +30,19 @@ pub(crate) fn parse(y: &Yaml) -> Option<Vec<Panel>> {
     Some(y.as_vec()?.iter().filter_map(panel).take(MAX_PANELS).collect())
 }
 
+/// Next to the clock, or where there is most likely room for it.
+pub(crate) fn add_tray(panels: &mut [Panel]) {
+    if panels.iter().any(|p| p.parts.contains(&Part::Tray)) {
+        return;
+    }
+    let by =
+        |part: Part| panels.iter().enumerate().find_map(|(i, p)| Some((i, p.parts.iter().position(|x| *x == part)?)));
+    let (panel, at) = by(Part::Clock).or_else(|| by(Part::Session)).unwrap_or((0, 0));
+    if let Some(p) = panels.get_mut(panel).filter(|p| p.has_room()) {
+        p.parts.insert(at, Part::Tray);
+    }
+}
+
 pub(crate) fn write(panels: &[Panel]) -> String {
     if panels.is_empty() {
         return "panels: []\n".into();

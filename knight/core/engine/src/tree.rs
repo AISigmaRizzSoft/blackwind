@@ -351,7 +351,8 @@ impl Ui {
     /// Remove a widget and everything in it.
     pub fn remove(&mut self, id: Id) {
         assert!(id != self.root, "the window can't be removed");
-        if let Some(p) = self.node(id).parent {
+        let above = self.node(id).parent;
+        if let Some(p) = above {
             self.node_mut(p).children.retain(|c| *c != id);
             self.relayout = true;
             self.mark(p);
@@ -362,7 +363,11 @@ impl Ui {
             list.extend(slot.1.take().unwrap().children);
             slot.0 += 1;
             self.free.push(id.index);
-            for gone in [&mut self.focus, &mut self.hover, &mut self.grab] {
+            if self.hover == Some(id) {
+                // Those around it still know that the pointer is there.
+                self.hover = above;
+            }
+            for gone in [&mut self.focus, &mut self.grab] {
                 gone.take_if(|g| *g == id);
             }
             self.scrolling.take_if(|s| s.0 == id);
