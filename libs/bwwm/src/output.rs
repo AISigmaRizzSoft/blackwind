@@ -76,6 +76,7 @@ pub enum Show {
 
 /// A part of a [`Show::Scene`]. They come from back to front,
 /// on [`BACKGROUND`].
+#[stabby::stabby]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Picture {
     pub buffer: u32,
@@ -86,15 +87,15 @@ pub struct Picture {
     /// The memory begins with this many pixels, without gaps.
     pub width: u32,
     pub height: u32,
-    /// 0xAARRGGBB, premultiplied. If not, the first byte says nothing.
-    pub alpha: bool,
     /// Whose picture this is. Zero is the pointer.
     pub window: u32,
-    /// See [`crate::Inlay`]. Otherwise there is one picture for each window.
-    pub inlay: bool,
     /// The only part that is different from the version before, unless this is an
     /// inlay. Each version is one more than the one before.
     pub changed: Area,
+    /// 0xAARRGGBB, premultiplied. If not, the first byte says nothing.
+    pub alpha: bool,
+    /// See [`crate::Inlay`]. Otherwise there is one picture for each window.
+    pub inlay: bool,
 }
 
 /// The color of a screen without windows.
@@ -155,7 +156,8 @@ pub enum Input {
     },
 }
 
-type Words = [u32; 12];
+#[doc(hidden)]
+pub type Words = [u32; 12];
 
 /// A message as words.
 pub trait Pack: Sized {

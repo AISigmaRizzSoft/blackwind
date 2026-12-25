@@ -1,0 +1,18 @@
+[package]
+name = "bwwm-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "bwwm"
+crate-type = ["cdylib"]
+doc = false
+doctest = false
+
+[dependencies]
+interface = { package = "bwwm", path = ".." }
+bw-abi.workspace = true
+bwos.workspace = true
+stabby.workspace = true

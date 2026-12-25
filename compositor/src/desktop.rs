@@ -15,7 +15,8 @@
 //! | Super+right drag | Resize by the nearest corner |
 use crate::memory::Memory;
 use crate::screen::{over_any, Rect, Screen};
-use bwos::{Handle, Source};
+use bwos::gpu::GraphicsMemory;
+use bwos::{Access, Handle, SharedMemory, Source};
 use bwwm::output::Picture;
 use bwwm::{
     Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_LENT, MAX_SIZE, MAX_WINDOWS,
@@ -353,6 +354,7 @@ impl Desktop {
             // Windows showing it keep it alive until they change.
             Request::Detach { buffer } => drop(layer.buffers.remove(&buffer).ok_or("detached an unknown buffer")?),
             Request::Attach { buffer, memory } => {
+                let memory = SharedMemory::open(memory, Access::ReadOnly).map_err(|e| e.to_string())?;
                 let total: usize = layer.buffers.values().map(|b| b.words()).sum();
                 if layer.buffers.len() >= MAX_BUFFERS + MAX_LENT || memory.words() > MAX_BUFFER_WORDS - total {
                     return Err("too many buffers".into());
@@ -361,7 +363,8 @@ impl Desktop {
                     return Err("attached a buffer twice".into());
                 }
             }
-            Request::Lend { buffer, memory } => {
+            Request::Lend { buffer, memory, layout } => {
+                let memory = GraphicsMemory::receive(memory, layout).map_err(|e| e.to_string())?;
                 if layer.buffers.values().filter(|b| matches!(***b, Memory::Lent(..))).count() >= MAX_LENT {
                     return Err("too much graphics memory".into());
                 }

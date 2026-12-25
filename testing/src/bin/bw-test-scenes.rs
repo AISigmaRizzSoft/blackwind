@@ -6,10 +6,9 @@
 //! that the first argument names. Ends once all windows are gone. With `leave` as
 //! the second argument, also when the pointer is in the corner.
 use bwbus::{map, Bus, Value};
-use bwos::paint::{Canvas, Painter};
 use bwos::{wait, Access, Channel, SharedMemory, Wait};
 use bwwm::output::{encode, next_whole, Input, Picture, Show};
-use bwwm::scene::Composer;
+use bwwm::scene::Card;
 use std::error::Error;
 use std::io::Write;
 use std::time::Duration;
@@ -21,12 +20,11 @@ fn differs(a: u32, b: u32) -> bool {
     (0..3).any(|i| (a >> (8 * i) & 0xff).abs_diff(b >> (8 * i) & 0xff) > 2)
 }
 
-fn compare(bus: &mut Bus, canvas: &Canvas) -> Res {
+fn compare(bus: &mut Bus, got: Vec<u32>) -> Res {
     let (_, mut handles) = bus.call("compositor", "screenshot", map([("pointer", Value::Bool(true))]), &[])?;
     let memory = SharedMemory::open(handles.remove(0), Access::ReadOnly)?;
     let mut wanted = vec![0; memory.words()];
     memory.copy_out(0, &mut wanted);
-    let got = canvas.pixels();
     let wrong = got.iter().zip(&wanted).filter(|(a, b)| differs(**a, **b)).count();
     if got.len() != wanted.len() || wrong > 0 {
         return Err(format!("{wrong} pixels are wrong").into());
@@ -39,37 +37,37 @@ fn run() -> Res {
     let mut bus = Bus::connect()?;
     let (_, mut handles) = bus.call("compositor", "connect-screen", map([]), &[])?;
     let channel = Channel::from_handle(handles.remove(0));
-    let mut composer = Composer::new(Painter::without_card()?);
-    println!("drawing with {}", composer.painter.name());
+    let mut card = Card::without_card()?;
+    println!("drawing with {}", card.name());
     let send = |i: Input| channel.send(&encode(&i), &[]);
     send(Input::Compose { scenes: true })?;
     send(Input::Pointer { x: 100, y: 90 })?;
     bus.ready()?;
     // They take turns, as on a screen, so that each has missed something.
-    let mut canvases = vec![];
+    let (mut here, mut before) = (None, None);
     let mut last: Vec<Picture> = vec![];
     let (mut is_new, mut good, mut bad, mut scenes) = (false, 0, 0, 0);
     loop {
         while let Some((message, handle, pictures)) = next_whole::<Show>(&channel)? {
             match message {
                 Show::Memory { width, height, .. } => {
-                    let new = (0..3).map(|_| composer.painter.canvas((width, height), false));
-                    canvases = new.collect::<Result<_, _>>()?;
+                    card.resize((width, height))?;
+                    (here, before) = (None, None);
                 }
                 // From before it knew.
                 Show::Frame { memory, frame } => send(Input::Done { memory, frame })?,
-                Show::Buffer { number } => composer.add(number, handle)?,
-                Show::Lent { number, layout } => composer.add_lent(number, handle, layout)?,
-                Show::Read { number } => composer.read(number, handle)?,
-                Show::Forget { number } => composer.forget(number),
                 // Only for those that ask.
                 Show::Pointer { .. } => {}
                 Show::Scene { number, .. } => {
-                    canvases.rotate_left(1);
-                    composer.draw(canvases.first().ok_or("no size")?, &pictures)?;
+                    card.set_scene(number, &pictures);
+                    let new = card.draw()?.ok_or("nothing to draw on")?;
+                    if let Some(free) = std::mem::replace(&mut before, here.replace(new)) {
+                        card.give_back(free);
+                    }
                     send(Input::Shown { scene: number })?;
                     (last, is_new, scenes) = (pictures, true, scenes + 1);
                 }
+                about_memory => card.buffer(about_memory, handle)?,
             }
         }
         let sources = [Wait::read(bus.source()), Wait::read(&channel)];
@@ -81,7 +79,7 @@ fn run() -> Res {
         }
         if is_new {
             // Something may have changed this very moment.
-            if let Err(e) = compare(&mut bus, canvases.first().ok_or("no size")?) {
+            if let Err(e) = compare(&mut bus, card.pixels(here.ok_or("no scene")?)) {
                 bad += 1;
                 if bad == 20 {
                     return Err(e);

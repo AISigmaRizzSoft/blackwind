@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The window on Wayland.
 use crate::{open_card, title, Desktop, Frame};
-use bwos::paint::Canvas;
+use bwos::gpu::GraphicsMemory;
 use bwos::unix::Watch;
 use bwwm::output::{possible, Input, Show, FRAMES};
 use bwwm::scene::Card;
@@ -135,7 +135,7 @@ impl View {
     fn card_memory(&mut self, number: u32, size: Size, qh: &QueueHandle<View>) -> Result<Vec<WlBuffer>> {
         let Some((card, dmabuf)) = &mut self.card else { return Ok(vec![]) };
         card.resize(size)?;
-        let buffer = |(i, c): (usize, &Canvas)| {
+        let buffer = |(i, c): (usize, &GraphicsMemory)| {
             let (width, height) = (size.0 as i32, size.1 as i32);
             let (params, format) = describe(dmabuf, c, qh)?;
             let buffer = params.create_immed(width, height, format, Flags::empty(), qh, (number, i as u32));
@@ -154,7 +154,7 @@ impl View {
 
     /// The scene that was drawn last can be seen, or never will be.
     fn seen(&mut self) {
-        if let Some(scene) = self.card.as_mut().and_then(|(c, _)| c.drawn.take()) {
+        if let Some(scene) = self.card.as_mut().and_then(|(c, _)| c.take_drawn()) {
             self.send(Input::Shown { scene });
         }
     }
@@ -268,7 +268,7 @@ impl Dispatch<WlBuffer, Frame> for View {
     fn event(v: &mut Self, _: &WlBuffer, e: wl_buffer::Event, f: &Frame, _: &Connection, _: &QueueHandle<Self>) {
         let wl_buffer::Event::Release = e else { return };
         match &mut v.card {
-            Some((card, _)) if v.memory.as_ref().is_some_and(|m| m.number == f.0) => card.busy[f.1 as usize] = false,
+            Some((card, _)) if v.memory.as_ref().is_some_and(|m| m.number == f.0) => card.give_back(f.1 as usize),
             Some(_) => {}
             None => v.send(Input::Done { memory: f.0, frame: f.1 }),
         }
@@ -393,10 +393,9 @@ impl Dispatch<ZwpLinuxBufferParamsV1, ()> for View {
 /// The card's memory, as the other desktop wants to have it, and the format.
 fn describe(
     dmabuf: &ZwpLinuxDmabufV1,
-    canvas: &Canvas,
+    memory: &GraphicsMemory,
     qh: &QueueHandle<View>,
 ) -> Result<(ZwpLinuxBufferParamsV1, u32)> {
-    let memory = canvas.memory().ok_or(ErrorKind::Unsupported)?;
     let (layout, fd) = (memory.layout(), memory.handle()?);
     let params = dmabuf.create_params(qh, ());
     // Line by line, which is number 0 of the arrangements.
@@ -470,7 +469,7 @@ pub fn run(mut desktop: Desktop, device: Option<&Path>) -> Result<()> {
     };
     // Try it with something small. Being refused later would end the connection.
     if let Some((card, dmabuf)) = &v.card {
-        let (params, format) = describe(dmabuf, &card.canvases[0], &qh)?;
+        let (params, format) = describe(dmabuf, card.canvases.first().ok_or(ErrorKind::Unsupported)?, &qh)?;
         params.create(64, 64, format, Flags::empty());
         let name = card.name();
         while v.taken.is_none() {
@@ -501,7 +500,7 @@ pub fn run(mut desktop: Desktop, device: Option<&Path>) -> Result<()> {
                 (Show::Frame { memory, frame }, _) => v.frame((memory, frame)),
                 (Show::Scene { number, .. }, _) => {
                     if let Some((card, _)) = &mut v.card {
-                        card.scene = Some((number, pictures));
+                        card.set_scene(number, &pictures);
                     }
                 }
                 (show, handle) => {

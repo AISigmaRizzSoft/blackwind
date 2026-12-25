@@ -219,7 +219,19 @@ dependencies = [
 name = "bwwm"
 version = "0.1.0"
 dependencies = [
+ "bw-abi",
  "bwos",
+ "stabby",
+]
+
+[[package]]
+name = "bwwm-shared"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "bwos",
+ "bwwm",
+ "stabby",
 ]
 
 [[package]]

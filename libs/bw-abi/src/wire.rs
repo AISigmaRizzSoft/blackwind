@@ -3,8 +3,15 @@
 //! makes the table and the methods for programs from the list, and [`serve!`](crate::serve) what the library fills
 //! the table with.
 use crate::{IStable, Outcome};
-use bwos::Handle;
-use stabby::{string::String as SString, vec::Vec as SVec};
+use bwos::gpu::Layout;
+use bwos::paint::Place;
+use bwos::{Handle, SharedMemory};
+use stabby::{slice::Slice, string::String as SString, vec::Vec as SVec};
+use std::any::Any;
+use std::cell::Cell;
+use std::mem::ManuallyDrop;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 /// How something gets from one library to another.
 pub trait Wired {
@@ -51,8 +58,34 @@ macro_rules! as_they_are {
         }
     )*};
 }
-as_they_are!(() bool i32 u32 i64 u64 f32 f64);
-lent_as_copies!(() bool i32 u32 i64 u64 f32 f64 String);
+/// Many bytes, copied in one go.
+pub struct Bytes;
+
+impl Wired for Bytes {
+    type Wire = SVec<u8>;
+    type Kept = Vec<u8>;
+    type Rust<'a> = Vec<u8>;
+    fn give(v: Vec<u8>) -> SVec<u8> {
+        v.as_slice().into()
+    }
+    fn keep(w: SVec<u8>) -> Vec<u8> {
+        w.to_vec()
+    }
+}
+
+as_they_are!(bool u8 i32 u32 i64 u64 f32 f64 [u32; 4]);
+lent_as_copies!(() bool u8 i32 u32 i64 u64 f32 f64 [u32; 4] String Duration Layout Place);
+
+/// Stabby has no lists of nothing.
+impl Wired for () {
+    type Wire = u8;
+    type Kept = ();
+    type Rust<'a> = ();
+    fn give(_: ()) -> u8 {
+        0
+    }
+    fn keep(_: u8) {}
+}
 
 impl Wired for str {
     type Wire = SString;
@@ -184,6 +217,221 @@ impl Wired for Handle {
     }
 }
 
+/// The same, but only for as long as a call takes.
+pub struct Borrowed;
+
+impl Wired for Borrowed {
+    type Wire = i64;
+    type Kept = ManuallyDrop<Handle>;
+    type Rust<'a> = &'a Handle;
+    fn give(v: &Handle) -> i64 {
+        v.number()
+    }
+    fn keep(w: i64) -> ManuallyDrop<Handle> {
+        // SAFETY: the caller has it until the call returns.
+        unsafe { Handle::borrowed(w) }
+    }
+}
+impl Lent for Borrowed {
+    fn lend(kept: &ManuallyDrop<Handle>) -> &Handle {
+        kept
+    }
+}
+
+/// The same, but for good.
+pub struct Given;
+
+impl Wired for Given {
+    type Wire = i64;
+    type Kept = Cell<Option<Handle>>;
+    type Rust<'a> = Handle;
+    fn give(v: Handle) -> i64 {
+        v.into_number()
+    }
+    fn keep(w: i64) -> Cell<Option<Handle>> {
+        Cell::new(Some(Handle::keep(w)))
+    }
+}
+impl Lent for Given {
+    fn lend(kept: &Cell<Option<Handle>>) -> Handle {
+        kept.take().expect("arguments are only lent once")
+    }
+}
+
+/// Types without anything to clean up, of which a slice can be lent as it is.
+pub trait Flat: IStable + Copy + 'static {}
+impl Flat for u8 {}
+impl Flat for u32 {}
+
+/// Not copied, so both sides see the same memory during the call.
+impl<T: Flat> Wired for [T] {
+    type Wire = Slice<'static, T>;
+    type Kept = Slice<'static, T>;
+    type Rust<'a> = &'a [T];
+    fn give(v: &[T]) -> Slice<'static, T> {
+        // SAFETY: arguments are only used until the call returns, and nothing else is given this way.
+        Slice::from(unsafe { std::mem::transmute::<&[T], &'static [T]>(v) })
+    }
+    fn keep(w: Slice<'static, T>) -> Slice<'static, T> {
+        w
+    }
+}
+impl<T: Flat> Lent for [T] {
+    fn lend<'a>(kept: &'a Slice<'static, T>) -> &'a [T] {
+        kept
+    }
+}
+
+impl Wired for [String] {
+    type Wire = SVec<SString>;
+    type Kept = Vec<String>;
+    type Rust<'a> = &'a [String];
+    fn give(v: &[String]) -> SVec<SString> {
+        v.iter().map(|s| str::give(s)).collect()
+    }
+    fn keep(w: SVec<SString>) -> Vec<String> {
+        all(w).map(str::keep).collect()
+    }
+}
+impl Lent for [String] {
+    fn lend(kept: &Vec<String>) -> &[String] {
+        kept
+    }
+}
+
+#[stabby::stabby]
+pub struct Mapped {
+    at: *const (),
+    words: u64,
+    file: i64,
+    writable: bool,
+}
+
+/// Lent as well, without opening it again.
+impl Wired for SharedMemory {
+    type Wire = Mapped;
+    type Kept = ManuallyDrop<SharedMemory>;
+    type Rust<'a> = &'a SharedMemory;
+    fn give(v: &SharedMemory) -> Mapped {
+        let (at, words, file, writable) = v.parts();
+        Mapped { at, words: words as u64, file, writable }
+    }
+    fn keep(w: Mapped) -> ManuallyDrop<SharedMemory> {
+        // SAFETY: the caller has it until the call returns.
+        unsafe { SharedMemory::borrowed((w.at, w.words as usize, w.file, w.writable)) }
+    }
+}
+impl Lent for SharedMemory {
+    fn lend(kept: &ManuallyDrop<SharedMemory>) -> &SharedMemory {
+        kept
+    }
+}
+
+impl Wired for Layout {
+    type Wire = [u64; 4];
+    type Kept = Layout;
+    type Rust<'a> = Layout;
+    fn give(l: Layout) -> [u64; 4] {
+        [l.width, l.height, l.offset, l.stride].map(|v| v as u64)
+    }
+    fn keep(w: [u64; 4]) -> Layout {
+        let [width, height, offset, stride] = w.map(|v| v as usize);
+        Layout { width, height, offset, stride }
+    }
+}
+
+impl Wired for Place {
+    type Wire = [u32; 4];
+    type Kept = Place;
+    type Rust<'a> = Place;
+    fn give(p: Place) -> [u32; 4] {
+        [p.x as u32, p.y as u32, p.width, p.height]
+    }
+    fn keep([x, y, width, height]: [u32; 4]) -> Place {
+        Place { x: x as i32, y: y as i32, width, height }
+    }
+}
+
+/// In nanoseconds, which is enough for 584 years.
+impl Wired for Duration {
+    type Wire = u64;
+    type Kept = Duration;
+    type Rust<'a> = Duration;
+    fn give(v: Duration) -> u64 {
+        v.as_nanos().min(u64::MAX as u128) as u64
+    }
+    fn keep(w: u64) -> Duration {
+        Duration::from_nanos(w)
+    }
+}
+
+/// Something of one side that the other one keeps for a while, without knowing what it is.
+#[stabby::stabby]
+pub struct Keepsake {
+    at: *mut (),
+    is_there: extern "C" fn(*mut ()) -> bool,
+    drop_it: extern "C" fn(*mut ()),
+}
+
+impl Keepsake {
+    /// Keeps it alive.
+    pub fn strong(thing: Rc<dyn Any>) -> Keepsake {
+        extern "C" fn yes(_: *mut ()) -> bool {
+            true
+        }
+        extern "C" fn drop_it(at: *mut ()) {
+            // SAFETY: made below, and dropped once.
+            drop(unsafe { Box::from_raw(at.cast::<Rc<dyn Any>>()) })
+        }
+        Keepsake { at: Box::into_raw(Box::new(thing)).cast(), is_there: yes, drop_it }
+    }
+
+    /// Only tells whether it is still alive.
+    pub fn weak<T: 'static>(thing: &Rc<T>) -> Keepsake {
+        extern "C" fn is_there<T>(at: *mut ()) -> bool {
+            // SAFETY: made below, and not dropped yet.
+            unsafe { &*at.cast::<Weak<T>>() }.strong_count() > 0
+        }
+        extern "C" fn drop_it<T>(at: *mut ()) {
+            // SAFETY: as above.
+            drop(unsafe { Box::from_raw(at.cast::<Weak<T>>()) })
+        }
+        Keepsake {
+            at: Box::into_raw(Box::new(Rc::downgrade(thing))).cast(),
+            is_there: is_there::<T>,
+            drop_it: drop_it::<T>,
+        }
+    }
+
+    pub fn is_there(&self) -> bool {
+        (self.is_there)(self.at)
+    }
+}
+
+impl Drop for Keepsake {
+    fn drop(&mut self) {
+        (self.drop_it)(self.at)
+    }
+}
+
+/// It belongs to the other side afterwards.
+impl Wired for Keepsake {
+    type Wire = Keepsake;
+    type Kept = Cell<Option<Keepsake>>;
+    type Rust<'a> = Keepsake;
+    fn give(v: Keepsake) -> Keepsake {
+        v
+    }
+    fn keep(w: Keepsake) -> Self::Kept {
+        Cell::new(Some(w))
+    }
+}
+impl Lent for Keepsake {
+    fn lend(kept: &Self::Kept) -> Keepsake {
+        kept.take().expect("arguments are only lent once")
+    }
+}
+
 /// In an interface crate: the table of an object's functions, and methods for `$object`, which has the object in a
 /// field `raw`. `$at` is where the library's table is.
 #[macro_export]
@@ -193,17 +441,6 @@ macro_rules! table {
         #[stabby::stabby]
         pub struct $table {
             $(pub $name: extern "C" fn(*mut () $(, <$t as $crate::Wired>::Wire)*) -> <$r as $crate::Wired>::Wire,)*
-        }
-        impl $crate::Wired for $object {
-            type Wire = *mut ();
-            type Kept = $object;
-            type Rust<'a> = $object;
-            fn give(v: $object) -> *mut () {
-                std::mem::ManuallyDrop::new(v).raw
-            }
-            fn keep(raw: *mut ()) -> $object {
-                $object { raw }
-            }
         }
         #[allow(clippy::too_many_arguments)]
         impl $object {
@@ -228,4 +465,74 @@ macro_rules! serve {
         })*
         $table { $($name),* }
     }};
+}
+
+/// Like [`table!`](crate::table) for functions that belong to no object. They end up where this is.
+#[macro_export]
+macro_rules! functions {
+    ($table:ident, $at:expr; $($(#[$doc:meta])* fn $name:ident($($arg:ident: $t:ty),*) -> $r:ty;)*) => {
+        #[stabby::stabby]
+        pub struct $table {
+            $(pub $name: extern "C" fn($(<$t as $crate::Wired>::Wire),*) -> <$r as $crate::Wired>::Wire,)*
+        }
+        $($(#[$doc])* pub fn $name($($arg: <$t as $crate::Wired>::Rust<'_>),*) -> <$r as $crate::Wired>::Kept {
+            <$r as $crate::Wired>::keep(($at.$name)($(<$t as $crate::Wired>::give($arg)),*))
+        })*
+    };
+}
+
+/// In the library: the table for functions of a module.
+#[macro_export]
+macro_rules! serve_functions {
+    ($from:ident, $table:ident, $at:expr; $($(#[$doc:meta])* fn $name:ident($($arg:ident: $t:ty),*) -> $r:ty;)*) => {{
+        $(extern "C" fn $name($($arg: <$t as $crate::Wired>::Wire),*) -> <$r as $crate::Wired>::Wire {
+            $(let $arg = <$t as $crate::Wired>::keep($arg);)*
+            <$r as $crate::Wired>::give($from::$name($(<$t as $crate::Lent>::lend(&$arg)),*))
+        })*
+        $table { $($name),* }
+    }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn there_and_back<T: Wired + ?Sized>(v: T::Rust<'_>) -> T::Kept {
+        T::keep(T::give(v))
+    }
+
+    #[test]
+    fn things_arrive_as_they_were() {
+        assert_eq!(there_and_back::<Option<Vec<String>>>(Some(vec!["a".into(), "é".into()])).unwrap(), ["a", "é"]);
+        assert_eq!(there_and_back::<Vec<(i32, i32)>>(vec![(1, -2), (3, 4)]), [(1, -2), (3, 4)]);
+        assert_eq!(there_and_back::<[u32]>(&[1, 2, 3])[..], [1, 2, 3]);
+        assert_eq!(there_and_back::<Duration>(Duration::from_millis(5)), Duration::from_millis(5));
+        let p = Place { x: -1, y: 2, width: 3, height: 4 };
+        assert_eq!(there_and_back::<Place>(p), p);
+        let e = there_and_back::<std::io::Result<u32>>(Err(std::io::ErrorKind::BrokenPipe.into())).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+        there_and_back::<std::io::Result<()>>(Ok(())).unwrap();
+    }
+
+    #[test]
+    fn lent_memory_stays_with_its_owner() {
+        let m = SharedMemory::create(12).unwrap();
+        {
+            let lent = there_and_back::<SharedMemory>(&m);
+            lent.store(2, 7);
+            assert_eq!(lent.words(), 3);
+        }
+        assert_eq!(m.load(2), 7);
+        assert!(m.handle().is_ok());
+    }
+
+    #[test]
+    fn keepsakes_let_go() {
+        let thing = Rc::new(5);
+        let (strong, weak) = (Keepsake::strong(thing.clone()), Keepsake::weak(&thing));
+        drop(thing);
+        assert!(weak.is_there());
+        drop(strong);
+        assert!(!weak.is_there());
+    }
 }

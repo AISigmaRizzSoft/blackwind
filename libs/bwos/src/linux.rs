@@ -3,6 +3,7 @@
 use crate::{Access, Received, Wait, MAX_HANDLES, MAX_MESSAGE};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};
+use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -40,8 +41,8 @@ impl Handle {
     ///
     /// # Safety
     /// It has to stay open for as long.
-    pub unsafe fn borrowed(n: i64) -> std::mem::ManuallyDrop<Handle> {
-        std::mem::ManuallyDrop::new(unsafe { Handle::from_number(n) })
+    pub unsafe fn borrowed(n: i64) -> ManuallyDrop<Handle> {
+        ManuallyDrop::new(unsafe { Handle::from_number(n) })
     }
 }
 
@@ -313,6 +314,22 @@ impl SharedMemory {
     /// A handle to send to another process.
     pub fn handle(&self) -> Result<Handle> {
         Ok(Handle(self.file.try_clone()?))
+    }
+
+    /// Where it is, how many words it has, the number of its handle, and whether it can be written. For our shared
+    /// libraries, like the numbers of handles.
+    pub fn parts(&self) -> (*const (), usize, i64, bool) {
+        (self.at.cast_const().cast(), self.words, self.file.as_raw_fd().into(), self.access == Access::ReadWrite)
+    }
+
+    /// Use someone else's for a moment.
+    ///
+    /// # Safety
+    /// The parts have to come from [`SharedMemory::parts`], and that memory has to stay for as long.
+    pub unsafe fn borrowed((at, words, file, writable): (*const (), usize, i64, bool)) -> ManuallyDrop<SharedMemory> {
+        let access = if writable { Access::ReadWrite } else { Access::ReadOnly };
+        let file = unsafe { OwnedFd::from_raw_fd(file as RawFd) };
+        ManuallyDrop::new(SharedMemory { file, at: at.cast_mut().cast(), words, access })
     }
 
     /// From now on nobody else can open this for writing. Existing mappings,

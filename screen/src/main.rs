@@ -224,7 +224,7 @@ fn run() -> Result<()> {
                     let _ = console.move_pointer(devices.place());
                     if let Some(c) = &mut card {
                         // Nobody will see this one, but the desktop waits for it.
-                        if let Some(scene) = c.drawn.take() {
+                        if let Some(scene) = c.take_drawn() {
                             send(Input::Shown { scene })?;
                         }
                         (front, coming) = (None, None);
@@ -250,7 +250,7 @@ fn run() -> Result<()> {
                 // From before it knew that the card draws.
                 Show::Frame { memory, frame } if card.is_some() => send(Input::Done { memory, frame })?,
                 Show::Frame { memory, frame } => waiting.push((memory, frame)),
-                Show::Scene { number, .. } => card.iter_mut().for_each(|c| c.scene = Some((number, pictures.clone()))),
+                Show::Scene { number, .. } => card.iter_mut().for_each(|c| c.set_scene(number, &pictures)),
                 _ => {
                     if let Some(c) = &mut card {
                         c.buffer(message, handle)?;
@@ -259,10 +259,10 @@ fn run() -> Result<()> {
             }
         }
         if let Some(c) = card.as_mut().filter(|_| console.can_show()) {
-            if let Some(scene) = c.drawn.take() {
+            if let Some(scene) = c.take_drawn() {
                 send(Input::Shown { scene })?;
                 if let Some(old) = std::mem::replace(&mut front, coming.take()) {
-                    c.busy[old] = false;
+                    c.give_back(old);
                 }
             }
             let (has, needs) = (memory.as_ref().map(|m| m.size), console.size());
@@ -270,7 +270,7 @@ fn run() -> Result<()> {
                 c.draw().and_then(|canvas| {
                     let Some(i) = canvas else { return Ok(()) };
                     coming = Some(i);
-                    console.show_drawn(c.canvases[i].memory().ok_or(std::io::ErrorKind::Unsupported)?)?;
+                    console.show_drawn(c.canvases.get(i).ok_or(std::io::ErrorKind::Unsupported)?)?;
                     if !std::mem::replace(&mut is_ready, true) {
                         bus.ready()?;
                     }
@@ -280,7 +280,7 @@ fn run() -> Result<()> {
                 Err(Error::other("the monitor is too large"))
             } else {
                 // There will be one with the right size.
-                c.scene.take().map_or(Ok(()), |(scene, _)| send(Input::Shown { scene }))
+                c.take_scene().map_or(Ok(()), |scene| send(Input::Shown { scene }))
             };
             if let Err(e) = result {
                 lose(&mut card, e)?;

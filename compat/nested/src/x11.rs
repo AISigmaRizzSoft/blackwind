@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The window on X11.
 use crate::{open_card, title, Desktop, Frame};
-use bwos::paint::Canvas;
+use bwos::gpu::GraphicsMemory;
 use bwos::unix::Watch;
 use bwos::{Access, SharedMemory};
 use bwwm::output::{Input, Show, FRAMES};
@@ -111,7 +111,7 @@ impl View {
 
     /// The scene that was drawn last can be seen, or never will be.
     fn seen(&mut self) -> Result<()> {
-        match self.card.as_mut().and_then(|c| c.drawn.take()) {
+        match self.card.as_mut().and_then(|c| c.take_drawn()) {
             Some(scene) => self.desktop.send(Input::Shown { scene }),
             None => Ok(()),
         }
@@ -249,7 +249,7 @@ impl View {
                 if let (Some(card), Some(Memory { pixels: Pixels::Card(all, _), .. })) = (&mut self.card, &self.memory)
                 {
                     if let Some(i) = all.iter().position(|p| *p == e.pixmap) {
-                        card.busy[i] = false;
+                        card.give_back(i);
                     }
                 }
             }
@@ -291,8 +291,7 @@ fn visual(screen: &Screen) -> Option<Visualid> {
 }
 
 /// The card's memory, for the X server.
-fn pixmap(c: &RustConnection, window: Window, canvas: &Canvas) -> Result<Pixmap> {
-    let memory = canvas.memory().ok_or(std::io::ErrorKind::Unsupported)?;
+fn pixmap(c: &RustConnection, window: Window, memory: &GraphicsMemory) -> Result<Pixmap> {
     let (layout, id) = (memory.layout(), c.generate_id().map_err(failed)?);
     let (w, h, stride) = (layout.width as u16, layout.height as u16, layout.stride as u32);
     let offset = layout.offset as u32;
@@ -380,7 +379,8 @@ pub fn run(desktop: Desktop, device: Option<&Path>) -> Result<()> {
     }
     let mut card = if takes_card(&c)? { open_card(device) } else { None };
     if let Some(k) = &card {
-        match pixmap(&c, window, &k.canvases[0]) {
+        let first = k.canvases.first().ok_or_else(|| std::io::ErrorKind::Unsupported.into());
+        match first.and_then(|m| pixmap(&c, window, m)) {
             Ok(p) => {
                 c.free_pixmap(p).map_err(failed)?;
                 let events = present::EventMask::COMPLETE_NOTIFY | present::EventMask::IDLE_NOTIFY;
@@ -430,7 +430,7 @@ pub fn run(desktop: Desktop, device: Option<&Path>) -> Result<()> {
                 (Show::Frame { memory, frame }, _) => v.draw((memory, frame))?,
                 (Show::Scene { number, .. }, _) => {
                     if let Some(card) = &mut v.card {
-                        card.scene = Some((number, pictures));
+                        card.set_scene(number, &pictures);
                     }
                 }
                 (show, handle) => {
