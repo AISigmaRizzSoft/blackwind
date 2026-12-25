@@ -30,7 +30,7 @@ pub mod output;
 #[cfg(target_os = "linux")]
 pub mod scene;
 
-use bw_abi::Keepsake;
+use bw_abi::{In, Keep, Keepsake, Out, State};
 use bwos::gpu::{GraphicsMemory, Layout};
 use bwos::{Elsewhere, Handle, Source};
 use std::any::Any;
@@ -114,6 +114,8 @@ pub mod wire {
     pub const ACTIVATE: u32 = 14;
     pub const ORDER: u32 = 15;
     pub const LEND: u32 = 16;
+    /// To the layer, with a handle: the events are in this memory from now on, also those that it hasn't read yet.
+    pub const EVENTS_HERE: u32 = 17;
 
     pub fn words(bytes: &[u8]) -> Vec<u32> {
         bytes.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
@@ -917,6 +919,47 @@ impl Server {
         let Some(asked) = self.receive()? else { return Ok(None) };
         let (head, text, handle) = asked.parts();
         Request::unpack(head, &text, handle).map(Some)
+    }
+}
+
+/// The layer goes on with the next version of the compositor and doesn't notice.
+impl Keep for Server {
+    fn write(&self, out: &mut Out) -> State {
+        let n = (abi::functions().keep_server)(self.raw);
+        let (handles, rest) = n.split_at(abi::SERVER_HANDLES);
+        State::List(vec![
+            State::List(handles.iter().map(|n| out.handle(*n)).collect()),
+            State::List(rest.iter().map(|n| State::Number(*n)).collect()),
+        ])
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let [handles, rest] = state.list()? else { return Err("not a layer".into()) };
+        let handles = handles.list()?.iter().map(|h| from.handle(h)).collect::<std::result::Result<Vec<_>, _>>()?;
+        let numbers = handles.into_iter().map(Handle::into_number).map(Ok);
+        let numbers = numbers.chain(rest.list()?.iter().map(State::number)).collect::<std::result::Result<_, _>>()?;
+        let new = (abi::functions().resume_server)(numbers).result().map_err(|e| e.to_string())?;
+        Ok(Server { raw: new.raw, source: Elsewhere::new(new.source) })
+    }
+}
+
+/// Like in the protocol, whose version has to be the same anyway.
+impl Keep for Record {
+    fn write(&self, out: &mut Out) -> State {
+        self.pack().write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        Record::unpack(&Keep::read(state, from)?).ok_or("a record isn't used".into())
+    }
+}
+
+bw_abi::keep!(struct Area { x, y, w, h });
+
+impl Keep for Shape {
+    fn write(&self, out: &mut Out) -> State {
+        (*self as u32).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        Shape::ALL.get(usize::read(state, from)?).copied().ok_or("not a shape".into())
     }
 }
 

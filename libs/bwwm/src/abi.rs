@@ -96,6 +96,10 @@ client_functions!([bw_abi::table]);
 pub struct Functions {
     pub new_server: extern "C" fn() -> Outcome<New>,
     pub drop_server: extern "C" fn(*mut ()),
+    /// The numbers of its handles, [`SERVER_HANDLES`] of them, and others that it needs to go on.
+    pub keep_server: extern "C" fn(*mut ()) -> SVec<i64>,
+    /// The same again in another process. The handles belong to the library afterwards.
+    pub resume_server: extern "C" fn(SVec<i64>) -> Outcome<New>,
     /// The handles belong to the library afterwards.
     pub new_client: extern "C" fn(SVec<i64>) -> Outcome<New>,
     pub drop_client: extern "C" fn(*mut ()),
@@ -110,8 +114,10 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bwwm";
-    const MAJOR: u32 = 6;
+    const MAJOR: u32 = 7;
 }
+
+pub const SERVER_HANDLES: usize = 3;
 
 pub(crate) fn functions() -> &'static Functions {
     static LOADED: OnceLock<&'static Functions> = OnceLock::new();

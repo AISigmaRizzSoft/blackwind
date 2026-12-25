@@ -51,11 +51,12 @@ steps:
   - key: 108
   - key: 108
   - key: 108
+  - key: 108
   - key: 28
   - pause: 300
   - key: 108
   - key: 28
-  # What the first one shows now it has saved when it was asked to end.
+  # The cursor of the first one is green now because it has saved something when it was asked to end.
   - log-in-again: 0
   - pause: 3000
   - expect-screen: floating

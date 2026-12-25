@@ -73,6 +73,7 @@ steps:
   - key: 108
   - key: 108
   - key: 108
+  - key: 108
   - key: 28
   - pause: 300
   - key: 108

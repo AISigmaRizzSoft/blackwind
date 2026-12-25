@@ -7,11 +7,11 @@ use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-const CHANNEL_VAR: &str = "BW_CHANNEL";
+pub(crate) const CHANNEL_VAR: &str = "BW_CHANNEL";
 
 fn check(r: i32) -> Result<i32> {
     if r < 0 {
@@ -392,8 +392,10 @@ impl Drop for SharedMemory {
 
 /// A started program. Dropping it kills the program.
 pub struct Process {
-    child: Child,
-    pidfd: OwnedFd,
+    pub(crate) id: libc::pid_t,
+    pub(crate) pidfd: OwnedFd,
+    /// Once it has ended and the system has forgotten it.
+    pub(crate) exit: Option<i32>,
 }
 
 /// Readable once the process has exited.
@@ -450,7 +452,7 @@ impl Process {
         let mut child = command.spawn()?;
         let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) } as RawFd;
         match check(pidfd) {
-            Ok(fd) => Ok(Process { child, pidfd: unsafe { OwnedFd::from_raw_fd(fd) } }),
+            Ok(fd) => Ok(Process { id: child.id() as _, pidfd: unsafe { OwnedFd::from_raw_fd(fd) }, exit: None }),
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -462,19 +464,42 @@ impl Process {
     /// Tell an app from [`Process::spawn_app`], and what it has started, that it should end.
     pub fn ask_to_end(&self) {
         // It leads a group of its own, and its number stays taken as long as we have it.
-        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGTERM) };
+        if self.exit.is_none() {
+            unsafe { libc::kill(-self.id, libc::SIGTERM) };
+        }
     }
 
     /// None while running. Death by signal N is reported as 128 + N.
     pub fn exit_code(&mut self) -> Result<Option<i32>> {
-        Ok(self.child.try_wait()?.map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))))
+        self.wait_for(libc::WNOHANG)
+    }
+
+    /// The system only says it once.
+    fn wait_for(&mut self, how: i32) -> Result<Option<i32>> {
+        while self.exit.is_none() {
+            let mut status = 0;
+            // SAFETY: it is our child, and nobody else waits for it.
+            match check(unsafe { libc::waitpid(self.id, &mut status, how) }) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let s = ExitStatus::from_raw(status);
+                    self.exit = Some(s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)));
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(self.exit)
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if self.exit.is_none() && !crate::successor::is_trial() {
+            // SAFETY: its number stays taken until we have waited for it.
+            unsafe { libc::kill(self.id, libc::SIGKILL) };
+            let _ = self.wait_for(0);
+        }
     }
 }
 

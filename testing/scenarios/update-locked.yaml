@@ -1,0 +1,22 @@
+# The screen stays locked while BlackWind goes on as its installed version.
+session: ../sessions/lock.yaml
+steps:
+  - wait-focus: One
+  - key-down: 125
+  - key: 38
+  - key-up: 125
+  - wait-focus: Lock screen
+  - pause: 300
+  - expect-screen: locked
+  - call: {program: systemb, member: update}
+  - pause: 1500
+  - wait-focus: Lock screen
+  - expect-screen: locked
+  - refused: {program: compositor, member: workspaces, because: the screen is locked}
+  # "bird"
+  - key: 48
+  - key: 23
+  - key: 19
+  - key: 32
+  - key: 28
+  - wait-focus: One

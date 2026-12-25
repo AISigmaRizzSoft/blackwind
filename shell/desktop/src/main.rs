@@ -34,6 +34,7 @@ mod memory;
 mod panels;
 mod shots;
 mod tray;
+mod update;
 
 use bw_app::panels::Part;
 use bw_app::{
@@ -49,6 +50,7 @@ use std::io::{ErrorKind, Result};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tray::{Icon, Tray};
+use update::Updates;
 
 const CSS: &str = include_str!("shell.css");
 /// Space between things and the edge of the screen.
@@ -114,6 +116,8 @@ enum Do {
     Unplace(usize, usize),
     Edit,
     Lock,
+    /// Go on as the installed version, without ending the session.
+    Update,
     AskToLogOut,
     LogOut,
     /// Tell a program that this entry was chosen in the menu of its icon.
@@ -211,6 +215,7 @@ struct Desktop {
     tray: Tray,
     shots: Shots,
     memory: Memory,
+    updates: Updates,
 }
 
 /// A failed call must not take the desktop down, unless the session is over.
@@ -270,6 +275,7 @@ impl Desktop {
             tray: Tray::default(),
             shots: Shots::default(),
             memory,
+            updates: Updates::default(),
         };
         d.tell_habits()?;
         d.read_apps()?;
@@ -691,6 +697,7 @@ impl Desktop {
                 let entries = vec![("Stay", Do::Nothing), ("Close everything and log out", Do::LogOut)];
                 self.open_menu(self.spot, entries)
             }
+            Do::Update => soft(self.s.call("systemb", "update", map([]))).map(drop),
             Do::LogOut => self.log_out(),
             Do::Choose(icon, entry) => {
                 let body = map([("id", icon.id.into()), ("entry", entry.into())]);
@@ -905,7 +912,8 @@ impl Desktop {
             "notify" if text(&call.body, "title").is_empty() => Err("title must be text".into()),
             "notify" | "close-notification" | "settings-changed" | "apps-changed" => Ok(map([])),
             "tray-set" => tray::check(&call.body).map(|_| map([])),
-            "tray-remove" | "tray-menu" | "gone" => Ok(map([])),
+            "updated" if call.from != "systemb" => Err("only systemb knows that".into()),
+            "updated" | "tray-remove" | "tray-menu" | "gone" => Ok(map([])),
             "screenshot" if call.body.get("id").and_then(Value::int).is_none() => Err("id must be a number".into()),
             "screenshot" | "forget-screenshot" => Ok(map([])),
             m => Err(format!("shell has no method {m}")),
@@ -937,6 +945,7 @@ impl Desktop {
                 self.ask_for_shot(key.expect("it was checked"), &app, flag(&call.body, "choose"))
             }
             "forget-screenshot" => self.forget_shot(|s| key.as_ref() == Some(s)),
+            "updated" if good => self.updated(&call.body),
             "settings-changed" => self.use_settings(Settings::load()),
             "apps-changed" => {
                 self.stop_dragging()?;
@@ -1123,7 +1132,7 @@ impl Desktop {
             let minute = Duration::from_secs(60 - bwos::local_time().second.min(59) as u64);
             let clock = self.fixed_clock.is_none().then(|| Instant::now() + minute);
             let until = self.toasts.iter().map(|t| t.until).chain(clock).chain(self.shots.due());
-            let until = until.chain(self.memory.due()).min();
+            let until = until.chain(self.memory.due()).chain(self.updates_due()).min();
             match self.s.next(until)? {
                 News::Action(w, a) => self.action(w, a)?,
                 News::Key(w, k) => self.key(w, k)?,
@@ -1160,6 +1169,7 @@ impl Desktop {
             }
             self.finish_shots()?;
             self.remember()?;
+            self.look_for_update()?;
             self.show_time();
             let now = Instant::now();
             self.drop_toasts(|t| t.until <= now)?;

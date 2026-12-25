@@ -33,6 +33,7 @@
 //!   `lock` grant shows and gets input. Fails if there is none. If it ends, the screen stays locked and empty until
 //!   it is back.
 //! - `unlock` (needs `lock`): for that program, after it has checked the password.
+//! - `hand-over` (only systemb): become the next version. See `desktop/keep.rs`.
 //! - `screenshot {pointer}` (true to have the pointer in it), `pointer`, `button`, `scroll`, `key`, `close` (need
 //!   `debug`): inspect and drive the desktop. Input takes the same path that
 //!   real devices will. While the screen is locked, only the lock can be seen and used this way too.
@@ -44,7 +45,8 @@ mod screen;
 mod spaces;
 mod tiles;
 
-use bwbus::{map, until_session_ends, Bus, Call, Value};
+use bw_abi::{In, Keep, Out, State};
+use bwbus::{map, until_session_ends, Bus, Call, Value, HAND_OVER, SYSTEMB};
 use bwos::{wait, Handle, SharedMemory, Wait};
 use bwwm::monitors::{are_possible, Monitors};
 use bwwm::Area;
@@ -291,24 +293,71 @@ fn lose(output: &mut Option<Output>, desktop: &mut Desktop, why: std::io::Error)
     desktop.redraw();
 }
 
-fn run(areas: &[Area]) -> std::io::Result<()> {
+/// All that the next version of this program has to know.
+struct Compositor {
+    protocols: Protocols,
+    desktop: Desktop,
+    output: Option<Output>,
+    bus: Bus,
+    /// By which systemb has asked for it.
+    call: Call,
+}
+bw_abi::keep!(struct Compositor { protocols, desktop, output, bus, call });
+
+/// Those of layers and of the program that shows the screen, which go on as they are.
+struct Protocols;
+
+impl Keep for Protocols {
+    fn write(&self, out: &mut Out) -> State {
+        (bwwm::VERSION, bwwm::output::VERSION).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> Result<Self, String> {
+        match (u32::read(&state.list()?[0], from)?, u32::read(&state.list()?[1], from)?) {
+            (bwwm::VERSION, bwwm::output::VERSION) => Ok(Protocols),
+            _ => Err("other programs speak a different protocol version".into()),
+        }
+    }
+}
+
+fn begin(areas: &[Area]) -> std::io::Result<(Desktop, Option<Output>, Bus)> {
     let mut desktop = Desktop::default();
     desktop.set_monitors(Monitors::new(areas), (0..areas.len() as u32).collect());
-    let (w, h) = desktop.monitors().around();
-    let mut screen = Screen::new(w, h);
-    let mut output: Option<Output> = None;
-    let mut naps = bwos::Naps::new()?;
     let mut bus = Bus::connect()?;
     bus.ready()?;
+    Ok((desktop, None, bus))
+}
+
+fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
+    let (mut desktop, mut output, mut bus) = match earlier {
+        Some(c) => {
+            c.bus.took_over(&c.call)?;
+            (c.desktop, c.output, c.bus)
+        }
+        None => begin(areas)?,
+    };
+    let (w, h) = desktop.monitors().around();
+    let mut screen = Screen::new(w, h);
+    let mut naps = bwos::Naps::new()?;
     let mut shown = Instant::now() - FRAME;
     loop {
         // First, so that nothing else shows on waking up.
         if naps.just_ended() {
             desktop.woke_up();
         }
+        let mut hands_over = None;
         while let Some(call) = bus.next_call()? {
+            if call.member == HAND_OVER && call.from == SYSTEMB {
+                hands_over = Some(call);
+                continue;
+            }
             let answer = serve(&call, &mut desktop, &mut screen, &mut output);
             bus.reply(&call, answer)?;
+        }
+        if let Some(call) = hands_over {
+            let all = Compositor { protocols: Protocols, desktop, output, bus, call };
+            all.bus.hand_over(&all.call, &all)?;
+            // It didn't work.
+            (desktop, output, bus) = (all.desktop, all.output, all.bus);
         }
         desktop.select_hovered();
         desktop.watch_panels();
@@ -348,6 +397,7 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
         let next = next.into_iter().chain(output.as_ref().and_then(Output::patience)).chain(desktop.selects_at());
         let next = next
             .chain(desktop.forgets_at())
+            .chain(desktop.left_until())
             .chain(desktop.panels_at())
             .chain(desktop.unseen_at())
             .chain(desktop.locks_at())
@@ -368,8 +418,9 @@ fn run(areas: &[Area]) -> std::io::Result<()> {
 }
 
 fn main() {
+    let earlier = bw_abi::take_over::<Compositor>();
     let result = monitors(std::env::args().skip(1).collect())
-        .and_then(|m| until_session_ends(run(&m)).map_err(|e| e.to_string()));
+        .and_then(|m| until_session_ends(run(earlier, &m)).map_err(|e| e.to_string()));
     if let Err(e) = result {
         eprintln!("compositor: {e}");
         std::process::exit(1);

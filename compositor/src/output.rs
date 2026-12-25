@@ -79,6 +79,13 @@ impl Waiting {
     }
 }
 
+bw_abi::keep!(struct Output {
+    channel, memory, number, size, coming, monitors, free, pointer, largest, told, theirs, drawn, scenes
+} new { old: true });
+bw_abi::keep!(struct Scenes { last, buffers, last_buffer, sent, waiting, pointer, pictures, is_same });
+bw_abi::keep!(struct Waiting { drawn, scene, on, since });
+bw_abi::keep!(struct Pointer { look, memory, size, hot });
+
 /// What to send, with a handle.
 type Messages = Vec<(Vec<u8>, Option<Handle>)>;
 

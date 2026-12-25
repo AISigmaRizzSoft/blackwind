@@ -13,6 +13,19 @@ fn invalid(text: &str) -> Error {
     Error::new(ErrorKind::InvalidData, text)
 }
 
+fn check_version(m: &SharedMemory) -> Result<()> {
+    match m.load(0) == MAGIC && m.load(1) == VERSION {
+        true => Ok(()),
+        false => Err(invalid("compositor speaks a different protocol version")),
+    }
+}
+
+fn open_events(handle: Handle) -> Result<SharedMemory> {
+    let events = SharedMemory::open(handle, Access::ReadOnly)?;
+    check_version(&events)?;
+    Ok(events)
+}
+
 fn request_bytes(kind: u32, id: u32, arg: u32) -> Vec<u8> {
     [kind, id, arg].iter().flat_map(|w| w.to_le_bytes()).collect()
 }
@@ -24,6 +37,8 @@ pub struct Server {
     channel: Channel,
     head: u32,
     unsent_wake: bool,
+    /// The layer doesn't know yet that events are in this memory.
+    moved: bool,
 }
 
 impl Server {
@@ -38,7 +53,33 @@ impl Server {
         events.restrict_writes()?;
         let (channel, theirs) = Channel::pair()?;
         let handles = vec![records.handle()?, events.handle()?, theirs.into_handle()];
-        Ok((Server { records, events, channel, head: 0, unsent_wake: false }, handles))
+        Ok((Server { records, events, channel, head: 0, unsent_wake: false, moved: false }, handles))
+    }
+
+    /// For [`Server::resume`]: three handles, and where it was.
+    pub fn numbers(&self) -> [i64; 4] {
+        let memory = |m: &SharedMemory| m.parts().2;
+        [memory(&self.records), memory(&self.events), bwos::number_of(&self.channel), self.head.into()]
+    }
+
+    /// In the next version of the compositor.
+    pub fn resume(numbers: &[i64]) -> Result<Server> {
+        let [records, events, channel, head] = *numbers else { return Err(invalid("not a layer")) };
+        let [records, old, channel] = [records, events, channel].map(|n| unsafe { Handle::from_number(n) });
+        let records = SharedMemory::open(records, Access::ReadOnly)?;
+        // Nobody can open it for writing any more, not even we. So the layer has to get another one, where it finds
+        // the same.
+        let old = SharedMemory::open(old, Access::ReadOnly)?;
+        if [&records, &old].iter().any(|m| m.load(0) != MAGIC || m.load(1) != VERSION) {
+            return Err(invalid("layers speak a different protocol version"));
+        }
+        let mut words = vec![0; old.words()];
+        old.copy_out(0, &mut words);
+        let events = SharedMemory::create(words.len() * 4)?;
+        events.copy_in(0, &words);
+        events.restrict_writes()?;
+        let channel = Channel::from_handle(channel);
+        Ok(Server { records, events, channel, head: head as u32, unsent_wake: true, moved: true })
     }
 
     pub fn source(&self) -> &dyn Source {
@@ -130,6 +171,12 @@ impl Server {
 
     /// Wake the layer if events were queued since the last call.
     pub fn flush(&mut self) {
+        if self.moved && self.unsent_wake {
+            let sent =
+                self.events.handle().and_then(|h| self.channel.try_send(&request_bytes(EVENTS_HERE, 0, 0), &[&h]));
+            // If there is no room, it will hear of it with a later event.
+            self.moved = matches!(sent, Ok(false));
+        }
         if std::mem::take(&mut self.unsent_wake) {
             // Full means earlier wakes are still unread, which is just as good.
             // Closed shows up in `next_request`.
@@ -166,12 +213,8 @@ impl Client {
         let [records, events, channel]: [Handle; 3] =
             handles.try_into().map_err(|_| invalid("expected three handles"))?;
         let records = SharedMemory::open(records, Access::ReadWrite)?;
-        let events = SharedMemory::open(events, Access::ReadOnly)?;
-        for m in [&records, &events] {
-            if m.load(0) != MAGIC || m.load(1) != VERSION {
-                return Err(invalid("compositor speaks a different protocol version"));
-            }
-        }
+        check_version(&records)?;
+        let events = open_events(events)?;
         Ok(Client {
             records,
             events,
@@ -367,6 +410,10 @@ impl Client {
                 Received::Message(bytes, mut handles) => {
                     let head = bytes.split_at_checked(12).map(|(h, t)| (words(h), t));
                     let Some((head, format)) = head.filter(|_| handles.len() == 1) else { continue };
+                    if let [EVENTS_HERE, ..] = head[..] {
+                        self.events = open_events(handles.remove(0))?;
+                        continue;
+                    }
                     if let ([PASTE, kind, source], Ok(format)) = (&head[..], String::from_utf8(format.into())) {
                         let Some(kind) = Kind::new(*kind) else { continue };
                         self.pastes.push_back(Paste { kind, source: *source, format, to: handles.remove(0) });

@@ -1,0 +1,61 @@
+# All of BlackWind goes on as its installed version. No window notices.
+session: ../sessions/update.yaml
+steps:
+  # Tiles, one of which was made larger, and the user is just dragging another window.
+  - move: [400, 300]
+  - pause: 500
+  - key-down: 125
+  - key: 21
+  - key-up: 125
+  - move: [25, 23]
+  - click: left
+  - wait-focus: One
+  - move: [25, 59]
+  - click: left
+  - wait-focus: Two
+  - move: [25, 95]
+  - click: left
+  - wait-focus: Three
+  - pause: 300
+  - move: [425, 300]
+  - press: left
+  - move: [500, 300]
+  - move: [325, 300]
+  - release: left
+  - pause: 300
+  - move: [25, 167]
+  - click: left
+  - wait-focus: Five
+  - move: [500, 200]
+  - key-down: 125
+  - press: left
+  - move: [600, 250]
+  - pause: 500
+  - expect-screen: before
+  - call: {program: systemb, member: update}
+  - pause: 1500
+  - expect-screen: during
+  # It is still being dragged, with the same key and button.
+  - move: [1000, 300]
+  - release: left
+  - key-up: 125
+  - pause: 300
+  - expect-screen: after
+  # Windows still hear of what happens, and there can be new ones.
+  - move: [100, 100]
+  - click: left
+  - wait-focus: One
+  - move: [25, 131]
+  - click: left
+  - wait-focus: Four
+  - pause: 500
+  - expect-screen: used
+  # A second time, from the menu. This is still the same session.
+  - move: [774, 580]
+  - click: left
+  - pause: 300
+  - expect-screen: menu
+  - move: [700, 499]
+  - click: left
+  - pause: 2000
+  - expect-screen: again

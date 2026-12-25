@@ -11,6 +11,7 @@ steps:
   - wait-focus: Menu
   - key: 103
   - key: 103
+  - key: 103
   - key: 28
   - wait-window: Notification
   - expect-screen: said

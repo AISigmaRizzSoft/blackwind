@@ -8,7 +8,8 @@ Ubuntu 24.04:
 
 It logs in at a greeter, uses the keyboard and mouse, changes to a text console and
 back, locks the screen, stops bw-screen, unplugs the monitor, changes its size, plugs in
-another one and arranges them in Settings, logs out, and sleeps. Pictures of them go to FOLDER, or else target/vm/pictures.
+another one and arranges them in Settings, updates BlackWind, logs out, and sleeps. Pictures
+of them go to FOLDER, or else target/vm/pictures.
 
 Needs qemu-system-x86_64, Python, and the network once: the image (about 600 MB) stays
 in target/vm. No root. Being allowed to use /dev/kvm makes it about ten times faster.
@@ -343,6 +344,22 @@ def test(m):
     # The top left corner, where no window is. The point is a little inside.
     m.move(-3000, -3000)
     until(lambda: pointer(m) == (-7, -2), "the graphics card moves the pointer")
+    # Other files, like from the installer, while a window is open.
+    m.root("cd /opt/blackwind/bin && for f in *; do cp -p $f $f.new && mv $f.new $f; done")
+    session, terminal = m.root("pgrep -x systemb"), m.root("pgrep -x foot")
+    m.click("right")
+    time.sleep(2)
+    m.key("up")
+    m.key("up")
+    m.key("ret")
+    log = "/home/me/.local/state/blackwind/session.log"
+    until(lambda: m.root(f"grep -c 'systemb: the update is over' {log}") == "1", "BlackWind restarts")
+    until(lambda: m.root("ls -l /proc/$(pgrep -x bw-compositor)/exe").endswith("/bw-compositor"), "with the new files")
+    until(lambda: m.shows_desktop(large, "updated"), "the desktop is still there")
+    until(lambda: number() not in ("", old), "with a new bw-screen")
+    assert (m.root("pgrep -x systemb"), m.root("pgrep -x foot")) == (session, terminal), "something else ended"
+    typed("eight", "and the terminal")
+
     m.click("right")
     time.sleep(2)
     m.key("up")
@@ -370,6 +387,7 @@ def test(m):
     assert "exit" in slept, slept
     until(lambda: locks() == "1", "it is locked after the computer slept")
     unlocks = lambda: m.root("grep -c 'compositor: unlocked' /home/me/.local/state/blackwind/session.log")
+    time.sleep(3)  # for the lock's window, which gets the keys
     m.type("not\nme\n")
     until(lambda: unlocks() == "1", "the password unlocks it")
 

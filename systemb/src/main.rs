@@ -20,8 +20,11 @@
 //! Methods for any program:
 //!
 //! - `ready`: programs that start after the caller can start now.
+//!
 //! - `tell-when-gone {program}`: call the caller's `gone {program}` once that
 //!   one has left the bus. It must be there now.
+//!
+//! A program should answer `hand-over`, see `bwbus::Bus::hand_over`.
 //!
 //! Methods for programs with the `shell` grant:
 //!
@@ -30,8 +33,13 @@
 //! - `start-app {id}`
 //! - `running-apps`: the ids of those that were started and still run, the oldest first. One
 //!   that was started twice is there twice.
+//! - `update`: have everything go on as the version that is installed now, without ending the session. When that is over,
+//!   systemb calls `updated {kept, failed}` of the shell. The programs in `kept` didn't change, and with `failed`, that
+//!   is why it stopped. See `update.rs`.
+//! - `is-outdated`: whether another version is installed than the one that runs.
 //! - `end-session`: ask apps to end, and give them a moment for that. Then end everything.
 mod config;
+mod update;
 
 use bwbus::{map, Kind, Message, Value, SYSTEMB};
 use bwos::{wait, Channel, Handle, Process, Received, Wait, MAX_MESSAGE};
@@ -68,6 +76,8 @@ struct Runtime {
     ready: bool,
     exit: Option<i32>,
     starts: Vec<Instant>,
+    /// Which version of the program runs. See [`update::version_of`].
+    file: (u64, u64),
 }
 
 /// Something to start that isn't in the session file.
@@ -94,6 +104,11 @@ struct Broker {
     result: Option<i32>,
     /// The user wants that, so nothing is wrong and there is some time.
     logs_out: bool,
+    /// The number of our last call.
+    serial: u32,
+    /// The user wants one.
+    wants_update: bool,
+    update: Option<update::Update>,
 }
 
 fn log(text: std::fmt::Arguments) {
@@ -101,6 +116,24 @@ fn log(text: std::fmt::Arguments) {
 }
 
 impl Broker {
+    fn new(programs: BTreeMap<String, Program>) -> Broker {
+        let runtime = programs.keys().map(|n| (n.clone(), Runtime::default())).collect();
+        Broker {
+            programs,
+            runtime,
+            peers: BTreeMap::new(),
+            pending: vec![],
+            watched: BTreeSet::new(),
+            offers: BTreeMap::new(),
+            running: vec![],
+            result: None,
+            logs_out: false,
+            serial: 0,
+            wants_update: false,
+            update: None,
+        }
+    }
+
     fn start_waiting(&mut self) {
         let due: Vec<String> = self
             .programs
@@ -125,10 +158,12 @@ impl Broker {
         runtime.starts.retain(|t| t.elapsed() < RESTART_WINDOW);
         runtime.starts.push(Instant::now());
         runtime.exit = None;
+        let path = find(&program.run);
+        runtime.file = update::version_of(&path);
         let started = Channel::pair().and_then(|(ours, theirs)| {
             let mut env: Vec<(&str, &str)> = program.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             env.push(("BW_NAME", name));
-            Ok((ours, Process::spawn(&find(&program.run), &program.args, &env, theirs, None)?))
+            Ok((ours, Process::spawn(&path, &program.args, &env, theirs, None)?))
         });
         match started {
             Ok((ours, process)) => {
@@ -254,6 +289,9 @@ impl Broker {
             // Only the program that was asked may answer, and only once.
             if let Some(i) = self.pending.iter().position(|(a, s, b)| *a == to && *s == m.serial && b == from) {
                 self.pending.swap_remove(i);
+                if to == SYSTEMB {
+                    return self.answered(from, &m);
+                }
                 m.grants.clear();
                 let bytes = m.encode();
                 if bytes.len() > MAX_MESSAGE {
@@ -392,7 +430,10 @@ impl Broker {
             "programs" | "kill" => Err("needs the debug grant".into()),
             "offer-apps" if self.has_grant(from, "apps") => self.offer_apps(from, body),
             "offer-apps" => Err("needs the apps grant".into()),
-            "apps" | "start-app" | "running-apps" | "end-session" if !self.has_grant(from, "shell") => {
+            "update" | "is-outdated" if self.has_grant(from, "debug") => self.serve_update(member),
+            "apps" | "start-app" | "running-apps" | "end-session" | "update" | "is-outdated"
+                if !self.has_grant(from, "shell") =>
+            {
                 Err("needs the shell grant".into())
             }
             "apps" => {
@@ -421,6 +462,7 @@ impl Broker {
                 let all = own.chain(self.running.iter().map(|(id, _)| id.as_str()));
                 Ok(Value::List(all.take_while(fits).map(Value::from).collect()))
             }
+            "update" | "is-outdated" => self.serve_update(member),
             "end-session" => {
                 (self.result, self.logs_out) = (Some(0), true);
                 Ok(map([]))
@@ -440,7 +482,8 @@ impl Broker {
             .chain(running.iter().map(|n| Wait::read(self.runtime[n].process.as_ref().unwrap())))
             .chain(self.running.iter().map(|(_, a)| Wait::read(a)))
             .collect();
-        let ready = wait(&waits, time)?;
+        let due = self.update_due().map(|t| t.saturating_duration_since(Instant::now()));
+        let ready = wait(&waits, time.into_iter().chain(due).min())?;
         for (name, _) in peers.iter().zip(&ready).filter(|(_, r)| **r) {
             self.flush(name);
             self.read(name);
@@ -456,6 +499,7 @@ impl Broker {
         }
         // Forget apps that have exited.
         self.running.retain_mut(|(_, a)| matches!(a.exit_code(), Ok(None)));
+        self.go_on_updating();
         Ok(())
     }
 
@@ -523,7 +567,8 @@ fn extend_path() {
     }
 }
 
-fn run() -> std::result::Result<i32, String> {
+/// The session file, and whether to debug.
+fn arguments() -> std::result::Result<(String, bool), String> {
     let (mut file, mut debug) = (None, false);
     for a in std::env::args().skip(1) {
         match a.as_str() {
@@ -532,31 +577,41 @@ fn run() -> std::result::Result<i32, String> {
             _ => file = Some(a),
         }
     }
-    let file = file.ok_or("usage: systemb SESSION.yaml [--debug-channel]")?;
-    let text = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
-    let programs = config::parse(&text).map_err(|e| format!("{file}: {e}"))?;
-    let runtime = programs.keys().map(|n| (n.clone(), Runtime::default())).collect();
-    let mut b = Broker {
-        programs,
-        runtime,
-        peers: BTreeMap::new(),
-        pending: vec![],
-        watched: BTreeSet::new(),
-        offers: BTreeMap::new(),
-        running: vec![],
-        result: None,
-        logs_out: false,
+    Ok((file.ok_or("usage: systemb SESSION.yaml [--debug-channel]")?, debug))
+}
+
+fn read_session(file: &str) -> std::result::Result<BTreeMap<String, Program>, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    config::parse(&text).map_err(|e| format!("{file}: {e}"))
+}
+
+fn run() -> std::result::Result<i32, String> {
+    let earlier = bw_abi::take_over::<Broker>();
+    let (file, debug) = arguments()?;
+    let is_new = earlier.is_none();
+    let mut b = match earlier {
+        Some(b) => b,
+        None => Broker::new(read_session(&file)?),
     };
     extend_path();
-    if debug {
+    if is_new && debug {
         let channel = Channel::inherited().map_err(|e| format!("--debug-channel: {e}"))?;
         log(format_args!("debugging is on: this session can be watched and controlled"));
         let peer = Peer { channel: Some(channel), grants: vec!["debug".into()], ..Default::default() };
         b.peers.insert(DEBUGGER.into(), peer);
     }
-    b.start_waiting();
+    if is_new {
+        b.start_waiting();
+    } else {
+        b.took_over();
+        b.go_on_updating();
+    }
     while b.result.is_none() && (debug || b.runtime.values().any(|r| r.process.is_some())) {
         b.turn(None).map_err(|e| e.to_string())?;
+        if b.wants_update && b.result.is_none() {
+            b.start_update();
+            b.go_on_updating();
+        }
     }
     if b.logs_out {
         b.close_apps().map_err(|e| e.to_string())?;

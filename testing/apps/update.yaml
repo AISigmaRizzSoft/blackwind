@@ -1,0 +1,33 @@
+# Linux apps don't notice when BlackWind goes on as its installed version.
+session: ../sessions/again-apps.yaml
+steps:
+  - pause: 1500
+  - key-down: 125
+  - key: 21
+  - key-up: 125
+  - move: [25, 580]
+  - click: left
+  - wait-focus: Notes
+  - pause: 500
+  - move: [72, 580]
+  - click: left
+  - wait-focus: Terminal
+  - pause: 500
+  - move: [118, 580]
+  - click: left
+  - wait-focus: Old
+  - pause: 700
+  - expect-screen: before
+  - call: {program: systemb, member: update}
+  - pause: 2000
+  - expect-screen: updated
+  # They can still be used: what is typed shows.
+  - key: 28
+  - key: 28
+  - move: [200, 300]
+  - click: left
+  - wait-focus: Notes
+  - key: 28
+  - key: 28
+  - pause: 500
+  - expect-screen: typed

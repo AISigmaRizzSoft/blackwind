@@ -23,6 +23,7 @@
 //! | Super+left drag | Move |
 //! | Super+right drag | Resize by the nearest corner |
 mod earlier;
+mod keep;
 
 use crate::memory::Memory;
 use crate::screen::{over_any, Rect};
@@ -62,6 +63,8 @@ const SLIDE_TIME: Duration = Duration::from_millis(140);
 const SLIDE_STEP: Duration = Duration::from_millis(8);
 /// An app that hasn't changed size by now probably won't.
 const RESIZE_TIME: Duration = Duration::from_millis(200);
+/// How long panels stay without a shell. It usually starts again by then.
+const LEFT_TIME: Duration = Duration::from_secs(3);
 /// Apps on workspaces that nobody sees go on this slowly.
 const UNSEEN: Duration = Duration::from_secs(1);
 
@@ -98,7 +101,9 @@ struct Layer {
     shell: bool,
     /// Unlocks the screen. Its windows show while that is locked, and no others.
     locker: bool,
-    server: Server,
+    /// None once it's gone, while [`Desktop::is_left`] windows of it are still there.
+    server: Option<Server>,
+    gone: Option<Instant>,
     buffers: BTreeMap<u32, Rc<Memory>>,
 }
 
@@ -477,7 +482,8 @@ impl Desktop {
             let _ = server.push(Event::Locked { locked: self.locked });
         }
         self.next_layer += 1;
-        let layer = Layer { name: name.into(), shell, locker, server, buffers: BTreeMap::new() };
+        let layer =
+            Layer { name: name.into(), shell, locker, server: Some(server), gone: None, buffers: BTreeMap::new() };
         self.layers.insert(self.next_layer, layer);
         self.changed |= shell;
         self.told &= !shell;
@@ -485,7 +491,7 @@ impl Desktop {
     }
 
     pub fn sources(&self) -> impl Iterator<Item = (u32, &dyn Source)> {
-        self.layers.iter().map(|(id, l)| (*id, l.server.source()))
+        self.layers.iter().filter_map(|(id, l)| Some((*id, l.server.as_ref()?.source())))
     }
 
     /// Back to front. All, or only those of the lock while the screen is locked.
@@ -623,8 +629,8 @@ impl Desktop {
     pub fn read_layer(&mut self, id: u32) {
         // A limited number, so a busy layer can't starve the others.
         for _ in 0..64 {
-            let Some(layer) = self.layers.get_mut(&id) else { return };
-            let result = match layer.server.next_request() {
+            let Some(server) = self.layers.get(&id).and_then(|l| l.server.as_ref()) else { return };
+            let result = match server.next_request() {
                 Ok(None) => return,
                 Ok(Some(request)) => self.serve(id, request),
                 Err(e) => Err(e.to_string()),
@@ -694,8 +700,8 @@ impl Desktop {
                 let kind = Kind::ALL.into_iter().find(|k| self.sees(id, *k, offer));
                 let from = kind.and_then(|k| Some((k, self.offers[k as usize].as_ref()?)));
                 if let Some((kind, o)) = from.filter(|(_, o)| o.formats.lines().any(|f| f == format)) {
-                    if let Some(l) = self.layers.get(&o.layer) {
-                        l.server.paste(kind, o.source, &format, &to);
+                    if let Some(server) = self.layers.get(&o.layer).and_then(|l| l.server.as_ref()) {
+                        server.paste(kind, o.source, &format, &to);
                     }
                 }
             }
@@ -792,9 +798,10 @@ impl Desktop {
 
     fn tell_offer(&mut self, kind: Kind, layer: u32) {
         let Some(l) = self.layers.get_mut(&layer) else { return };
+        let Some(server) = &mut l.server else { return };
         let ok = match &self.offers[kind as usize] {
-            Some(o) => l.server.offer(kind, o.id, if o.layer == layer { o.source } else { 0 }, &o.formats),
-            None => l.server.offer(kind, 0, 0, ""),
+            Some(o) => server.offer(kind, o.id, if o.layer == layer { o.source } else { 0 }, &o.formats),
+            None => server.offer(kind, 0, 0, ""),
         };
         if !ok {
             self.drop_layer(layer, "stopped reading events");
@@ -880,7 +887,8 @@ impl Desktop {
 
     fn update(&mut self, key: Key) -> Result<(), String> {
         let layer = &self.layers[&key.0];
-        let record = match layer.server.read(key.1 as usize) {
+        let Some(server) = &layer.server else { return Ok(()) };
+        let record = match server.read(key.1 as usize) {
             // Another commit or a remove is on its way.
             Slot::Busy | Slot::Unused => return Ok(()),
             Slot::Used(r) => r,
@@ -1164,8 +1172,11 @@ impl Desktop {
     /// the edge free that its long side is on.
     fn work(&self, monitor: usize) -> Rect {
         let Rect { x: sx, y: sy, w: sw, h: sh } = self.monitor(monitor);
+        let some_left = self.layers.values().any(|l| l.gone.is_some());
         let is_panel = |w: &&Window| {
-            w.record.shell.is_some_and(|s| s.level == Level::Panel && s.hides == 0)
+            // Either the old ones or the new ones, or they would be on each other.
+            self.is_left(w) == some_left
+                && w.record.shell.is_some_and(|s| s.level == Level::Panel && s.hides == 0)
                 && self.monitor_of(w.rect) == monitor
         };
         let mut panels: Vec<Rect> = self.windows.iter().filter(is_panel).map(|w| w.rect).collect();
@@ -1486,9 +1497,14 @@ impl Desktop {
     }
 
     fn drop_layer(&mut self, id: u32, why: &str) {
-        let Some(layer) = self.layers.remove(&id) else { return };
+        let Some(layer) = self.layers.get_mut(&id).filter(|l| l.gone.is_none()) else { return };
         eprintln!("compositor: dropped layer {}: {why}", layer.name);
-        self.remove(|w| w.key.0 == id);
+        (layer.server, layer.gone) = (None, Some(Instant::now()));
+        // If the shell starts again, panels shouldn't flicker, and nothing should change its size because of them.
+        let stays = |w: &Window| w.record.shell.is_some_and(|s| s.level != Level::Overlay && s.hides == 0);
+        let is_shell = layer.shell;
+        self.remove(|w| w.key.0 == id && !(is_shell && stays(w)));
+        self.forget_left();
         for kind in Kind::ALL {
             if self.offers[kind as usize].as_ref().is_some_and(|o| o.layer == id) {
                 self.withdraw(kind);
@@ -1496,11 +1512,34 @@ impl Desktop {
         }
     }
 
+    /// Whether it only shows until a new shell has its own windows there.
+    fn is_left(&self, w: &Window) -> bool {
+        self.layers.get(&w.key.0).is_some_and(|l| l.gone.is_some())
+    }
+
+    /// When to stop waiting for that.
+    pub fn left_until(&self) -> Option<Instant> {
+        self.layers.values().filter_map(|l| Some(l.gone? + LEFT_TIME)).min()
+    }
+
+    /// The new shell is complete once it has as many of these windows as the one before it.
+    fn forget_left(&mut self) {
+        let of_shell = |w: &&Window| w.record.shell.is_some_and(|s| s.level != Level::Overlay && s.hides == 0);
+        for (id, gone) in self.layers.iter().filter_map(|(id, l)| Some((*id, l.gone?))).collect::<Vec<_>>() {
+            let old = self.windows.iter().filter(|w| w.key.0 == id).count();
+            let new = self.windows.iter().filter(of_shell).filter(|w| !self.is_left(w)).count();
+            if new >= old || gone.elapsed() >= LEFT_TIME {
+                self.remove(|w| w.key.0 == id);
+                self.layers.remove(&id);
+            }
+        }
+    }
+
     /// Queue an event for a window's layer, dropping the layer if it has
     /// stopped reading.
     fn send(&mut self, key: Key, event: Event) {
-        if let Some(l) = self.layers.get_mut(&key.0) {
-            if !l.server.push(event) {
+        if let Some(server) = self.layers.get_mut(&key.0).and_then(|l| l.server.as_mut()) {
+            if !server.push(event) {
                 self.drop_layer(key.0, "stopped reading events");
             }
         }
@@ -2176,9 +2215,9 @@ impl Desktop {
             if w.hides() == 0 {
                 self.unseen = Some(now);
             }
-            if let Some(l) = self.layers.get_mut(&key.0) {
+            if let Some(server) = self.layers.get_mut(&key.0).and_then(|l| l.server.as_mut()) {
                 // One that has stopped reading is dropped when there is something new.
-                let _ = l.server.push(Event::Presented { window: key.1, serial });
+                let _ = server.push(Event::Presented { window: key.1, serial });
             }
         }
     }
@@ -2669,7 +2708,7 @@ impl Desktop {
     }
 
     fn has_shell(&self) -> bool {
-        self.layers.values().any(|l| l.shell)
+        self.layers.values().any(|l| l.shell && l.gone.is_none())
     }
 
     fn tell_shell(&mut self, event: Event) {
@@ -2881,6 +2920,7 @@ impl Desktop {
 
     /// Wake layers that have news.
     pub fn flush(&mut self) {
+        self.forget_left();
         self.check_work();
         self.arrange();
         // Once per look at the list, so a busy app can't flood the shell.
@@ -2888,7 +2928,7 @@ impl Desktop {
             (self.changed, self.told) = (false, true);
             self.tell_shell(Event::WindowsChanged);
         }
-        self.layers.values_mut().for_each(|l| l.server.flush());
+        self.layers.values_mut().filter_map(|l| l.server.as_mut()).for_each(Server::flush);
     }
 }
 

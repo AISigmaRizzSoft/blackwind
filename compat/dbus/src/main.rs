@@ -291,7 +291,12 @@ fn run() -> Result<()> {
     bus.ready()?;
     loop {
         while let Some(call) = bus.next_call()? {
-            bus.reply(&call, Ok((bwbus::map([]), vec![])))?;
+            // Many apps end when their connection does.
+            let answer = match call.member == bwbus::HAND_OVER {
+                true => bwbus::map([(bwbus::STAYS, "apps are connected".into())]),
+                false => bwbus::map([]),
+            };
+            bus.reply(&call, Ok((answer, vec![])))?;
             s.tray.told(&mut s.broker, &call);
             s.portal.told(&mut s.broker, &call);
         }

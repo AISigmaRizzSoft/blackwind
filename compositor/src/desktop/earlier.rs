@@ -23,28 +23,28 @@ pub const MOST: usize = 1000;
 const PLAN: u32 = u32::MAX;
 
 /// Of a window.
-struct Place {
-    order: u32,
-    app: String,
-    title: String,
-    space: u32,
+pub(super) struct Place {
+    pub order: u32,
+    pub app: String,
+    pub title: String,
+    pub space: u32,
     /// From the corner of the monitor.
-    rect: Rect,
-    fixed: bool,
-    maximized: bool,
-    minimized: bool,
-    focused: bool,
-    floats: Option<bool>,
+    pub rect: Rect,
+    pub fixed: bool,
+    pub maximized: bool,
+    pub minimized: bool,
+    pub focused: bool,
+    pub floats: Option<bool>,
     /// The id of the window that has it now.
-    taken: Option<u32>,
+    pub taken: Option<u32>,
 }
 
 pub struct Earlier {
     /// From back to front.
-    places: Vec<Place>,
+    pub(super) places: Vec<Place>,
     /// The tiles of each workspace.
-    plans: BTreeMap<u32, Tree>,
-    until: Instant,
+    pub(super) plans: BTreeMap<u32, Tree>,
+    pub(super) until: Instant,
 }
 
 impl Earlier {

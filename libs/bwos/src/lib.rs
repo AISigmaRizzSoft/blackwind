@@ -15,6 +15,7 @@
 //! - [`Naps`]: whether the computer was asleep.
 //! - `auth`: whether a password is the user's.
 //! - `console`: the computer's own screen and input, if that feature is on.
+//! - [`successor`]: going on as a newer version of the same program.
 //! - `gpu`: pictures in the memory of graphics cards. A computer may have none.
 //!
 //! Nothing outside this crate may use platform APIs directly. Interface layers
@@ -33,6 +34,8 @@ pub mod console;
 pub mod gpu;
 #[cfg(target_os = "linux")]
 pub mod paint;
+#[cfg(target_os = "linux")]
+pub mod successor;
 #[cfg(target_os = "linux")]
 pub mod unix;
 

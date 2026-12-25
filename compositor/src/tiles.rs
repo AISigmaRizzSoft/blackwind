@@ -34,6 +34,15 @@ pub struct Tree {
     pub last: Option<Key>,
 }
 
+bw_abi::keep!(
+    enum Node {
+        Window(key),
+        Split(split),
+    }
+);
+bw_abi::keep!(struct Split { across, parts });
+bw_abi::keep!(struct Tree { root, last });
+
 /// As a number in a text.
 const WHOLE: f64 = 1e6;
 

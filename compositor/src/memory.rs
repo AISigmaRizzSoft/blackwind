@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The pictures that layers send.
+use bw_abi::{In, Keep, Out, State};
 use bwos::gpu::GraphicsMemory;
 use bwos::SharedMemory;
 use std::cell::RefCell;
@@ -48,6 +49,22 @@ impl Memory {
                     }
                 }
             },
+        }
+    }
+}
+
+impl Keep for Memory {
+    fn write(&self, out: &mut Out) -> State {
+        match self {
+            Memory::Shared(m) => State::List(vec![State::Number(0), m.write(out)]),
+            Memory::Lent(m, _) => State::List(vec![State::Number(1), Keep::write(m, out)]),
+        }
+    }
+    fn read(state: &State, from: &mut In) -> Result<Self, String> {
+        match state.list()? {
+            [State::Number(0), m] => Ok(Memory::Shared(Keep::read(m, from)?)),
+            [State::Number(1), m] => Ok(Memory::lent(Keep::read(m, from)?)),
+            _ => Err("not a buffer".into()),
         }
     }
 }

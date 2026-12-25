@@ -2,6 +2,7 @@
 //! The monitors, as the desktop sees them: parts of one large screen that begins at 0, 0. There can be holes between
 //! them, where nobody sees anything.
 use crate::{Area, Event};
+use bw_abi::keep;
 
 /// Nobody has more.
 pub const MAX_MONITORS: usize = 16;
@@ -25,6 +26,9 @@ pub struct Monitors {
     /// Those that were announced, until all of them were.
     coming: Vec<Monitor>,
 }
+
+keep!(struct Monitor { id, area, work });
+keep!(struct Monitors { all, coming });
 
 /// A small one, until the real ones are known
 impl Default for Monitors {

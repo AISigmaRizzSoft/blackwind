@@ -1,0 +1,34 @@
+# For update.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    essential: true
+  screen:
+    run: bw-test-monitors
+    args: ["DP-1=800x600", "HDMI-A-1=640x480"]
+    after: [compositor]
+    grants: [screen]
+    essential: true
+  shell:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_CONFIG_HOME/blackwind"
+        [ -e "$XDG_CONFIG_HOME/blackwind/settings.yaml" ] || cat >"$XDG_CONFIG_HOME/blackwind/settings.yaml" <<END
+        version: 3
+        panels:
+          - {edge: bottom, monitor: all, length: full, parts: [workspaces, windows, clock, session]}
+          - {edge: left, length: full, parts: [{app: one}, {app: two}, {app: three}, {app: four}, {app: five}]}
+        END
+        exec bw-shell --remember test --clock "Thu 24 Dec  09:41"
+    after: [compositor, screen]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+    restart: true
+  one: {run: bw-test-window, launcher: One, args: [One, 2f2748, any], after: [shell], grants: [layer]}
+  two: {run: bw-test-window, launcher: Two, args: [Two, 27483a, any], after: [shell], grants: [layer]}
+  three: {run: bw-test-window, launcher: Three, args: [Three, 48272f, any], after: [shell], grants: [layer]}
+  four: {run: bw-test-window, launcher: Four, args: [Four, "274448", any], after: [shell], grants: [layer]}
+  five: {run: bw-test-window, launcher: Five, args: [Five, 48452a], after: [shell], grants: [layer]}

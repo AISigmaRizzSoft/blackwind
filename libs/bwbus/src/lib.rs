@@ -10,8 +10,17 @@ pub mod abi;
 mod value;
 pub use value::{map, Value};
 
+use bw_abi::{In, Keep, Out, State};
 use bwos::{Channel, Elsewhere, Handle, Source};
 use std::io::{ErrorKind, Result};
+
+/// The call by which systemb asks a program to become the version at the path `program`.
+pub const HAND_OVER: &str = "hand-over";
+/// In the answer to that. Some programs answer anything.
+pub const TOOK_OVER: &str = "took-over";
+
+/// Or this, with the reason: it goes on as it is, and starting it again would do harm.
+pub const STAYS: &str = "stays";
 
 /// The broker's own name on the bus.
 pub const SYSTEMB: &str = "systemb";
@@ -112,6 +121,22 @@ impl Bus {
         Bus { raw, source: Elsewhere::new((abi::functions().source)(raw)) }
     }
 
+    /// Go on as the version of this program that is installed at the path in this call, which is the one for that. The
+    /// new version gets the state, with this in it, and the call, which it answers with [`Bus::took_over`].
+    ///
+    /// No other call may be waiting, so this comes after [`Bus::next_call`] had none. It only returns if it isn't
+    /// possible, and has told whoever asked.
+    pub fn hand_over(&self, call: &Call, state: &impl Keep) -> Result<()> {
+        let program = call.body.get("program").and_then(Value::str).unwrap_or_default();
+        let why = bw_abi::hand_over(program.as_ref(), state);
+        self.reply(call, Err(why.to_string()))
+    }
+
+    /// The new version runs.
+    pub fn took_over(&self, call: &Call) -> Result<()> {
+        self.reply(call, Ok((map([(TOOK_OVER, true.into())]), vec![])))
+    }
+
     /// What to wait on before calling [`Bus::next_call`] again.
     pub fn source(&self) -> &dyn Source {
         &self.source
@@ -155,5 +180,29 @@ impl Bus {
         };
         let packet = abi::Packet::new(kind, call.serial, &call.from, "", &[], &body);
         (abi::functions().reply)(self.raw, packet, numbers(&handles)).result().map(|_| ())
+    }
+}
+
+/// No call may be waiting.
+impl Keep for Bus {
+    fn write(&self, out: &mut Out) -> State {
+        let n = (abi::functions().keep)(self.raw);
+        State::List(vec![out.handle(n[0]), State::Number(n[1])])
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let [channel, serial] = state.list()? else { return Err("not a bus".into()) };
+        let numbers = [from.handle(channel)?.into_number(), serial.number()?];
+        Ok(Bus::from_raw((abi::functions().resume)(numbers.as_slice().into())))
+    }
+}
+
+/// Enough to answer it.
+impl Keep for Call {
+    fn write(&self, out: &mut Out) -> State {
+        (self.from.clone(), self.member.clone(), self.serial).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let (from, member, serial) = Keep::read(state, from)?;
+        Ok(Call { from, member, serial, body: map([]), handles: vec![], grants: vec![] })
     }
 }

@@ -567,6 +567,7 @@ impl Desktop {
         let tiled = self.spaces.get(monitor).is_some_and(|s| s.tiled);
         entries.push((if tiled { "Float windows" } else { "Tile windows" }, Do::Tile(monitor, !tiled)));
         entries.push(("Lock screen", Do::Lock));
+        entries.push(("Restart BlackWind", Do::Update));
         entries.push(("Log out…", Do::AskToLogOut));
         entries
     }

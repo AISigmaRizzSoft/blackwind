@@ -99,6 +99,11 @@ pub struct Picture {
     pub inlay: bool,
 }
 
+bw_abi::keep!(struct Picture { buffer, version, x, y, width, height, window, changed, alpha, inlay });
+
+/// Goes up when messages change. A program of another version can't go on with this connection.
+pub const VERSION: u32 = 1;
+
 /// The color of a screen without windows.
 pub const BACKGROUND: u32 = 0x1b1828;
 

@@ -13,7 +13,20 @@ use std::mem::ManuallyDrop;
 
 bw_abi::export!(
     Functions,
-    Functions { connect, adopt, close, source, call, post, next_call, reply, encode: pack, decode: unpack }
+    Functions {
+        connect,
+        adopt,
+        close,
+        source,
+        call,
+        post,
+        next_call,
+        reply,
+        encode: pack,
+        decode: unpack,
+        keep,
+        resume
+    }
 );
 
 fn encode(m: &Message) -> Vec<u8> {
@@ -128,8 +141,8 @@ impl Bus {
     }
 }
 
-fn boxed(channel: Channel) -> *mut () {
-    Box::into_raw(Box::new(Bus { channel, serial: 0, calls: VecDeque::new() })).cast()
+fn boxed(channel: Channel, serial: u32) -> *mut () {
+    Box::into_raw(Box::new(Bus { channel, serial, calls: VecDeque::new() })).cast()
 }
 
 /// # Safety
@@ -153,12 +166,22 @@ fn borrow(numbers: &[i64]) -> Vec<ManuallyDrop<Handle>> {
 }
 
 extern "C" fn connect() -> Outcome<*mut ()> {
-    Channel::inherited().map(boxed).into()
+    Channel::inherited().map(|c| boxed(c, 0)).into()
 }
 
 extern "C" fn adopt(channel: i64) -> *mut () {
     // SAFETY: the interface crate gives it away.
-    boxed(Channel::from_handle(unsafe { Handle::from_number(channel) }))
+    boxed(Channel::from_handle(unsafe { Handle::from_number(channel) }), 0)
+}
+
+extern "C" fn keep(raw: *mut ()) -> SVec<i64> {
+    let bus = unsafe { bus(raw) };
+    [bwos::number_of(&bus.channel), bus.serial.into()].as_slice().into()
+}
+
+extern "C" fn resume(numbers: SVec<i64>) -> *mut () {
+    // SAFETY: as above.
+    boxed(Channel::from_handle(unsafe { Handle::from_number(numbers[0]) }), numbers[1] as u32)
 }
 
 extern "C" fn close(raw: *mut ()) {

@@ -26,11 +26,15 @@ pub struct Functions {
     pub reply: extern "C" fn(Bus, Packet, SVec<i64>) -> Answered,
     pub encode: extern "C" fn(Packet) -> SVec<u8>,
     pub decode: extern "C" fn(SVec<u8>) -> Outcome<Packet>,
+    /// The number of its handle, and the number of the last call.
+    pub keep: extern "C" fn(Bus) -> SVec<i64>,
+    /// The same again. The handle belongs to the library then.
+    pub resume: extern "C" fn(SVec<i64>) -> Bus,
 }
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bwbus";
-    const MAJOR: u32 = 2;
+    const MAJOR: u32 = 3;
 }
 
 pub(crate) fn functions() -> &'static Functions {

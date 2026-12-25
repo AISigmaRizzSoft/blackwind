@@ -22,6 +22,8 @@ bw_abi::export!(
     Functions {
         new_server,
         drop_server,
+        keep_server,
+        resume_server,
         new_client,
         drop_client,
         new_card,
@@ -46,6 +48,15 @@ extern "C" fn new_server() -> Outcome<New> {
         given: handles.into_iter().map(Handle::into_number).collect(),
     });
     new.into()
+}
+
+extern "C" fn keep_server(raw: *mut ()) -> SVec<i64> {
+    unsafe { &*raw.cast::<Server>() }.numbers().as_slice().into()
+}
+
+extern "C" fn resume_server(numbers: SVec<i64>) -> Outcome<New> {
+    let new = Server::resume(&numbers);
+    new.map(|s| New { source: number_of(s.source()), raw: boxed(s), given: SVec::new() }).into()
 }
 
 extern "C" fn drop_server(raw: *mut ()) {

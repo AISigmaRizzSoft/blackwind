@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: MIT
+//! What the next version of the compositor has to know, so that neither the user nor any layer notices that there is one.
+//! Things that are new should have a value for when an older version didn't write them.
+use super::earlier::{Earlier, Place};
+use super::*;
+use bw_abi::{keep, In, Keep, Out, State};
+
+impl Keep for Rect {
+    fn write(&self, out: &mut Out) -> State {
+        (self.x, self.y, self.w, self.h).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> Result<Self, String> {
+        let (x, y, w, h) = Keep::read(state, from)?;
+        Ok(Rect { x, y, w, h })
+    }
+}
+
+keep!(struct Layer { name, shell, locker, server, gone, buffers });
+keep!(struct Window {
+    key, id, order, minimized, rect, record, space, calls, buffer, inlay, presented, state, tile, loose, floats, given,
+    restore, place, anchor, asked, told, want, shows, turns, seen, slid
+});
+keep!(enum Drag { Move { window, dx, dy }, Resize { window, edges, from, rect, size } });
+keep!(struct Offer { layer, source, id, formats });
+keep!(struct Carry { over, action, dropped });
+keep!(enum Look { Shape(shape), Image { size, hot, pixels } });
+keep!(struct Habits { swap_escape, hover, lock_after, lock_asleep, tiling });
+keep!(struct Hover { delay, margin });
+keep!(struct Place { order, app, title, space, rect, fixed, maximized, minimized, focused, floats, taken });
+keep!(struct Earlier { places, plans, until });
+keep!(struct Desktop {
+    locked, active, direct, layers, next_layer, windows, placed, last_id, monitors, ids, work, changed, told, tapped, focus,
+    left, used, last_used, spaces, trees, aside, earlier, restored, unseen, habits, over, selects, pointer, pressed_at,
+    hover, grab, pressed_on, drag, buttons, keys, swapped, swallowed, cycle, offers, last_offer, carry, look
+} new { dirty: true });

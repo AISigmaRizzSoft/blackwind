@@ -32,6 +32,10 @@ impl Row {
     }
 }
 
+bw_abi::keep!(struct Space { id, home, tiled });
+bw_abi::keep!(struct Row { list, shown });
+bw_abi::keep!(struct Spaces { rows, last });
+
 #[derive(Default)]
 pub struct Spaces {
     /// For each monitor.
