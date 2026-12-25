@@ -570,7 +570,7 @@ static int least(GtkTreeView *v, GtkTreeViewColumn *c, gboolean natural) {
     GtkTreeViewColumnFields *f = C(c);
     int w = natural ? MAX(f->wanted, f->natural) : f->wanted;
     if (V(v)->headers_visible)
-        w = MAX(w, kg_measure(f->button, ACROSS, -1, natural));
+        w = MAX(w, kg_measure(f->button, ACROSS, -1, TRUE));
     if (f->by_hand > 0)
         w = f->by_hand;
     else if (f->fixed_width > 0)

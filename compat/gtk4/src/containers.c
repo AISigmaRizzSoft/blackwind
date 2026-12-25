@@ -1358,6 +1358,9 @@ void gtk_expander_set_label_widget(GtkExpander *e, GtkWidget *c) {
         gtk_box_remove(GTK_BOX(E(e)->title), E(e)->label_widget);
     gtk_expander__put_label_widget(e, c);
 }
+GtkWidget *gtk_expander_new_with_mnemonic(const char *label) {
+    return g_object_new(GTK_TYPE_EXPANDER, "label", label, "use-underline", TRUE, NULL);
+}
 void gtk_expander__init(GtkExpander *e) {
     GtkWidget *me = GTK_WIDGET(e);
     E(e)->box = gtk_box_new(DOWN, 0);

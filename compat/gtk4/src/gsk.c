@@ -124,6 +124,18 @@ void gsk_transform_to_2d(GskTransform *t, float *xx, float *yx, float *xy, float
     *dx = graphene_matrix_get_value(&m, 3, 0);
     *dy = graphene_matrix_get_value(&m, 3, 1);
 }
+/* As a move, a turn, a stretch and a skew, one after the other */
+void gsk_transform_to_2d_components(GskTransform *t, float *skew_x, float *skew_y, float *sx, float *sy, float *angle,
+                                    float *dx, float *dy) {
+    float xx, yx, xy, yy;
+    gsk_transform_to_2d(t, &xx, &yx, &xy, &yy, dx, dy);
+    double a = atan2(yx, xx), c = cos(a), s = sin(a), u = c * xy + s * yy;
+    *sx = hypot(xx, yx);
+    *sy = -s * xy + c * yy;
+    *skew_x = *sx > 0 ? atan(u / *sx) * 180 / G_PI : 0;
+    *skew_y = 0;
+    *angle = a * 180 / G_PI;
+}
 void gsk_transform_to_affine(GskTransform *t, float *sx, float *sy, float *dx, float *dy) {
     float a, b;
     gsk_transform_to_2d(t, sx, &a, &b, sy, dx, dy);
@@ -327,6 +339,8 @@ struct _GskRenderNode {
     PangoFont *font;
     PangoGlyphString *glyphs;
     char *message;
+    GskPath *path;
+    GskStroke *stroke;
 };
 
 GType gsk_render_node_get_type(void) {
@@ -381,7 +395,7 @@ GskRenderNode *gsk_render_node_ref(GskRenderNode *n) {
     return n;
 }
 void gsk_render_node_unref(GskRenderNode *n) {
-    if (--n->refs)
+    if (!n || --n->refs)
         return;
     for (guint i = 0; i < n->count; i++)
         gsk_render_node_unref(n->kids[i]);
@@ -394,6 +408,8 @@ void gsk_render_node_unref(GskRenderNode *n) {
     g_free(n->stops);
     g_free(n->shadows);
     g_free(n->message);
+    g_clear_pointer(&n->path, gsk_path_unref);
+    gsk_stroke_free(n->stroke);
     g_type_free_instance(&n->instance);
 }
 void gsk_render_node_get_bounds(GskRenderNode *n, graphene_rect_t *b) {
@@ -637,6 +653,26 @@ GskRenderNode *gsk_blur_node_new(GskRenderNode *child, float radius) {
     graphene_rect_inset(&n->bounds, -radius, -radius);
     return n;
 }
+static GskRenderNode *along(GskRenderNode *n, GskRenderNode *child, GskPath *p, const graphene_rect_t *within) {
+    n->path = gsk_path_ref(p);
+    if (!graphene_rect_intersection(within, &child->bounds, &n->bounds))
+        n->bounds = *graphene_rect_zero();
+    return with_child(n, child);
+}
+GskRenderNode *gsk_fill_node_new(GskRenderNode *child, GskPath *p, GskFillRule rule) {
+    graphene_rect_t r;
+    gsk_path_get_bounds(p, &r);
+    GskRenderNode *n = along(NEW(fill, FILL, NULL), child, p, &r);
+    n->mode = rule;
+    return n;
+}
+GskRenderNode *gsk_stroke_node_new(GskRenderNode *child, GskPath *p, const GskStroke *stroke) {
+    graphene_rect_t r;
+    gsk_path_get_stroke_bounds(p, stroke, &r);
+    GskRenderNode *n = along(NEW(stroke, STROKE, NULL), child, p, &r);
+    n->stroke = gsk_stroke_copy(stroke);
+    return n;
+}
 GskRenderNode *gsk_debug_node_new(GskRenderNode *child, char *message) {
     GskRenderNode *n = with_child(NEW(debug, DEBUG, &child->bounds), child);
     n->message = message;
@@ -718,6 +754,13 @@ CONST(float, blur_node_get_radius, n->v[0])
 CONST(GskRenderNode *, debug_node_get_child, n->kids[0])
 CONST(const char *, debug_node_get_message, n->message)
 CONST(GskRenderNode *, subsurface_node_get_child, n->kids[0])
+CONST(gpointer, subsurface_node_get_subsurface, NULL)
+CONST(GskRenderNode *, fill_node_get_child, n->kids[0])
+CONST(GskPath *, fill_node_get_path, n->path)
+CONST(GskFillRule, fill_node_get_fill_rule, n->mode)
+CONST(GskRenderNode *, stroke_node_get_child, n->kids[0])
+CONST(GskPath *, stroke_node_get_path, n->path)
+CONST(const GskStroke *, stroke_node_get_stroke, n->stroke)
 GskRenderNode *gsk_container_node_get_child(const GskRenderNode *n, guint i) {
     return n->kids[i];
 }
@@ -1090,6 +1133,29 @@ void gsk_render_node_draw(GskRenderNode *n, cairo_t *c) {
     case GSK_MASK_NODE:
         mask(c, n);
         break;
+    case GSK_FILL_NODE:
+        cairo_set_fill_rule(c, n->mode == GSK_FILL_RULE_EVEN_ODD ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING);
+        /* fallthrough */
+    case GSK_STROKE_NODE: {
+        gboolean plain = n->kids[0]->type == GSK_COLOR_NODE;
+        if (!plain) {
+            cairo_push_group(c);
+            gsk_render_node_draw(n->kids[0], c);
+            cairo_pop_group_to_source(c);
+        } else {
+            gdk_cairo_set_source_rgba(c, &n->kids[0]->colors[0]);
+            rect(c, &n->kids[0]->bounds);
+            cairo_clip(c);
+        }
+        gsk_path_to_cairo(n->path, c);
+        if (n->type == GSK_FILL_NODE) {
+            cairo_fill(c);
+        } else {
+            gsk_stroke_to_cairo(n->stroke, c);
+            cairo_stroke(c);
+        }
+        break;
+    }
     case GSK_TEXT_NODE:
         gdk_cairo_set_source_rgba(c, &n->colors[0]);
         cairo_translate(c, n->from.x, n->from.y);
@@ -1167,6 +1233,8 @@ typedef struct {
     int mode;
     GskRenderNode *first;
     char *message;
+    GskPath *path;
+    GskStroke *stroke;
 } State;
 
 #define S(s) GTK_SNAPSHOT_P(s)
@@ -1198,6 +1266,8 @@ static void drop(State *t) {
     gsk_transform_unref(t->transform);
     g_free(t->shadows);
     g_free(t->message);
+    g_clear_pointer(&t->path, gsk_path_unref);
+    gsk_stroke_free(t->stroke);
 }
 void gtk_snapshot__finalize(GtkSnapshot *s) {
     for (guint i = 0; i < S(s)->states->len; i++)
@@ -1220,6 +1290,8 @@ static void append(GtkSnapshot *s, GskRenderNode *take) {
     g_ptr_array_add(group_of(s)->nodes, take);
 }
 void gtk_snapshot_append_node(GtkSnapshot *s, GskRenderNode *n) {
+    if (!n)
+        return;
     append(s, gsk_render_node_ref(n));
 }
 
@@ -1280,6 +1352,12 @@ void gtk_snapshot_pop(GtkSnapshot *s) {
     case GSK_CROSS_FADE_NODE:
         n = gsk_cross_fade_node_new(t.first, child, t.value);
         break;
+    case GSK_FILL_NODE:
+        n = gsk_fill_node_new(child, t.path, t.mode);
+        break;
+    case GSK_STROKE_NODE:
+        n = gsk_stroke_node_new(child, t.path, t.stroke);
+        break;
     case GSK_MASK_NODE:
         n = gsk_mask_node_new(child, t.first, t.mode);
         break;
@@ -1327,6 +1405,30 @@ void gtk_snapshot_push_blend(GtkSnapshot *s, GskBlendMode m) {
 }
 void gtk_snapshot_push_mask(GtkSnapshot *s, GskMaskMode m) {
     push(s, GSK_MASK_NODE)->mode = m;
+}
+void gtk_snapshot_push_fill(GtkSnapshot *s, GskPath *p, GskFillRule rule) {
+    State *t = push(s, GSK_FILL_NODE);
+    t->path = gsk_path_ref(p);
+    t->mode = rule;
+}
+void gtk_snapshot_push_stroke(GtkSnapshot *s, GskPath *p, const GskStroke *stroke) {
+    State *t = push(s, GSK_STROKE_NODE);
+    t->path = gsk_path_ref(p);
+    t->stroke = gsk_stroke_copy(stroke);
+}
+void gtk_snapshot_append_fill(GtkSnapshot *s, GskPath *p, GskFillRule rule, const GdkRGBA *c) {
+    graphene_rect_t r;
+    gsk_path_get_bounds(p, &r);
+    gtk_snapshot_push_fill(s, p, rule);
+    gtk_snapshot_append_color(s, c, &r);
+    gtk_snapshot_pop(s);
+}
+void gtk_snapshot_append_stroke(GtkSnapshot *s, GskPath *p, const GskStroke *stroke, const GdkRGBA *c) {
+    graphene_rect_t r;
+    gsk_path_get_stroke_bounds(p, stroke, &r);
+    gtk_snapshot_push_stroke(s, p, stroke);
+    gtk_snapshot_append_color(s, c, &r);
+    gtk_snapshot_pop(s);
 }
 void gtk_snapshot_push_cross_fade(GtkSnapshot *s, double v) {
     push(s, GSK_CROSS_FADE_NODE)->value = v;

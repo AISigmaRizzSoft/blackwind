@@ -157,6 +157,27 @@ static void visit(GtkIconTheme *t, GPtrArray *chain, const char *name) {
             visit(t, chain, *i);
 }
 
+static void look(GtkIconTheme *);
+char **gtk_icon_theme_get_icon_names(GtkIconTheme *t) {
+    look(t);
+    GHashTable *all = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = 0; i <= I(t)->chain->len; i++) {
+        GHashTableIter n;
+        gpointer name;
+        g_hash_table_iter_init(&n, i ? theme(t, I(t)->chain->pdata[i - 1])->icons : I(t)->found);
+        while (g_hash_table_iter_next(&n, &name, NULL))
+            g_hash_table_add(all, name);
+    }
+    GPtrArray *out = g_ptr_array_new();
+    GHashTableIter n;
+    gpointer name;
+    g_hash_table_iter_init(&n, all);
+    while (g_hash_table_iter_next(&n, &name, NULL))
+        g_ptr_array_add(out, g_strdup(name));
+    g_ptr_array_add(out, NULL);
+    g_hash_table_unref(all);
+    return (char **) g_ptr_array_free(out, FALSE);
+}
 static void forget(GtkIconTheme *t) {
     g_clear_pointer(&I(t)->chain, g_ptr_array_unref);
     g_clear_pointer(&I(t)->found, g_hash_table_unref);
@@ -164,7 +185,7 @@ static void forget(GtkIconTheme *t) {
         g_hash_table_remove_all(themes);
 }
 
-static Found *find(GtkIconTheme *t, const char *name, int size) {
+static void look(GtkIconTheme *t) {
     GtkIconThemeFields *f = I(t);
     if (!f->chain) {
         f->chain = g_ptr_array_new_with_free_func(g_free);
@@ -182,6 +203,10 @@ static Found *find(GtkIconTheme *t, const char *name, int size) {
         for (char **p = f->search_path; p && *p; p++)
             read_folder(f->found, *p, 48, 1, 1024);
     }
+}
+static Found *find(GtkIconTheme *t, const char *name, int size) {
+    GtkIconThemeFields *f = I(t);
+    look(t);
     Found *found = best(f->found, name, size);
     for (guint i = 0; !found && i < f->chain->len; i++)
         found = best(theme(t, f->chain->pdata[i])->icons, name, size);
@@ -499,13 +524,7 @@ static GdkPaintable *shown(GtkImage *i) {
     return f->shown;
 }
 static void image_measure(GtkWidget *w, GtkOrientation o, int for_size, int *min, int *nat, int *mb, int *nb) {
-    int size = size_of(w);
-    if (M(w)->paintable && !M(w)->file && !M(w)->resource) {
-        double r = gdk_paintable_get_intrinsic_aspect_ratio(M(w)->paintable);
-        if (r > 0 && (o == GTK_ORIENTATION_VERTICAL ? r > 1 : r < 1))
-            size = round(o == GTK_ORIENTATION_VERTICAL ? size / r : size * r);
-    }
-    *min = *nat = size;
+    *min = *nat = size_of(w);
 }
 static void image_snapshot(GtkWidget *w, GtkSnapshot *s) {
     GdkPaintable *p = shown(GTK_IMAGE(w));
@@ -513,6 +532,8 @@ static void image_snapshot(GtkWidget *w, GtkSnapshot *s) {
         return;
     double width = gtk_widget_get_width(w), height = gtk_widget_get_height(w), size = size_of(w), r;
     double pw = MIN(size, width), ph = MIN(size, height);
+    if (M(w)->storage_type == GTK_IMAGE_PAINTABLE)
+        pw = width, ph = height;
     r = gdk_paintable_get_intrinsic_aspect_ratio(p);
     if (r > 0) {
         if (pw / ph > r)
@@ -671,7 +692,8 @@ static void picture_measure(GtkWidget *w, GtkOrientation o, int for_size, int *m
     gdk_paintable_compute_concrete_size(p, o == GTK_ORIENTATION_VERTICAL ? size : 0,
                                         o == GTK_ORIENTATION_VERTICAL ? 0 : size, 16, 16, &width, &height);
     *nat = ceil(o == GTK_ORIENTATION_VERTICAL ? height : width);
-    *min = Q(w)->can_shrink ? 0 : *nat;
+    *min = Q(w)->can_shrink ? 0 : o == GTK_ORIENTATION_VERTICAL ? gdk_paintable_get_intrinsic_height(p) : gdk_paintable_get_intrinsic_width(p);
+    *nat = MAX(*nat, *min);
 }
 static GtkSizeRequestMode picture_mode(GtkWidget *w) {
     return GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH;

@@ -581,6 +581,10 @@ void gtk_grid_attach(GtkGrid *g, GtkWidget *w, int column, int row, int width, i
     gtk_widget_set_parent(w, GTK_WIDGET(g));
     g_object_set(cell(g, w), "column", column, "row", row, "column-span", width, "row-span", height, NULL);
 }
+/* Where those go that nobody says a place for */
+GtkPositionType kg_grid_next(GtkGrid *g) {
+    return gtk_orientable_get_orientation(GTK_ORIENTABLE(g)) == GTK_ORIENTATION_VERTICAL ? GTK_POS_BOTTOM : GTK_POS_RIGHT;
+}
 void gtk_grid_attach_next_to(GtkGrid *g, GtkWidget *w, GtkWidget *next, GtkPositionType side, int width, int height) {
     int column = 0, row = 0;
     if (next) {

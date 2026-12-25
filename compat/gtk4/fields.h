@@ -47,7 +47,7 @@ typedef struct {
 #define GTK_APPLICATION_FIELDS GList *windows; GHashTable *accels; guint next_id; GtkBuilder *menu_builder; gulong muxed;
 #define GTK_APPLICATION_WINDOW_FIELDS GSimpleActionGroup *actions; guint number; GtkShortcutsWindow *help; GtkWidget *menubar;
 #define GTK_WINDOW_FIELDS \
-    int min_w, min_h, max_w, max_h, wait_state; gboolean shown, sized, keys, own_bar, gone; \
+    int min_w, min_h, max_w, max_h, wait_state; gboolean shown, sized, keys, own_bar, gone, fresh; \
     GtkWindowGroup *group; guint idle; GtkWidget *before; GList *children;
 #define GTK_WINDOW_GROUP_FIELDS GList *windows;
 #define GTK_POPOVER_FIELDS \

@@ -399,7 +399,7 @@ static gboolean add_special(GtkBuildable *o, GObject *c, GtkWidget *w, const cha
     if (GTK_IS_FIXED(o))
         return gtk_fixed_put(GTK_FIXED(o), w, 0, 0), TRUE;
     if (GTK_IS_GRID(o))
-        return gtk_grid_attach(GTK_GRID(o), w, 0, 0, 1, 1), TRUE;
+        return gtk_grid_attach_next_to(GTK_GRID(o), w, NULL, kg_grid_next(GTK_GRID(o)), 1, 1), TRUE;
     if (GTK_IS_SHORTCUTS_WINDOW(o) && GTK_IS_SHORTCUTS_SECTION(w))
         return gtk_shortcuts_window_add_section(GTK_SHORTCUTS_WINDOW(o), GTK_SHORTCUTS_SECTION(w)), TRUE;
     if (GTK_IS_SHORTCUTS_SECTION(o) && GTK_IS_SHORTCUTS_GROUP(w))

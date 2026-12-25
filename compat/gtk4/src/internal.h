@@ -177,3 +177,4 @@ void kg_ask(gpointer source, GtkWidget *dialog, GtkWindow *parent, gboolean moda
 /* Texts that GTK's own translations have */
 #define _(s) g_dgettext("gtk40", s)
 
+GtkPositionType kg_grid_next(GtkGrid *);

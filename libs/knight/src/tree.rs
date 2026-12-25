@@ -191,6 +191,10 @@ pub(crate) struct Node {
     pub above: Vec<Drawing>,
     /// The style sheets that its tree was styled with, for the outermost widget.
     pub age: u32,
+    /// Whether its style, and all in it, has to be found again; and whether it
+    /// is in the list of those.
+    pub stale: bool,
+    pub listed: bool,
     /// Laid out text, and the width it was laid out for.
     pub lines: Option<(Option<f32>, Buffer)>,
     pub widths: Option<(f32, f32)>,
@@ -306,6 +310,8 @@ impl Ui {
             below: vec![],
             above: vec![],
             age: 0,
+            stale: false,
+            listed: false,
             lines: None,
             widths: None,
         };
@@ -646,13 +652,15 @@ impl Ui {
 
     /// A widget looks different, or something is new or gone in it.
     pub(crate) fn mark(&mut self, id: Id) {
-        if self.stale.last() != Some(&id) {
+        let n = self.node_mut(id);
+        n.stale = true;
+        if !std::mem::replace(&mut n.listed, true) {
             self.stale.push(id);
         }
     }
 
     pub(crate) fn has_stale(&self) -> bool {
-        self.stale.iter().any(|id| self.exists(*id))
+        self.stale.iter().any(|id| self.exists(*id) && self.node(*id).stale)
     }
 
     pub(crate) fn update_styles(&mut self) {
@@ -663,40 +671,65 @@ impl Ui {
     pub(crate) fn update_tree(&mut self, top: Id) {
         if self.node(top).age != self.age {
             self.node_mut(top).age = self.age;
-            self.stale.push(top);
+            self.mark(top);
         }
         if self.stale.is_empty() {
             return;
         }
         let mut list = std::mem::take(&mut self.stale);
+        // Some were styled with something else in the meantime.
+        list.retain(|id| {
+            let n = self.nodes.get_mut(id.index as usize).filter(|(age, _)| *age == id.age);
+            n.and_then(|(_, n)| n.as_mut()).is_some_and(|n| {
+                n.listed = n.stale;
+                n.stale
+            })
+        });
         list.sort_unstable();
-        list.dedup();
         // Those in other trees have to wait, and what is in another one that has
         // to be done is done with it.
         let (mut ways, mut waiting) = (vec![], vec![]);
-        for id in list.iter().copied().filter(|id| self.exists(*id)) {
+        for id in list.iter().copied() {
             let way = self.ancestors(id);
             if way.last() != Some(&top) {
                 waiting.push(id);
-            } else if !way[1..].iter().any(|a| list.binary_search(a).is_ok() || !self.node(*a).visible) {
+                continue;
+            }
+            self.node_mut(id).listed = false;
+            if !way[1..].iter().any(|a| list.binary_search(a).is_ok() || !self.node(*a).visible) {
                 ways.push(way);
             }
         }
         self.stale = waiting;
-        for way in ways {
-            self.redraw = true;
-            let shown = |c: &&Id| self.node(**c).visible;
-            let place = |id: Id| match self.node(id).parent {
-                None => (id, 0, 1),
-                Some(p) => {
-                    let list: Vec<Id> = self.node(p).children.iter().filter(shown).copied().collect();
-                    (id, list.iter().position(|c| *c == id).unwrap_or(0), list.len())
-                }
-            };
-            let mut path: Vec<_> = way.iter().rev().map(|id| place(*id)).collect();
-            let above = way.get(1).map(|p| self.node(*p).style.clone()).unwrap_or_default();
-            self.style_node(&mut path, &above);
+        ways.into_iter().for_each(|way| self.restyle(way));
+    }
+
+    /// Bring one widget's style up to date, and that of all around it if that
+    /// is what it depends on. Other parts of the tree can wait.
+    pub(crate) fn update_one(&mut self, id: Id) {
+        let way = self.ancestors(id);
+        let top = *way.last().unwrap();
+        if self.node(top).age != self.age {
+            self.update_tree(top);
+        } else if let Some(at) = way.iter().rposition(|n| self.node(*n).stale) {
+            self.restyle(way[at..].to_vec());
         }
+    }
+
+    /// Style a widget, given with all it is in, and everything in it.
+    fn restyle(&mut self, way: Vec<Id>) {
+        self.redraw = true;
+        let shown = |c: &&Id| self.node(**c).visible;
+        let place = |id: Id| match self.node(id).parent {
+            None => (id, 0, 1),
+            Some(p) => {
+                let list: Vec<Id> = self.node(p).children.iter().filter(shown).copied().collect();
+                (id, list.iter().position(|c| *c == id).unwrap_or(0), list.len())
+            }
+        };
+        let mut path: Vec<_> = way.iter().rev().map(|id| place(*id)).collect();
+        let above = way.get(1).map(|p| self.node(*p).style.clone()).unwrap_or_default();
+        self.style_node(&mut path, &above);
     }
 
     /// Style the last node in the path, then everything in it.
@@ -721,6 +754,7 @@ impl Ui {
             elements.pop();
         }
         let node = self.node_mut(id);
+        node.stale = false;
         let changed = *node.style != *style || node.parts != parts;
         if changed {
             (node.lines, node.widths) = (None, None);

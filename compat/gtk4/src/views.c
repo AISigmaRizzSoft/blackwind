@@ -1657,8 +1657,11 @@ static void show_choice(GtkDropDown *d) {
 }
 static void choice_changed(GtkSingleSelection *s, GParamSpec *p, GtkDropDown *d) {
     show_choice(d);
+    /* Who hears of one may look at the other. */
+    g_object_freeze_notify(G_OBJECT(d));
     gtk_drop_down__put_selected(d, gtk_single_selection_get_selected(s));
     gtk_drop_down__put_selected_item(d, gtk_single_selection_get_selected_item(s));
+    g_object_thaw_notify(G_OBJECT(d));
     GPtrArray *rows = V(DD(d)->list)->rows;
     for (guint i = 0; !DD(d)->list_factory && !DD(d)->factory && i < rows->len; i++)
         show_tick(d, ((Cell *) ((Row *) rows->pdata[i])->cells->pdata[0])->item);

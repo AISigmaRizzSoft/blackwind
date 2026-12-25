@@ -1635,10 +1635,15 @@ void gtk_spin_button__changed(GtkSpinButton *s, int prop) {
 static gboolean spin_grab(GtkWidget *w) {
     return text_focus(GTK_TEXT(N(w)->inner));
 }
+static void spin_realize(GtkWidget *w) {
+    GTK_WIDGET_CLASS(g_type_class_peek(GTK_TYPE_WIDGET))->realize(w);
+    spin_show(GTK_SPIN_BUTTON(w)); /* somebody may listen to "output" now */
+}
 void gtk_spin_button__class_init(GtkWidgetClass *c) {
     c->measure = spin_measure;
     c->size_allocate = spin_allocate;
     c->grab_focus = spin_grab;
+    c->realize = spin_realize;
     c->mnemonic_activate = entry_mnemonic;
     gtk_widget_class_set_css_name(c, "spinbutton");
 }

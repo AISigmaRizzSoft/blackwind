@@ -138,7 +138,7 @@ impl Ui {
 
     /// The style as it is now.
     pub fn style(&mut self, id: Id) -> Rc<Style> {
-        self.update_tree(self.top(id));
+        self.update_one(id);
         self.node(id).style.clone()
     }
 
@@ -164,7 +164,7 @@ impl Ui {
 
     /// The width of a label's longest word, and of all of it.
     pub fn text_widths(&mut self, id: Id) -> (f32, f32) {
-        self.update_tree(self.top(id));
+        self.update_one(id);
         if let Some(w) = self.node(id).widths {
             return w;
         }
@@ -179,7 +179,7 @@ impl Ui {
     /// How large a label's text is in this much space, and how far down its first
     /// line stands.
     pub fn text_size(&mut self, id: Id, width: Option<f32>) -> (f32, f32, f32) {
-        self.update_tree(self.top(id));
+        self.update_one(id);
         self.lay_out_lines(id, width);
         let Some((_, b)) = &self.node(id).lines else { return (0.0, 0.0, 0.0) };
         let (w, h) = text::size(b);
@@ -324,7 +324,7 @@ impl Ui {
 
     /// The width of the text in an entry.
     pub fn entry_width(&mut self, id: Id) -> f32 {
-        self.update_tree(self.top(id));
+        self.update_one(id);
         self.lay_out_entry(id);
         self.node(id).lines.as_ref().map_or(0.0, |l| text::size(&l.1).0)
     }

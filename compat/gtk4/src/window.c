@@ -37,6 +37,8 @@ static void window_measure(GtkWidget *w, GtkOrientation o, int size, int *min, i
     *min = *nat = 0;
     if (child && gtk_widget_should_layout(child))
         gtk_widget_measure(child, o, size, min, nat, NULL, NULL);
+    if (!*nat)
+        *nat = 200; /* or nobody would see it */
     if (bar) {
         int a, b;
         gtk_widget_measure(bar, o, size, &a, &b, NULL, NULL);
@@ -66,12 +68,13 @@ static void wanted_size(GtkWindow *w, int *width, int *height, gboolean least) {
     int dw = least ? 0 : F(w)->default_width, dh = least ? 0 : F(w)->default_height, nw, nh;
     gtk_widget_measure(me, GTK_ORIENTATION_HORIZONTAL, -1, width, &nw, NULL, NULL);
     if (!least)
-        *width = MAX(*width, dw > 0 && F(w)->resizable ? dw : nw);
+        *width = MAX(*width, dw > 0 ? dw : nw);
     gtk_widget_measure(me, GTK_ORIENTATION_VERTICAL, *width, height, &nh, NULL, NULL);
     if (!least)
-        *height = MAX(*height, dh > 0 && F(w)->resizable ? dh : nh);
+        *height = MAX(*height, dh > 0 ? dh : nh);
 }
 
+static gboolean move_focus(GtkWidget *, GtkDirectionType);
 static void window_layout(GtkWidget *me) {
     GtkWindow *w = GTK_WINDOW(me);
     KgWindow *k = KW(me);
@@ -96,6 +99,12 @@ static void window_layout(GtkWidget *me) {
         gtk_widget_allocate(me, k->width, k->height, -1, NULL);
     else
         kg_sync(me);
+    /* Now it is known what comes first. */
+    if (F(w)->fresh) {
+        F(w)->fresh = FALSE;
+        if (!F(w)->focus_widget)
+            move_focus(me, GTK_DIR_TAB_FORWARD);
+    }
 }
 
 void kg_class_if(GtkWidget *w, const char *name, gboolean on) {
@@ -201,8 +210,7 @@ static void window_show(GtkWidget *me) {
     if (F(w)->wait_state)
         kn_set_state(number, F(w)->wait_state, 1);
     kg_window_shown(KW(me), number);
-    if (!F(w)->focus_widget)
-        move_focus(me, GTK_DIR_TAB_FORWARD);
+    F(w)->fresh = TRUE;
     gtk_widget_map(me);
 }
 

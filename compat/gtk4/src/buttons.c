@@ -393,6 +393,9 @@ void gtk_check_button_set_group(GtkCheckButton *b, GtkCheckButton *with) {
 GtkWidget *gtk_check_button_new_with_label(const char *label) {
     return g_object_new(GTK_TYPE_CHECK_BUTTON, "label", label, NULL);
 }
+GtkWidget *gtk_toggle_button_new_with_mnemonic(const char *label) {
+    return g_object_new(GTK_TYPE_TOGGLE_BUTTON, "label", label, "use-underline", TRUE, NULL);
+}
 GtkWidget *gtk_check_button_new_with_mnemonic(const char *label) {
     return g_object_new(GTK_TYPE_CHECK_BUTTON, "use-underline", TRUE, "label", label, NULL);
 }
