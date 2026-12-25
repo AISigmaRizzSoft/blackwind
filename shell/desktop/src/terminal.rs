@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Which app Ctrl+Enter starts.
+//! Which app Super+Enter starts.
 use super::*;
 
 /// If the user hasn't chosen one, the first of these that is there.

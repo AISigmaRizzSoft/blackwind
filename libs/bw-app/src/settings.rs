@@ -32,7 +32,7 @@ pub struct Settings {
     pub tiling: bool,
     /// Apps that were open when the last session ended open again.
     pub reopen: bool,
-    /// The app that Ctrl+Enter starts, by its id or name in the launcher. Empty for one that is there.
+    /// The app that Super+Enter starts, by its id or name in the launcher. Empty for one that is there.
     pub terminal: String,
     /// Linux apps get the stand-ins for their toolkits that draw with libknight.
     pub front_ends: bool,

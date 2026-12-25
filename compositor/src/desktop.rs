@@ -2737,10 +2737,8 @@ impl Desktop {
                     eprintln!("compositor: can't lock: {why}");
                 }
             }
-            // Without a shell nobody could start it. With other keys it is for the app.
-            key::ENTER
-                if self.holds_any(key::CTRL) && !sup && !alt && !self.holds_any(key::SHIFT) && self.has_shell() =>
-            {
+            // Without a shell nobody could start it.
+            key::ENTER if sup && self.has_shell() => {
                 self.tell_shell(Event::Terminal);
             }
             key::TAB if alt => {

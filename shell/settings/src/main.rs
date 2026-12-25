@@ -192,7 +192,7 @@ fn build(ui: &mut Ui) -> Window {
     line(ui, session, "Open apps again", "After logging in, where they were", reopen);
     let terminal = ui.entry("", "Any");
     ui.set_align(terminal, Align::Fill, Align::Center);
-    line(ui, session, "Terminal", "The app in the launcher that Ctrl+Enter starts", terminal);
+    line(ui, session, "Terminal", "The app in the launcher that Super+Enter starts", terminal);
 
     let wallpaper = wallpaper::Card::new(ui, page);
 
