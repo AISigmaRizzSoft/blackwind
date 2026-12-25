@@ -21,10 +21,8 @@ need() {
     done
     apps="$apps testing/apps/$scenario.yaml"
 }
-if cc -O2 -Wall -Werror -o target/apps/knight testing/apps/knight.c -Ltarget/debug -lknight \
-    -Wl,-rpath,'$ORIGIN/../debug'; then
-    need knight
-fi
+cc -O2 -Wall -Werror -o target/apps/knight testing/apps/knight.c -Ltarget/debug -lknight -Wl,-rpath,'$ORIGIN/../debug'
+need knight
 need foot foot wl-copy
 need linux-apps foot gdbus
 need xterm xterm xclip

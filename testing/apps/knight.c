@@ -119,7 +119,7 @@ int main(void) {
     if (kn_open(KN_VERSION, "knight-test"))
         return 1;
     int problems = 0;
-    kn_set_css("text.fancy { color: #ff8800 }\n.title { font-weight: bold; padding: 6px }\n"
+    kn_set_css(1, "text.fancy { color: #ff8800 }\n.title { font-weight: bold; padding: 6px }\n"
                "box { background: #4040a0; border-radius: 6px }\nbox { color: }\n"
                "popover { background: #303050; color: white; border-radius: 8px }",
                problem, &problems);
@@ -143,8 +143,10 @@ int main(void) {
     const char *words = "Text with bold and orange words, that is long enough to go on in another line.";
     kn_set_text(text, words);
     kn_set_lines(text, &(KnLines){.wrap = 1});
-    KnSpan spans[] = {{10, 14, 700, -1, 0, 1, 0, 0, 0}, {19, 25, -1, 1, 0, 0, 0, 1.2, 0xffff8800}};
-    kn_set_spans(text, spans, 2);
+    KnSpan spans[] = {{.start = 10, .end = 14, .weight = 700, .italic = -1, .underline = KN_LINE_DOUBLE},
+                      {.start = 19, .end = 25, .weight = -1, .italic = 1, .scale = 1.2, .color = 0xffff8800},
+                      {.start = 26, .end = 31, .weight = -1, .italic = -1, .rise = 0.3, .underline = KN_LINE_WAVE}};
+    kn_set_spans(text, spans, 3);
     kn_set_placeholder(entry, "Type here");
     kn_set_hidden(secret, "•");
     kn_entry_type(secret, "secret");
