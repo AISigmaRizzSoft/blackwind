@@ -6,6 +6,7 @@ programs:
     # To begin with. It follows the window.
     args: ["1280x720"]
     essential: true
+    restart: true
   # The window. Closing it ends the session.
   nested:
     run: bw-nested

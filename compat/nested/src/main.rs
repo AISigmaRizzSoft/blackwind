@@ -43,23 +43,25 @@ const SHIFT: [u32; 2] = [42, 54];
 
 impl Desktop {
     fn open() -> Result<Desktop> {
-        let mut bus = Bus::connect()?;
-        let (_, handles) = bus.call("compositor", "connect-screen", map([]), &[])?;
+        let mut bus = Bus::connect().map_err(|e| Error::other(format!("systemb unavailable: {e}")))?;
+        let (_, handles) = bus
+            .call("compositor", "connect-screen", map([]), &[])
+            .map_err(|e| Error::other(format!("compositor unavailable: {e}")))?;
         let handle = handles.into_iter().next().ok_or_else(|| Error::other("the compositor sent no channel"))?;
         Ok(Desktop { bus, channel: Channel::from_handle(handle), keys: vec![], buttons: vec![], chord: false })
     }
 
     /// The window is there.
     pub fn ready(&mut self) -> Result<()> {
-        self.bus.ready()
+        self.bus.ready().map_err(|e| Error::other(format!("systemb disconnected: {e}")))
     }
 
     pub fn next(&self) -> Result<Option<Whole<Show>>> {
-        next_whole(&self.channel)
+        next_whole(&self.channel).map_err(|e| Error::other(format!("compositor disconnected: {e}")))
     }
 
     pub fn send(&self, input: Input) -> Result<()> {
-        self.channel.send(&encode(&input), &[])
+        self.channel.send(&encode(&input), &[]).map_err(|e| Error::other(format!("compositor disconnected: {e}")))
     }
 
     /// True if the user wants to change who gets all keys.
@@ -105,9 +107,12 @@ impl Desktop {
     /// Wait for the compositor or this.
     pub fn wait(&mut self, other: &dyn Source, other_writable: bool) -> Result<bool> {
         let other = Wait { source: other, readable: true, writable: other_writable };
-        let ready = wait(&[Wait::read(self.bus.source()), Wait::read(&self.channel), other], None)?;
-        while let Some(call) = self.bus.next_call()? {
-            self.bus.reply(&call, Err("no methods here".into()))?;
+        let ready = wait(&[Wait::read(self.bus.source()), Wait::read(&self.channel), other], None)
+            .map_err(|e| Error::other(format!("session connection ended: {e}")))?;
+        while let Some(call) = self.bus.next_call().map_err(|e| Error::other(format!("systemb disconnected: {e}")))? {
+            self.bus
+                .reply(&call, Err("no methods here".into()))
+                .map_err(|e| Error::other(format!("systemb disconnected: {e}")))?;
         }
         Ok(ready[2])
     }

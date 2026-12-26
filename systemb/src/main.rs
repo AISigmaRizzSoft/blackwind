@@ -186,7 +186,7 @@ impl Broker {
         let runtime = self.runtime.get_mut(name).unwrap();
         runtime.process = None;
         runtime.ready = false;
-        if program.restart && code != 0 && code != 127 {
+        if program.restart && code != 0 {
             if runtime.starts.iter().filter(|t| t.elapsed() < RESTART_WINDOW).count() < RESTART_LIMIT {
                 return self.start(name);
             }

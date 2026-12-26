@@ -26,7 +26,8 @@
 mod arrange;
 
 use arrange::{Arrangement, Real};
-use bwbus::{map, until_session_ends, Bus, Call, Value};
+use bw_crash::render;
+use bwbus::{map, Bus, Call, Value};
 use bwos::console::{Console, Event, Found, Pointer};
 use bwos::gpu::RenderDevice;
 use bwos::{wait, Access, Channel, SharedMemory, Wait};
@@ -416,9 +417,29 @@ fn run() -> Result<()> {
 }
 
 fn main() {
-    if let Err(e) = until_session_ends(run()) {
+    if let Err(e) = run() {
         eprintln!("screen: {e}");
-        std::process::exit(1);
+        if let Err(show) = crash_screen(&format!("{e}")) {
+            eprintln!("screen: can't show the failure screen: {show}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn crash_screen(detail: &str) -> Result<()> {
+    let mut console = Console::open(vec![], vec![])?;
+    let monitors = console.monitors();
+    for (i, monitor) in monitors.iter().enumerate() {
+        let pixels = render(monitor.size.0, monitor.size.1, "SESSION STOPPED", detail);
+        let memory = SharedMemory::create(pixels.len() * 4)?;
+        memory.copy_in(0, &pixels);
+        console.show(i, &memory, 0, monitor.size.0 as usize, monitor.size)?;
+    }
+    loop {
+        let sources = console.sources()?;
+        let waits: Vec<_> = sources.iter().map(|source| Wait::read(source)).collect();
+        drop(wait(&waits, None)?);
+        let _ = console.events()?;
     }
 }
 

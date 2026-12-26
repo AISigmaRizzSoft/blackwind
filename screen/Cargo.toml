@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 bwbus.workspace = true
+bw-crash = { path = "../libs/bw-crash" }
 bwos = { workspace = true, features = ["console"] }
 bwwm.workspace = true
 yaml-rust2.workspace = true

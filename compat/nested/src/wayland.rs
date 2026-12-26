@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The window on Wayland.
 use crate::{open_card, title, Desktop, Frame};
+use bw_crash::render;
 use bwos::gpu::GraphicsMemory;
 use bwos::unix::Watch;
 use bwwm::output::{possible, Input, Show, FRAMES};
@@ -94,6 +95,33 @@ struct View {
 }
 
 impl View {
+    fn crash(
+        &mut self,
+        detail: &str,
+        qh: &QueueHandle<View>,
+        queue: &mut wayland_client::EventQueue<View>,
+    ) -> Result<()> {
+        self.card = None;
+        let size = self.wanted;
+        let pixels = render(size.0, size.1, "SESSION STOPPED", detail);
+        let memory = bwos::SharedMemory::create(pixels.len() * 4)?;
+        memory.copy_in(0, &pixels);
+        let fd = OwnedFd::from(memory.handle()?);
+        self.new_memory(u32::MAX, size, fd, qh)?;
+        self.toplevel.set_title("BlackWind: Session stopped".into());
+        self.next = Some((u32::MAX, 0));
+        self.waiting = false;
+        while !self.configured {
+            queue.blocking_dispatch(self).map_err(failed)?;
+        }
+        self.show(qh);
+        while !self.closed {
+            queue.blocking_dispatch(self).map_err(failed)?;
+            self.show(qh);
+        }
+        Ok(())
+    }
+
     fn done(&mut self, result: Result<()>) {
         if let Err(e) = result {
             self.error.get_or_insert(e);
@@ -483,56 +511,62 @@ pub fn run(mut desktop: Desktop, device: Option<&Path>) -> Result<()> {
             v.lose_card(failed("the other desktop doesn't take its memory"));
         }
     }
-    v.show_title();
-    v.new_memory(number, size, handle.into(), &qh)?;
-    v.surface.commit();
-    v.desktop.ready()?;
-    loop {
-        queue.dispatch_pending(&mut v).map_err(failed)?;
-        while let Some((show, handle, pictures)) = v.desktop.next()? {
-            match (show, handle) {
-                (Show::Memory { number, width, height }, Some(h)) => {
-                    v.new_memory(number, (width, height), h.into(), &qh)?
-                }
-                (Show::Memory { .. }, None) => return Err(Error::other("the compositor sent no memory")),
-                // From before it knew that the card draws.
-                (Show::Frame { memory, frame }, _) if v.card.is_some() => v.send(Input::Done { memory, frame }),
-                (Show::Frame { memory, frame }, _) => v.frame((memory, frame)),
-                (Show::Scene { number, .. }, _) => {
-                    if let Some((card, _)) = &mut v.card {
-                        card.set_scene(number, &pictures);
+    let result = (|| -> Result<()> {
+        v.show_title();
+        v.new_memory(number, size, handle.into(), &qh)?;
+        v.surface.commit();
+        v.desktop.ready()?;
+        loop {
+            queue.dispatch_pending(&mut v).map_err(failed)?;
+            while let Some((show, handle, pictures)) = v.desktop.next()? {
+                match (show, handle) {
+                    (Show::Memory { number, width, height }, Some(h)) => {
+                        v.new_memory(number, (width, height), h.into(), &qh)?
                     }
-                }
-                (show, handle) => {
-                    let result = v.card.as_mut().map(|(card, _)| card.buffer(show, handle));
-                    if let Some(Err(e)) = result {
-                        return Err(e);
+                    (Show::Memory { .. }, None) => return Err(Error::other("the compositor sent no memory")),
+                    // From before it knew that the card draws.
+                    (Show::Frame { memory, frame }, _) if v.card.is_some() => v.send(Input::Done { memory, frame }),
+                    (Show::Frame { memory, frame }, _) => v.frame((memory, frame)),
+                    (Show::Scene { number, .. }, _) => {
+                        if let Some((card, _)) = &mut v.card {
+                            card.set_scene(number, &pictures);
+                        }
+                    }
+                    (show, handle) => {
+                        let result = v.card.as_mut().map(|(card, _)| card.buffer(show, handle));
+                        if let Some(Err(e)) = result {
+                            return Err(e);
+                        }
                     }
                 }
             }
-        }
-        v.draw(&qh)?;
-        v.show(&qh);
-        if let Some(e) = v.error.take() {
-            return Err(e);
-        }
-        if v.closed {
-            return Ok(());
-        }
-        let full = match queue.flush() {
-            Ok(()) => false,
-            Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => true,
-            Err(e) => return Err(failed(e)),
-        };
-        // None if there are events already.
-        let Some(guard) = queue.prepare_read() else { continue };
-        let ready = v.desktop.wait(&Watch(guard.connection_fd()), full)?;
-        if ready {
-            match guard.read() {
-                Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
+            v.draw(&qh)?;
+            v.show(&qh);
+            if let Some(e) = v.error.take() {
+                return Err(e);
+            }
+            if v.closed {
+                return Ok(());
+            }
+            let full = match queue.flush() {
+                Ok(()) => false,
+                Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => true,
                 Err(e) => return Err(failed(e)),
-                Ok(_) => {}
+            };
+            // None if there are events already.
+            let Some(guard) = queue.prepare_read() else { continue };
+            let ready = v.desktop.wait(&Watch(guard.connection_fd()), full)?;
+            if ready {
+                match guard.read() {
+                    Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(failed(e)),
+                    Ok(_) => {}
+                }
             }
         }
+    })();
+    if let Err(e) = result {
+        return v.crash(&format!("{e}"), &qh, &mut queue);
     }
+    Ok(())
 }

@@ -6,6 +6,7 @@ programs:
     # To begin with. It follows the monitor.
     args: ["1280x720"]
     essential: true
+    restart: true
   # The screen, keyboard and mouse. If it crashes, the windows stay. If it can't
   # go on, neither can the session. It uses all monitors, and Settings says where
   # they are. To use only some of them: args: [HDMI-A-1]

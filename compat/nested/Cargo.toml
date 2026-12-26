@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 bwbus.workspace = true
+bw-crash = { path = "../../libs/bw-crash" }
 bwos.workspace = true
 bwwm.workspace = true
 wayland-client.workspace = true

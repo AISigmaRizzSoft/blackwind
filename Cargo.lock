@@ -82,6 +82,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bw-crash"
+version = "0.1.0"
+
+[[package]]
 name = "bw-dbus"
 version = "0.1.0"
 dependencies = [
@@ -134,6 +138,7 @@ dependencies = [
 name = "bw-nested"
 version = "0.1.0"
 dependencies = [
+ "bw-crash",
  "bwbus",
  "bwos",
  "bwwm",
@@ -146,6 +151,7 @@ dependencies = [
 name = "bw-screen"
 version = "0.1.0"
 dependencies = [
+ "bw-crash",
  "bwbus",
  "bwos",
  "bwwm",

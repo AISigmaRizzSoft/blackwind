@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The window on X11.
 use crate::{open_card, title, Desktop, Frame};
+use bw_crash::render;
 use bwos::gpu::GraphicsMemory;
 use bwos::unix::Watch;
 use bwos::{Access, SharedMemory};
@@ -67,6 +68,50 @@ struct View {
 }
 
 impl View {
+    fn crash(&mut self, detail: &str) -> Result<()> {
+        let geometry = self.c.get_geometry(self.window).map_err(failed)?.reply().map_err(failed)?;
+        let (w, h) = (u32::from(geometry.width), u32::from(geometry.height));
+        let pixels = render(w, h, "SESSION STOPPED", detail);
+        let title = b"BlackWind: Session stopped";
+        self.c
+            .change_property8(PropMode::REPLACE, self.window, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING, title)
+            .map_err(failed)?;
+        self.c
+            .change_property8(PropMode::REPLACE, self.window, AtomEnum::WM_NAME, AtomEnum::STRING, title)
+            .map_err(failed)?;
+        let rows = ((1 << 15) / (w as usize * 4).max(1)).max(1);
+        for y in (0..h as usize).step_by(rows) {
+            let down = rows.min(h as usize - y);
+            let bytes: Vec<u8> =
+                pixels[y * w as usize..(y + down) * w as usize].iter().flat_map(|p| p.to_ne_bytes()).collect();
+            self.c
+                .put_image(
+                    ImageFormat::Z_PIXMAP,
+                    self.window,
+                    self.gc,
+                    w as u16,
+                    down as u16,
+                    0,
+                    y as i16,
+                    0,
+                    self.depth,
+                    &bytes,
+                )
+                .map_err(failed)?;
+        }
+        self.c.flush().map_err(failed)?;
+        loop {
+            while let Some(event) = self.c.poll_for_event().map_err(failed)? {
+                if matches!(event, Event::DestroyNotify(_))
+                    || matches!(event, Event::ClientMessage(ref e) if e.data.as_data32()[0] == self.atoms.WM_DELETE_WINDOW)
+                {
+                    return Ok(());
+                }
+            }
+            drop(bwos::wait(&[bwos::Wait::read(&Watch(self.c.stream()))], None)?);
+        }
+    }
+
     fn new_memory(&mut self, number: u32, size: (u32, u32), handle: bwos::Handle) -> Result<()> {
         match self.memory.take().map(|m| m.pixels) {
             Some(Pixels::Shared(seg)) => self.c.shm_detach(seg).map(drop).map_err(failed)?,
@@ -409,47 +454,53 @@ pub fn run(desktop: Desktop, device: Option<&Path>) -> Result<()> {
         reading: vec![],
         has_keys: false,
     };
-    v.show_title()?;
-    v.new_memory(first.0, (first.1, first.2), handle)?;
-    v.c.map_window(window).map_err(failed)?;
-    v.desktop.ready()?;
-    loop {
-        while let Some(event) = v.c.poll_for_event().map_err(failed)? {
-            if !v.happened(event)? {
-                return Ok(());
-            }
-        }
-        while let Some((show, handle, pictures)) = v.desktop.next()? {
-            match (show, handle) {
-                (Show::Memory { number, width, height }, Some(h)) => v.new_memory(number, (width, height), h)?,
-                (Show::Memory { .. }, None) => return Err(Error::other("the compositor sent no memory")),
-                // From before it knew that the card draws.
-                (Show::Frame { memory, frame }, _) if v.card.is_some() => {
-                    v.desktop.send(Input::Done { memory, frame })?
+    let result = (|| -> Result<()> {
+        v.show_title()?;
+        v.new_memory(first.0, (first.1, first.2), handle)?;
+        v.c.map_window(window).map_err(failed)?;
+        v.desktop.ready()?;
+        loop {
+            while let Some(event) = v.c.poll_for_event().map_err(failed)? {
+                if !v.happened(event)? {
+                    return Ok(());
                 }
-                (Show::Frame { memory, frame }, _) => v.draw((memory, frame))?,
-                (Show::Scene { number, .. }, _) => {
-                    if let Some(card) = &mut v.card {
-                        card.set_scene(number, &pictures);
+            }
+            while let Some((show, handle, pictures)) = v.desktop.next()? {
+                match (show, handle) {
+                    (Show::Memory { number, width, height }, Some(h)) => v.new_memory(number, (width, height), h)?,
+                    (Show::Memory { .. }, None) => return Err(Error::other("the compositor sent no memory")),
+                    // From before it knew that the card draws.
+                    (Show::Frame { memory, frame }, _) if v.card.is_some() => {
+                        v.desktop.send(Input::Done { memory, frame })?
+                    }
+                    (Show::Frame { memory, frame }, _) => v.draw((memory, frame))?,
+                    (Show::Scene { number, .. }, _) => {
+                        if let Some(card) = &mut v.card {
+                            card.set_scene(number, &pictures);
+                        }
+                    }
+                    (show, handle) => {
+                        if let Some(card) = &mut v.card {
+                            card.buffer(show, handle)?;
+                        }
                     }
                 }
-                (show, handle) => {
-                    if let Some(card) = &mut v.card {
-                        card.buffer(show, handle)?;
-                    }
+            }
+            v.draw_scene()?;
+            v.c.flush().map_err(failed)?;
+            // Replies that were waited for may have brought events along.
+            if let Some(event) = v.c.poll_for_event().map_err(failed)? {
+                if !v.happened(event)? {
+                    return Ok(());
                 }
+                continue;
             }
+            let View { c, desktop, .. } = &mut v;
+            desktop.wait(&Watch(c.stream()), false)?;
         }
-        v.draw_scene()?;
-        v.c.flush().map_err(failed)?;
-        // Replies that were waited for may have brought events along.
-        if let Some(event) = v.c.poll_for_event().map_err(failed)? {
-            if !v.happened(event)? {
-                return Ok(());
-            }
-            continue;
-        }
-        let View { c, desktop, .. } = &mut v;
-        desktop.wait(&Watch(c.stream()), false)?;
+    })();
+    if let Err(e) = result {
+        return v.crash(&format!("{e}"));
     }
+    Ok(())
 }
