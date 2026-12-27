@@ -10,6 +10,10 @@ const CSS: &str = "
 .page { padding: 14px 20px 20px }
 .page > .title, .section > .title { margin: 4px 2px 0 }
 .page > .dim { margin: 0 2px }
+.tabs { padding: 6px 12px; border-bottom: 1px solid alpha(@window_fg, 0.14) }
+.tabs button { min-height: 34px; padding: 0 12px }
+.tabs button.current { background: @accent; color: @accent_fg }
+.footer { padding: 6px 12px }
 .swatch { padding: 0; min-width: 26px; min-height: 26px; border-radius: 13px }
 .swatch:checked { outline: 2px solid @window_fg }
 .violet, .violet:hover, .violet:checked { background: #8b6cff }
@@ -70,6 +74,8 @@ impl Slider {
 
 struct Window {
     close: Id,
+    navigation: Vec<Id>,
+    pages: Vec<Id>,
     monitors: monitors::Card,
     dark: Id,
     accents: Vec<Id>,
@@ -126,6 +132,28 @@ fn card(ui: &mut Ui, page: Id, title: &str) -> Id {
     card
 }
 
+const PAGE_NAMES: [&str; 5] = ["Display", "Input", "Windows", "Session", "Themes"];
+
+fn page(ui: &mut Ui, scroll: Id, title: &str, visible: bool) -> Id {
+    let page = ui.column(10.0);
+    ui.set_class(page, "page", true);
+    ui.set_visible(page, visible);
+    let title = ui.text(title);
+    ui.set_class(title, "title", true);
+    ui.add(page, title);
+    ui.add(scroll, page);
+    page
+}
+
+fn select_page(ui: &mut Ui, w: &Window, selected: usize) {
+    for (i, button) in w.navigation.iter().enumerate() {
+        ui.set_class(*button, "current", i == selected);
+    }
+    for (i, page) in w.pages.iter().enumerate() {
+        ui.set_visible(*page, i == selected);
+    }
+}
+
 fn build(ui: &mut Ui) -> Window {
     let header = ui.row(8.0);
     ui.set_class(header, "headerbar", true);
@@ -139,15 +167,25 @@ fn build(ui: &mut Ui) -> Window {
     ui.add(header, close);
     ui.add(ui.root(), header);
 
+    let tabs = ui.row(4.0);
+    ui.set_class(tabs, "tabs", true);
+    ui.add(ui.root(), tabs);
+    let mut navigation = vec![];
+    for name in PAGE_NAMES {
+        let button = ui.button(name);
+        ui.set_align(button, Align::Center, Align::Center);
+        ui.set_label(button, name);
+        ui.set_class(button, "current", name == "Display");
+        ui.add(tabs, button);
+        navigation.push(button);
+    }
     let scroll = ui.scroll();
-    ui.set_expand(scroll, false, true);
+    ui.set_expand(scroll, true, true);
     ui.add(ui.root(), scroll);
-    let page = ui.column(10.0);
-    ui.set_class(page, "page", true);
-    ui.add(scroll, page);
 
-    let monitors = monitors::Card::new(ui, page);
-    let look = card(ui, page, "Appearance");
+    let display = page(ui, scroll, "Display", true);
+    let monitors = monitors::Card::new(ui, display);
+    let look = card(ui, display, "Appearance");
     let dark = ui.switch(true);
     line(ui, look, "Dark style", "", dark);
     let swatches = ui.row(9.0);
@@ -164,7 +202,8 @@ fn build(ui: &mut Ui) -> Window {
     line(ui, look, "Accent color", "", swatches);
     let size = Slider::new(ui, look, ("Text size", ""), TEXT_SIZES, 1.0);
 
-    let typing = card(ui, page, "Typing");
+    let input = page(ui, scroll, "Input", false);
+    let typing = card(ui, input, "Typing");
     let kana = ui.switch(false);
     line(ui, typing, "Kana input", "Latin letters become kana. Space changes to katakana, Enter accepts.", kana);
     let try_it = ui.entry("", "Type something");
@@ -172,7 +211,8 @@ fn build(ui: &mut Ui) -> Window {
     let swap_escape = ui.switch(false);
     line(ui, typing, "Swap Caps Lock and Escape", "In all apps", swap_escape);
 
-    let windows = card(ui, page, "Windows");
+    let window_page = page(ui, scroll, "Windows", false);
+    let windows = card(ui, window_page, "Window behavior");
     let hover = ui.switch(false);
     line(ui, windows, "Select windows by hovering", "The window under the pointer gets the keyboard.", hover);
     let delay = Slider::new(ui, windows, ("Delay", "Before that happens"), HOVER_DELAYS, 50.0);
@@ -181,22 +221,24 @@ fn build(ui: &mut Ui) -> Window {
     let tiling = ui.switch(false);
     line(ui, windows, "Tile windows on new workspaces", "Super+Y changes it for the one you are on.", tiling);
 
-    let lock = card(ui, page, "Lock screen");
+    let lock = card(ui, window_page, "Lock screen");
     let about = "Without a key or the mouse. Not while something is full screen.";
     let lock_after = Slider::new(ui, lock, ("Lock by itself", about), LOCK_AFTER, 1.0);
     let lock_asleep = ui.switch(true);
     line(ui, lock, "Lock after sleep", "When the computer wakes up", lock_asleep);
 
-    let session = card(ui, page, "Session");
+    let session_page = page(ui, scroll, "Session", false);
+    let session = card(ui, session_page, "Login");
     let reopen = ui.switch(true);
     line(ui, session, "Open apps again", "After logging in, where they were", reopen);
     let terminal = ui.entry("", "Any");
     ui.set_align(terminal, Align::Fill, Align::Center);
     line(ui, session, "Terminal", "The app in the launcher that Super+Enter starts", terminal);
 
-    let wallpaper = wallpaper::Card::new(ui, page);
+    let wallpaper = wallpaper::Card::new(ui, display);
 
-    let theme = card(ui, page, "Theme");
+    let theme_page = page(ui, scroll, "Themes", false);
+    let theme = card(ui, theme_page, "Theme");
     let list = ui.column(6.0);
     ui.set_class(list, "themes", true);
     ui.add(theme, list);
@@ -212,15 +254,22 @@ fn build(ui: &mut Ui) -> Window {
     let about = "Experimental. Apps made with GTK 4 get this look the next time you open them.";
     line(ui, theme, "Theme other apps too", about, front_ends);
 
+    let footer = ui.row(8.0);
+    ui.set_class(footer, "footer", true);
+    ui.set_align(footer, Align::Fill, Align::Center);
     let status = ui.paragraph("");
     ui.set_class(status, "status", true);
     ui.set_visible(status, false);
-    ui.add(page, status);
+    ui.set_expand(status, true, false);
+    ui.add(footer, status);
     let reset = ui.button("Reset to defaults");
-    ui.set_align(reset, Align::End, Align::Fill);
-    ui.add(page, reset);
+    ui.set_align(reset, Align::End, Align::Center);
+    ui.add(footer, reset);
+    ui.add(ui.root(), footer);
     Window {
         close,
+        navigation,
+        pages: vec![display, input, window_page, session_page, theme_page],
         monitors,
         dark,
         accents,
@@ -350,6 +399,11 @@ fn run() -> std::io::Result<()> {
                 Ok(path) => s.wallpaper = path,
                 Err(why) => status = Some(why),
             },
+            Action::Clicked(id) if w.navigation.contains(&id) => {
+                let selected = w.navigation.iter().position(|button| *button == id).unwrap();
+                select_page(app.ui(), &w, selected);
+                continue;
+            }
             Action::Clicked(id) if id == w.close => break,
             Action::Clicked(id) if id == w.reset => {
                 let Settings { desktop, wallpaper, panels, .. } = s;
