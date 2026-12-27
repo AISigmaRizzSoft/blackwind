@@ -49,6 +49,15 @@ pub struct Settings {
 pub const ACCENTS: [(&str, &str); 4] =
     [("violet", "#8b6cff"), ("blue", "#3b82f6"), ("green", "#22a06b"), ("orange", "#e8710a")];
 
+/// Normalize a six-digit custom accent color.
+pub fn custom_accent(text: &str) -> Option<String> {
+    let digits = text.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{digits}").to_ascii_uppercase())
+}
+
 pub const TEXT_SIZES: std::ops::RangeInclusive<i64> = 11..=22;
 
 pub const HOVER_DELAYS: std::ops::RangeInclusive<i64> = 0..=1000;

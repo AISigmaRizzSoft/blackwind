@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Reads and writes the user's settings, and makes style sheets of them.
 use crate::{panels, themes};
-use interface::settings::{Settings, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES};
+use interface::settings::{custom_accent, Settings, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES};
 use std::io::{Error, Result};
 use std::path::{Path, PathBuf};
 use yaml_rust2::{Yaml, YamlLoader};
@@ -45,8 +45,12 @@ fn parse(text: &str) -> Settings {
 /// The part that themes have too.
 pub fn read_look(s: &mut Settings, y: &Yaml) {
     s.dark = y["dark"].as_bool().unwrap_or(s.dark);
-    if let Some(a) = y["accent"].as_str().filter(|a| ACCENTS.iter().any(|(n, _)| n == a)) {
-        s.accent = a.into();
+    if let Some(a) = y["accent"].as_str() {
+        if ACCENTS.iter().any(|(n, _)| *n == a) {
+            s.accent = a.into();
+        } else if let Some(color) = custom_accent(a) {
+            s.accent = color;
+        }
     }
     if let Some(p) = panels::parse(&y["panels"]) {
         s.panels = p;
@@ -77,10 +81,11 @@ fn write(s: &Settings) -> String {
     } = s;
     let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
     format!(
-        "version: {VERSION}\ndark: {dark}\naccent: {accent}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
+        "version: {VERSION}\ndark: {dark}\naccent: {}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
          swap-escape: {swap_escape}\nhover: {hover}\nhover-delay: {hover_delay}\nhover-margin: {hover_margin}\n\
          lock-after: {lock_after}\nlock-asleep: {lock_asleep}\ntiling: {tiling}\nreopen: {reopen}\nterminal: {}\n\
          wallpaper: {}\ndesktop: [{}]\ntheme: {}\n{}",
+        quote(accent),
         quote(terminal),
         quote(wallpaper),
         desktop.join(", "),
@@ -118,7 +123,10 @@ pub fn theme_css(s: &Settings) -> String {
 
 /// Colors and text size as a style sheet.
 pub fn css(s: &Settings) -> String {
-    let accent = ACCENTS.iter().find(|(n, _)| *n == s.accent).unwrap_or(&ACCENTS[0]).1;
+    let accent = ACCENTS
+        .iter()
+        .find(|(n, _)| *n == s.accent)
+        .map_or_else(|| custom_accent(&s.accent).unwrap_or_else(|| ACCENTS[0].1.into()), |(_, color)| (*color).into());
     let colors = if s.dark { "" } else { LIGHT };
     format!("{colors}@define-color accent {accent};\nwindow {{ font-size: {}px }}\n", s.text_size)
 }

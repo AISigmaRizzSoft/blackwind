@@ -2,7 +2,7 @@
 //! Themes in files. The interface crate says what they look like.
 use crate::panels;
 use crate::pictures::TYPES;
-use crate::settings::{folder, read_look, theme_css, VERSION};
+use crate::settings::{folder, quote, read_look, theme_css, VERSION};
 use interface::Settings;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
@@ -133,8 +133,12 @@ fn save_in(themes: &Path, name: &str, look: &Settings) -> Result<PathBuf> {
     std::fs::create_dir_all(&new)?;
     let write = || -> Result<()> {
         let accent = &look.accent;
-        let text =
-            format!("version: {VERSION}\ndark: {}\naccent: {accent}\n{}", look.dark, panels::write(&look.panels));
+        let text = format!(
+            "version: {VERSION}\ndark: {}\naccent: {}\n{}",
+            look.dark,
+            quote(accent),
+            panels::write(&look.panels)
+        );
         std::fs::write(new.join("theme.yaml"), text)?;
         let css = theme_css(look);
         if !css.is_empty() {

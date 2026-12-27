@@ -3,8 +3,10 @@
 mod monitors;
 mod wallpaper;
 
-use bw_app::settings::{ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES};
-use bw_app::{map, themes, Action, Align, App, Id, News, Press, Settings, SystemEvent, Ui};
+use bw_app::settings::{custom_accent, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES};
+use bw_app::{map, themes, Action, Align, App, Id, News, Origin, Press, Settings, SystemEvent, Ui};
+use std::io::{Error, Result};
+use std::path::PathBuf;
 
 const CSS: &str = "
 .page { padding: 14px 20px 20px }
@@ -16,6 +18,7 @@ const CSS: &str = "
 .footer { padding: 6px 12px }
 .swatch { padding: 0; min-width: 26px; min-height: 26px; border-radius: 13px }
 .swatch:checked { outline: 2px solid @window_fg }
+.picker-preview { padding: 0; min-width: 28px; min-height: 28px; border-radius: 6px }
 .violet, .violet:hover, .violet:checked { background: #8b6cff }
 .blue, .blue:hover, .blue:checked { background: #3b82f6 }
 .green, .green:hover, .green:checked { background: #22a06b }
@@ -35,6 +38,8 @@ const CSS: &str = "
 .pictures button { padding: 0; min-width: 142px; min-height: 80px; border-radius: 8px }
 .pictures button.chosen { outline: 3px solid @accent }
 .pictures button .short { margin: 0 8px }
+.browser { padding: 8px; border: 1px solid @line; border-radius: 8px }
+.browser-items button { background: transparent; padding: 4px 8px; min-height: 28px }
 .new-row { min-height: 4px; border-radius: 2px; background: @accent }
 .moves { padding: 9px 0 }
 ";
@@ -44,6 +49,54 @@ struct Slider {
     row: Id,
     slider: Id,
     value: Id,
+}
+
+struct ColorPicker {
+    red: Slider,
+    green: Slider,
+    blue: Slider,
+    preview_text: Id,
+    add: Id,
+}
+
+impl ColorPicker {
+    fn new(ui: &mut Ui, card: Id) -> ColorPicker {
+        let red = Slider::new(ui, card, ("Red", ""), 0..=255, 1.0);
+        let green = Slider::new(ui, card, ("Green", ""), 0..=255, 1.0);
+        let blue = Slider::new(ui, card, ("Blue", ""), 0..=255, 1.0);
+        let sample = ui.row(8.0);
+        let preview = ui.text("");
+        ui.set_class(preview, "picker-preview", true);
+        let preview_text = ui.text("");
+        ui.add(sample, preview);
+        ui.add(sample, preview_text);
+        line(ui, card, "Preview", "", sample);
+        let add = ui.button("Add custom color");
+        ui.set_align(add, Align::End, Align::Center);
+        ui.add(card, add);
+        ColorPicker { red, green, blue, preview_text, add }
+    }
+
+    fn has_slider(&self, id: Id) -> bool {
+        [self.red.slider, self.green.slider, self.blue.slider].contains(&id)
+    }
+
+    fn color(&self, ui: &Ui) -> String {
+        let [red, green, blue] = [&self.red, &self.green, &self.blue].map(|s| ui.value(s.slider) as u8);
+        format!("#{red:02X}{green:02X}{blue:02X}")
+    }
+
+    fn show(&self, ui: &mut Ui, accent: &str) {
+        let color = ACCENTS.iter().find(|(name, _)| *name == accent).map_or(accent, |(_, color)| *color);
+        let digits = color.strip_prefix('#').unwrap_or("8B6CFF");
+        let byte = |at| u8::from_str_radix(digits.get(at..at + 2).unwrap_or("8B"), 16).unwrap_or(0);
+        let (red, green, blue) = (byte(0) as i64, byte(2) as i64, byte(4) as i64);
+        self.red.show(ui, red, "");
+        self.green.show(ui, green, "");
+        self.blue.show(ui, blue, "");
+        let color = format!("#{red:02X}{green:02X}{blue:02X}");
+        ui.set_text(self.preview_text, &color);
+    }
 }
 
 impl Slider {
@@ -68,7 +121,7 @@ impl Slider {
 
     fn show(&self, ui: &mut Ui, value: i64, unit: &str) {
         ui.set_value(self.slider, value as f64);
-        ui.set_text(self.value, &format!("{value} {unit}"));
+        ui.set_text(self.value, &if unit.is_empty() { value.to_string() } else { format!("{value} {unit}") });
     }
 }
 
@@ -79,6 +132,9 @@ struct Window {
     monitors: monitors::Card,
     dark: Id,
     accents: Vec<Id>,
+    custom_accents: Vec<String>,
+    custom_buttons: Vec<Id>,
+    picker: ColorPicker,
     size: Slider,
     kana: Id,
     swap_escape: Id,
@@ -132,7 +188,7 @@ fn card(ui: &mut Ui, page: Id, title: &str) -> Id {
     card
 }
 
-const PAGE_NAMES: [&str; 5] = ["Display", "Input", "Windows", "Session", "Themes"];
+const PAGE_NAMES: [&str; 5] = ["Displays", "Input", "Windows", "Session", "Appearance"];
 
 fn page(ui: &mut Ui, scroll: Id, title: &str, visible: bool) -> Id {
     let page = ui.column(10.0);
@@ -154,7 +210,50 @@ fn select_page(ui: &mut Ui, w: &Window, selected: usize) {
     }
 }
 
-fn build(ui: &mut Ui) -> Window {
+fn custom_accents_path() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    Some(var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))?.join("blackwind/custom-accents"))
+}
+
+fn load_custom_accents() -> Vec<String> {
+    let Some(path) = custom_accents_path() else { return vec![] };
+    let Ok(text) = std::fs::read_to_string(path) else { return vec![] };
+    let mut colors = vec![];
+    for color in text.lines().filter_map(custom_accent) {
+        if !colors.contains(&color) {
+            colors.push(color);
+        }
+        if colors.len() == 4 {
+            break;
+        }
+    }
+    colors
+}
+
+fn save_custom_accents(colors: &[String]) -> Result<()> {
+    let path = custom_accents_path().ok_or_else(|| Error::other("neither XDG_CONFIG_HOME nor HOME is set"))?;
+    let folder = path.parent().ok_or_else(|| Error::other("can't find the settings folder"))?;
+    std::fs::create_dir_all(folder)?;
+    let next = path.with_extension(format!("{}", std::process::id()));
+    std::fs::write(&next, colors.join("\n") + "\n")?;
+    std::fs::rename(next, path)
+}
+
+fn picker_css(ui: &mut Ui, w: &Window, settings: &Settings) {
+    let mut css = format!("{}{}", settings.css(), CSS);
+    for (i, color) in w.custom_accents.iter().enumerate() {
+        css.push_str(&format!(
+            ".custom-accent-{i}, .custom-accent-{i}:hover, .custom-accent-{i}:checked {{ background: {color} }}\n"
+        ));
+    }
+    css.push_str(&format!(".picker-preview {{ background: {} }}\n", w.picker.color(ui)));
+    for (i, button) in w.custom_buttons.iter().enumerate() {
+        ui.set_visible(*button, i < w.custom_accents.len());
+    }
+    ui.set_css(Origin::App, &css);
+}
+
+fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
     let header = ui.row(8.0);
     ui.set_class(header, "headerbar", true);
     let title = ui.text("Settings");
@@ -175,7 +274,7 @@ fn build(ui: &mut Ui) -> Window {
         let button = ui.button(name);
         ui.set_align(button, Align::Center, Align::Center);
         ui.set_label(button, name);
-        ui.set_class(button, "current", name == "Display");
+        ui.set_class(button, "current", name == "Displays");
         ui.add(tabs, button);
         navigation.push(button);
     }
@@ -183,24 +282,8 @@ fn build(ui: &mut Ui) -> Window {
     ui.set_expand(scroll, true, true);
     ui.add(ui.root(), scroll);
 
-    let display = page(ui, scroll, "Display", true);
+    let display = page(ui, scroll, "Displays", true);
     let monitors = monitors::Card::new(ui, display);
-    let look = card(ui, display, "Appearance");
-    let dark = ui.switch(true);
-    line(ui, look, "Dark style", "", dark);
-    let swatches = ui.row(9.0);
-    ui.set_align(swatches, Align::End, Align::Center);
-    let mut accents = vec![];
-    for (name, _) in ACCENTS {
-        let b = ui.empty_button(Press::Radio);
-        ui.set_class(b, "swatch", true);
-        ui.set_class(b, name, true);
-        ui.set_label(b, name);
-        ui.add(swatches, b);
-        accents.push(b);
-    }
-    line(ui, look, "Accent color", "", swatches);
-    let size = Slider::new(ui, look, ("Text size", ""), TEXT_SIZES, 1.0);
 
     let input = page(ui, scroll, "Input", false);
     let typing = card(ui, input, "Typing");
@@ -235,10 +318,38 @@ fn build(ui: &mut Ui) -> Window {
     ui.set_align(terminal, Align::Fill, Align::Center);
     line(ui, session, "Terminal", "The app in the launcher that Super+Enter starts", terminal);
 
-    let wallpaper = wallpaper::Card::new(ui, display);
+    let appearance = page(ui, scroll, "Appearance", false);
+    let look = card(ui, appearance, "Style");
+    let dark = ui.switch(true);
+    line(ui, look, "Dark style", "", dark);
+    let swatches = ui.row(9.0);
+    ui.set_align(swatches, Align::End, Align::Center);
+    let mut accents = vec![];
+    for (name, _) in ACCENTS {
+        let b = ui.empty_button(Press::Radio);
+        ui.set_class(b, "swatch", true);
+        ui.set_class(b, name, true);
+        ui.set_label(b, name);
+        ui.add(swatches, b);
+        accents.push(b);
+    }
+    let mut custom_buttons = vec![];
+    for i in 0..4 {
+        let b = ui.empty_button(Press::Radio);
+        ui.set_class(b, "swatch", true);
+        ui.set_class(b, &format!("custom-accent-{i}"), true);
+        ui.set_label(b, &format!("Custom accent {}", i + 1));
+        ui.set_visible(b, i < custom_accents.len());
+        ui.add(swatches, b);
+        custom_buttons.push(b);
+    }
+    line(ui, look, "Accent color", "Your last four custom colors stay here.", swatches);
+    let size = Slider::new(ui, look, ("Text size", ""), TEXT_SIZES, 1.0);
+    let custom = card(ui, appearance, "Custom accent");
+    let picker = ColorPicker::new(ui, custom);
+    let wallpaper = wallpaper::Card::new(ui, appearance);
 
-    let theme_page = page(ui, scroll, "Themes", false);
-    let theme = card(ui, theme_page, "Theme");
+    let theme = card(ui, appearance, "Themes");
     let list = ui.column(6.0);
     ui.set_class(list, "themes", true);
     ui.add(theme, list);
@@ -269,10 +380,13 @@ fn build(ui: &mut Ui) -> Window {
     Window {
         close,
         navigation,
-        pages: vec![display, input, window_page, session_page, theme_page],
+        pages: vec![display, input, window_page, session_page, appearance],
         monitors,
         dark,
         accents,
+        custom_accents,
+        custom_buttons,
+        picker,
         size,
         kana,
         swap_escape,
@@ -339,9 +453,13 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     for (button, name) in &w.themes {
         ui.set_class(*button, "chosen", *name == s.theme);
     }
-    if let Some(i) = ACCENTS.iter().position(|(n, _)| *n == s.accent) {
-        ui.set_on(w.accents[i], true);
+    for (i, (name, _)) in ACCENTS.iter().enumerate() {
+        ui.set_on(w.accents[i], *name == s.accent);
     }
+    for (i, button) in w.custom_buttons.iter().enumerate() {
+        ui.set_on(*button, w.custom_accents.get(i).is_some_and(|color| color == &s.accent));
+    }
+    w.picker.show(ui, &s.accent);
 }
 
 fn main() -> std::io::Result<()> {
@@ -350,21 +468,18 @@ fn main() -> std::io::Result<()> {
 
 fn run() -> std::io::Result<()> {
     let mut app = App::new("Settings", CSS, 520, 440)?;
-    let mut w = build(app.ui());
+    let mut w = build(app.ui(), load_custom_accents());
     list_themes(app.ui(), &mut w);
     let settings = app.session.settings().clone();
     show(app.ui(), &w, &settings);
     w.monitors.refresh(&mut app);
     w.wallpaper.show(app.ui(), &settings.wallpaper);
-    app.session.find_pictures()?;
+    picker_css(app.ui(), &w, &settings);
+    w.wallpaper.list(&mut app, wallpaper::recent(&settings.wallpaper))?;
     loop {
         let mut picture = None;
         let action = match app.next_news()? {
             News::Action(_, a) => a,
-            News::Pictures(all) => {
-                w.wallpaper.list(&mut app, all)?;
-                continue;
-            }
             News::Picture { path, image, .. } => {
                 // One from the entry is used once we know that it can be read.
                 let Some(result) = w.wallpaper.arrived(app.ui(), path, image) else { continue };
@@ -396,13 +511,32 @@ fn run() -> std::io::Result<()> {
         }
         match action {
             _ if picture.is_some() => match picture.unwrap() {
-                Ok(path) => s.wallpaper = path,
+                Ok(path) => {
+                    s.wallpaper = path;
+                    if let Err(e) = w.wallpaper.remember(&mut app, &s.wallpaper, &old.wallpaper) {
+                        status = Some(format!("Can't save the wallpaper list: {e}"));
+                    }
+                }
                 Err(why) => status = Some(why),
             },
             Action::Clicked(id) if w.navigation.contains(&id) => {
                 let selected = w.navigation.iter().position(|button| *button == id).unwrap();
                 select_page(app.ui(), &w, selected);
                 continue;
+            }
+            Action::Clicked(id) if id == w.picker.add => {
+                let color = w.picker.color(app.ui());
+                let mut recent = w.custom_accents.clone();
+                recent.retain(|old| old != &color);
+                recent.insert(0, color.clone());
+                recent.truncate(4);
+                match save_custom_accents(&recent) {
+                    Ok(()) => {
+                        w.custom_accents = recent;
+                        s.accent = color;
+                    }
+                    Err(e) => status = Some(format!("Can't save custom colors: {e}")),
+                }
             }
             Action::Clicked(id) if id == w.close => break,
             Action::Clicked(id) if id == w.reset => {
@@ -417,6 +551,13 @@ fn run() -> std::io::Result<()> {
             Action::Toggled(id, on) if id == w.tiling => s.tiling = on,
             Action::Toggled(id, on) if id == w.reopen => s.reopen = on,
             Action::Toggled(id, on) if id == w.front_ends => s.front_ends = on,
+            Action::Toggled(id, _) if w.custom_buttons.contains(&id) => {
+                if let Some(i) = w.custom_buttons.iter().position(|button| *button == id) {
+                    if let Some(color) = w.custom_accents.get(i) {
+                        s.accent = color.clone();
+                    }
+                }
+            }
             Action::Toggled(id, _) => {
                 if let Some(i) = w.accents.iter().position(|a| *a == id) {
                     s.accent = ACCENTS[i].0.into();
@@ -443,6 +584,12 @@ fn run() -> std::io::Result<()> {
                     Err(e) => status = Some(format!("Can't use {name}: {e}")),
                 }
             }
+            Action::Changed(id) if w.picker.has_slider(id) => {
+                let color = w.picker.color(app.ui());
+                app.ui().set_text(w.picker.preview_text, &color);
+                picker_css(app.ui(), &w, &old);
+                continue;
+            }
             Action::Changed(id) if id == w.terminal => s.terminal = app.ui().text_of(id).to_string(),
             Action::Changed(id) => {
                 let value = app.ui().value(id) as i64;
@@ -465,6 +612,8 @@ fn run() -> std::io::Result<()> {
             show(app.ui(), &w, &s);
             w.wallpaper.show(app.ui(), &s.wallpaper);
             app.session.apply(s)?;
+            let applied = app.session.settings().clone();
+            picker_css(app.ui(), &w, &applied);
         }
         app.ui().set_visible(w.status, status.is_some());
         if let Some(status) = status {
