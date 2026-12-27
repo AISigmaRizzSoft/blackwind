@@ -31,5 +31,6 @@ keep!(struct Earlier { places, plans, until });
 keep!(struct Desktop {
     locked, active, direct, layers, next_layer, windows, placed, last_id, monitors, ids, work, changed, told, tapped, focus,
     left, used, last_used, spaces, trees, aside, earlier, restored, unseen, habits, over, selects, pointer, pressed_at,
-    hover, grab, pressed_on, drag, buttons, keys, swapped, swallowed, cycle, offers, last_offer, carry, look
+    hover, grab, pressed_on, drag, buttons, keys, swapped, swallowed, cycle, offers, last_offer, carry, look,
+    debug_window = false
 } new { dirty: true });

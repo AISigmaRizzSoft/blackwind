@@ -19,9 +19,11 @@
 //! | Super+G | Let one of them float, or not |
 //! | Super+O | Have tiles above each other instead of next to each other, or the other way |
 //! | Super+L | Lock the screen |
+//! | Ctrl+Alt+Shift+Super+D | Toggle the hovered-window inspector |
 //! | Super alone | Open the launcher, if a shell is running |
 //! | Super+left drag | Move |
 //! | Super+right drag | Resize by the nearest corner |
+mod debug;
 mod earlier;
 mod keep;
 
@@ -74,6 +76,7 @@ mod key {
     pub const ENTER: u32 = 28;
     pub const CAPS_LOCK: u32 = 58;
     pub const H: u32 = 35;
+    pub const D: u32 = 32;
     pub const L: u32 = 38;
     pub const SHIFT: [u32; 2] = [42, 54];
     pub const CTRL: [u32; 2] = [29, 97];
@@ -348,6 +351,8 @@ pub struct Desktop {
     carry: Option<Carry>,
     /// What the pointer looks like on the window it is on.
     look: Look,
+    /// Whether to show information about the hovered window.
+    debug_window: bool,
 }
 
 fn workspace(monitor: usize, r: Rect) -> Event {
@@ -2343,6 +2348,9 @@ impl Desktop {
         self.continue_drag();
         self.update_pointer(true);
         self.watch_hover();
+        if self.debug_window {
+            self.dirty = true;
+        }
     }
 
     /// Whether the pointer went into another window, which selects that one after a
@@ -2732,6 +2740,10 @@ impl Desktop {
             return false;
         }
         match code {
+            key::D if sup && alt && self.holds_any(key::CTRL) && self.holds_any(key::SHIFT) => {
+                self.debug_window = !self.debug_window;
+                self.dirty = true;
+            }
             key::L if sup => {
                 if let Err(why) = self.lock() {
                     eprintln!("compositor: can't lock: {why}");
@@ -2882,7 +2894,13 @@ impl Desktop {
             }
             parts
         };
-        shown.flat_map(moved).collect()
+        let mut parts: Vec<_> = shown.flat_map(moved).collect();
+        if self.debug_window {
+            if let Some(debug) = self.debug_part() {
+                parts.push(debug);
+            }
+        }
+        parts
     }
 
     /// The same for one window, even if it is hidden.
