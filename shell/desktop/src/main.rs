@@ -569,6 +569,7 @@ impl Desktop {
         let Some(l) = &mut self.launcher else { return };
         let ui = self.s.ui(l.window);
         let wanted = ui.text_of(l.entry).trim().to_lowercase();
+        let query = ui.text_of(l.entry).trim().to_string();
         // Names starting with it, then words starting with it, then the rest.
         let rank = |a: &App| {
             let name = a.name.to_lowercase();
@@ -601,7 +602,11 @@ impl Desktop {
             l.rows.push((button, i));
         }
         if l.rows.is_empty() {
-            let none = ui.text(if self.apps.is_empty() { "No apps" } else { "Nothing found" });
+            let none = ui.text(if query.is_empty() {
+                if self.apps.is_empty() { "No apps" } else { "Nothing found" }
+            } else {
+                "Run command"
+            });
             ui.set_class(none, "dim", true);
             ui.set_align(none, Align::Center, Align::Fill);
             ui.add(l.list, none);
@@ -1068,6 +1073,12 @@ impl Desktop {
                 Action::Submitted(_) => {
                     if let Some(id) = app(l.rows.get(l.chosen)) {
                         self.start(&id)?;
+                    } else {
+                        let command = self.s.ui(window).text_of(l.entry).trim().to_string();
+                        if !command.is_empty() {
+                            self.close_launcher()?;
+                            soft(self.s.call("systemb", "run-command", map([("command", command.as_str().into())])))?;
+                        }
                     }
                 }
                 Action::Clicked(id) => {

@@ -31,6 +31,7 @@
 //! - `apps {from}`: up to 100 apps starting with that one, and how many there
 //!   are in total.
 //! - `start-app {id}`
+//! - `run-command {command}`
 //! - `running-apps`: the ids of those that were started and still run, the oldest first. One
 //!   that was started twice is there twice.
 //! - `update`: have everything go on as the version that is installed now, without ending the session. When that is over,
@@ -113,6 +114,49 @@ struct Broker {
 
 fn log(text: std::fmt::Arguments) {
     eprintln!("systemb: {text}");
+}
+
+/// Split a typed command into arguments. Quotes group words; no shell is run.
+fn split_command(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut started = false;
+    for c in text.chars() {
+        if escaped {
+            word.push(c);
+            escaped = false;
+            started = true;
+        } else if c == '\\' {
+            escaped = true;
+            started = true;
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else {
+                word.push(c);
+            }
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+            started = true;
+        } else if c.is_whitespace() {
+            if started {
+                words.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            word.push(c);
+            started = true;
+        }
+    }
+    if escaped || quote.is_some() {
+        return None;
+    }
+    if started {
+        words.push(word);
+    }
+    Some(words)
 }
 
 impl Broker {
@@ -384,6 +428,28 @@ impl Broker {
         Ok(map([]))
     }
 
+    fn run_command(&mut self, command: &str) -> std::result::Result<Value, String> {
+        let provider = self
+            .offers
+            .keys()
+            .find(|from| self.peers.get(*from).is_some_and(|peer| peer.grants.iter().any(|g| g == "apps")))
+            .and_then(|from| self.programs.get(from));
+        let env_source = provider.or_else(|| {
+            self.programs.values().find(|p| p.env.contains_key("WAYLAND_DISPLAY") || p.env.contains_key("DISPLAY"))
+        });
+        let words = split_command(command).ok_or("couldn't parse command")?;
+        let (program, args) = words.split_first().ok_or("command is empty")?;
+        if self.running.len() >= MAX_APPS {
+            return Err("too many apps are running".into());
+        }
+        let env = env_source.map(|p| p.env.clone()).unwrap_or_default();
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let process = Process::spawn_app(program, args, &env).map_err(|e| format!("{program}: {e}"))?;
+        self.running.push((format!("command:{program}"), process));
+        log(format_args!("started command {program}"));
+        Ok(map([]))
+    }
+
     fn serve(&mut self, from: &str, member: &str, body: &Value) -> std::result::Result<Value, String> {
         match member {
             "ready" => {
@@ -431,7 +497,7 @@ impl Broker {
             "offer-apps" if self.has_grant(from, "apps") => self.offer_apps(from, body),
             "offer-apps" => Err("needs the apps grant".into()),
             "update" | "is-outdated" if self.has_grant(from, "debug") => self.serve_update(member),
-            "apps" | "start-app" | "running-apps" | "end-session" | "update" | "is-outdated"
+            "apps" | "start-app" | "run-command" | "running-apps" | "end-session" | "update" | "is-outdated"
                 if !self.has_grant(from, "shell") =>
             {
                 Err("needs the shell grant".into())
@@ -450,6 +516,7 @@ impl Broker {
                 Ok(map([("total", (all.len() as i64).into()), ("apps", Value::List(list.collect()))]))
             }
             "start-app" => self.start_app(body.get("id").and_then(Value::str).unwrap_or_default()),
+            "run-command" => self.run_command(body.get("command").and_then(Value::str).unwrap_or_default()),
             "running-apps" => {
                 let is_running =
                     |(n, p): &(&String, &Program)| p.launcher.is_some() && self.runtime[*n].process.is_some();
