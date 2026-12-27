@@ -236,6 +236,7 @@ struct Carry {
 pub enum Look {
     Shape(Shape),
     Image { size: (u32, u32), hot: (u32, u32), pixels: Vec<u32> },
+    Large { factor: u32, look: Box<Look> },
 }
 
 impl Default for Look {
@@ -353,6 +354,10 @@ pub struct Desktop {
     look: Look,
     /// Whether to show information about the hovered window.
     debug_window: bool,
+    /// Until when, and how much, to enlarge the pointer after a shake.
+    shake: Option<(Instant, u32)>,
+    /// The last pointer movement and how many rapid reversals followed it.
+    motion: Option<(Instant, i32, i32, u8)>,
 }
 
 fn workspace(monitor: usize, r: Rect) -> Event {
@@ -875,20 +880,24 @@ impl Desktop {
 
     /// Where the pointer is and what it looks like.
     pub fn pointer(&self) -> ((i32, i32), Look) {
-        let shape = match (&self.drag, &self.carry) {
-            (Some(Drag::Move { .. }), _) => Shape::Move,
-            (Some(Drag::Resize { edges, .. }), _) => Shape::for_edges(*edges),
+        let look = match (&self.drag, &self.carry) {
+            (Some(Drag::Move { .. }), _) => Look::Shape(Shape::Move),
+            (Some(Drag::Resize { edges, .. }), _) => Look::Shape(Shape::for_edges(*edges)),
             (_, Some(c)) if !c.dropped => match c.action {
-                0 => Shape::Forbidden,
-                bwwm::MOVE_HERE => Shape::Move,
-                _ => Shape::Copy,
+                0 => Look::Shape(Shape::Forbidden),
+                bwwm::MOVE_HERE => Look::Shape(Shape::Move),
+                _ => Look::Shape(Shape::Copy),
             },
             _ => match self.at_edges() {
-                Some((_, edges)) => Shape::for_edges(edges),
-                None => return (self.pointer, self.look.clone()),
+                Some((_, edges)) => Look::Shape(Shape::for_edges(edges)),
+                None => self.look.clone(),
             },
         };
-        (self.pointer, Look::Shape(shape))
+        let look = self
+            .shake
+            .filter(|(until, _)| *until > Instant::now())
+            .map_or(look.clone(), |(_, factor)| Look::Large { factor, look: Box::new(look) });
+        (self.pointer, look)
     }
 
     /// Whether the user is holding a button on this window.
@@ -2344,12 +2353,41 @@ impl Desktop {
 
     pub fn move_pointer(&mut self, x: i32, y: i32) {
         self.active = Some(Instant::now());
+        let from = self.pointer;
         self.pointer = self.monitors.nearest(x, y);
+        self.watch_shake((self.pointer.0 - from.0, self.pointer.1 - from.1));
         self.continue_drag();
         self.update_pointer(true);
         self.watch_hover();
         if self.debug_window {
             self.dirty = true;
+        }
+    }
+
+    fn watch_shake(&mut self, delta: (i32, i32)) {
+        let (dx, dy) = delta;
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let now = Instant::now();
+        let (previous, reversals, rapid) = self.motion.map_or(((0, 0), 0, false), |(at, x, y, reversals)| {
+            ((x, y), reversals, now.duration_since(at) <= Duration::from_millis(350))
+        });
+        let distance = |(x, y): (i32, i32)| f64::from(x).hypot(f64::from(y));
+        let (before, current) = (distance(previous), distance(delta));
+        let dot = i64::from(previous.0) * i64::from(dx) + i64::from(previous.1) * i64::from(dy);
+        let reversal = rapid && before + current >= 18.0 && (dot as f64) < -(before * current) / 4.0;
+        let reversals = if rapid { reversals + u8::from(reversal) } else { 0 };
+        if reversals >= 1 {
+            let span = before + current;
+            let range = (span - 18.0).max(0.0);
+            let growth = 8850.0 * (1.0_f64 + range / 350.0).ln() / (1.0_f64 + (800.0 - 18.0) / 350.0).ln();
+            let factor = (1000.0 + (150.0 + growth.clamp(0.0, 8850.0)) * 2.0).min(10_000.0).round() as u32;
+            let factor = self.shake.filter(|(until, _)| *until > now).map_or(factor, |(_, old)| old.max(factor));
+            self.shake = Some((now + Duration::from_millis(1200), factor));
+            self.motion = Some((now, dx, dy, 0));
+        } else {
+            self.motion = Some((now, dx, dy, reversals));
         }
     }
 

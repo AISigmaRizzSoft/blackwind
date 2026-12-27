@@ -23,7 +23,7 @@ keep!(struct Window {
 keep!(enum Drag { Move { window, dx, dy }, Resize { window, edges, from, rect, size } });
 keep!(struct Offer { layer, source, id, formats });
 keep!(struct Carry { over, action, dropped });
-keep!(enum Look { Shape(shape), Image { size, hot, pixels } });
+keep!(enum Look { Shape(shape), Image { size, hot, pixels }, Large { factor, look } });
 keep!(struct Habits { swap_escape, hover, lock_after, lock_asleep, tiling });
 keep!(struct Hover { delay, margin });
 keep!(struct Place { order, app, title, space, rect, fixed, maximized, minimized, focused, floats, taken });
@@ -32,5 +32,5 @@ keep!(struct Desktop {
     locked, active, direct, layers, next_layer, windows, placed, last_id, monitors, ids, work, changed, told, tapped, focus,
     left, used, last_used, spaces, trees, aside, earlier, restored, unseen, habits, over, selects, pointer, pressed_at,
     hover, grab, pressed_on, drag, buttons, keys, swapped, swallowed, cycle, offers, last_offer, carry, look,
-    debug_window = false
+    debug_window = false, shake = None, motion = None
 } new { dirty: true });

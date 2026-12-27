@@ -6,7 +6,6 @@ use crate::pointer;
 use bwos::SharedMemory;
 use bwwm::changes::Changes;
 use bwwm::output::{Picture, BACKGROUND};
-use bwwm::Shape;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -32,7 +31,7 @@ pub struct Screen {
     /// What they show, if that is known.
     shows: Option<Vec<Picture>>,
     /// The last shape of the pointer, since drawing one takes a while.
-    shape: Option<(Option<Shape>, Image)>,
+    shape: Option<(Look, Image)>,
 }
 
 /// Size, pointing pixel, and pixels.
@@ -136,12 +135,22 @@ impl Screen {
 
     /// The pointer as pixels.
     pub fn image(&mut self, look: &Look) -> &Image {
-        let new = match (look, &self.shape) {
-            (Look::Image { size, hot, pixels }, _) => (None, (*size, *hot, pixels.clone())),
-            (Look::Shape(s), Some((Some(old), _))) if old == s => return &self.shape.as_ref().unwrap().1,
-            (Look::Shape(s), _) => (Some(*s), pointer::picture(*s)),
+        if self.shape.as_ref().is_some_and(|(old, _)| old == look) {
+            return &self.shape.as_ref().unwrap().1;
+        }
+        let image = match look {
+            Look::Shape(shape) => pointer::picture(*shape),
+            Look::Image { size, hot, pixels } => (*size, *hot, pixels.clone()),
+            Look::Large { factor, look } => {
+                let base = match look.as_ref() {
+                    Look::Shape(shape) => pointer::picture(*shape),
+                    Look::Image { size, hot, pixels } => (*size, *hot, pixels.clone()),
+                    Look::Large { .. } => unreachable!("pointer magnification is not nested"),
+                };
+                magnify(base, *factor)
+            }
         };
-        &self.shape.insert(new).1
+        &self.shape.insert((look.clone(), image)).1
     }
 
     /// The same, into memory from this word on.
@@ -158,6 +167,21 @@ impl Screen {
             }
         }
     }
+}
+
+fn magnify(((w, h), (hot_x, hot_y), pixels): Image, factor: u32) -> Image {
+    let scale = factor.max(1000);
+    let size = |n: u32| ((u64::from(n) * u64::from(scale) + 500) / 1000).min(u64::from(u32::MAX)) as u32;
+    let (width, height) = (size(w), size(h));
+    let mut enlarged = vec![0; width as usize * height as usize];
+    for y in 0..height {
+        let source_y = (u64::from(y) * 1000 / u64::from(scale)).min(u64::from(h.saturating_sub(1))) as usize;
+        for x in 0..width {
+            let source_x = (u64::from(x) * 1000 / u64::from(scale)).min(u64::from(w.saturating_sub(1))) as usize;
+            enlarged[y as usize * width as usize + x as usize] = pixels[source_y * w as usize + source_x];
+        }
+    }
+    ((width, height), (size(hot_x), size(hot_y)), enlarged)
 }
 
 #[cfg(test)]
