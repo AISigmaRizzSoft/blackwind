@@ -14,6 +14,7 @@ use std::io::{ErrorKind, Result};
 pub const NAME: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const SCREENSHOT: &str = "org.freedesktop.portal.Screenshot";
+const SETTINGS: &str = "org.freedesktop.portal.Settings";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const SHELL: &str = "shell";
 const MAX_REQUESTS: usize = 32;
@@ -25,6 +26,11 @@ const INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.portal.Scr
 </interface><interface name="org.freedesktop.DBus.Properties">
 <method name="Get"><arg direction="in" type="s"/><arg direction="in" type="s"/><arg direction="out" type="v"/></method>
 <method name="GetAll"><arg direction="in" type="s"/><arg direction="out" type="a{sv}"/></method>
+</interface><interface name="org.freedesktop.portal.Settings">
+<method name="Read"><arg direction="in" type="s"/><arg direction="in" type="s"/><arg direction="out" type="v"/></method>
+<method name="ReadAll"><arg direction="in" type="as"/><arg direction="out" type="a{sa{sv}}"/></method>
+<property name="version" type="u" access="read"/>
+<signal name="SettingChanged"><arg type="s"/><arg type="s"/><arg type="v"/></signal>
 </interface></node>"#;
 const REQUEST_INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.portal.Request">
 <method name="Close"/><signal name="Response"><arg type="u"/><arg type="a{sv}"/></signal>
@@ -67,6 +73,32 @@ fn name_of(process: u32) -> String {
     name.map_or("an app", |n| n.strip_suffix(" (deleted)").unwrap_or(n)).into()
 }
 
+/// The selected accent, as the sRGB triple required by the Settings portal.
+fn accent_rgb(accent: &str) -> (f64, f64, f64) {
+    let hex = bw_app::settings::ACCENTS
+        .iter()
+        .find(|(name, _)| *name == accent)
+        .map_or_else(
+            || bw_app::settings::custom_accent(accent).unwrap_or_else(|| bw_app::settings::ACCENTS[0].1.into()),
+            |(_, color)| (*color).into(),
+        );
+    let byte = |at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap_or(0) as f64 / 255.0;
+    (byte(1), byte(3), byte(5))
+}
+
+fn write_accent(w: Writer, color: (f64, f64, f64)) -> Writer {
+    w.structure().f64(color.0).f64(color.1).f64(color.2)
+}
+
+fn includes_namespace(requested: &[String], namespace: &str) -> bool {
+    requested.is_empty()
+        || requested.iter().any(|name| {
+            name.strip_suffix(".*").map_or(name == namespace, |prefix| {
+                namespace == prefix || namespace.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('.'))
+            })
+        })
+}
+
 impl Portal {
     pub fn call(&mut self, broker: &mut Broker, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
         let w = Writer::default;
@@ -86,6 +118,59 @@ impl Portal {
             return Ok(());
         }
         match (&*m.member, &*m.signature) {
+            ("Get", "ss") if text(0) == SETTINGS && text(1) == "version" => {
+                broker.answer(from, m, "v", w().signature("u").u32(2).done());
+            }
+            ("GetAll", "s") if text(0) == SETTINGS => {
+                broker.answer(from, m, "a{sv}", w().array('{', |w| w.entry("version", "u").u32(2)).done());
+            }
+            ("ReadOne", "ss") if m.interface == SETTINGS => {
+                let namespace = text(0);
+                let key = text(1);
+                if namespace == "org.freedesktop.appearance" && ["color-scheme", "accent-color"].contains(&key) {
+                    let settings = bw_app::Settings::load();
+                    let value = if key == "color-scheme" {
+                        w().signature("u").u32(if settings.dark { 1 } else { 2 })
+                    } else {
+                        write_accent(w().signature("(ddd)"), accent_rgb(&settings.accent))
+                    };
+                    broker.answer(from, m, "v", value.done());
+                } else {
+                    broker.fail(from, m, "There is no such setting");
+                }
+            }
+            ("Read", "ss") if m.interface == SETTINGS => {
+                let texts = m.texts();
+                let namespace = texts.first().copied().flatten().unwrap_or_default();
+                let key = texts.get(1).copied().flatten().unwrap_or_default();
+                if namespace == "org.freedesktop.appearance" && ["color-scheme", "accent-color"].contains(&key) {
+                    let settings = bw_app::Settings::load();
+                    let value = if key == "color-scheme" {
+                        w().signature("v").signature("u").u32(if settings.dark { 1 } else { 2 })
+                    } else {
+                        write_accent(w().signature("v").signature("(ddd)"), accent_rgb(&settings.accent))
+                    };
+                    broker.answer(from, m, "v", value.done());
+                } else {
+                    broker.fail(from, m, "There is no such setting");
+                }
+            }
+            ("ReadAll", "as") if m.interface == SETTINGS => {
+                let namespaces = m.argument(0).map(|a| a.list().iter().map(|n| n.text().to_owned()).collect::<Vec<_>>()).unwrap_or_default();
+                let selected = includes_namespace(&namespaces, "org.freedesktop.appearance");
+                let settings = bw_app::Settings::load();
+                let body = w().array('{', |w| {
+                    if selected {
+                        w.structure().string("org.freedesktop.appearance").array('{', |w| {
+                            let w = w.entry("color-scheme", "u").u32(if settings.dark { 1 } else { 2 });
+                            write_accent(w.entry("accent-color", "(ddd)"), accent_rgb(&settings.accent))
+                        })
+                    } else {
+                        w
+                    }
+                }).done();
+                broker.answer(from, m, "a{sa{sv}}", body);
+            }
             ("Screenshot", "sa{sv}") if [SCREENSHOT, ""].contains(&&*m.interface) => {
                 self.screenshot(broker, bus, from, m)?
             }
@@ -188,5 +273,15 @@ mod tests {
     fn addresses() {
         assert_eq!(address("/run/a b/é%.png"), "file:///run/a%20b/%C3%A9%25.png");
         assert!(is_ours(PATH) && is_ours(&format!("{PATH}/request/1_2/a")) && !is_ours(&format!("{PATH}s")));
+    }
+
+    #[test]
+    fn read_all_namespace_filter() {
+        let appearance = "org.freedesktop.appearance";
+        assert!(includes_namespace(&[], appearance));
+        assert!(includes_namespace(&[appearance.into()], appearance));
+        assert!(includes_namespace(&["org.freedesktop.appearance.*".into()], appearance));
+        assert!(includes_namespace(&["org.freedesktop.*".into()], appearance));
+        assert!(!includes_namespace(&["org.freedesktop.portal.*".into()], appearance));
     }
 }

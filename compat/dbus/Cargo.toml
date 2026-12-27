@@ -7,5 +7,6 @@ publish.workspace = true
 
 [dependencies]
 bw-abi.workspace = true
+bw-app.workspace = true
 bwbus.workspace = true
 bwos.workspace = true

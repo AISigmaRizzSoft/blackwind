@@ -90,6 +90,7 @@ name = "bw-dbus"
 version = "0.1.0"
 dependencies = [
  "bw-abi",
+ "bw-app",
  "bwbus",
  "bwos",
 ]

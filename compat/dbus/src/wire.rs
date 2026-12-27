@@ -342,6 +342,12 @@ impl Writer {
         self
     }
 
+    pub fn f64(mut self, v: f64) -> Self {
+        self.align(8);
+        self.bytes.extend(if self.big { v.to_be_bytes() } else { v.to_le_bytes() });
+        self
+    }
+
     pub fn string(mut self, s: &str) -> Self {
         self.put_string(s);
         self

@@ -36,6 +36,8 @@ esac
 [ ! -S "$outer/pulse/native" ] || export PULSE_SERVER="${PULSE_SERVER:-unix:$outer/pulse/native}"
 [ ! -S "$outer/pipewire-0" ] || export PIPEWIRE_RUNTIME_DIR="${PIPEWIRE_RUNTIME_DIR:-$outer}"
 export XDG_RUNTIME_DIR="$inner" DBUS_SESSION_BUS_ADDRESS="unix:path=$inner/bus"
+# Let Qt read the active color scheme and accent from the Settings portal.
+export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-xdgdesktopportal}"
 unset AT_SPI_BUS_ADDRESS SESSION_MANAGER DESKTOP_STARTUP_ID XDG_ACTIVATION_TOKEN
 # The keyboard layout, unless you set XKB_DEFAULT_LAYOUT yourself. Never set it
 # to nothing, that is a keyboard without letters.

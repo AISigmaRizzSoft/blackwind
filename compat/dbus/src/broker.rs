@@ -2,7 +2,7 @@
 //! Who is on the bus, what they are called, and who gets which message.
 //!
 //! Nothing here does input or output, so that it can be tested on its own.
-use crate::wire::{is_bus_name, Handles, Message, Writer, CALL, ERROR, NO_REPLY, REPLY, SIGNAL};
+use crate::wire::{CALL, ERROR, Handles, Message, NO_REPLY, REPLY, SIGNAL, Writer, is_bus_name};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const DRIVER: &str = "org.freedesktop.DBus";
@@ -34,6 +34,8 @@ const INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.DBus">
 <signal name="NameOwnerChanged"><arg type="s"/><arg type="s"/><arg type="s"/></signal>
 <signal name="NameAcquired"><arg type="s"/></signal>
 <signal name="NameLost"><arg type="s"/></signal>
+</interface><interface name="org.freedesktop.DBus.Monitoring">
+<method name="BecomeMonitor"><arg direction="in" type="as"/><arg direction="in" type="u"/></method>
 </interface></node>"#;
 
 /// Which signals an app wants.
@@ -45,6 +47,7 @@ struct Rule {
     member: Option<String>,
     path: Option<String>,
     below: Option<String>,
+    destination: Option<String>,
     arguments: Vec<(usize, String)>,
 }
 
@@ -76,6 +79,10 @@ impl Rule {
                 "member" => rule.member = Some(value),
                 "path" => rule.path = Some(value),
                 "path_namespace" => rule.below = Some(value),
+                "destination" => rule.destination = Some(value),
+                // BecomeMonitor rules are always treated as eavesdropping rules.
+                "eavesdrop" if value == "true" || value == "false" => {}
+                "eavesdrop" => return None,
                 key => match key.strip_prefix("arg").map(str::parse) {
                     Some(Ok(n)) if n < 64 => rule.arguments.push((n, value)),
                     // Less common ones. Apps check what they get in any case,
@@ -95,6 +102,7 @@ impl Rule {
             && same(&self.interface, &m.interface)
             && same(&self.member, &m.member)
             && same(&self.path, &m.path)
+            && same(&self.destination, &m.destination)
             && self.below.as_deref().is_none_or(below)
             && self.sender.as_deref().is_none_or(sender)
             && self.arguments.iter().all(|(n, wanted)| texts.get(*n).copied().flatten() == Some(wanted))
@@ -107,6 +115,8 @@ struct Peer {
     process: u32,
     /// Whether it can get handles.
     handles: bool,
+    /// A monitor receives matching messages but cannot send any.
+    monitor: bool,
     rules: Vec<(String, Rule)>,
 }
 
@@ -115,8 +125,8 @@ struct Owner {
     replaceable: bool,
 }
 
-bw_abi::keep!(struct Rule { kind, sender, interface, member, path, below, arguments });
-bw_abi::keep!(struct Peer { said_hello, user, process, handles, rules });
+bw_abi::keep!(struct Rule { kind, sender, interface, member, path, below, destination = None, arguments });
+bw_abi::keep!(struct Peer { said_hello, user, process, handles, monitor = false, rules });
 bw_abi::keep!(struct Owner { peer, replaceable });
 bw_abi::keep!(struct Broker {
     id, serial, peers, names, waiting, out, calls, answers, heard
@@ -176,7 +186,8 @@ impl Broker {
     }
 
     pub fn join(&mut self, peer: u32, user: u32, process: u32) {
-        self.peers.insert(peer, Peer { said_hello: false, user, process, handles: false, rules: vec![] });
+        self.peers
+            .insert(peer, Peer { said_hello: false, user, process, handles: false, monitor: false, rules: vec![] });
     }
 
     /// The app has said that it can get handles.
@@ -242,6 +253,7 @@ impl Broker {
             let sender = if [DRIVER, ""].contains(&&*call.destination) { DRIVER.into() } else { unique(US) };
             let serial = self.next_serial();
             let m = Message { serial, sender, reply_to: call.serial, destination: unique(to), flags: NO_REPLY, ..m };
+            self.observe(US, &m);
             self.send(to, &m);
         }
     }
@@ -312,7 +324,9 @@ impl Broker {
     /// A signal that is only for this app.
     pub fn emit_to(&mut self, to: u32, path: &str, signal: (&str, &str), signature: &str, body: Vec<u8>) {
         let m = self.signal(path, signal.0, signal.1, signature, body);
-        self.send(to, &Message { sender: unique(US), destination: unique(to), ..m });
+        let m = Message { sender: unique(US), destination: unique(to), ..m };
+        self.observe(US, &m);
+        self.send(to, &m);
     }
 
     /// A signal from one of our services.
@@ -337,12 +351,13 @@ impl Broker {
     }
 
     fn broadcast(&mut self, from: u32, m: &Message) {
+        self.observe(from, m);
         let texts = m.texts();
         let sender = |name: &str| name == m.sender || m.sender != DRIVER && self.find(name) == Some(from);
         let mut bytes = None;
         let mut out = vec![];
         for (id, p) in &self.peers {
-            if (m.expects == 0 || p.handles) && p.rules.iter().any(|(_, r)| r.fits(m, &sender, &texts)) {
+            if !p.monitor && (m.expects == 0 || p.handles) && p.rules.iter().any(|(_, r)| r.fits(m, &sender, &texts)) {
                 out.push((*id, bytes.get_or_insert_with(|| m.encode()).clone(), m.handles.clone()));
             }
         }
@@ -357,7 +372,9 @@ impl Broker {
         for (peer, member) in [(old, "NameLost"), (new, "NameAcquired")] {
             if let Some(p) = peer.filter(|p| self.peers.contains_key(p)) {
                 let m = self.signal(DRIVER_PATH, DRIVER, member, "s", Writer::default().string(name).done());
-                self.send(p, &Message { destination: unique(p), ..m });
+                let m = Message { destination: unique(p), ..m };
+                self.observe(US, &m);
+                self.send(p, &m);
             }
         }
     }
@@ -409,11 +426,18 @@ impl Broker {
 
     /// Handle a message from an app. False if the app has to go.
     pub fn receive(&mut self, from: u32, mut m: Message) -> bool {
+        if self.peers.get(&from).is_some_and(|p| p.monitor) {
+            // Monitor connections are receive-only by definition.
+            return false;
+        }
         let to_driver = m.kind == CALL && (m.destination == DRIVER || m.destination.is_empty());
         if !self.peers[&from].said_hello && !(to_driver && m.member == "Hello") {
             return false;
         }
         m.sender = unique(from);
+        if m.kind != SIGNAL || !m.destination.is_empty() {
+            self.observe(from, &m);
+        }
         match m.kind {
             CALL if to_driver => self.driver(from, &m),
             CALL => match self.find(&m.destination) {
@@ -478,6 +502,7 @@ impl Broker {
             | "GetConnectionUnixUser"
             | "GetConnectionUnixProcessID"
             | "GetConnectionCredentials" => "s",
+            "BecomeMonitor" => "asu",
             _ => &m.signature,
         };
         if m.signature != wanted {
@@ -488,6 +513,7 @@ impl Broker {
             ("Peer", "Ping") => self.answer(from, m, "", vec![]),
             ("Peer", "GetMachineId") => self.answer(from, m, "s", w().string(&self.id).done()),
             ("Introspectable", "Introspect") => self.answer(from, m, "s", w().string(INTROSPECTION).done()),
+            ("Monitoring", "BecomeMonitor") => self.become_monitor(from, m),
             // We have none.
             ("Properties", "GetAll") => self.answer(from, m, "a{sv}", w().numbers(&[]).done()),
             ("", member) => self.driver_method(from, m, member, &name),
@@ -592,6 +618,73 @@ impl Broker {
             }
             _ => self.unknown_method(from, m),
         }
+    }
+
+    fn become_monitor(&mut self, from: u32, m: &Message) {
+        let Some(rules) = m.argument(0) else {
+            return self.refuse(from, m, INVALID, "BecomeMonitor expects an array of match rules");
+        };
+        let Some(flags) = m.argument(1).and_then(|v| v.number()) else {
+            return self.refuse(from, m, INVALID, "BecomeMonitor expects flags");
+        };
+        if flags != 0 {
+            return self.refuse(from, m, INVALID, "BecomeMonitor flags must be zero");
+        }
+        let crate::wire::Any::List(rules) = rules else {
+            return self.refuse(from, m, INVALID, "BecomeMonitor expects an array of match rules");
+        };
+        if rules.len() > MAX_EACH {
+            return self.refuse(from, m, LIMITS, "Too many monitor match rules");
+        }
+        let mut parsed = Vec::with_capacity(rules.len());
+        for value in rules {
+            let crate::wire::Any::Text(text) = value else {
+                return self.refuse(from, m, INVALID, "Monitor match rules must be strings");
+            };
+            let Some(rule) = Rule::parse(&text) else {
+                return self.refuse(from, m, "org.freedesktop.DBus.Error.MatchRuleInvalid", &text);
+            };
+            parsed.push((text, rule));
+        }
+
+        // Reply before changing the connection to receive-only monitor mode.
+        self.answer(from, m, "", vec![]);
+        let name = unique(from);
+        if let Some(peer) = self.peers.get_mut(&from) {
+            peer.monitor = true;
+            peer.said_hello = false;
+            peer.rules = parsed;
+        }
+        self.owner_changed(&name, Some(from), None);
+        let owned: Vec<String> = self
+            .names
+            .iter()
+            .filter(|(_, owners)| owners.iter().any(|owner| owner.peer == from))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in owned {
+            self.give_up(from, &name);
+        }
+    }
+
+    fn observe(&mut self, from: u32, m: &Message) {
+        if !self.peers.values().any(|peer| peer.monitor) {
+            return;
+        }
+        let texts = m.texts();
+        let sender = |name: &str| name == m.sender || m.sender != DRIVER && self.find(name) == Some(from);
+        let bytes = m.encode();
+        let out: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|(_, peer)| {
+                peer.monitor
+                    && (m.expects == 0 || peer.handles)
+                    && peer.rules.iter().any(|(_, rule)| rule.fits(m, &sender, &texts))
+            })
+            .map(|(id, _)| (*id, bytes.clone(), m.handles.clone()))
+            .collect();
+        self.out.extend(out);
     }
 }
 
