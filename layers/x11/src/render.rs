@@ -860,6 +860,9 @@ impl Server {
                 let mut mask = Surface::new(area.w(), area.h(), 32);
                 for (image, x, y, format) in all {
                     let part = Rect::new(x, y, image.w, image.h).meet(&area);
+                    if part.is_empty() {
+                        continue;
+                    }
                     for row in part.y0..part.y1 {
                         let from = &image.row(row - y)[(part.x0 - x) as usize..(part.x1 - x) as usize];
                         let to = &mut mask.row_mut(row - area.y0)[(part.x0 - area.x0) as usize..];

@@ -36,6 +36,7 @@ need linux-apps foot gdbus
 need xterm xterm xclip
 need again foot xterm
 need clipboard xterm xclip wl-copy
+need mousepad-copy mousepad
 need flameshot flameshot wl-paste
 need x11-compare Xvfb
 if cc -O2 -Wall -Werror -o target/apps/hidden testing/apps/hidden.c -lX11 2>/dev/null; then

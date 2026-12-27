@@ -32,6 +32,7 @@ pub struct Types {
     actions: u32,
     /// Used up; the protocol allows no second time.
     number: u32,
+    used_for: Option<Kind>,
 }
 
 /// What an app offers.
@@ -146,7 +147,9 @@ impl State {
         let number = self.clipboard.last_source;
         if let Source::Data(s) = &source {
             if let Some(t) = s.data::<Mutex<Types>>() {
-                t.lock().unwrap().number = number;
+                let mut t = t.lock().unwrap();
+                t.number = number;
+                t.used_for = Some(kind);
             }
         }
         self.clipboard.sources.insert(number, source);
@@ -401,11 +404,16 @@ impl Dispatch<WlDataDevice, ()> for State {
             return;
         };
         let Some(types) = source.data::<Mutex<Types>>() else { return };
-        let (names, used) = {
+        let (names, number, used_for) = {
             let t = types.lock().unwrap();
-            (t.names.clone(), t.number != 0)
+            (t.names.clone(), t.number, t.used_for)
         };
-        if used {
+        if number != 0 {
+            let same_selection = used_for == Some(kind)
+                && matches!(state.clipboard.sources.get(&number), Some(Source::Data(current)) if current.id() == source.id());
+            if same_selection && allowed {
+                return;
+            }
             return device.post_error(wl_data_device::Error::UsedSource, "source was used before");
         }
         if !allowed {

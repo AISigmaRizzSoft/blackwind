@@ -7,7 +7,7 @@ use bwos::unix::Watch;
 use bwos::{Access, SharedMemory};
 use bwwm::output::{Input, Show, FRAMES};
 use bwwm::scene::Card;
-use std::io::{Error, Result};
+use std::io::{Error, ErrorKind, Result};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use x11rb::connection::{Connection, RequestConnection};
@@ -500,6 +500,9 @@ pub fn run(desktop: Desktop, device: Option<&Path>) -> Result<()> {
         }
     })();
     if let Err(e) = result {
+        if e.kind() == ErrorKind::BrokenPipe {
+            return Ok(());
+        }
         return v.crash(&format!("{e}"));
     }
     Ok(())

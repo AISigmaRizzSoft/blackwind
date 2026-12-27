@@ -167,7 +167,11 @@ struct App;
 
 impl ClientData for App {
     fn initialized(&self, _: ClientId) {}
-    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+    fn disconnected(&self, id: ClientId, reason: DisconnectReason) {
+        if let DisconnectReason::ProtocolError(error) = reason {
+            eprintln!("wayland: client {id:?} protocol error: {error:?}");
+        }
+    }
 }
 
 fn run(name: &str, device: Option<&Path>) -> Result<()> {

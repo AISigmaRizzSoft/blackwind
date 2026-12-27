@@ -1,0 +1,11 @@
+# Copy selected text in Mousepad and make sure it remains connected to Wayland.
+session: ../sessions/mousepad-copy.yaml
+steps:
+  - pause: 1000
+  - key-down: 29
+  - key: 30
+  - key: 46
+  - key-up: 29
+  - pause: 500
+  - wait-program: {name: app, state: starting}
+version: 1

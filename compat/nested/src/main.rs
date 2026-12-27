@@ -38,6 +38,10 @@ pub struct Desktop {
 /// Which frame of which memory.
 pub type Frame = (u32, u32);
 
+fn disconnected(e: Error, where_: &str) -> Error {
+    Error::new(e.kind(), format!("{where_}: {e}"))
+}
+
 const CTRL: [u32; 2] = [29, 97];
 const SHIFT: [u32; 2] = [42, 54];
 
@@ -53,15 +57,15 @@ impl Desktop {
 
     /// The window is there.
     pub fn ready(&mut self) -> Result<()> {
-        self.bus.ready().map_err(|e| Error::other(format!("systemb disconnected: {e}")))
+        self.bus.ready().map_err(|e| disconnected(e, "systemb disconnected"))
     }
 
     pub fn next(&self) -> Result<Option<Whole<Show>>> {
-        next_whole(&self.channel).map_err(|e| Error::other(format!("compositor disconnected: {e}")))
+        next_whole(&self.channel).map_err(|e| disconnected(e, "compositor disconnected"))
     }
 
     pub fn send(&self, input: Input) -> Result<()> {
-        self.channel.send(&encode(&input), &[]).map_err(|e| Error::other(format!("compositor disconnected: {e}")))
+        self.channel.send(&encode(&input), &[]).map_err(|e| disconnected(e, "compositor disconnected"))
     }
 
     /// True if the user wants to change who gets all keys.
@@ -108,11 +112,11 @@ impl Desktop {
     pub fn wait(&mut self, other: &dyn Source, other_writable: bool) -> Result<bool> {
         let other = Wait { source: other, readable: true, writable: other_writable };
         let ready = wait(&[Wait::read(self.bus.source()), Wait::read(&self.channel), other], None)
-            .map_err(|e| Error::other(format!("session connection ended: {e}")))?;
-        while let Some(call) = self.bus.next_call().map_err(|e| Error::other(format!("systemb disconnected: {e}")))? {
+            .map_err(|e| disconnected(e, "session connection ended"))?;
+        while let Some(call) = self.bus.next_call().map_err(|e| disconnected(e, "systemb disconnected"))? {
             self.bus
                 .reply(&call, Err("no methods here".into()))
-                .map_err(|e| Error::other(format!("systemb disconnected: {e}")))?;
+                .map_err(|e| disconnected(e, "systemb disconnected"))?;
         }
         Ok(ready[2])
     }

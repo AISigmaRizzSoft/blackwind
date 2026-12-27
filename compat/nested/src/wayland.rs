@@ -566,6 +566,9 @@ pub fn run(mut desktop: Desktop, device: Option<&Path>) -> Result<()> {
         }
     })();
     if let Err(e) = result {
+        if e.kind() == ErrorKind::BrokenPipe {
+            return Ok(());
+        }
         return v.crash(&format!("{e}"), &qh, &mut queue);
     }
     Ok(())
