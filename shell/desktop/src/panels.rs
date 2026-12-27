@@ -237,6 +237,11 @@ impl Desktop {
                 kind = Kind::Workspaces(vec![]);
                 row
             }
+            Part::Audio => {
+                let button = ui.button("♪");
+                ui.set_label(button, "Audio (CRUDE)");
+                button
+            }
             Part::App(id) => {
                 let app = self.apps.iter().find(|a| a.id == *id);
                 if app.is_none() && !editing {
@@ -475,12 +480,32 @@ impl Desktop {
         let work = self.clear_at(spot);
         let (x, y) = match spot {
             Spot::Above(x, y) => (x, y - h),
-            Spot::Beside(Edge::Bottom, a) => (a.x, a.y - GAP - h),
-            Spot::Beside(Edge::Top, a) => (a.x, a.bottom() + GAP),
-            Spot::Beside(Edge::Left, a) => (a.right() + GAP, a.y),
-            Spot::Beside(Edge::Right, a) => (a.x - GAP - w, a.y),
+            Spot::Beside(Edge::Bottom, a) => (a.right() - w, a.y - GAP - h),
+            Spot::Beside(Edge::Top, a) => (a.right() - w, a.bottom() + GAP),
+            Spot::Beside(Edge::Left, a) => (a.right() + GAP, a.bottom() - h),
+            Spot::Beside(Edge::Right, a) => (a.x - GAP - w, a.bottom() - h),
         };
-        (x.min(work.right() - w - GAP).max(work.x), y.min(work.bottom() - h).max(work.y))
+        (x.min(work.right() - w - GAP).max(work.x + GAP), y.min(work.bottom() - h - GAP).max(work.y + GAP))
+    }
+
+    /// Center a popup over its panel part, keeping it inside the monitor.
+    pub fn centered_corner(&self, spot: Spot, (w, h): (i32, i32)) -> (i32, i32) {
+        let work = self.clear_at(spot);
+        let (x, y) = match spot {
+            Spot::Above(x, y) => (x - w / 2, y - h),
+            Spot::Beside(edge, a) => {
+                let center = if edge.is_vertical() { a.y + a.h / 2 } else { a.x + a.w / 2 };
+                let along = if edge.is_vertical() { center - h / 2 } else { center - w / 2 };
+                match edge {
+                    Edge::Bottom => (along, a.y - GAP - h),
+                    Edge::Top => (along, a.bottom() + GAP),
+                    Edge::Left => (a.right() + GAP, along),
+                    Edge::Right => (a.x - GAP - w, along),
+                }
+            }
+        };
+        (x.clamp(work.x + GAP, (work.right() - w - GAP).max(work.x + GAP)),
+         y.clamp(work.y + GAP, (work.bottom() - h - GAP).max(work.y + GAP)))
     }
 
     pub fn panel_action(&mut self, panel: usize, action: Action) -> Result<()> {
@@ -548,6 +573,7 @@ impl Desktop {
                 let entries = self.session_entries(self.panels[panel].monitor);
                 self.open_menu(spot, entries)
             }
+            Part::Audio => self.open_audio(spot),
             Part::App(app) if !menu => self.start(&app),
             Part::App(app) => {
                 let entries =

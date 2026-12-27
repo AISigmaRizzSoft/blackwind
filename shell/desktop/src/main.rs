@@ -49,6 +49,7 @@ use shots::Shots;
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Result};
 use std::rc::Rc;
+use std::process::Command;
 use std::time::{Duration, Instant};
 use tray::{Icon, Tray};
 use update::Updates;
@@ -119,6 +120,7 @@ enum Do {
     Lock,
     /// Go on as the installed version, without ending the session.
     Update,
+    AudioMute,
     AskToLogOut,
     LogOut,
     /// Tell a program that this entry was chosen in the menu of its icon.
@@ -160,6 +162,8 @@ struct Launcher {
 struct Menu {
     window: u32,
     entries: Vec<(Id, Do)>,
+    volume: Option<Id>,
+    audio_label: Option<Id>,
 }
 
 struct Switcher {
@@ -249,6 +253,56 @@ fn number(v: &Value, key: &str) -> u32 {
 }
 
 impl Desktop {
+    fn audio_status() -> Option<(u8, bool)> {
+        let out = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
+        if !out.status.success() { return None; }
+        let line = String::from_utf8_lossy(&out.stdout);
+        let mut words = line.split_whitespace();
+        words.next()?;
+        let volume = (words.next()?.parse::<f64>().ok()? * 100.0).round().clamp(0.0, 150.0) as u8;
+        Some((volume, line.contains("[MUTED]")))
+    }
+
+    fn audio_set(args: &[&str]) -> Result<()> {
+        match Command::new("wpctl").args(args).status() {
+            Ok(status) if status.success() => Ok(()),
+            Ok(_) => { eprintln!("shell: wpctl failed"); Ok(()) }
+            Err(e) => { eprintln!("shell: can't run wpctl: {e}"); Ok(()) }
+        }
+    }
+
+    fn open_audio(&mut self, spot: Spot) -> Result<()> {
+        self.close_menu()?;
+        let status = Self::audio_status();
+        let window = self.s.open("Audio (CRUDE)", 260, 160)?;
+        let ui = self.s.ui(window);
+        ui.set_class(ui.root(), "menu", true);
+        ui.set_class(ui.root(), "audio", true);
+        let page = ui.column(8.0);
+        ui.add(ui.root(), page);
+        let title = ui.text("Audio · CRUDE");
+        ui.add(page, title);
+        let value = status.map_or_else(|| "Volume unavailable (wpctl)".to_owned(), |(v, m)| {
+            if m { "Muted".to_owned() } else { format!("Volume: {v}%") }
+        });
+        let label = ui.text(&value);
+        ui.add(page, label);
+        let slider = ui.slider(0.0, 150.0, 1.0, status.map_or(50.0, |(v, _)| v as f64));
+        ui.set_label(slider, "Volume");
+        ui.set_enabled(slider, status.is_some());
+        ui.add(page, slider);
+        let row = ui.row(8.0);
+        let mute = ui.button(if status.is_some_and(|(_, m)| m) { "Unmute" } else { "Mute" });
+        ui.set_label(mute, "Toggle mute");
+        ui.add(row, mute);
+        ui.add(page, row);
+        let (_, (w, h)) = ui.wanted_size();
+        let (x, y) = self.centered_corner(spot, (w as i32, h as i32));
+        self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true, hides: 0, held: false })?;
+        self.menu = Some(Menu { window, entries: vec![(mute, Do::AudioMute)], volume: Some(slider), audio_label: Some(label) });
+        self.spot = spot;
+        Ok(())
+    }
     fn new(s: Session, monitors: Monitors, fixed_clock: Option<String>, memory: Memory) -> Result<Desktop> {
         let screen = Area::from(monitors.main().place());
         let mut d = Desktop {
@@ -645,7 +699,7 @@ impl Desktop {
         self.s.resize(window, w as u32, h as u32)?;
         let (x, y) = self.corner(spot, (w as i32, h as i32));
         self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true, hides: 0, held: false })?;
-        self.menu = Some(Menu { window, entries: list });
+        self.menu = Some(Menu { window, entries: list, volume: None, audio_label: None });
         self.spot = spot;
         Ok(())
     }
@@ -699,6 +753,7 @@ impl Desktop {
                 self.open_menu(self.spot, entries)
             }
             Do::Update => soft(self.s.call("systemb", "update", map([]))).map(drop),
+            Do::AudioMute => Self::audio_set(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]),
             Do::LogOut => self.log_out(),
             Do::Choose(icon, entry) => {
                 let body = map([("id", icon.id.into()), ("entry", entry.into())]);
@@ -1035,11 +1090,33 @@ impl Desktop {
                 _ => {}
             }
         } else if let Some(m) = self.menu.as_ref().filter(|m| m.window == window) {
-            if let Action::Clicked(id) = action {
-                let what = m.entries.iter().find(|e| e.0 == id).map(|e| e.1.clone());
-                self.close_menu()?;
-                self.close_launcher()?;
-                self.carry_out(what.unwrap_or(Do::Nothing))?;
+            let volume = m.volume;
+            let audio_label = m.audio_label;
+            match action {
+                Action::Changed(id) if Some(id) == volume => {
+                    let value = self.s.ui(window).value(id).round().clamp(0.0, 150.0) as u8;
+                    let target = format!("{value}%");
+                    Self::audio_set(&["set-volume", "@DEFAULT_AUDIO_SINK@", &target])?;
+                }
+                Action::Clicked(id) => {
+                    let what = m.entries.iter().find(|e| e.0 == id).map(|e| e.1.clone());
+                    if matches!(&what, Some(Do::AudioMute)) {
+                        Self::audio_set(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])?;
+                        if let Some(label) = audio_label {
+                            let status = Self::audio_status();
+                            let value = status.map_or_else(|| "Volume unavailable (wpctl)".to_owned(), |(v, muted)| {
+                                if muted { "Muted".to_owned() } else { format!("Volume: {v}%") }
+                            });
+                            self.s.ui(window).set_text(label, &value);
+                            self.s.ui(window).set_label(id, if status.is_some_and(|(_, muted)| muted) { "Unmute" } else { "Mute" });
+                        }
+                        return Ok(());
+                    }
+                    self.close_menu()?;
+                    self.close_launcher()?;
+                    self.carry_out(what.unwrap_or(Do::Nothing))?;
+                }
+                _ => {}
             }
         } else if let Some(s) = self.switcher.as_ref().filter(|s| s.window == window) {
             if let Action::Clicked(id) = action {

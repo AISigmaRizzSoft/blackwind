@@ -66,6 +66,8 @@ window.launcher button:hover { background: @control }
 window.launcher button.chosen { background: alpha(@accent, 0.38) }
 
 window.menu { padding: 5px; border-radius: 10px }
+window.audio { padding: 14px; border-radius: 12px; min-width: 260px; min-height: 165px }
+window.audio scale { min-width: 220px }
 window.menu button { background: transparent; padding: 6px 12px; outline-offset: -2px }
 window.menu button:hover, window.menu button:focus { background: @control }
 

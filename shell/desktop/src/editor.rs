@@ -83,6 +83,7 @@ fn name_of(part: &Part) -> &str {
         Part::Space => "Space",
         Part::Tray => "Tray",
         Part::Workspaces => "Workspaces",
+        Part::Audio => "Audio (CRUDE)",
         Part::App(id) => id,
     }
 }

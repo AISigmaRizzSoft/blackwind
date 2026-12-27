@@ -61,13 +61,15 @@ pub enum Part {
     Tray,
     /// A number for each workspace of the monitor, to go there.
     Workspaces,
+    /// Setup-specific PipeWire volume control.
+    Audio,
     /// Starts an app, by its id.
     App(String),
 }
 
 impl Part {
     /// Those that need nothing else, with their names in files.
-    pub const PLAIN: [(&str, Part); 7] = [
+    pub const PLAIN: [(&str, Part); 8] = [
         ("launcher", Part::Launcher),
         ("windows", Part::Windows),
         ("clock", Part::Clock),
@@ -75,6 +77,7 @@ impl Part {
         ("space", Part::Space),
         ("tray", Part::Tray),
         ("workspaces", Part::Workspaces),
+        ("audio", Part::Audio),
     ];
 }
 
@@ -120,7 +123,7 @@ pub struct Panel {
 
 /// What a new user gets.
 pub fn standard() -> Vec<Panel> {
-    let parts = vec![Part::Launcher, Part::Workspaces, Part::Windows, Part::Tray, Part::Clock, Part::Session];
+    let parts = vec![Part::Launcher, Part::Workspaces, Part::Windows, Part::Tray, Part::Audio, Part::Clock, Part::Session];
     vec![Panel { edge: Edge::Bottom, monitor: On::Main, full: true, hides: false, parts }]
 }
 
