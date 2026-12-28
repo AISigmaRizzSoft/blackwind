@@ -5,7 +5,7 @@ session: ../sessions/flameshot.yaml
 steps:
   - wait-window: One
   - pause: 2000
-  - move: [974, 580]
+  - move: [939, 580]
   - click: left
   - wait-focus: Screenshot
   # Too early to be meant doesn't count.
