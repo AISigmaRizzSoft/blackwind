@@ -231,7 +231,7 @@ fn load_custom_accents() -> Vec<String> {
 }
 
 fn save_custom_accents(colors: &[String]) -> Result<()> {
-    let path = custom_accents_path().ok_or_else(|| Error::other("neither XDG_CONFIG_HOME nor HOME is set"))?;
+    let path = custom_accents_path().ok_or_else(|| Error::other("there is no home folder"))?;
     let folder = path.parent().ok_or_else(|| Error::other("can't find the settings folder"))?;
     std::fs::create_dir_all(folder)?;
     let next = path.with_extension(format!("{}", std::process::id()));

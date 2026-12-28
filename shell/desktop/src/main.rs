@@ -265,6 +265,14 @@ impl Desktop {
         Some((volume, line.contains("[MUTED]")))
     }
 
+    fn audio_text(status: Option<(u8, bool)>) -> String {
+        match status {
+            None => "Volume unavailable (wpctl)".into(),
+            Some((_, true)) => "Muted".into(),
+            Some((v, false)) => format!("Volume: {v}%"),
+        }
+    }
+
     fn audio_set(args: &[&str]) -> Result<()> {
         match Command::new("wpctl").args(args).status() {
             Ok(status) if status.success() => Ok(()),
@@ -290,16 +298,7 @@ impl Desktop {
         ui.add(ui.root(), page);
         let title = ui.text("Audio · CRUDE");
         ui.add(page, title);
-        let value = status.map_or_else(
-            || "Volume unavailable (wpctl)".to_owned(),
-            |(v, m)| {
-                if m {
-                    "Muted".to_owned()
-                } else {
-                    format!("Volume: {v}%")
-                }
-            },
-        );
+        let value = Self::audio_text(status);
         let label = ui.text(&value);
         ui.add(page, label);
         let slider = ui.slider(0.0, 150.0, 1.0, status.map_or(50.0, |(v, _)| v as f64));
@@ -1128,6 +1127,10 @@ impl Desktop {
                     let value = self.s.ui(window).value(id).round().clamp(0.0, 150.0) as u8;
                     let target = format!("{value}%");
                     Self::audio_set(&["set-volume", "@DEFAULT_AUDIO_SINK@", &target])?;
+                    if let Some(label) = audio_label {
+                        // What it really is now, which may still be muted.
+                        self.s.ui(window).set_text(label, &Self::audio_text(Self::audio_status()));
+                    }
                 }
                 Action::Clicked(id) => {
                     let what = m.entries.iter().find(|e| e.0 == id).map(|e| e.1.clone());
@@ -1135,16 +1138,7 @@ impl Desktop {
                         Self::audio_set(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])?;
                         if let Some(label) = audio_label {
                             let status = Self::audio_status();
-                            let value = status.map_or_else(
-                                || "Volume unavailable (wpctl)".to_owned(),
-                                |(v, muted)| {
-                                    if muted {
-                                        "Muted".to_owned()
-                                    } else {
-                                        format!("Volume: {v}%")
-                                    }
-                                },
-                            );
+                            let value = Self::audio_text(status);
                             self.s.ui(window).set_text(label, &value);
                             self.s
                                 .ui(window)
