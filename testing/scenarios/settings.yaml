@@ -5,8 +5,15 @@ steps:
   - wait-focus: Settings
   - expect-screen: opened
 
-  # Everything works from the keyboard. Tab, Tab, Space: light style.
+  # Everything works from the keyboard. Over the button to close to the last page.
   - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 57
+  # Light style.
   - key: 15
   - key: 57
   - expect-screen: light
@@ -28,7 +35,15 @@ steps:
   - key: 57
   - expect-screen: dark-again
 
-  # Tab to the entry, which scrolls into view, and type "Ab ".
+  # Back to the page for input, on to the entry, and type "Ab ".
+  - key-down: 42
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key-up: 42
+  - key: 57
+  - key: 15
   - key: 15
   - key: 15
   - key: 15
@@ -102,7 +117,8 @@ steps:
   - key: 111
   - expect-screen: emptied
 
-  # Super+M: maximize. The window lays itself out again.
+  # Super+M: maximize. The window lays itself out again, and is wide enough for the
+  # larger text afterwards.
   - key-down: 125
   - key: 50
   - key-up: 125
@@ -110,7 +126,7 @@ steps:
   - key-down: 125
   - key: 50
   - key-up: 125
-  - expect-screen: emptied
+  - expect-screen: restored
 
   # The mouse: drag by the header, scroll, use the slider.
   - move: [300, 40]
@@ -122,9 +138,14 @@ steps:
   - move: [300, 250]
   - scroll: [0, -20]
   - expect-screen: scrolled
-  - move: [340, 250]
+  # The slider is on the last page.
+  - move: [545, 100]
+  - click: left
+  - pause: 200
+  - expect-screen: look
+  - move: [437, 391]
   - press: left
-  - move: [100, 250]
+  - move: [200, 391]
   - release: left
   - expect-screen: small
   # At the end of the page: front ends for other apps.
@@ -134,20 +155,20 @@ steps:
   - click: left
   - expect-screen: front-ends
   # The scroll bar, by its middle, and by a click above it.
-  - move: [594, 350]
+  - move: [616, 373]
   - press: left
-  - move: [594, 250]
+  - move: [616, 273]
   - release: left
   - expect-screen: bar-dragged
-  - move: [594, 100]
+  - move: [616, 130]
   - click: left
   - expect-screen: bar-clicked
   # Its corner, from just outside. It doesn't get too small for what is in it.
-  - move: [603, 472]
+  - move: [623, 472]
   - expect-pointer: corner
   - press: left
   - wait-drag: Settings
-  - move: [630, 440]
+  - move: [636, 440]
   - expect-screen: resized
   - release: left
   - move: [605, 40]

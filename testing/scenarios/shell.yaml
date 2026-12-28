@@ -92,11 +92,13 @@ steps:
   - wait-focus: Settings
   - expect-screen: settings
   # Light mode, for the shell as well.
-  - move: [693, 241]
+  - move: [646, 184]
+  - click: left
+  - move: [694, 332]
   - click: left
   - expect-screen: light
   # Maximized from the menu of its window button, up to the panel.
-  - move: [560, 580]
+  - move: [507, 580]
   - click: right
   - wait-window: Menu
   - key: 108

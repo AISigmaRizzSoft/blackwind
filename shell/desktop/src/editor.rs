@@ -118,15 +118,18 @@ fn build(ui: &mut Ui) -> (Vec<(Id, Part)>, Widgets) {
         let line = dim(ui, line);
         ui.add(page, line);
     }
-    let row = ui.row(6.0);
     let mut chips = vec![];
-    for (_, part) in Part::PLAIN {
-        let chip = ui.button(name_of(&part));
-        ui.set_draggable(chip, true);
-        ui.add(row, chip);
-        chips.push((chip, part));
+    // All in one row wouldn't fit on a small monitor.
+    for parts in Part::PLAIN.chunks(4) {
+        let row = ui.row(6.0);
+        for (_, part) in parts {
+            let chip = ui.button(name_of(part));
+            ui.set_draggable(chip, true);
+            ui.add(row, chip);
+            chips.push((chip, part.clone()));
+        }
+        ui.add(page, row);
     }
-    ui.add(page, row);
 
     let line = |ui: &mut Ui, card: Id| {
         let row = ui.row(6.0);

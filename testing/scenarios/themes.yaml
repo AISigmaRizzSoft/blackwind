@@ -2,8 +2,12 @@
 session: ../sessions/themes.yaml
 steps:
   - wait-focus: Settings
+  - move: [549, 124]
+  - click: left
   - move: [400, 300]
-  - scroll: [0, 30]
+  - pause: 200
+  - scroll: [0, 60]
+  - pause: 200
   - expect-screen: list
   - move: [295, 208]
   - click: left

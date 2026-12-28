@@ -8,12 +8,10 @@ steps:
   - key-up: 125
   - wait-window: Notification
   - expect-screen: none
-  - move: [500, 300]
-  - scroll: [0, 75]
-  - pause: 200
-  - scroll: [0, -10]
+  - move: [547, 124]
+  - click: left
   - pause: 300
-  - move: [640, 383]
+  - move: [645, 351]
   - click: left
   # "term". The app has another name for its window.
   - key: 20

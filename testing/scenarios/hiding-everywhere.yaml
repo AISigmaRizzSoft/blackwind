@@ -15,7 +15,7 @@ steps:
   - wait-focus: Edit panels
   - pause: 300
   - expect-screen: editing
-  - move: [1368, 380]
+  - move: [1286, 401]
   - click: left
   - pause: 700
   - expect-screen: stays

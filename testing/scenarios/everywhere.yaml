@@ -23,7 +23,7 @@ steps:
   - key: 28
   - wait-focus: Edit panels
   - expect-screen: editing
-  - move: [990, 181]
+  - move: [1074, 160]
   - press: left
   - move: [300, 500]
   - move: [100, 519]
