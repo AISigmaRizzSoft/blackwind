@@ -480,6 +480,8 @@ impl Desktop {
         let work = self.clear_at(spot);
         let (x, y) = match spot {
             Spot::Above(x, y) => (x, y - h),
+            // At the pointer.
+            Spot::Beside(Edge::Top, a) if a.w == 0 => (a.x, a.bottom() + GAP),
             Spot::Beside(Edge::Bottom, a) => (a.right() - w, a.y - GAP - h),
             Spot::Beside(Edge::Top, a) => (a.right() - w, a.bottom() + GAP),
             Spot::Beside(Edge::Left, a) => (a.right() + GAP, a.bottom() - h),
