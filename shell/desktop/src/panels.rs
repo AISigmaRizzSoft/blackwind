@@ -504,8 +504,10 @@ impl Desktop {
                 }
             }
         };
-        (x.clamp(work.x + GAP, (work.right() - w - GAP).max(work.x + GAP)),
-         y.clamp(work.y + GAP, (work.bottom() - h - GAP).max(work.y + GAP)))
+        (
+            x.clamp(work.x + GAP, (work.right() - w - GAP).max(work.x + GAP)),
+            y.clamp(work.y + GAP, (work.bottom() - h - GAP).max(work.y + GAP)),
+        )
     }
 
     pub fn panel_action(&mut self, panel: usize, action: Action) -> Result<()> {

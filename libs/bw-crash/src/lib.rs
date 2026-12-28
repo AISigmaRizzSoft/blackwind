@@ -52,6 +52,7 @@ fn rect(p: &mut [u32], stride: usize, x: usize, y: usize, w: usize, h: usize, co
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn text(p: &mut [u32], stride: usize, height: usize, x: usize, y: usize, value: &str, scale: usize, color: u32) {
     let mut at = x;
     for ch in value.chars() {

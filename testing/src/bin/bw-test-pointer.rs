@@ -62,9 +62,13 @@ impl Screen {
         }
     }
 
-    /// It ends in a different place each time.
+    /// It ends in a different place each time. Going back to the left quickly would be a
+    /// shake, which makes the pointer larger.
     fn move_around(&self, y: i32) -> Res {
-        (0..50).try_for_each(|i| self.send(Input::Pointer { x: 100 + i, y }))
+        std::thread::sleep(Duration::from_millis(400));
+        self.send(Input::Pointer { x: 100, y })?;
+        std::thread::sleep(Duration::from_millis(400));
+        (1..50).try_for_each(|i| self.send(Input::Pointer { x: 100 + i, y }))
     }
 
     /// The frame is what the compositor says that the screen looks like.

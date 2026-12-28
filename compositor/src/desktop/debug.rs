@@ -162,6 +162,7 @@ fn fingerprint(lines: &[String]) -> u32 {
         .fold(0x811c_9dc5, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fill(pixels: &mut [u32], stride: usize, height: usize, x: usize, y: usize, w: usize, h: usize, color: u32) {
     for row in y.min(height)..y.saturating_add(h).min(height) {
         let start = row * stride + x.min(stride);
@@ -170,6 +171,7 @@ fn fill(pixels: &mut [u32], stride: usize, height: usize, x: usize, y: usize, w:
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn text(pixels: &mut [u32], stride: usize, height: usize, x: usize, y: usize, value: &str, scale: usize, color: u32) {
     let mut at = x;
     for ch in value.chars() {

@@ -2391,6 +2391,15 @@ impl Desktop {
         }
     }
 
+    /// When the pointer gets its usual size again.
+    pub fn shrinks_at(&self) -> Option<Instant> {
+        self.shake.map(|(until, _)| until)
+    }
+
+    pub fn end_shake(&mut self) {
+        self.shake.take_if(|(until, _)| *until <= Instant::now());
+    }
+
     /// Whether the pointer went into another window, which selects that one after a
     /// while if the user likes that.
     fn watch_hover(&mut self) {

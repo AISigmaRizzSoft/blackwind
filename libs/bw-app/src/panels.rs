@@ -123,7 +123,8 @@ pub struct Panel {
 
 /// What a new user gets.
 pub fn standard() -> Vec<Panel> {
-    let parts = vec![Part::Launcher, Part::Workspaces, Part::Windows, Part::Tray, Part::Audio, Part::Clock, Part::Session];
+    let parts =
+        vec![Part::Launcher, Part::Workspaces, Part::Windows, Part::Tray, Part::Audio, Part::Clock, Part::Session];
     vec![Panel { edge: Edge::Bottom, monitor: On::Main, full: true, hides: false, parts }]
 }
 

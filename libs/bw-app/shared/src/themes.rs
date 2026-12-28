@@ -14,14 +14,14 @@ const MAX_TEXT: u64 = 256 << 10;
 
 /// Layouts that come with BlackWind. They leave colors and wallpaper alone.
 const BUILT_IN: [(&str, &str); 3] = [
-    ("Classic", "panels: [{edge: bottom, parts: [launcher, windows, tray, clock, session]}]"),
+    ("Classic", "panels: [{edge: bottom, parts: [launcher, windows, tray, audio, clock, session]}]"),
     (
         "Dock",
         "panels:
-          - {edge: top, parts: [session, space, clock, space, tray]}
+          - {edge: top, parts: [session, space, clock, space, tray, audio]}
           - {edge: bottom, length: fit, parts: [launcher, windows]}",
     ),
-    ("Sidebar", "panels: [{edge: left, parts: [launcher, windows, tray, clock, session]}]"),
+    ("Sidebar", "panels: [{edge: left, parts: [launcher, windows, tray, audio, clock, session]}]"),
 ];
 
 fn themes() -> Result<PathBuf> {

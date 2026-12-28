@@ -48,8 +48,8 @@ use panels::{Area, Panel, Spot};
 use shots::Shots;
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Result};
-use std::rc::Rc;
 use std::process::Command;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tray::{Icon, Tray};
 use update::Updates;
@@ -255,7 +255,9 @@ fn number(v: &Value, key: &str) -> u32 {
 impl Desktop {
     fn audio_status() -> Option<(u8, bool)> {
         let out = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
-        if !out.status.success() { return None; }
+        if !out.status.success() {
+            return None;
+        }
         let line = String::from_utf8_lossy(&out.stdout);
         let mut words = line.split_whitespace();
         words.next()?;
@@ -266,8 +268,14 @@ impl Desktop {
     fn audio_set(args: &[&str]) -> Result<()> {
         match Command::new("wpctl").args(args).status() {
             Ok(status) if status.success() => Ok(()),
-            Ok(_) => { eprintln!("shell: wpctl failed"); Ok(()) }
-            Err(e) => { eprintln!("shell: can't run wpctl: {e}"); Ok(()) }
+            Ok(_) => {
+                eprintln!("shell: wpctl failed");
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("shell: can't run wpctl: {e}");
+                Ok(())
+            }
         }
     }
 
@@ -282,9 +290,16 @@ impl Desktop {
         ui.add(ui.root(), page);
         let title = ui.text("Audio · CRUDE");
         ui.add(page, title);
-        let value = status.map_or_else(|| "Volume unavailable (wpctl)".to_owned(), |(v, m)| {
-            if m { "Muted".to_owned() } else { format!("Volume: {v}%") }
-        });
+        let value = status.map_or_else(
+            || "Volume unavailable (wpctl)".to_owned(),
+            |(v, m)| {
+                if m {
+                    "Muted".to_owned()
+                } else {
+                    format!("Volume: {v}%")
+                }
+            },
+        );
         let label = ui.text(&value);
         ui.add(page, label);
         let slider = ui.slider(0.0, 150.0, 1.0, status.map_or(50.0, |(v, _)| v as f64));
@@ -299,7 +314,8 @@ impl Desktop {
         let (_, (w, h)) = ui.wanted_size();
         let (x, y) = self.centered_corner(spot, (w as i32, h as i32));
         self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true, hides: 0, held: false })?;
-        self.menu = Some(Menu { window, entries: vec![(mute, Do::AudioMute)], volume: Some(slider), audio_label: Some(label) });
+        self.menu =
+            Some(Menu { window, entries: vec![(mute, Do::AudioMute)], volume: Some(slider), audio_label: Some(label) });
         self.spot = spot;
         Ok(())
     }
@@ -603,7 +619,11 @@ impl Desktop {
         }
         if l.rows.is_empty() {
             let none = ui.text(if query.is_empty() {
-                if self.apps.is_empty() { "No apps" } else { "Nothing found" }
+                if self.apps.is_empty() {
+                    "No apps"
+                } else {
+                    "Nothing found"
+                }
             } else {
                 "Run command"
             });
@@ -1115,11 +1135,20 @@ impl Desktop {
                         Self::audio_set(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])?;
                         if let Some(label) = audio_label {
                             let status = Self::audio_status();
-                            let value = status.map_or_else(|| "Volume unavailable (wpctl)".to_owned(), |(v, muted)| {
-                                if muted { "Muted".to_owned() } else { format!("Volume: {v}%") }
-                            });
+                            let value = status.map_or_else(
+                                || "Volume unavailable (wpctl)".to_owned(),
+                                |(v, muted)| {
+                                    if muted {
+                                        "Muted".to_owned()
+                                    } else {
+                                        format!("Volume: {v}%")
+                                    }
+                                },
+                            );
                             self.s.ui(window).set_text(label, &value);
-                            self.s.ui(window).set_label(id, if status.is_some_and(|(_, muted)| muted) { "Unmute" } else { "Mute" });
+                            self.s
+                                .ui(window)
+                                .set_label(id, if status.is_some_and(|(_, muted)| muted) { "Unmute" } else { "Mute" });
                         }
                         return Ok(());
                     }

@@ -75,13 +75,10 @@ fn name_of(process: u32) -> String {
 
 /// The selected accent, as the sRGB triple required by the Settings portal.
 fn accent_rgb(accent: &str) -> (f64, f64, f64) {
-    let hex = bw_app::settings::ACCENTS
-        .iter()
-        .find(|(name, _)| *name == accent)
-        .map_or_else(
-            || bw_app::settings::custom_accent(accent).unwrap_or_else(|| bw_app::settings::ACCENTS[0].1.into()),
-            |(_, color)| (*color).into(),
-        );
+    let hex = bw_app::settings::ACCENTS.iter().find(|(name, _)| *name == accent).map_or_else(
+        || bw_app::settings::custom_accent(accent).unwrap_or_else(|| bw_app::settings::ACCENTS[0].1.into()),
+        |(_, color)| (*color).into(),
+    );
     let byte = |at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap_or(0) as f64 / 255.0;
     (byte(1), byte(3), byte(5))
 }
@@ -156,19 +153,24 @@ impl Portal {
                 }
             }
             ("ReadAll", "as") if m.interface == SETTINGS => {
-                let namespaces = m.argument(0).map(|a| a.list().iter().map(|n| n.text().to_owned()).collect::<Vec<_>>()).unwrap_or_default();
+                let namespaces = m
+                    .argument(0)
+                    .map(|a| a.list().iter().map(|n| n.text().to_owned()).collect::<Vec<_>>())
+                    .unwrap_or_default();
                 let selected = includes_namespace(&namespaces, "org.freedesktop.appearance");
                 let settings = bw_app::Settings::load();
-                let body = w().array('{', |w| {
-                    if selected {
-                        w.structure().string("org.freedesktop.appearance").array('{', |w| {
-                            let w = w.entry("color-scheme", "u").u32(if settings.dark { 1 } else { 2 });
-                            write_accent(w.entry("accent-color", "(ddd)"), accent_rgb(&settings.accent))
-                        })
-                    } else {
-                        w
-                    }
-                }).done();
+                let body = w()
+                    .array('{', |w| {
+                        if selected {
+                            w.structure().string("org.freedesktop.appearance").array('{', |w| {
+                                let w = w.entry("color-scheme", "u").u32(if settings.dark { 1 } else { 2 });
+                                write_accent(w.entry("accent-color", "(ddd)"), accent_rgb(&settings.accent))
+                            })
+                        } else {
+                            w
+                        }
+                    })
+                    .done();
                 broker.answer(from, m, "a{sa{sv}}", body);
             }
             ("Screenshot", "sa{sv}") if [SCREENSHOT, ""].contains(&&*m.interface) => {

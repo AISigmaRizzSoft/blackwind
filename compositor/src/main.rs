@@ -364,6 +364,7 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
             (desktop, output, bus) = (all.desktop, all.output, all.bus);
         }
         desktop.select_hovered();
+        desktop.end_shake();
         desktop.watch_panels();
         desktop.go_on_unseen();
         desktop.watch_idle();
@@ -405,6 +406,7 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
             .chain(desktop.panels_at())
             .chain(desktop.unseen_at())
             .chain(desktop.locks_at())
+            .chain(desktop.shrinks_at())
             .min();
         let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));
         let (ids, mut waits): (Vec<u32>, Vec<Wait>) = desktop.sources().map(|(id, s)| (id, Wait::read(s))).unzip();

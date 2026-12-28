@@ -3,7 +3,8 @@ session: ../sessions/tray.yaml
 steps:
   - expect-screen: icons
   # The first one does something of its own when clicked.
-  - move: [543, 580]
+  - pause: 1500
+  - move: [513, 580]
   - click: left
   - expect-screen: clicked
   - click: right
@@ -18,7 +19,7 @@ steps:
   - key: 28
   - wait-no-window: Menu
   # The second one has nothing but the menu.
-  - move: [573, 580]
+  - move: [543, 580]
   - click: left
   - wait-focus: Menu
   - key: 108
@@ -34,9 +35,10 @@ steps:
   - expect-screen: own
   # The shell has to get everything again when it restarts.
   - call: {program: systemb, member: kill, name: shell}
+  - pause: 1500
   - expect-screen: attention
   # And everything goes when the app does.
-  - move: [543, 580]
+  - move: [513, 580]
   - click: right
   - wait-focus: Menu
   - key: 103

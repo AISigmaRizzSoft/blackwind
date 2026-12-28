@@ -2,7 +2,7 @@
 //! Who is on the bus, what they are called, and who gets which message.
 //!
 //! Nothing here does input or output, so that it can be tested on its own.
-use crate::wire::{CALL, ERROR, Handles, Message, NO_REPLY, REPLY, SIGNAL, Writer, is_bus_name};
+use crate::wire::{is_bus_name, Handles, Message, Writer, CALL, ERROR, NO_REPLY, REPLY, SIGNAL};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const DRIVER: &str = "org.freedesktop.DBus";
