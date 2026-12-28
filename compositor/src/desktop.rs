@@ -878,6 +878,11 @@ impl Desktop {
         self.active.map(|_| self.pointer)
     }
 
+    /// The number of the monitor that the pointer is on.
+    pub fn pointer_monitor(&self) -> usize {
+        self.monitors.at(self.pointer.0, self.pointer.1)
+    }
+
     /// Where the pointer is and what it looks like.
     pub fn pointer(&self) -> ((i32, i32), Look) {
         let look = match (&self.drag, &self.carry) {

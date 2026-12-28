@@ -4,6 +4,23 @@ steps:
   - wait-window: Native
   - wait-focus: Wayland
   - expect-screen: opened
+  # The launcher opens where the pointer is: in the middle without a panel, or by its button.
+  - move: [30, 100]
+  - key: 125
+  - wait-focus: Launcher
+  - pause: 300
+  - expect-screen: launcher
+  - key: 125
+  - wait-no-window: Launcher
+  - move: [900, 130]
+  - key: 125
+  - wait-focus: Launcher
+  - pause: 300
+  - expect-screen: launcher-main
+  - key: 125
+  - wait-no-window: Launcher
+  - wait-focus: Wayland
+  - move: [30, 100]
   # Maximized on this one, where no panel is.
   - key-down: 125
   - key: 50

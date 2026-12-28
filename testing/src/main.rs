@@ -372,6 +372,13 @@ fn main() {
         eprintln!("usage: bwtest [--update] SCENARIO.yaml...");
         std::process::exit(2);
     }
+    // Scenarios are the same whatever desktop this is started from, and have nothing to do
+    // with it. Sessions say themselves what their programs need.
+    let outside = ["DISPLAY", "WAYLAND_DISPLAY", "WIN32_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS"];
+    let habits = ["XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "QT_QPA_PLATFORMTHEME", "XDG_ACTIVATION_TOKEN"];
+    let keys = ["XKB_DEFAULT_LAYOUT", "XKB_DEFAULT_VARIANT", "XKB_DEFAULT_OPTIONS", "XKB_DEFAULT_MODEL"];
+    let all = outside.iter().chain(&habits).chain(&keys);
+    all.chain(&["KNIGHT_FONTS", "DESKTOP_STARTUP_ID"]).for_each(|name| std::env::remove_var(name));
     let mut failed = 0;
     for f in files.iter().map(PathBuf::from) {
         let start = Instant::now();

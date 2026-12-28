@@ -539,13 +539,16 @@ impl Desktop {
     fn open_launcher(&mut self, by: Option<Spot>) -> Result<()> {
         self.close_menu()?;
         self.read_apps()?;
+        // On the monitor that the user is at, by its button if there is one.
+        let monitor = if by.is_some() { 0 } else { self.pointer_monitor()? };
         let button = self
             .panels
             .iter()
             .enumerate()
+            .filter(|(_, p)| p.monitor == monitor)
             .find_map(|(i, p)| Some((i, p.views.iter().find(|v| v.part == Part::Launcher)?.id)));
         let by = by.or_else(|| button.map(|(i, id)| self.beside(i, id)));
-        let room = by.map_or(self.work[0], |spot| self.clear_at(spot));
+        let room = by.map_or(self.clear[monitor], |spot| self.clear_at(spot));
         let height = 440.min((room.h - 2 * GAP).max(100) as u32);
         let width = 380.min(room.w as u32);
         let (w, h) = (width as i32, height as i32);
@@ -573,6 +576,12 @@ impl Desktop {
         self.launcher = Some(Launcher { window, x, y, entry, list, rows: vec![], chosen: 0 });
         self.search();
         Ok(())
+    }
+
+    fn pointer_monitor(&mut self) -> Result<usize> {
+        let Some((rows, _)) = soft(self.s.call("compositor", "workspaces", map([])))? else { return Ok(0) };
+        let at = rows.list().unwrap_or_default().iter().position(|r| flag(r, "pointer"));
+        Ok(at.filter(|m| *m < self.clear.len()).unwrap_or(0))
     }
 
     fn close_launcher(&mut self) -> Result<()> {

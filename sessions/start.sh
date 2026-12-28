@@ -39,6 +39,8 @@ export XDG_RUNTIME_DIR="$inner" DBUS_SESSION_BUS_ADDRESS="unix:path=$inner/bus"
 # Let Qt read the active color scheme and accent from the Settings portal.
 export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-xdgdesktopportal}"
 unset AT_SPI_BUS_ADDRESS SESSION_MANAGER DESKTOP_STARTUP_ID XDG_ACTIVATION_TOKEN
+# What only tests need.
+unset KNIGHT_FONTS COMPARE_SAVE BW_NAME BW_CHANNEL
 # The keyboard layout, unless you set XKB_DEFAULT_LAYOUT yourself. Never set it
 # to nothing, that is a keyboard without letters.
 if [ -z "$XKB_DEFAULT_LAYOUT" ]; then

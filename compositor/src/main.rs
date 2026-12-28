@@ -17,8 +17,8 @@
 //!   `shell` or `debug`): list windows from back to front, look at one, and
 //!   `activate`, `minimize`, `maximize` or `close` it, or `float` a tile, or not.
 //! - `workspaces`, `show-workspace {monitor, workspace}`, `move-to-workspace {id, workspace}` (need `shell` or
-//!   `debug`): for each monitor which one it shows and what the others are like, go to one, and take a window
-//!   there. Each monitor counts its own from 1.
+//!   `debug`): for each monitor which one it shows, whether the pointer is there, and what the others are like, go
+//!   to one, and take a window there. Each monitor counts its own from 1.
 //! - `tile {monitor, tiled}` (needs `shell` or `debug`): have the windows of the workspace that it shows as tiles,
 //!   or not.
 //! - `session`, `restore {session}` (need `shell` or `debug`): how all windows are, and have those that open from now on
@@ -189,10 +189,15 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         "workspaces" => {
             let one =
                 |w: &Workspace| map([("used", w.used.into()), ("calls", w.calls.into()), ("tiled", w.tiled.into())]);
-            let row = |(shown, all): (usize, Vec<Workspace>)| {
-                map([("shown", (shown as i64 + 1).into()), ("workspaces", Value::List(all.iter().map(one).collect()))])
+            let pointer = desktop.pointer_monitor();
+            let row = |(i, (shown, all)): (usize, (usize, Vec<Workspace>))| {
+                map([
+                    ("shown", (shown as i64 + 1).into()),
+                    ("pointer", (i == pointer).into()),
+                    ("workspaces", Value::List(all.iter().map(one).collect())),
+                ])
             };
-            return Ok((Value::List(desktop.workspaces().into_iter().map(row).collect()), vec![]));
+            return Ok((Value::List(desktop.workspaces().into_iter().enumerate().map(row).collect()), vec![]));
         }
         "show-workspace" => {
             let place = (unsigned("workspace")? as usize).checked_sub(1).ok_or("they count from 1")?;
