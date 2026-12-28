@@ -450,11 +450,17 @@ impl Server {
             self.show_state(id);
         }
         if let Some(slot) = self.slot(id).filter(|_| state != 0) {
-            // Drawn first, since the compositor has to know the window.
-            self.draw_top(id);
-            let r = self.display.set_state(slot, state);
+            let r = self.ask_state(id, slot, state);
             self.sent(r);
         }
+    }
+
+    fn ask_state(&mut self, id: u32, slot: u32, state: u32) -> std::io::Result<()> {
+        // Drawn first, since the compositor has to know the window.
+        if self.windows[&id].top.as_ref().is_some_and(|t| !t.shown) {
+            self.draw_top(id);
+        }
+        self.display.set_state(slot, state)
     }
 
     fn slot(&self, id: u32) -> Option<u32> {
@@ -1099,10 +1105,10 @@ impl Server {
                         let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
                         (top.asked, top.begins) = (Some(new & (MAXIMIZED | FULLSCREEN)), None);
                     }
-                    self.display.set_state(slot, new)
+                    self.ask_state(id, slot, new)
                 }
             }
-            b"WM_CHANGE_STATE" if d[0] == 3 => self.display.set_state(slot, old | MINIMIZED),
+            b"WM_CHANGE_STATE" if d[0] == 3 => self.ask_state(id, slot, old | MINIMIZED),
             b"_NET_CLOSE_WINDOW" => {
                 self.ask_to_close(id);
                 Ok(())

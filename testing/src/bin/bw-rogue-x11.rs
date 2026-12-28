@@ -26,6 +26,31 @@ fn denied(result: Result<(), ReplyError>, what: &str) -> Res {
     }
 }
 
+/// A window that is maximized right after it is mapped, and before it was drawn, really is.
+fn late_state() -> Res {
+    let (c, n): (RustConnection, _) = x11rb::connect(None)?;
+    let (root, window) = (c.setup().roots[n].root, c.generate_id()?);
+    let atom = |name: &str| -> Res<Atom> { Ok(c.intern_atom(false, name.as_bytes())?.reply()?.atom) };
+    let (state, maximized) = (atom("_NET_WM_STATE")?, atom("_NET_WM_STATE_MAXIMIZED_VERT")?);
+    let across = atom("_NET_WM_STATE_MAXIMIZED_HORZ")?;
+    c.create_window(0, window, root, 0, 0, 200, 100, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new())?;
+    c.map_window(window)?;
+    let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+    let ask = ClientMessageEvent::new(32, window, state, [1, maximized, across, 1, 0]);
+    c.send_event(false, root, mask, ask)?;
+    c.flush()?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        let p = c.get_property(false, window, state, AtomEnum::ATOM, 0, 100)?.reply()?;
+        let is_set = p.value32().is_some_and(|mut v| v.any(|a| a == maximized));
+        if is_set && c.get_geometry(window)?.reply()?.width > 200 {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err("the window wasn't maximized".into())
+}
+
 /// A window that is mapped as maximized is never said to be anything else.
 fn states() -> Res {
     let (c, n): (RustConnection, _) = x11rb::connect(None)?;
@@ -485,7 +510,7 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let number = |i: usize| args.get(i).and_then(|a| a.parse::<u64>().ok());
     let result = match args.first() {
-        Some(&"states") => states(),
+        Some(&"states") => late_state().and_then(|_| states()),
         Some(&"spy") => spy(number(1).unwrap_or(1)),
         Some(&"noise") => {
             let (first, count) = (number(1).unwrap_or(1), number(2).unwrap_or(1));
