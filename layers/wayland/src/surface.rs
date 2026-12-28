@@ -15,6 +15,7 @@ use wayland_server::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_callback::{self, WlCallback},
     wl_compositor::{self, WlCompositor},
+    wl_output::Transform,
     wl_region::{self, WlRegion},
     wl_shm::{self, Format, WlShm},
     wl_shm_pool::{self, WlShmPool},
@@ -71,6 +72,8 @@ type Region = Vec<(bool, Rect)>;
 pub struct Content {
     pub w: i32,
     pub h: i32,
+    /// The client transform represented by `pixels`.
+    transform: Transform,
     /// Ignore the top byte of each pixel.
     pub opaque: bool,
     pub pixels: Rc<Pixels>,
@@ -91,6 +94,8 @@ struct Changes {
     input: Option<Option<Region>>,
     /// Pixels the client promises are opaque, in surface coordinates.
     opaque: Option<Option<Region>>,
+    /// Buffer origin in surface-local coordinates.
+    offset: Option<(i32, i32)>,
     frames: Vec<WlCallback>,
 }
 
@@ -99,6 +104,7 @@ impl Changes {
         self.content = newer.content.or(self.content.take());
         self.input = newer.input.or(self.input.take());
         self.opaque = newer.opaque.or(self.opaque.take());
+        self.offset = newer.offset.or(self.offset.take());
         self.frames.extend(newer.frames);
     }
 }
@@ -125,6 +131,8 @@ pub struct Surface {
     /// None means no pixels are known opaque. Otherwise the ordered region is
     /// applied in surface coordinates.
     opaque: Option<Region>,
+    /// Where the current buffer begins in surface-local coordinates.
+    content_at: (i32, i32),
     pub frames: Vec<WlCallback>,
     /// A picture was replaced before the graphics card had finished it.
     pub hurry: bool,
@@ -136,9 +144,12 @@ pub struct Surface {
 
     // Not committed yet:
     buffer: Option<Option<WlBuffer>>,
+    /// Location delta to apply when the pending state is committed.
+    pending_offset: Option<(i32, i32)>,
     /// Where the buffer has new pixels, if the app says so.
     damage: Option<Rect>,
     next_scale: i32,
+    next_transform: Transform,
     pending: Changes,
     /// Committed, but waiting for the parent's commit.
     cached: Option<Changes>,
@@ -186,10 +197,22 @@ impl BufferInfo {
 
     /// Bring what a surface shows up to date where it has changed, and return
     /// where that was. None if this needs everything.
-    fn read_part(&self, buffer: &WlBuffer, old: &mut Content, damage: Rect) -> std::io::Result<Option<Rect>> {
+    fn read_part(
+        &self,
+        buffer: &WlBuffer,
+        old: &mut Content,
+        damage: Rect,
+        transform: Transform,
+    ) -> std::io::Result<Option<Rect>> {
         let Origin::Pool(pool, offset, stride) = &self.from else { return Ok(None) };
+        if transform != Transform::Normal {
+            return Ok(None);
+        }
         let whole = Rect { x: 0, y: 0, w: self.w, h: self.h };
-        if (old.w, old.h, old.opaque) != (self.w, self.h, self.opaque) {
+        if transform != Transform::Normal
+            || old.transform != transform
+            || (old.w, old.h, old.opaque) != (self.w, self.h, self.opaque)
+        {
             return Ok(None);
         }
         let (Some(pixels), Some(r)) = (Rc::get_mut(&mut old.pixels).and_then(Pixels::get_mut), damage.overlap(&whole))
@@ -208,7 +231,13 @@ impl BufferInfo {
     }
 
     /// Shared memory is copied at once, and given back.
-    fn read(&self, buffer: &WlBuffer, card: Option<&Card>, scale: i32) -> std::io::Result<Content> {
+    fn read(
+        &self,
+        buffer: &WlBuffer,
+        card: Option<&Card>,
+        scale: i32,
+        transform: Transform,
+    ) -> std::io::Result<Content> {
         let (w, h, by) = (self.w as usize, self.h as usize, scale as usize);
         let pixels = match &self.from {
             Origin::Pool(pool, offset, stride) => {
@@ -223,7 +252,115 @@ impl BufferInfo {
                 Pixels::lent(memory, buffer.clone(), by)
             }
         };
-        Ok(Content { w: self.w / scale, h: self.h / scale, opaque: self.opaque, pixels: Rc::new(pixels) })
+        let (w, h) = (self.w / scale, self.h / scale);
+        let (w, h, pixels) = if transform == Transform::Normal {
+            (w, h, pixels)
+        } else {
+            let (w, h) =
+                if matches!(transform, Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270)
+                {
+                    (h, w)
+                } else {
+                    (w, h)
+                };
+            let transformed =
+                transform_pixels(pixels.get(), self.w as usize / by, self.h as usize / by, inverse(transform));
+            (w, h, Pixels::here(transformed))
+        };
+        Ok(Content { w, h, transform, opaque: self.opaque, pixels: Rc::new(pixels) })
+    }
+}
+
+/// A client says it already applied this transform. The compositor must undo it.
+fn inverse(transform: Transform) -> Transform {
+    match transform {
+        Transform::Normal => Transform::Normal,
+        Transform::_90 => Transform::_270,
+        Transform::_180 => Transform::_180,
+        Transform::_270 => Transform::_90,
+        Transform::Flipped => Transform::Flipped,
+        Transform::Flipped90 => Transform::Flipped90,
+        Transform::Flipped180 => Transform::Flipped180,
+        Transform::Flipped270 => Transform::Flipped270,
+        _ => Transform::Normal,
+    }
+}
+
+fn matrix(transform: Transform) -> [i8; 4] {
+    match transform {
+        Transform::Normal => [1, 0, 0, 1],
+        Transform::_90 => [0, 1, -1, 0],
+        Transform::_180 => [-1, 0, 0, -1],
+        Transform::_270 => [0, -1, 1, 0],
+        Transform::Flipped => [-1, 0, 0, 1],
+        Transform::Flipped90 => [0, 1, 1, 0],
+        Transform::Flipped180 => [1, 0, 0, -1],
+        Transform::Flipped270 => [0, -1, -1, 0],
+        _ => [1, 0, 0, 1],
+    }
+}
+
+/// Reorient pixels from the surface coordinates of `old` to those of `new`.
+fn relative_transform(old: Transform, new: Transform) -> Transform {
+    let (a, b, c, d) = {
+        let [a, b, c, d] = matrix(inverse(new));
+        let [e, f, g, h] = matrix(old);
+        (a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
+    };
+    let wanted = [a, b, c, d];
+    [
+        Transform::Normal,
+        Transform::_90,
+        Transform::_180,
+        Transform::_270,
+        Transform::Flipped,
+        Transform::Flipped90,
+        Transform::Flipped180,
+        Transform::Flipped270,
+    ]
+    .into_iter()
+    .find(|candidate| matrix(*candidate) == wanted)
+    .unwrap_or(Transform::Normal)
+}
+
+fn transform_pixels(source: &[u32], width: usize, height: usize, transform: Transform) -> Vec<u32> {
+    let swaps = matches!(transform, Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270);
+    let (to_width, to_height) = if swaps { (height, width) } else { (width, height) };
+    let mut to = vec![0; to_width * to_height];
+    for y in 0..height {
+        for x in 0..width {
+            let (tx, ty) = match transform {
+                Transform::Normal => (x, y),
+                Transform::_90 => (y, width - 1 - x),
+                Transform::_180 => (width - 1 - x, height - 1 - y),
+                Transform::_270 => (height - 1 - y, x),
+                Transform::Flipped => (width - 1 - x, y),
+                Transform::Flipped90 => (y, x),
+                Transform::Flipped180 => (x, height - 1 - y),
+                Transform::Flipped270 => (height - 1 - y, width - 1 - x),
+                _ => (x, y),
+            };
+            to[ty * to_width + tx] = source[y * width + x];
+        }
+    }
+    to
+}
+
+fn reorient(content: &Content, transform: Transform) -> Content {
+    let relative = relative_transform(content.transform, transform);
+    let swaps = matches!(relative, Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270);
+    let (w, h) = if swaps { (content.h, content.w) } else { (content.w, content.h) };
+    Content {
+        w,
+        h,
+        transform,
+        opaque: content.opaque,
+        pixels: Rc::new(Pixels::here(transform_pixels(
+            content.pixels.get(),
+            content.w as usize,
+            content.h as usize,
+            relative,
+        ))),
     }
 }
 /// Put one premultiplied color over another.
@@ -234,7 +371,7 @@ fn over(top: u32, under: u32) -> u32 {
 }
 
 /// Draw one surface into a picture covering `area`.
-fn blend(content: &Content, opaque: Option<&Region>, x: i32, y: i32, area: Rect, to: &mut [u32]) {
+fn blend(content: &Content, opaque: Option<&Region>, offset: (i32, i32), x: i32, y: i32, area: Rect, to: &mut [u32]) {
     let Some(r) = area.overlap(&Rect { x, y, w: content.w, h: content.h }) else { return };
     let pixels = content.pixels.get();
     for line in r.y..r.bottom() {
@@ -243,11 +380,13 @@ fn blend(content: &Content, opaque: Option<&Region>, x: i32, y: i32, area: Rect,
         let opaque_line = opaque.map(|region| {
             let mut mask = vec![false; r.w as usize];
             for (add, rect) in region {
-                if !(rect.y <= line - y && line - y < rect.bottom()) {
+                let surface_y = line - y + offset.1;
+                if !(rect.y <= surface_y && surface_y < rect.bottom()) {
                     continue;
                 }
-                let left = (rect.x - (r.x - x)).max(0).min(r.w) as usize;
-                let right = (rect.right() - (r.x - x)).max(0).min(r.w) as usize;
+                let surface_x = r.x - x + offset.0;
+                let left = rect.x.saturating_sub(surface_x).max(0).min(r.w) as usize;
+                let right = rect.right().saturating_sub(surface_x).max(0).min(r.w) as usize;
                 mask[left..right].fill(*add);
             }
             mask
@@ -296,7 +435,7 @@ impl State {
             let Some(surface) = s.surfaces.get(&id).filter(|s| s.content.is_some()) else { return };
             for (child, dx, dy) in &surface.stack {
                 if *child == id {
-                    to.push((id, x, y));
+                    to.push((id, x.saturating_add(surface.content_at.0), y.saturating_add(surface.content_at.1)));
                 } else {
                     add(s, *child, x.saturating_add(*dx), y.saturating_add(*dy), to);
                 }
@@ -309,7 +448,7 @@ impl State {
 
     /// Area covered by a window's surfaces.
     pub fn bounds(&self, parts: &[(Id, i32, i32)]) -> Option<Rect> {
-        let main = parts.iter().find(|(_, x, y)| (*x, *y) == (0, 0))?;
+        let main = parts.iter().find(|(id, ..)| self.surfaces[id].role == Role::Window)?;
         let rect = |&(id, x, y): &(Id, i32, i32)| {
             let c = self.surfaces[&id].content.as_ref()?;
             Some(Rect { x, y, w: c.w, h: c.h })
@@ -330,7 +469,7 @@ impl State {
         let mut out = vec![0; (area.w * area.h) as usize];
         for (id, x, y) in parts {
             if let Some(c) = &self.surfaces[id].content {
-                blend(c, self.surfaces[id].opaque.as_ref(), *x, *y, area, &mut out);
+                blend(c, self.surfaces[id].opaque.as_ref(), self.surfaces[id].content_at, *x, *y, area, &mut out);
             }
         }
         let alpha = out.iter().fold(u32::MAX, |a, p| a & p) >> 24 != 255;
@@ -340,12 +479,19 @@ impl State {
     /// Whether a surface takes input at a point within it.
     pub fn takes(&self, id: Id, x: i32, y: i32) -> bool {
         let Some(s) = self.surfaces.get(&id) else { return false };
-        let inside = s.content.as_ref().is_some_and(|c| Rect { x: 0, y: 0, w: c.w, h: c.h }.contains(x, y));
+        let inside = s
+            .content
+            .as_ref()
+            .is_some_and(|c| Rect { x: s.content_at.0, y: s.content_at.1, w: c.w, h: c.h }.contains(x, y));
         inside
             && match &s.input {
                 None => true,
                 Some(r) => r.iter().rev().find(|(_, r)| r.contains(x, y)).is_some_and(|(add, _)| *add),
             }
+    }
+
+    pub fn content_offset(&self, id: Id) -> (i32, i32) {
+        self.surfaces.get(&id).map_or((0, 0), |s| s.content_at)
     }
 
     /// Smallest rectangle around everything that takes input.
@@ -354,13 +500,15 @@ impl State {
         for (id, x, y) in parts {
             let s = &self.surfaces[id];
             let Some(c) = &s.content else { continue };
-            let whole = Rect { x: 0, y: 0, w: c.w, h: c.h };
+            let whole = Rect { x: s.content_at.0, y: s.content_at.1, w: c.w, h: c.h };
             let rects: Vec<Rect> = match &s.input {
                 None => vec![whole],
                 Some(r) => r.iter().filter(|(add, _)| *add).filter_map(|(_, r)| r.overlap(&whole)).collect(),
             };
             for r in rects {
-                let r = Rect { x: r.x.saturating_add(*x), y: r.y.saturating_add(*y), ..r };
+                let surface_x = x.saturating_sub(s.content_at.0);
+                let surface_y = y.saturating_sub(s.content_at.1);
+                let r = Rect { x: r.x.saturating_add(surface_x), y: r.y.saturating_add(surface_y), ..r };
                 all = Some(all.map_or(r, |a| a.union(&r)));
             }
         }
@@ -380,11 +528,26 @@ impl State {
     fn commit(&mut self, id: Id) {
         let Some(s) = self.surfaces.get_mut(&id) else { return };
         let mut changes = std::mem::take(&mut s.pending);
-        let (resource, scale) = (s.resource.clone(), s.next_scale);
+        let (resource, scale, transform) = (s.resource.clone(), s.next_scale, s.next_transform);
+        let offset = s.pending_offset.take();
+        let has_buffer = s.buffer.is_some();
+        if has_buffer || offset.is_some() {
+            let base = s.cached.as_ref().and_then(|c| c.offset).unwrap_or(s.content_at);
+            let (dx, dy) = offset.unwrap_or_default();
+            changes.offset = Some((base.0.saturating_add(dx), base.1.saturating_add(dy)));
+        }
         let damage = s.damage.take();
         let mut painted = None;
         match s.buffer.take() {
-            None => {}
+            None => {
+                let current = match s.cached.as_ref().and_then(|c| c.content.as_ref()) {
+                    Some(content) => content.as_ref(),
+                    None => s.content.as_ref(),
+                };
+                if let Some(content) = current.filter(|c| c.transform != transform) {
+                    changes.content = Some(Some(reorient(content, transform)));
+                }
+            }
             Some(None) => changes.content = Some(None),
             Some(Some(buffer)) => {
                 let Some(info) = buffer.data::<BufferInfo>() else { return };
@@ -402,12 +565,12 @@ impl State {
                 let s = self.surfaces.get_mut(&id).unwrap();
                 let content = s.content.as_mut().filter(|_| at_once && s.cached.is_none());
                 let result = match (content, damage) {
-                    (Some(c), Some(d)) => info.read_part(&buffer, c, d),
+                    (Some(c), Some(d)) => info.read_part(&buffer, c, d, transform),
                     _ => Ok(None),
                 };
                 let result = result.and_then(|part| match part {
                     Some(_) => Ok((part, None)),
-                    None => Ok((None, Some(Some(info.read(&buffer, self.card.as_ref(), scale)?)))),
+                    None => Ok((None, Some(Some(info.read(&buffer, self.card.as_ref(), scale, transform)?)))),
                 });
                 match result {
                     Ok(new) => (painted, changes.content) = new,
@@ -435,7 +598,10 @@ impl State {
         let Some(s) = self.surfaces.get_mut(&id) else { return false };
         let mut earlier = s.cached.take().unwrap_or_default();
         earlier.add(changes);
-        let mut redraw = earlier.content.is_some() || earlier.input.is_some() || earlier.opaque.is_some();
+        let mut redraw = earlier.content.is_some()
+            || earlier.input.is_some()
+            || earlier.opaque.is_some()
+            || earlier.offset.is_some();
         if let Some(c) = earlier.content {
             s.hurry |= s.content.as_ref().is_some_and(|c| c.pixels.unfinished().is_some());
             s.content = c;
@@ -445,6 +611,9 @@ impl State {
         }
         if let Some(o) = earlier.opaque {
             s.opaque = o;
+        }
+        if let Some(offset) = earlier.offset {
+            s.content_at = offset;
         }
         s.frames.extend(earlier.frames);
         if let Some(stack) = s.next_stack.take() {
@@ -553,13 +722,16 @@ impl Dispatch<WlCompositor, ()> for State {
                     content: None,
                     input: None,
                     opaque: None,
+                    content_at: (0, 0),
                     frames: vec![],
                     hurry: false,
                     stack: vec![(n, 0, 0)],
                     next_stack: None,
                     buffer: None,
+                    pending_offset: None,
                     damage: None,
                     next_scale: 1,
+                    next_transform: Transform::Normal,
                     pending: Changes::default(),
                     cached: None,
                 };
@@ -605,7 +777,16 @@ impl Dispatch<WlSurface, Id> for State {
     ) {
         let Some(s) = state.surfaces.get_mut(id) else { return };
         match request {
-            wl_surface::Request::Attach { buffer, .. } => s.buffer = Some(buffer),
+            wl_surface::Request::Attach { buffer, x, y } => {
+                if resource.version() >= 5 && (x != 0 || y != 0) {
+                    resource.post_error(wl_surface::Error::InvalidOffset, "attach offsets require wl_surface.offset");
+                } else {
+                    s.buffer = Some(buffer);
+                    if resource.version() < 5 {
+                        s.pending_offset = Some((x, y));
+                    }
+                }
+            }
             wl_surface::Request::Frame { callback } => s.pending.frames.push(init.init(callback, ())),
             wl_surface::Request::SetInputRegion { region } => {
                 let copy = region.and_then(|r| Some(r.data::<Mutex<Region>>()?.lock().unwrap().clone()));
@@ -622,6 +803,11 @@ impl Dispatch<WlSurface, Id> for State {
                     s.next_scale = scale;
                 }
             }
+            wl_surface::Request::SetBufferTransform { transform } => match transform.into_result() {
+                Ok(transform) => s.next_transform = transform,
+                Err(_) => resource.post_error(wl_surface::Error::InvalidTransform, "unknown buffer transform"),
+            },
+            wl_surface::Request::Offset { x, y } => s.pending_offset = Some((x, y)),
             // Only used at scale 1, where both are the same.
             wl_surface::Request::Damage { x, y, width: w, height: h }
             | wl_surface::Request::DamageBuffer { x, y, width: w, height: h } => {
@@ -631,8 +817,7 @@ impl Dispatch<WlSurface, Id> for State {
                 }
             }
             wl_surface::Request::Commit => state.commit(*id),
-            // Opaque regions are a hint we don't need yet, and we never ask for a
-            // rotated buffer.
+            // Opaque regions and buffer offsets are handled above.
             _ => {}
         }
     }

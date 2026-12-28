@@ -210,7 +210,10 @@ impl State {
         let target = parts
             .iter()
             .rev()
-            .map(|(id, dx, dy)| (*id, x.saturating_sub(*dx), y.saturating_sub(*dy)))
+            .map(|(id, dx, dy)| {
+                let offset = self.content_offset(*id);
+                (*id, x.saturating_sub(*dx).saturating_add(offset.0), y.saturating_sub(*dy).saturating_add(offset.1))
+            })
             .find(|(id, x, y)| held.map_or_else(|| self.takes(*id, *x, *y), |(h, ..)| h == *id));
         let old = self.seat.pointer_on;
         if target == old {

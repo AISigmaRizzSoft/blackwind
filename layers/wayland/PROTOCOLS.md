@@ -24,13 +24,19 @@ implemented. Source links point to the implementation in this directory.
 
 ### Core surfaces and buffers
 
-- Surface attach/commit, frame callbacks, input and opaque regions, and buffer scale at positive
-  integer scales. Buffer damage and buffer-coordinate damage are accepted. `wl_surface` buffer
-  transforms and `offset` remain unimplemented.
+- Surface attach/commit, frame callbacks, input and opaque regions, positive integer buffer scales,
+  all eight buffer transforms, and `wl_surface.offset`. Buffer damage and buffer-coordinate damage
+  are accepted.
 - Subsurface trees support positions, sibling stacking, and synchronized or desynchronized
   commits, with limits on size and nesting.
 - `wl_shm` accepts ARGB8888 and XRGB8888. Other formats are rejected. Buffer dimensions and memory
   use are bounded.
+- Rotated and flipped buffers are transformed into surface-local pixels. Non-normal transforms
+  currently require a full buffer read; incremental damage updates are used only for the normal
+  transform. Transform changes committed without attaching a new buffer reorient the current
+  surface content.
+- Surface offsets apply to committed content. For `wl_surface` versions 1–4, attach offsets are
+  supported; version 5 rejects nonzero attach offsets and uses the `offset` request.
 - Surface roles supported by this layer are xdg-shell toplevels, popups, subsurfaces, and cursor or
   drag-icon surfaces. A surface cannot take more than one role.
 

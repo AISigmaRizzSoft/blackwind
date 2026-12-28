@@ -217,7 +217,10 @@ impl State {
     pub fn drag_moved(&mut self, window: Id, x: i32, y: i32) {
         let Some(area) = self.windows.get(&window).map(|w| w.area) else { return };
         let (x, y) = (x + area.x, y + area.y);
-        let at = |(id, dx, dy): &(Id, i32, i32)| (*id, x.saturating_sub(*dx), y.saturating_sub(*dy));
+        let at = |(id, dx, dy): &(Id, i32, i32)| {
+            let offset = self.content_offset(*id);
+            (*id, x.saturating_sub(*dx).saturating_add(offset.0), y.saturating_sub(*dy).saturating_add(offset.1))
+        };
         let target = self.parts(window).iter().rev().map(at).find(|(id, x, y)| self.takes(*id, *x, *y));
         let new = target.map(|t| t.0) != self.clipboard.over;
         if new {

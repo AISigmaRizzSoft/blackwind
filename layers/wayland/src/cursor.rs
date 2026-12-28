@@ -76,7 +76,8 @@ impl State {
         let most = MAX_CURSOR as i32;
         let (w, h) = (c.w.min(most), c.h.min(most));
         let pixels: Vec<u32> = (0..h).flat_map(|y| c.row(y).into_iter().take(w as usize)).collect();
-        let hot = (x.clamp(0, w - 1) as u32, y.clamp(0, h - 1) as u32);
+        let offset = self.content_offset(id);
+        let hot = ((x - offset.0).clamp(0, w - 1) as u32, (y - offset.1).clamp(0, h - 1) as u32);
         self.last_buffer = self.last_buffer.wrapping_add(1);
         let n = self.last_buffer;
         let r = SharedMemory::create(pixels.len() * 4).and_then(|m| {
