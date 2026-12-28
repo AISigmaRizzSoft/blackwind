@@ -45,7 +45,7 @@ impl Desktop {
         if is_outdated && std::mem::replace(&mut self.updates.was_outdated, true) {
             self.updates.due = None;
             let how = "Choose Restart BlackWind in the ⋮ menu to use it. Your windows stay open.";
-            return self.notify(None, "Another version of BlackWind is installed", how, 15);
+            return self.notify("Another version of BlackWind is installed", how, 15);
         }
         self.updates.was_outdated = is_outdated;
         Ok(())
@@ -56,7 +56,7 @@ impl Desktop {
         let kept = result.get("kept").and_then(Value::list).unwrap_or_default();
         let kept: Vec<&str> = kept.iter().filter_map(Value::str).collect();
         let (title, body) = report(&kept, &text(result, "failed"));
-        self.notify(None, title, &body, 10)
+        self.notify(title, &body, 10)
     }
 }
 

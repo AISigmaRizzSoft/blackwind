@@ -1,0 +1,29 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  dbus:
+    run: bw-dbus
+    args: [bus]
+  chat:
+    run: bw-test-window
+    args: [Chat]
+    after: [shell]
+    grants: [layer]
+  other:
+    run: bw-test-window
+    args: [Other]
+    after: [chat]
+    grants: [layer]
+  app:
+    run: bw-test-portal
+    args: [bus, "notify=default", "notify=reply", "notify=2"]
+    after: [dbus, other]

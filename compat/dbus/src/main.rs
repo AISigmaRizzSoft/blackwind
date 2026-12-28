@@ -327,6 +327,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
                 continue;
             }
             bus.reply(&call, Ok((bwbus::map([]), vec![])))?;
+            s.notifications.told(&mut s.broker, &call);
             s.tray.told(&mut s.broker, &call);
             s.portal.told(&mut s.broker, &call);
         }

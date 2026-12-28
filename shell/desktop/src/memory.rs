@@ -158,7 +158,7 @@ impl Desktop {
         }
         if failed {
             let why = "The last session ended right after they were. You can start them yourself.";
-            return self.notify(None, "Your apps weren't opened", why, 15);
+            return self.notify("Your apps weren't opened", why, 15);
         }
         let Some(past) = past else { return Ok(()) };
         self.memory.save(compose(&past.apps, &past.windows, true));

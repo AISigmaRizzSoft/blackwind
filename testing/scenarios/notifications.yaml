@@ -1,0 +1,24 @@
+# An app's notifications, over D-Bus. It checks what it hears about them.
+session: ../sessions/notifications.yaml
+steps:
+  - wait-focus: Other
+  - wait-window: Notification
+  - pause: 300
+  - expect-screen: shown
+  # On the text: the app hears of it, and its window comes to the front.
+  - move: [560, 50]
+  - click: left
+  - wait-focus: Chat
+  # The next one, by its button.
+  - wait-window: Notification
+  - pause: 300
+  - move: [550, 93]
+  - expect-screen: button
+  - click: left
+  # The last one is only put away.
+  - pause: 500
+  - wait-window: Notification
+  - move: [760, 35]
+  - click: left
+  - wait-program: {name: app, state: exited, code: 0}
+  - wait-no-window: Notification

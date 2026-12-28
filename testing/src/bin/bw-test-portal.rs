@@ -7,7 +7,8 @@
 //! A question is `HOW=ANSWER`. HOW is `whole`, or `choose` to let the user choose a
 //! part. ANSWER is what has to come of it: `no`, or the size and the color of the
 //! pixel in the middle, such as `800x600:ff0000`. `close` asks, and gives up at once.
-//! `wait` waits for a second.
+//! `wait` waits for a second. `notify` shows a notification instead. ANSWER is then the
+//! action that the user chooses, or else the number that says why it went away.
 #[allow(dead_code)]
 #[path = "../../../compat/dbus/src/wire.rs"]
 mod wire;
@@ -83,6 +84,35 @@ impl App {
         }
     }
 
+    fn notify(&mut self) -> Result<String> {
+        const NAME: &str = "org.freedesktop.Notifications";
+        const PATH: &str = "/org/freedesktop/Notifications";
+        let driver = "org.freedesktop.DBus";
+        let rule = Writer::default().string("type='signal',interface='org.freedesktop.Notifications'").done();
+        self.call(driver, "/org/freedesktop/DBus", (driver, "AddMatch"), ("s", rule))?;
+        self.answer()?;
+        let w = Writer::default().string("Some chat").u32(0).string("").string("Somebody").string("Are you there?");
+        let w = w.strings(["default", "Open", "reply", "Reply", "mute", "Mute"].into_iter());
+        let w = w.array('{', |w| w.entry("desktop-entry", "s").string("chat")).u32(30_000);
+        self.call(NAME, PATH, (NAME, "Notify"), ("susssasa{sv}i", w.done()))?;
+        let id = self.answer()?.argument(0).and_then(|n| n.number());
+        let mut chosen = None;
+        loop {
+            let m = self.next()?;
+            if m.kind != SIGNAL || m.argument(0).and_then(|n| n.number()) != id {
+                continue;
+            }
+            match &*m.member {
+                "ActionInvoked" => chosen = m.texts().get(1).copied().flatten().map(String::from),
+                "NotificationClosed" => {
+                    let why = m.argument(1).and_then(|n| n.number()).unwrap_or(0);
+                    return Ok(chosen.unwrap_or_else(|| why.to_string()));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// What came of it, in the words of the arguments.
     fn result(&mut self, path: &str) -> Result<String> {
         let m = loop {
@@ -138,6 +168,13 @@ fn run() -> Result<()> {
             continue;
         }
         let (how, expected) = question.split_once('=').unwrap_or((question, ""));
+        if how == "notify" {
+            let got = app.notify()?;
+            if got != expected {
+                return Err(Error::other(format!("notification {i} led to {got}, not {expected}")));
+            }
+            continue;
+        }
         let path = app.ask(how == "choose", &format!("question{i}"))?;
         if how == "close" {
             app.call(PORTAL, &path, ("org.freedesktop.portal.Request", "Close"), ("", vec![]))?;

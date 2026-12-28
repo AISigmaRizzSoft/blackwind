@@ -14,6 +14,11 @@
 //! - `notify {title, text, seconds, id}`: show a message for a while, 6 seconds
 //!   if not given. With an `id`, a number, it replaces the caller's earlier one
 //!   with the same `id`.
+//!   With `actions`, a list of up to 4 `{name, label}`, there are buttons for them.
+//!   The one called `default` is for a click on the text. The caller is then told
+//!   what became of it: `notification-done {id, how, action}`, where `how` is
+//!   `chosen`, `dismissed` or `expired`. If the user chooses something, the newest
+//!   window of `app` comes to the front, if that is given.
 //! - `close-notification {id}`
 //! - `tray-set {id, title, attention, icon, width, height}`: show an icon in the
 //!   tray, or change it. `id` is a number of the caller's choice. `icon` is the
@@ -176,7 +181,24 @@ struct Toast {
     /// Who sent it, and what they call it.
     key: Option<(String, i64)>,
     button: Id,
+    /// The names of actions, and what to click for them.
+    actions: Vec<(Id, String)>,
+    /// Whether the sender wants to know what becomes of it.
+    tells: bool,
+    app: String,
     until: Instant,
+}
+
+/// What a program wants to be shown.
+#[derive(Default)]
+struct Message<'a> {
+    key: Option<(String, i64)>,
+    title: &'a str,
+    body: &'a str,
+    seconds: u64,
+    app: String,
+    /// Names and labels.
+    actions: Option<Vec<(String, String)>>,
 }
 
 struct Background {
@@ -668,7 +690,7 @@ impl Desktop {
                 let mut rest = reason.chars();
                 let first = rest.next().into_iter().flat_map(char::to_uppercase);
                 let reason: String = first.chain(rest).collect();
-                self.notify(None, &format!("Can't start {}", app.name), &format!("{reason}."), 10)
+                self.notify(&format!("Can't start {}", app.name), &format!("{reason}."), 10)
             }
             r => r.map(drop),
         }
@@ -777,7 +799,7 @@ impl Desktop {
                 Err(e) if e.kind() == ErrorKind::Other => {
                     eprintln!("shell: can't lock the screen: {e}");
                     let why = "No program is running that could ask for the password. The session's log may say why.";
-                    self.notify(None, "The screen can't be locked", why, 8)
+                    self.notify("The screen can't be locked", why, 8)
                 }
                 r => r.map(drop),
             },
@@ -802,7 +824,7 @@ impl Desktop {
         let mut settings = Settings::load();
         change(&mut settings);
         if let Err(e) = settings.save() {
-            self.notify(None, "Can't save the settings", &e.to_string(), 10)?;
+            self.notify("Can't save the settings", &e.to_string(), 10)?;
         }
         self.use_settings(settings)
     }
@@ -905,7 +927,13 @@ impl Desktop {
 
     // Notifications.
 
-    fn notify(&mut self, key: Option<(String, i64)>, title: &str, body: &str, seconds: u64) -> Result<()> {
+    fn notify(&mut self, title: &str, body: &str, seconds: u64) -> Result<()> {
+        self.show_message(Message { title, body, seconds, ..Default::default() })
+    }
+
+    fn show_message(&mut self, m: Message) -> Result<()> {
+        let Message { key, title, body, seconds, app, actions } = m;
+        let (tells, offers) = (actions.is_some(), actions.unwrap_or_default());
         // Nobody reads more than this in a corner of the screen.
         let cut = |t: &str, n: usize| t.chars().take(n).collect::<String>();
         let window = self.s.open("Notification", TOAST_WIDTH, 1)?;
@@ -922,16 +950,44 @@ impl Desktop {
         let button = ui.button("✕");
         ui.set_class(button, "flat", true);
         ui.set_label(button, "Dismiss");
-        ui.add(top, heading);
-        ui.add(top, button);
-        ui.add(page, top);
-        if !body.is_empty() {
-            let body = ui.paragraph(&cut(body, 400));
-            ui.add(page, body);
+        let body = (!body.is_empty()).then(|| ui.paragraph(&cut(body, 400)));
+        let mut actions = vec![];
+        if let Some((name, label)) = offers.iter().find(|o| o.0 == "default") {
+            let area = ui.empty_button(bw_app::Press::Click);
+            ui.set_class(area, "flat", true);
+            ui.set_label(area, if label.is_empty() { title } else { label });
+            ui.set_expand(area, true, false);
+            let inside = ui.column(4.0);
+            ui.set_expand(inside, true, false);
+            ui.add(inside, heading);
+            body.into_iter().for_each(|b| ui.add(inside, b));
+            ui.add(area, inside);
+            ui.add(top, area);
+            ui.set_align(button, Align::Fill, Align::Start);
+            ui.add(top, button);
+            ui.add(page, top);
+            actions.push((area, name.clone()));
+        } else {
+            ui.add(top, heading);
+            ui.add(top, button);
+            ui.add(page, top);
+            body.into_iter().for_each(|b| ui.add(page, b));
+        }
+        let others: Vec<_> = offers.iter().filter(|o| o.0 != "default" && !o.1.is_empty()).take(3).collect();
+        if !others.is_empty() {
+            let row = ui.row(6.0);
+            for (name, label) in others {
+                let b = ui.button(&cut(label, 30));
+                ui.set_expand(b, true, false);
+                ui.add(row, b);
+                actions.push((b, name.clone()));
+            }
+            ui.add(page, row);
         }
         let height = ui.height_for(TOAST_WIDTH as f32);
         self.s.resize(window, TOAST_WIDTH, height as u32)?;
-        let new = Toast { window, key, button, until: Instant::now() + Duration::from_secs(seconds) };
+        let new =
+            Toast { window, key, button, actions, tells, app, until: Instant::now() + Duration::from_secs(seconds) };
         match self.toasts.iter_mut().find(|t| new.key.is_some() && t.key == new.key) {
             Some(old) => {
                 let old = std::mem::replace(old, new);
@@ -940,7 +996,9 @@ impl Desktop {
             None => self.toasts.push(new),
         }
         if self.toasts.len() > MAX_TOASTS {
-            self.s.close(self.toasts.remove(0).window)?;
+            let old = self.toasts.remove(0);
+            self.s.close(old.window)?;
+            self.tell_sender(&old, "expired", "")?;
         }
         self.place_toasts()
     }
@@ -954,6 +1012,31 @@ impl Desktop {
             y += h as i32 + GAP;
         }
         Ok(())
+    }
+
+    fn tell_sender(&mut self, t: &Toast, how: &str, action: &str) -> Result<()> {
+        let Some((sender, id)) = t.key.as_ref().filter(|_| t.tells) else { return Ok(()) };
+        let body = map([("id", (*id).into()), ("how", how.into()), ("action", action.into())]);
+        self.s.post(sender, "notification-done", body)
+    }
+
+    /// The user clicked on something in a notification.
+    fn toast_clicked(&mut self, window: u32, id: Id) -> Result<()> {
+        let Some(at) = self.toasts.iter().position(|t| t.window == window) else { return Ok(()) };
+        let action = self.toasts[at].actions.iter().find(|a| a.0 == id).map(|a| a.1.clone());
+        if action.is_none() && self.toasts[at].button != id {
+            return Ok(());
+        }
+        let t = self.toasts.remove(at);
+        self.s.close(t.window)?;
+        self.place_toasts()?;
+        let Some(action) = action else { return self.tell_sender(&t, "dismissed", "") };
+        self.tell_sender(&t, "chosen", &action)?;
+        let its = self.windows.iter().filter(|w| !t.app.is_empty() && w.app.eq_ignore_ascii_case(&t.app));
+        match its.max_by_key(|w| w.order).map(|w| w.id) {
+            Some(w) => self.control(w, "activate"),
+            None => Ok(()),
+        }
     }
 
     fn drop_toasts(&mut self, gone: impl Fn(&Toast) -> bool) -> Result<()> {
@@ -1013,7 +1096,16 @@ impl Desktop {
         match call.member.as_str() {
             "notify" if good => {
                 let seconds = call.body.get("seconds").and_then(Value::int).unwrap_or(6).clamp(1, 60);
-                self.notify(key, &text(&call.body, "title"), &text(&call.body, "text"), seconds as u64)
+                let one = |a: &Value| (text(a, "name"), text(a, "label"));
+                let actions = call.body.get("actions").and_then(Value::list);
+                self.show_message(Message {
+                    key,
+                    title: &text(&call.body, "title"),
+                    body: &text(&call.body, "text"),
+                    seconds: seconds as u64,
+                    app: text(&call.body, "app"),
+                    actions: actions.map(|l| l.iter().take(4).map(one).collect()),
+                })
             }
             "close-notification" => self.drop_toasts(|t| key.is_some() && t.key == key),
             "tray-set" if good => self.tray_set(call),
@@ -1168,7 +1260,7 @@ impl Desktop {
                 }
             }
         } else if let Action::Clicked(id) = action {
-            self.drop_toasts(|t| t.window == window && t.button == id)?;
+            self.toast_clicked(window, id)?;
         }
         Ok(())
     }
@@ -1294,7 +1386,16 @@ impl Desktop {
             self.look_for_update()?;
             self.show_time();
             let now = Instant::now();
-            self.drop_toasts(|t| t.until <= now)?;
+            if self.toasts.iter().any(|t| t.until <= now) {
+                let (old, kept): (Vec<Toast>, Vec<Toast>) =
+                    std::mem::take(&mut self.toasts).into_iter().partition(|t| t.until <= now);
+                self.toasts = kept;
+                for t in old {
+                    self.s.close(t.window)?;
+                    self.tell_sender(&t, "expired", "")?;
+                }
+                self.place_toasts()?;
+            }
         }
     }
 }

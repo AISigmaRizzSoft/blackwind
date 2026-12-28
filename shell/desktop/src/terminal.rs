@@ -43,7 +43,7 @@ impl Desktop {
             "" => "None was found. Type the name of yours in the settings, under Session.".into(),
             wanted => format!("The launcher has no app called {wanted}. Settings, Session says which one to start."),
         };
-        self.notify(None, "Can't start a terminal", &why, 10)
+        self.notify("Can't start a terminal", &why, 10)
     }
 }
 
