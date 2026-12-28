@@ -32,11 +32,17 @@ implemented. Source links point to the implementation in this directory.
 - `wl_shm` accepts ARGB8888 and XRGB8888. Other formats are rejected. Buffer dimensions and memory
   use are bounded.
 - Rotated and flipped buffers are transformed into surface-local pixels. Non-normal transforms
-  currently require a full buffer read; incremental damage updates are used only for the normal
-  transform. Transform changes committed without attaching a new buffer reorient the current
-  surface content.
+  and non-unit scales retain the full buffer pixels so state-only commits can reinterpret current
+  content. Transform or scale changes committed without attaching a new buffer re-render it.
+  Incremental damage updates are used only when surface and buffer coordinates match; other cases
+  take a full-buffer read.
 - Surface offsets apply to committed content. For `wl_surface` versions 1–4, attach offsets are
   supported; version 5 rejects nonzero attach offsets and uses the `offset` request.
+- Input-region bounds account for ordered additions and subtractions, clipped to current surface
+  content. Excessively fragmented regions use a conservative bound to keep client-controlled work
+  bounded.
+- Input and opaque regions remain in surface-local coordinates when buffers are replaced and are
+  evaluated against the current content size and offset.
 - Surface roles supported by this layer are xdg-shell toplevels, popups, subsurfaces, and cursor or
   drag-icon surfaces. A surface cannot take more than one role.
 
@@ -53,7 +59,7 @@ implemented. Source links point to the implementation in this directory.
 - One seat named `seat0`, with pointer and keyboard capabilities. Keyboard keymaps use XKB; repeat
   information is sent to clients that support it.
 - Pointer motion, buttons, scrolling, focus, keyboard keys/modifiers, and cursor images or named
-  cursor shapes.
+  cursor shapes. Cursor surfaces honor their content offset when placing the image and hotspot.
 - Outputs reflect the monitors supplied by BlackWind. Output mode and geometry information is
   reported; the client cannot configure the host display through this layer.
 

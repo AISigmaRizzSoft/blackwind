@@ -74,10 +74,32 @@ impl State {
             return self.sent(r);
         };
         let most = MAX_CURSOR as i32;
-        let (w, h) = (c.w.min(most), c.h.min(most));
-        let pixels: Vec<u32> = (0..h).flat_map(|y| c.row(y).into_iter().take(w as usize)).collect();
         let offset = self.content_offset(id);
-        let hot = ((x - offset.0).clamp(0, w - 1) as u32, (y - offset.1).clamp(0, h - 1) as u32);
+        let right = offset.0.saturating_add(c.w).max(0);
+        let bottom = offset.1.saturating_add(c.h).max(0);
+        let mut left = offset.0.min(0);
+        let mut top = offset.1.min(0);
+        if right.saturating_sub(left) > most {
+            left = if offset.0 > most { offset.0 } else { right - most };
+        }
+        if bottom.saturating_sub(top) > most {
+            top = if offset.1 > most { offset.1 } else { bottom - most };
+        }
+        let (w, h) = (right.saturating_sub(left).clamp(1, most), bottom.saturating_sub(top).clamp(1, most));
+        let mut pixels = vec![0; (w * h) as usize];
+        let from_x = left.saturating_sub(offset.0).max(0);
+        let from_y = top.saturating_sub(offset.1).max(0);
+        let to_x = offset.0.saturating_sub(left).max(0);
+        let to_y = offset.1.saturating_sub(top).max(0);
+        let copy_w = c.w.saturating_sub(from_x).min(w.saturating_sub(to_x));
+        let copy_h = c.h.saturating_sub(from_y).min(h.saturating_sub(to_y));
+        for row in 0..copy_h {
+            let source = c.row(from_y + row);
+            let source = &source[from_x as usize..(from_x + copy_w) as usize];
+            let start = ((to_y + row) * w + to_x) as usize;
+            pixels[start..start + copy_w as usize].copy_from_slice(source);
+        }
+        let hot = (x.saturating_sub(left).clamp(0, w - 1) as u32, y.saturating_sub(top).clamp(0, h - 1) as u32);
         self.last_buffer = self.last_buffer.wrapping_add(1);
         let n = self.last_buffer;
         let r = SharedMemory::create(pixels.len() * 4).and_then(|m| {

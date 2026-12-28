@@ -64,6 +64,57 @@ impl Rect {
     }
 }
 
+const MAX_REGION_PIECES: usize = 8192;
+
+fn outside(rect: Rect, cut: Rect) -> Vec<Rect> {
+    let Some(overlap) = rect.overlap(&cut) else { return vec![rect] };
+    let mut pieces = Vec::with_capacity(4);
+    let mut add = |x, y, w, h| {
+        if w > 0 && h > 0 {
+            pieces.push(Rect { x, y, w, h });
+        }
+    };
+    add(rect.x, rect.y, rect.w, overlap.y.saturating_sub(rect.y));
+    add(rect.x, overlap.bottom(), rect.w, rect.bottom().saturating_sub(overlap.bottom()));
+    add(rect.x, overlap.y, overlap.x.saturating_sub(rect.x), overlap.h);
+    add(overlap.right(), overlap.y, rect.right().saturating_sub(overlap.right()), overlap.h);
+    pieces
+}
+
+/// Bounds of an ordered add/subtract region, clipped to the surface content.
+/// If a hostile region fragments into too many pieces, return a conservative
+/// positive-rectangle bound rather than spend unbounded time or memory.
+fn region_bounds(region: &Region, clip: Rect) -> Option<Rect> {
+    let mut effective = Vec::<Rect>::new();
+    for (add, rect) in region {
+        let Some(rect) = rect.overlap(&clip) else { continue };
+        if *add {
+            let mut fresh = vec![rect];
+            for existing in &effective {
+                fresh = fresh.into_iter().flat_map(|part| outside(part, *existing)).collect();
+                if fresh.len() + effective.len() > MAX_REGION_PIECES {
+                    return region
+                        .iter()
+                        .filter(|(add, _)| *add)
+                        .filter_map(|(_, r)| r.overlap(&clip))
+                        .reduce(|a, b| a.union(&b));
+                }
+            }
+            effective.extend(fresh);
+        } else {
+            effective = effective.into_iter().flat_map(|part| outside(part, rect)).collect();
+            if effective.len() > MAX_REGION_PIECES {
+                return region
+                    .iter()
+                    .filter(|(add, _)| *add)
+                    .filter_map(|(_, r)| r.overlap(&clip))
+                    .reduce(|a, b| a.union(&b));
+            }
+        }
+    }
+    effective.into_iter().reduce(|a, b| a.union(&b))
+}
+
 /// Rectangles added (true) or removed (false), in order.
 type Region = Vec<(bool, Rect)>;
 
@@ -74,6 +125,12 @@ pub struct Content {
     pub h: i32,
     /// The client transform represented by `pixels`.
     transform: Transform,
+    scale: i32,
+    buffer_w: i32,
+    buffer_h: i32,
+    /// Full-resolution buffer pixels retained so a scale or transform-only
+    /// commit can reinterpret the current contents after the client releases it.
+    raw: Option<Rc<Pixels>>,
     /// Ignore the top byte of each pixel.
     pub opaque: bool,
     pub pixels: Rc<Pixels>,
@@ -209,8 +266,10 @@ impl BufferInfo {
             return Ok(None);
         }
         let whole = Rect { x: 0, y: 0, w: self.w, h: self.h };
-        if transform != Transform::Normal
-            || old.transform != transform
+        if old.transform != transform
+            || old.scale != 1
+            || old.raw.is_some()
+            || (old.buffer_w, old.buffer_h) != (self.w, self.h)
             || (old.w, old.h, old.opaque) != (self.w, self.h, self.opaque)
         {
             return Ok(None);
@@ -238,36 +297,21 @@ impl BufferInfo {
         scale: i32,
         transform: Transform,
     ) -> std::io::Result<Content> {
-        let (w, h, by) = (self.w as usize, self.h as usize, scale as usize);
-        let pixels = match &self.from {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let raw = match &self.from {
             Origin::Pool(pool, offset, stride) => {
                 let stride = *stride as usize / 4;
                 let mut all = vec![0; stride * (h - 1) + w];
                 pool.memory.read(*offset as u64, &mut all)?;
                 buffer.release();
-                Pixels::here(shrink(all, w, h, stride, by))
+                Rc::new(Pixels::here(shrink(all, w, h, stride, 1)))
             }
             Origin::Card(n) => {
                 let memory = card.and_then(|c| c.memory(*n)).ok_or(std::io::ErrorKind::NotFound)?;
-                Pixels::lent(memory, buffer.clone(), by)
+                Rc::new(Pixels::lent(memory, buffer.clone(), 1))
             }
         };
-        let (w, h) = (self.w / scale, self.h / scale);
-        let (w, h, pixels) = if transform == Transform::Normal {
-            (w, h, pixels)
-        } else {
-            let (w, h) =
-                if matches!(transform, Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270)
-                {
-                    (h, w)
-                } else {
-                    (w, h)
-                };
-            let transformed =
-                transform_pixels(pixels.get(), self.w as usize / by, self.h as usize / by, inverse(transform));
-            (w, h, Pixels::here(transformed))
-        };
-        Ok(Content { w, h, transform, opaque: self.opaque, pixels: Rc::new(pixels) })
+        Ok(present(raw, self.w, self.h, scale, transform, self.opaque))
     }
 }
 
@@ -284,43 +328,6 @@ fn inverse(transform: Transform) -> Transform {
         Transform::Flipped270 => Transform::Flipped270,
         _ => Transform::Normal,
     }
-}
-
-fn matrix(transform: Transform) -> [i8; 4] {
-    match transform {
-        Transform::Normal => [1, 0, 0, 1],
-        Transform::_90 => [0, 1, -1, 0],
-        Transform::_180 => [-1, 0, 0, -1],
-        Transform::_270 => [0, -1, 1, 0],
-        Transform::Flipped => [-1, 0, 0, 1],
-        Transform::Flipped90 => [0, 1, 1, 0],
-        Transform::Flipped180 => [1, 0, 0, -1],
-        Transform::Flipped270 => [0, -1, -1, 0],
-        _ => [1, 0, 0, 1],
-    }
-}
-
-/// Reorient pixels from the surface coordinates of `old` to those of `new`.
-fn relative_transform(old: Transform, new: Transform) -> Transform {
-    let (a, b, c, d) = {
-        let [a, b, c, d] = matrix(inverse(new));
-        let [e, f, g, h] = matrix(old);
-        (a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
-    };
-    let wanted = [a, b, c, d];
-    [
-        Transform::Normal,
-        Transform::_90,
-        Transform::_180,
-        Transform::_270,
-        Transform::Flipped,
-        Transform::Flipped90,
-        Transform::Flipped180,
-        Transform::Flipped270,
-    ]
-    .into_iter()
-    .find(|candidate| matrix(*candidate) == wanted)
-    .unwrap_or(Transform::Normal)
 }
 
 fn transform_pixels(source: &[u32], width: usize, height: usize, transform: Transform) -> Vec<u32> {
@@ -346,22 +353,40 @@ fn transform_pixels(source: &[u32], width: usize, height: usize, transform: Tran
     to
 }
 
-fn reorient(content: &Content, transform: Transform) -> Content {
-    let relative = relative_transform(content.transform, transform);
-    let swaps = matches!(relative, Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270);
-    let (w, h) = if swaps { (content.h, content.w) } else { (content.w, content.h) };
-    Content {
-        w,
-        h,
+fn present(raw: Rc<Pixels>, buffer_w: i32, buffer_h: i32, scale: i32, transform: Transform, opaque: bool) -> Content {
+    let (width, height) = (buffer_w as usize / scale as usize, buffer_h as usize / scale as usize);
+    let source = if scale == 1 {
+        raw.clone()
+    } else {
+        Rc::new(Pixels::here(shrink(
+            raw.get().to_vec(),
+            buffer_w as usize,
+            buffer_h as usize,
+            buffer_w as usize,
+            scale as usize,
+        )))
+    };
+    let (w, h, pixels, raw) = if transform == Transform::Normal {
+        (width as i32, height as i32, source, (scale != 1).then_some(raw))
+    } else {
+        let relative = inverse(transform);
+        let swaps = matches!(relative, Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270);
+        let (w, h) = if swaps { (height, width) } else { (width, height) };
+        let pixels = transform_pixels(source.get(), width, height, relative);
+        (w as i32, h as i32, Rc::new(Pixels::here(pixels)), Some(raw))
+    };
+    Content { w, h, transform, scale, buffer_w, buffer_h, raw, opaque, pixels }
+}
+
+fn reinterpret(content: &Content, scale: i32, transform: Transform) -> Content {
+    present(
+        content.raw.clone().unwrap_or_else(|| content.pixels.clone()),
+        content.buffer_w,
+        content.buffer_h,
+        scale,
         transform,
-        opaque: content.opaque,
-        pixels: Rc::new(Pixels::here(transform_pixels(
-            content.pixels.get(),
-            content.w as usize,
-            content.h as usize,
-            relative,
-        ))),
-    }
+        content.opaque,
+    )
 }
 /// Put one premultiplied color over another.
 fn over(top: u32, under: u32) -> u32 {
@@ -503,7 +528,7 @@ impl State {
             let whole = Rect { x: s.content_at.0, y: s.content_at.1, w: c.w, h: c.h };
             let rects: Vec<Rect> = match &s.input {
                 None => vec![whole],
-                Some(r) => r.iter().filter(|(add, _)| *add).filter_map(|(_, r)| r.overlap(&whole)).collect(),
+                Some(region) => region_bounds(region, whole).into_iter().collect(),
             };
             for r in rects {
                 let surface_x = x.saturating_sub(s.content_at.0);
@@ -544,8 +569,8 @@ impl State {
                     Some(content) => content.as_ref(),
                     None => s.content.as_ref(),
                 };
-                if let Some(content) = current.filter(|c| c.transform != transform) {
-                    changes.content = Some(Some(reorient(content, transform)));
+                if let Some(content) = current.filter(|c| c.transform != transform || c.scale != scale) {
+                    changes.content = Some(Some(reinterpret(content, scale, transform)));
                 }
             }
             Some(None) => changes.content = Some(None),
@@ -557,11 +582,24 @@ impl State {
                 }
                 let owner = resource.client().map(|c| c.id());
                 let theirs = self.surfaces.values().filter(|s| s.resource.client().map(|c| c.id()) == owner);
-                let used: usize = theirs.filter_map(|s| s.content.as_ref()).map(|c| (c.w * c.h) as usize).sum();
-                if used + (info.w * info.h) as usize > MAX_PIXELS {
+                let used: usize = theirs
+                    .filter_map(|s| s.content.as_ref())
+                    .map(|c| {
+                        (c.buffer_w as usize * c.buffer_h as usize)
+                            + if c.raw.is_some() { c.w as usize * c.h as usize } else { 0 }
+                    })
+                    .sum();
+                let buffer_pixels = info.w as usize * info.h as usize;
+                let surface_pixels = (info.w / scale) as usize * (info.h / scale) as usize;
+                let extra = if scale != 1 || transform != Transform::Normal { surface_pixels } else { 0 };
+                if used + buffer_pixels + extra > MAX_PIXELS {
                     return buffer.post_error(wl_shm::Error::InvalidFd, "too many pixels in use");
                 }
-                let at_once = scale == 1 && !self.waits_for_parent(id);
+                // Damage rectangles can be patched directly only when surface
+                // and buffer coordinates are the same. Scaled or transformed
+                // buffers take the full-read path, which is correct regardless
+                // of the coordinate space used by the damage request.
+                let at_once = scale == 1 && transform == Transform::Normal && !self.waits_for_parent(id);
                 let s = self.surfaces.get_mut(&id).unwrap();
                 let content = s.content.as_mut().filter(|_| at_once && s.cached.is_none());
                 let result = match (content, damage) {
