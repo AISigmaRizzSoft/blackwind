@@ -82,6 +82,70 @@ implemented. Source links point to the implementation in this directory.
 These are not currently advertised as globals unless noted. Prioritize them against real app
 requirements and add coverage before advertising new protocol versions or extensions.
 
+### Upstream protocol inventory
+
+The upstream inventory below covers the stable, staging, and legacy unstable protocol directories
+in [wayland-protocols](https://github.com/wayland-mirror/wayland-protocols). Experimental protocols
+are omitted because their interfaces are still actively changing. `wl_shm`, `wl_output`, and core
+Wayland interfaces come from the core Wayland protocol rather than this repository. Existing
+support is listed for reference; partial support remains tracked in the sections below.
+
+#### Stable
+
+- [ ] `wp_presentation` (`presentation-time`) — presentation feedback and timing.
+- [ ] `wp_viewporter` (`viewporter`) — source and destination rectangles for surface buffers.
+- [x] `zwp_linux_dmabuf_v1` (`linux-dmabuf`) — implemented with the limitations described above.
+- [x] `xdg_wm_base` (`xdg-shell`) — implemented with the limitations described above.
+- [ ] `zwp_tablet_manager_v2` (`tablet`) — tablet tools, pads, and tablet-seat input.
+
+#### Staging
+
+- [ ] `wp_alpha_modifier_v1` (`alpha-modifier`) — per-surface alpha behavior.
+- [ ] `wp_color_manager_v1` (`color-management`) — color spaces, image descriptions, and output color capabilities.
+- [ ] `wp_commit_timing_v1` (`commit-timing`) — timing hints for surface commits.
+- [ ] `wp_content_type_manager_v1` (`content-type`) — semantic content type hints for surfaces.
+- [x] `wp_cursor_shape_manager_v1` (`cursor-shape`) — implemented with the limitations described above.
+- [ ] `wp_drm_lease_device_v1` (`drm-lease`) — leasing display connectors to clients.
+- [ ] `ext_data_control_manager_v1` (`ext-data-control`) — privileged clipboard and primary-selection access.
+- [ ] `ext_foreign_toplevel_list_v1` (`ext-foreign-toplevel-list`) — listing and controlling other toplevels.
+- [ ] `ext_idle_notifier_v1` (`ext-idle-notify`) — reporting user idle state.
+- [ ] `ext_image_capture_source_v1` and `ext_image_copy_capture_manager_v1` (`ext-image-capture-*`) — screen and window capture.
+- [ ] `ext_session_lock_manager_v1` (`ext-session-lock`) — secure session locking.
+- [ ] `ext_transient_seat_manager_v1` (`ext-transient-seat`) — temporary input seats.
+- [ ] `ext_workspace_manager_v1` (`ext-workspace`) — workspace enumeration and control.
+- [ ] `wp_fifo_manager_v1` (`fifo`) — paced surface commits.
+- [ ] `wp_fractional_scale_manager_v1` (`fractional-scale`) — fractional output scale and preferred buffer scale.
+- [ ] `wp_linux_drm_syncobj_manager_v1` (`linux-drm-syncobj`) — explicit synchronization with DRM sync objects.
+- [ ] `wp_security_context_manager_v1` (`security-context`) — restricted client connection setup.
+- [ ] `wp_single_pixel_buffer_manager_v1` (`single-pixel-buffer`) — single-color buffers.
+- [ ] `wp_tearing_control_manager_v1` (`tearing-control`) — per-surface tearing presentation hint.
+- [ ] `xdg_activation_v1` (`xdg-activation`) — user-interaction tokens for activating surfaces.
+- [ ] `xdg_dialog_v1` (`xdg-dialog`) — dialog metadata and modal relationships.
+- [ ] `xdg_system_bell_v1` (`xdg-system-bell`) — system bell requests.
+- [ ] `xdg_toplevel_drag_manager_v1` (`xdg-toplevel-drag`) — dragging toplevels between surfaces.
+- [ ] `xdg_toplevel_icon_manager_v1` (`xdg-toplevel-icon`) — toplevel icons.
+
+#### Legacy unstable
+
+- [ ] `zwp_fullscreen_shell_v1` (`fullscreen-shell`) — legacy fullscreen-shell role.
+- [ ] `zwp_idle_inhibit_manager_v1` (`idle-inhibit`) — inhibit idle behavior for selected surfaces.
+- [ ] `zwp_input_method_manager_v2` (`input-method`) — input-method side of text input.
+- [ ] `zwp_input_timestamps_manager_v1` (`input-timestamps`) — timestamps for input events.
+- [ ] `zwp_keyboard_shortcuts_inhibit_manager_v1` (`keyboard-shortcuts-inhibit`) — inhibit compositor shortcuts for a surface.
+- [x] `zwp_linux_dmabuf_v1` (`linux-dmabuf`) — tracked under Stable above; XML is also retained in the legacy directory.
+- [ ] `zwp_linux_explicit_synchronization_v1` (`linux-explicit-synchronization`) — explicit acquire and release synchronization.
+- [ ] `zwp_pointer_constraints_v1` (`pointer-constraints`) — lock or confine the pointer to a surface.
+- [ ] `zwp_pointer_gestures_v1` (`pointer-gestures`) — swipe and pinch gesture events.
+- [x] `zwp_primary_selection_device_manager_v1` (`primary-selection`) — implemented with the limitations described above.
+- [ ] `zwp_relative_pointer_manager_v1` (`relative-pointer`) — unaccelerated relative pointer motion.
+- [ ] `zwp_tablet_manager_v2` (`tablet`) — tracked under Stable above; XML is also retained in the legacy directory.
+- [ ] `zwp_text_input_manager_v3` (`text-input`) — client text-input and IME interaction.
+- [ ] `zxdg_decoration_manager_v1` (`xdg-decoration`) — client/server-side decoration negotiation.
+- [ ] `zxdg_exporter_v1` and `zxdg_importer_v1` (`xdg-foreign`) — exporting and importing surface handles.
+- [ ] `zxdg_output_manager_v1` (`xdg-output`) — logical output geometry and scale.
+- [x] `xdg_wm_base` (`xdg-shell`) — tracked under Stable above; XML is also retained in the legacy directory.
+- [ ] `zwp_xwayland_keyboard_grab_manager_v1` (`xwayland-keyboard-grab`) — keyboard grabs for Xwayland surfaces.
+
 ### Compatibility and usability
 
 - Broaden Wayland protocol support; most protocol families remain unimplemented.
