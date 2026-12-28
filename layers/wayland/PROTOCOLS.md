@@ -24,9 +24,9 @@ implemented. Source links point to the implementation in this directory.
 
 ### Core surfaces and buffers
 
-- Surface attach/commit, frame callbacks, input regions, and buffer scale at positive integer
-  scales. Buffer damage and buffer-coordinate damage are accepted; opaque regions and transforms
-  are currently treated as unnecessary hints/behavior.
+- Surface attach/commit, frame callbacks, input and opaque regions, and buffer scale at positive
+  integer scales. Buffer damage and buffer-coordinate damage are accepted. `wl_surface` buffer
+  transforms and `offset` remain unimplemented.
 - Subsurface trees support positions, sibling stacking, and synchronized or desynchronized
   commits, with limits on size and nesting.
 - `wl_shm` accepts ARGB8888 and XRGB8888. Other formats are rejected. Buffer dimensions and memory

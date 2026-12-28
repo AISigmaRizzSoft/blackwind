@@ -89,6 +89,8 @@ impl Content {
 struct Changes {
     content: Option<Option<Content>>,
     input: Option<Option<Region>>,
+    /// Pixels the client promises are opaque, in surface coordinates.
+    opaque: Option<Option<Region>>,
     frames: Vec<WlCallback>,
 }
 
@@ -96,6 +98,7 @@ impl Changes {
     fn add(&mut self, newer: Changes) {
         self.content = newer.content.or(self.content.take());
         self.input = newer.input.or(self.input.take());
+        self.opaque = newer.opaque.or(self.opaque.take());
         self.frames.extend(newer.frames);
     }
 }
@@ -119,6 +122,9 @@ pub struct Surface {
     pub content: Option<Content>,
     /// None takes input everywhere.
     input: Option<Region>,
+    /// None means no pixels are known opaque. Otherwise the ordered region is
+    /// applied in surface coordinates.
+    opaque: Option<Region>,
     pub frames: Vec<WlCallback>,
     /// A picture was replaced before the graphics card had finished it.
     pub hurry: bool,
@@ -228,15 +234,28 @@ fn over(top: u32, under: u32) -> u32 {
 }
 
 /// Draw one surface into a picture covering `area`.
-fn blend(content: &Content, x: i32, y: i32, area: Rect, to: &mut [u32]) {
+fn blend(content: &Content, opaque: Option<&Region>, x: i32, y: i32, area: Rect, to: &mut [u32]) {
     let Some(r) = area.overlap(&Rect { x, y, w: content.w, h: content.h }) else { return };
     let pixels = content.pixels.get();
     for line in r.y..r.bottom() {
         let from = &pixels[((line - y) * content.w + r.x - x) as usize..][..r.w as usize];
         let to = &mut to[((line - area.y) * area.w + r.x - area.x) as usize..][..r.w as usize];
-        for (t, f) in to.iter_mut().zip(from) {
+        let opaque_line = opaque.map(|region| {
+            let mut mask = vec![false; r.w as usize];
+            for (add, rect) in region {
+                if !(rect.y <= line - y && line - y < rect.bottom()) {
+                    continue;
+                }
+                let left = (rect.x - (r.x - x)).max(0).min(r.w) as usize;
+                let right = (rect.right() - (r.x - x)).max(0).min(r.w) as usize;
+                mask[left..right].fill(*add);
+            }
+            mask
+        });
+        for (column, (t, f)) in to.iter_mut().zip(from).enumerate() {
+            let is_opaque = content.opaque || opaque_line.as_ref().is_some_and(|mask| mask[column]);
             *t = match f >> 24 {
-                _ if content.opaque => f | 0xff000000,
+                _ if is_opaque => f | 0xff000000,
                 255 => *f,
                 0 if *f == 0 => *t,
                 _ => over(*f, *t),
@@ -311,7 +330,7 @@ impl State {
         let mut out = vec![0; (area.w * area.h) as usize];
         for (id, x, y) in parts {
             if let Some(c) = &self.surfaces[id].content {
-                blend(c, *x, *y, area, &mut out);
+                blend(c, self.surfaces[id].opaque.as_ref(), *x, *y, area, &mut out);
             }
         }
         let alpha = out.iter().fold(u32::MAX, |a, p| a & p) >> 24 != 255;
@@ -416,13 +435,16 @@ impl State {
         let Some(s) = self.surfaces.get_mut(&id) else { return false };
         let mut earlier = s.cached.take().unwrap_or_default();
         earlier.add(changes);
-        let mut redraw = earlier.content.is_some() || earlier.input.is_some();
+        let mut redraw = earlier.content.is_some() || earlier.input.is_some() || earlier.opaque.is_some();
         if let Some(c) = earlier.content {
             s.hurry |= s.content.as_ref().is_some_and(|c| c.pixels.unfinished().is_some());
             s.content = c;
         }
         if let Some(i) = earlier.input {
             s.input = i;
+        }
+        if let Some(o) = earlier.opaque {
+            s.opaque = o;
         }
         s.frames.extend(earlier.frames);
         if let Some(stack) = s.next_stack.take() {
@@ -530,6 +552,7 @@ impl Dispatch<WlCompositor, ()> for State {
                     role: Role::None,
                     content: None,
                     input: None,
+                    opaque: None,
                     frames: vec![],
                     hurry: false,
                     stack: vec![(n, 0, 0)],
@@ -587,6 +610,10 @@ impl Dispatch<WlSurface, Id> for State {
             wl_surface::Request::SetInputRegion { region } => {
                 let copy = region.and_then(|r| Some(r.data::<Mutex<Region>>()?.lock().unwrap().clone()));
                 s.pending.input = Some(copy);
+            }
+            wl_surface::Request::SetOpaqueRegion { region } => {
+                let copy = region.and_then(|r| Some(r.data::<Mutex<Region>>()?.lock().unwrap().clone()));
+                s.pending.opaque = Some(copy);
             }
             wl_surface::Request::SetBufferScale { scale } => {
                 if scale < 1 {
