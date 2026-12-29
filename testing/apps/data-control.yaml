@@ -1,0 +1,5 @@
+# Tools for the clipboard without a window, and what an X11 app has in it. Needs
+# wayclip (waycopy, waypaste), and xclip for the part with X11.
+session: ../sessions/data-control.yaml
+steps:
+  - wait-program: {name: app, state: exited, code: 0}

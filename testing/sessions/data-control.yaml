@@ -1,0 +1,21 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  x11:
+    run: bw-x11
+    args: [":50"]
+    after: [compositor]
+    grants: [layer]
+  # Has no window, so nothing of this is in use.
+  app:
+    run: testing/apps/data-control.sh
+    after: [wayland, x11]
+    env: {DISPLAY: ":50", WAYLAND_DISPLAY: blackwind-0, LC_ALL: C.UTF-8}

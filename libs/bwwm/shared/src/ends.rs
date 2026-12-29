@@ -50,7 +50,7 @@ impl Server {
             m.store(0, MAGIC);
             m.store(1, VERSION);
         }
-        events.store(KNOWS_AT, KNOWS_ICONS);
+        events.store(KNOWS_AT, KNOWS_CLIPBOARD_TOOLS);
         events.restrict_writes()?;
         let (channel, theirs) = Channel::pair()?;
         let handles = vec![records.handle()?, events.handle()?, theirs.into_handle()];
@@ -78,7 +78,7 @@ impl Server {
         old.copy_out(0, &mut words);
         let events = SharedMemory::create(words.len() * 4)?;
         events.copy_in(0, &words);
-        events.store(KNOWS_AT, KNOWS_ICONS);
+        events.store(KNOWS_AT, KNOWS_CLIPBOARD_TOOLS);
         events.restrict_writes()?;
         let channel = Channel::from_handle(channel);
         Ok(Server { records, events, channel, head: head as u32, unsent_wake: true, moved: true })
@@ -423,6 +423,14 @@ impl Client {
         let memory = SharedMemory::create(pixels.len() * 4)?;
         memory.copy_in(0, &pixels);
         self.channel.send(&request_bytes(ICON, window as u32, side), &[&memory.handle()?]).map(|()| true)
+    }
+
+    /// See the interface.
+    pub fn watch_clipboard(&self) -> Result<bool> {
+        if self.events.load(KNOWS_AT) < KNOWS_CLIPBOARD_TOOLS {
+            return Ok(false);
+        }
+        self.channel.send(&request_bytes(WATCH_CLIPBOARD, 0, 0), &[]).map(|()| true)
     }
 
     /// Somebody who wants what this layer has offered. Look after each round of

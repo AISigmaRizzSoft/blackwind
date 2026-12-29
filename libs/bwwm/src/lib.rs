@@ -42,6 +42,9 @@ pub const VERSION: u32 = 9;
 pub const MAX_WINDOWS: usize = 256;
 /// For how long an app may still copy something after its window closed.
 pub const COPIES_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+/// With no formats and this as the source, a layer that [watches the clipboard](Request::WatchClipboard) clears it,
+/// whoever offered what is there.
+pub const ANY_SOURCE: u32 = u32::MAX;
 /// Most buffers a layer may have attached, and their total size.
 pub const MAX_BUFFERS: usize = 1024;
 pub const MAX_BUFFER_WORDS: usize = 512 << 20; // 2 GiB
@@ -118,11 +121,14 @@ pub mod wire {
     pub const EVENTS_HERE: u32 = 17;
     /// With a handle, or without one to take the icon away.
     pub const ICON: u32 = 18;
+    pub const WATCH_CLIPBOARD: u32 = 19;
 
     /// Where the memory with the events says which of these the compositor knows. Older ones have 0 there, and would drop
     /// a layer for such a request.
     pub const KNOWS_AT: usize = 3;
     pub const KNOWS_ICONS: u32 = 1;
+    /// Each knows all before it.
+    pub const KNOWS_CLIPBOARD_TOOLS: u32 = 2;
 
     pub fn words(bytes: &[u8]) -> Vec<u32> {
         bytes.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
@@ -861,6 +867,10 @@ pub enum Request {
         window: u32,
         icon: Option<(u32, Handle)>,
     },
+    /// The layer has apps that are tools for the clipboard. From now on it hears of all that is copied or selected,
+    /// and may paste, replace and clear that while other apps are in use. Not what is dragged, and nothing is pasted
+    /// while the screen is locked.
+    WatchClipboard,
 }
 
 /// Somebody wants what this layer has offered.
@@ -904,6 +914,7 @@ impl Request {
             (ACTIVATE, None) => Request::Activate { window: id },
             (ORDER, None) => Request::Order { window: id, order: Order::unpack(arg) },
             (ICON, memory) => Request::Icon { window: id, icon: memory.map(|m| (arg, m)) },
+            (WATCH_CLIPBOARD, None) => Request::WatchClipboard,
             _ => return Err(bad()),
         })
     }

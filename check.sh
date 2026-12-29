@@ -38,6 +38,7 @@ need locks foot xterm
 need again foot xterm
 need update foot xterm
 need clipboard xterm xclip wl-copy
+need data-control waycopy waypaste
 need mousepad-copy mousepad
 need mousepad-settings mousepad gsettings
 need flameshot flameshot wl-paste

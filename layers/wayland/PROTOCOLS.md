@@ -16,6 +16,7 @@ implemented. Source links point to the implementation in this directory.
 | `wl_output` | 4 | Partial | Announces BlackWind monitors and their geometry/modes. See [`src/output.rs`](src/output.rs). |
 | `wl_seat` | 7 | Partial | Pointer and keyboard capabilities. Touch is not available. See [`src/seat.rs`](src/seat.rs). |
 | `wl_data_device_manager` | 3 | Partial | Clipboard, primary drag-and-drop paths, MIME offers, and data transfer. See [`src/clipboard.rs`](src/clipboard.rs). |
+| `ext_data_control_manager_v1` | 1 | Supported | Clipboard and primary selection for tools without a window, such as `waycopy`. Any app may use it. |
 | `zwp_primary_selection_device_manager_v1` | 1 | Partial | Middle-button primary selection using the same transfer path as clipboard. |
 | `zwp_linux_dmabuf_v1` | 4 | Partial | Imports supported one-plane, linear GPU buffers and advertises feedback. See [`src/gpu.rs`](src/gpu.rs). |
 | `wp_cursor_shape_manager_v1` | 1 | Partial | Pointer cursor shapes; tablet cursor devices have no tablet capability. See [`src/cursor.rs`](src/cursor.rs). |
@@ -67,7 +68,9 @@ implemented. Source links point to the implementation in this directory.
 ### Clipboard, selection, and drag-and-drop
 
 - Clipboard and primary-selection offers carry MIME types and file-descriptor based transfers.
-- Selection changes are accepted only from the app with keyboard focus. A drag must start from a
+- Through `wl_data_device`, selection changes are accepted only from the app with keyboard focus. Through
+  `ext-data-control` any app may read, replace and clear both selections at any time, though nothing is pasted while the
+  screen is locked. A drag must start from a
   pressed pointer button and a surface belonging to that client.
 - Drag actions are negotiated and completed through the supported data-device path.
 
@@ -107,7 +110,8 @@ support is listed for reference; partial support remains tracked in the sections
 - [ ] `wp_content_type_manager_v1` (`content-type`) — semantic content type hints for surfaces.
 - [x] `wp_cursor_shape_manager_v1` (`cursor-shape`) — implemented with the limitations described above.
 - [ ] `wp_drm_lease_device_v1` (`drm-lease`) — leasing display connectors to clients.
-- [ ] `ext_data_control_manager_v1` (`ext-data-control`) — privileged clipboard and primary-selection access.
+- [x] `ext_data_control_manager_v1` (`ext-data-control`) — clipboard and primary-selection access without a window.
+  Open to every app.
 - [ ] `ext_foreign_toplevel_list_v1` (`ext-foreign-toplevel-list`) — listing and controlling other toplevels.
 - [ ] `ext_idle_notifier_v1` (`ext-idle-notify`) — reporting user idle state.
 - [ ] `ext_image_capture_source_v1` and `ext_image_copy_capture_manager_v1` (`ext-image-capture-*`) — screen and window capture.

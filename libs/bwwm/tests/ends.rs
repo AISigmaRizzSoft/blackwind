@@ -111,6 +111,8 @@ fn offers() {
     assert_eq!(pixels, [7; 4]);
     assert!(c.icon(3, (0, 0), &[]).unwrap());
     assert!(matches!(s.next_request().unwrap(), Some(Request::Icon { window: 3, icon: None })));
+    assert!(c.watch_clipboard().unwrap());
+    assert!(matches!(s.next_request().unwrap(), Some(Request::WatchClipboard)));
 }
 
 #[test]

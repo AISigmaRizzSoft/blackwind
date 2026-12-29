@@ -15,7 +15,7 @@ impl Keep for Rect {
     }
 }
 
-keep!(struct Layer { name, shell, locker, server, gone, buffers });
+keep!(struct Layer { name, shell, locker, server, gone, buffers, watches = false });
 keep!(struct Window {
     key, id, order, minimized, rect, record, icon = None, space, calls, buffer, inlay, presented, state, tile, loose, floats, given,
     given_at = Instant::now(), needs = (0, 0), strays = 0, over = None,

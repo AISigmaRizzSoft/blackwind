@@ -26,6 +26,10 @@ use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
+use wayland_protocols::ext::data_control::v1::server::{
+    ext_data_control_device_v1::ExtDataControlDeviceV1, ext_data_control_manager_v1::ExtDataControlManagerV1,
+    ext_data_control_offer_v1::ExtDataControlOfferV1, ext_data_control_source_v1::ExtDataControlSourceV1,
+};
 use wayland_protocols::wp::cursor_shape::v1::server::{
     wp_cursor_shape_device_v1::WpCursorShapeDeviceV1, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
@@ -243,6 +247,10 @@ kinds! {
     ZwpPrimarySelectionDeviceV1: (),
     ZwpPrimarySelectionSourceV1: Mutex<clipboard::Types>,
     ZwpPrimarySelectionOfferV1: u32,
+    ExtDataControlManagerV1: (),
+    ExtDataControlDeviceV1: (),
+    ExtDataControlSourceV1: Mutex<clipboard::Types>,
+    ExtDataControlOfferV1: u32,
     XdgWmBase: (),
     XdgPositioner: Mutex<positioner::Placement>,
     XdgSurface: Id,

@@ -119,6 +119,8 @@ struct Layer {
     server: Option<Server>,
     gone: Option<Instant>,
     buffers: BTreeMap<u32, Rc<Memory>>,
+    /// It has tools for the clipboard: see [`Request::WatchClipboard`].
+    watches: bool,
 }
 
 /// What an app has for one of its windows. A square, premultiplied.
@@ -551,8 +553,15 @@ impl Desktop {
             let _ = server.push(Event::Locked { locked: self.locked });
         }
         self.next_layer += 1;
-        let layer =
-            Layer { name: name.into(), shell, locker, server: Some(server), gone: None, buffers: BTreeMap::new() };
+        let layer = Layer {
+            name: name.into(),
+            shell,
+            locker,
+            server: Some(server),
+            gone: None,
+            buffers: BTreeMap::new(),
+            watches: false,
+        };
         self.layers.insert(self.next_layer, layer);
         self.changed |= shell;
         self.told &= !shell;
@@ -766,6 +775,13 @@ impl Desktop {
             Request::Order { window, order } => self.order((id, window), order),
             Request::Icon { window, icon } => self.set_icon((id, window), icon)?,
             Request::Offer { kind, source, formats } => self.offer(id, kind, source, formats),
+            Request::WatchClipboard => {
+                if let Some(l) = self.layers.get_mut(&id) {
+                    l.watches = true;
+                    self.tell_offer(Kind::Copied, id);
+                    self.tell_offer(Kind::Selected, id);
+                }
+            }
             Request::Paste { offer, format, to } => {
                 let kind = Kind::ALL.into_iter().find(|k| self.sees(id, *k, offer));
                 let from = kind.and_then(|k| Some((k, self.offers[k as usize].as_ref()?)));
@@ -844,13 +860,26 @@ impl Desktop {
             Kind::Dragged => self.carry.as_ref().and_then(|c| c.over),
             _ => self.focus,
         };
-        by.is_some_and(|k| k.0 == layer) && self.offers[kind as usize].as_ref().is_some_and(|o| o.id == offer)
+        let may = by.is_some_and(|k| k.0 == layer) || (kind != Kind::Dragged && self.watches(layer));
+        may && self.offers[kind as usize].as_ref().is_some_and(|o| o.id == offer)
+    }
+
+    fn watches(&self, layer: u32) -> bool {
+        self.layers.get(&layer).is_some_and(|l| l.watches)
+    }
+
+    /// Those that hear of what is copied or selected besides whoever is in use.
+    fn watchers(&self, but: &[Option<u32>]) -> Vec<u32> {
+        let them = self.layers.iter().filter(|(id, l)| l.watches && !but.contains(&Some(**id)));
+        them.map(|(id, _)| *id).collect()
     }
 
     fn offer(&mut self, layer: u32, kind: Kind, source: u32, formats: String) {
         let old = self.offers[kind as usize].as_ref();
+        // Its tools for the clipboard needn't be in use. Nothing does that while the screen is locked.
+        let tool = kind != Kind::Dragged && !self.locked && self.watches(layer);
         if formats.is_empty() {
-            if old.is_some_and(|o| (o.layer, o.source) == (layer, source)) {
+            if old.is_some_and(|o| (o.layer, o.source) == (layer, source) || (tool && source == bwwm::ANY_SOURCE)) {
                 self.withdraw(kind);
             }
             return;
@@ -859,10 +888,11 @@ impl Desktop {
         let by = if kind == Kind::Dragged { self.grab } else { self.focus };
         // Some close their window and then copy what was in it.
         let left = self.left.filter(|l| kind != Kind::Dragged && l.1.elapsed() < bwwm::COPIES_AFTER);
-        if by.is_none_or(|k| k.0 != layer) && left.is_none_or(|l| l.0 != layer) {
+        if !tool && by.is_none_or(|k| k.0 != layer) && left.is_none_or(|l| l.0 != layer) {
             return self.send((layer, 0), Event::Cancelled { kind, source });
         }
-        if old.is_some_and(|o| (o.layer, o.source) != (layer, source)) {
+        let replaced = old.map(|o| (o.layer, o.source)).filter(|o| *o != (layer, source));
+        if kind == Kind::Dragged && replaced.is_some() {
             self.withdraw(kind);
         }
         self.last_offer += 1;
@@ -873,8 +903,12 @@ impl Desktop {
             self.update_pointer(true);
         } else {
             self.tell_offer(kind, layer);
-            if let Some(k) = self.focus.filter(|k| k.0 != layer) {
-                self.tell_offer(kind, k.0);
+            let focus = self.focus.map(|k| k.0).filter(|f| *f != layer);
+            let others = self.watchers(&[Some(layer), focus]);
+            focus.into_iter().chain(others).for_each(|to| self.tell_offer(kind, to));
+            // Without saying in between that there is nothing: some tools would put something back then.
+            if let Some((layer, source)) = replaced {
+                self.send((layer, 0), Event::Cancelled { kind, source });
             }
         }
     }
@@ -886,8 +920,10 @@ impl Desktop {
             if let Some(k) = self.carry.take().and_then(|c| c.over) {
                 self.send(k, Event::DragLeave { window: k.1 });
             }
-        } else if let Some(k) = self.focus {
-            self.tell_offer(kind, k.0);
+        } else {
+            let focus = self.focus.map(|k| k.0);
+            let others = self.watchers(&[focus]);
+            focus.into_iter().chain(others).for_each(|to| self.tell_offer(kind, to));
         }
         self.send((old.layer, 0), Event::Cancelled { kind, source: old.source });
     }

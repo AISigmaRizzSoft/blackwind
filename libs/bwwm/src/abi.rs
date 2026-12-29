@@ -85,6 +85,9 @@ macro_rules! client_functions {
         /// The app's own icon for a window that was committed, `size.0 * size.1` pixels: 0xAARRGGBB, premultiplied. No
         /// pixels take it away. False if the compositor is an older one that doesn't know them.
         fn icon[&](window: usize, size: (u32, u32), pixels: [u32]) -> std::io::Result<bool>;
+        /// See [`Request::WatchClipboard`](crate::Request::WatchClipboard). False if the compositor is an older one that
+        /// doesn't know it.
+        fn watch_clipboard[&]() -> std::io::Result<bool>;
         /// Somebody who wants what this layer has offered. Look after each round of
         /// events.
         fn next_paste[&mut]() -> Option<$crate::Paste>;

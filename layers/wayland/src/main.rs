@@ -321,6 +321,9 @@ fn run(name: &str, device: Option<&Path>, earlier: Option<Whole>) -> Result<()> 
         }
         None => begin(name, device)?,
     };
+    // Its apps include tools for the clipboard, which work without a window.
+    // Said after an update too, since the version before may not have.
+    session.state.compositor.watch_clipboard()?;
     // When the compositor surely shows nothing from before an update any more.
     let settled = Instant::now() + Duration::from_millis(100);
     loop {

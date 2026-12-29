@@ -11,6 +11,12 @@ use bwwm::{Kind, Paste, COPY, MOVE_HERE};
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Mutex;
+use wayland_protocols::ext::data_control::v1::server::{
+    ext_data_control_device_v1::{self as control_device, ExtDataControlDeviceV1},
+    ext_data_control_manager_v1::{self as control_manager, ExtDataControlManagerV1},
+    ext_data_control_offer_v1::{self as control_offer, ExtDataControlOfferV1},
+    ext_data_control_source_v1::{self as control_source, ExtDataControlSourceV1},
+};
 use wayland_protocols::wp::primary_selection::zv1::server::{
     zwp_primary_selection_device_manager_v1::{self as primary_manager, ZwpPrimarySelectionDeviceManagerV1},
     zwp_primary_selection_device_v1::{self as primary_device, ZwpPrimarySelectionDeviceV1},
@@ -43,8 +49,9 @@ keep!(struct Types { names, actions, number, used_for });
 enum Source {
     Data(WlDataSource),
     Primary(ZwpPrimarySelectionSourceV1),
+    Control(ExtDataControlSourceV1),
 }
-keep!(enum Source { Data(source with object), Primary(source with object) });
+keep!(enum Source { Data(source with object), Primary(source with object), Control(source with object) });
 
 /// What an app made of a drag over it.
 #[derive(Default)]
@@ -65,6 +72,8 @@ keep!(struct Answer { offer, drag, allowed, accepted, action, dropped, finished 
 pub struct Clipboard {
     devices: Vec<WlDataDevice>,
     primary_devices: Vec<ZwpPrimarySelectionDeviceV1>,
+    /// Those of tools for the clipboard, which hear of everything.
+    control_devices: Vec<ExtDataControlDeviceV1>,
     /// By the numbers that the compositor knows them by.
     sources: BTreeMap<u32, Source>,
     last_source: u32,
@@ -74,7 +83,10 @@ pub struct Clipboard {
     over: Option<Id>,
 }
 keep!(
-    struct Clipboard { devices with objects, primary_devices with objects, sources, last_source, offered, over }
+    struct Clipboard {
+        devices with objects, primary_devices with objects, control_devices with objects = Vec::new(), sources,
+        last_source, offered, over
+    }
 );
 
 /// The two protocols number the actions as BlackWind does.
@@ -86,6 +98,8 @@ pub const GLOBALS: Globals = &[
     ("zwp_primary_selection_device_manager_v1", |d, _| {
         d.create_global::<State, ZwpPrimarySelectionDeviceManagerV1, ()>(1, ())
     }),
+    // Open to every app, as on other desktops that have it.
+    ("ext_data_control_manager_v1", |d, _| d.create_global::<State, ExtDataControlManagerV1, ()>(1, ())),
 ];
 
 fn is_of(r: &impl Resource, client: &Client) -> bool {
@@ -99,6 +113,8 @@ impl State {
         self.clipboard.offered[kind as usize] = formats.map(|f| (offer, source, f));
         if kind != Kind::Dragged {
             self.offer(kind);
+            keep_alive(&mut self.clipboard.control_devices);
+            self.clipboard.control_devices.iter().for_each(|d| self.offer_control(d, kind));
         }
     }
 
@@ -128,6 +144,24 @@ impl State {
         Some(new)
     }
 
+    /// Tell a tool for the clipboard what is there now.
+    fn offer_control(&self, device: &ExtDataControlDeviceV1, kind: Kind) {
+        let new = self.clipboard.offered[kind as usize].as_ref().and_then(|(offer, _, formats)| {
+            let client = device.client()?;
+            let new = client
+                .create_resource::<ExtDataControlOfferV1, u32, State>(&self.display, device.version(), *offer)
+                .ok()?;
+            device.data_offer(&new);
+            formats.iter().for_each(|t| new.offer(t.clone()));
+            Some(new)
+        });
+        if kind == Kind::Copied {
+            device.selection(new.as_ref());
+        } else {
+            device.primary_selection(new.as_ref());
+        }
+    }
+
     fn offer(&mut self, kind: Kind) {
         let Some(client) = self.keyboard_client() else { return };
         keep_alive(&mut self.clipboard.devices);
@@ -155,12 +189,15 @@ impl State {
     fn publish(&mut self, kind: Kind, source: Source, formats: &[String]) {
         self.clipboard.last_source = self.clipboard.last_source.wrapping_add(1).max(1);
         let number = self.clipboard.last_source;
-        if let Source::Data(s) = &source {
-            if let Some(t) = s.data::<Mutex<Types>>() {
-                let mut t = t.lock().unwrap();
-                t.number = number;
-                t.used_for = Some(kind);
-            }
+        let types = match &source {
+            Source::Data(s) => s.data::<Mutex<Types>>(),
+            Source::Control(s) => s.data::<Mutex<Types>>(),
+            Source::Primary(_) => None,
+        };
+        if let Some(t) = types {
+            let mut t = t.lock().unwrap();
+            t.number = number;
+            t.used_for = Some(kind);
         }
         self.clipboard.sources.insert(number, source);
         // Nothing at all would mean to take the offer back.
@@ -174,6 +211,7 @@ impl State {
         match self.clipboard.sources.remove(&source) {
             Some(Source::Data(s)) => s.cancelled(),
             Some(Source::Primary(s)) => s.cancelled(),
+            Some(Source::Control(s)) => s.cancelled(),
             None => {}
         }
     }
@@ -184,6 +222,7 @@ impl State {
         let ours = match self.clipboard.sources.get(source) {
             Some(Source::Data(s)) => is_of(s, client),
             Some(Source::Primary(s)) => is_of(s, client),
+            Some(Source::Control(s)) => is_of(s, client),
             None => false,
         };
         if ours {
@@ -208,6 +247,7 @@ impl State {
         match self.clipboard.sources.get(&p.source) {
             Some(Source::Data(s)) => s.send(p.format, to.as_fd()),
             Some(Source::Primary(s)) => s.send(p.format, to.as_fd()),
+            Some(Source::Control(s)) => s.send(p.format, to.as_fd()),
             None => {}
         }
     }
@@ -582,6 +622,122 @@ impl Dispatch<ZwpPrimarySelectionOfferV1, u32> for State {
         _: &mut DataInit<'_, Self>,
     ) {
         if let primary_offer::Request::Receive { mime_type, fd } = request {
+            state.receive(*offer, &mime_type, fd);
+        }
+    }
+}
+
+// And for tools that have no window: what they set and get, whoever is in use.
+
+impl GlobalDispatch<ExtDataControlManagerV1, ()> for State {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<ExtDataControlManagerV1>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        init.init(new, ());
+    }
+}
+
+impl Dispatch<ExtDataControlManagerV1, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &ExtDataControlManagerV1,
+        request: control_manager::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            control_manager::Request::CreateDataSource { id } => drop(init.init(id, Mutex::<Types>::default())),
+            control_manager::Request::GetDataDevice { id, .. } => {
+                let device = init.init(id, ());
+                state.offer_control(&device, Kind::Copied);
+                state.offer_control(&device, Kind::Selected);
+                state.clipboard.control_devices.push(device);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtDataControlSourceV1, Mutex<Types>> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        source: &ExtDataControlSourceV1,
+        request: control_source::Request,
+        types: &Mutex<Types>,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        if let control_source::Request::Offer { mime_type } = request {
+            let mut types = types.lock().unwrap();
+            if types.used_for.is_some() {
+                source.post_error(control_source::Error::InvalidOffer, "the source is in use already");
+            } else if types.names.len() < MAX_TYPES {
+                types.names.push(mime_type);
+            }
+        }
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &ExtDataControlSourceV1, types: &Mutex<Types>) {
+        let number = types.lock().unwrap().number;
+        state.source_gone(number);
+    }
+}
+
+impl Dispatch<ExtDataControlDeviceV1, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        device: &ExtDataControlDeviceV1,
+        request: control_device::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let (kind, source) = match request {
+            control_device::Request::SetSelection { source } => (Kind::Copied, source),
+            control_device::Request::SetPrimarySelection { source } => (Kind::Selected, source),
+            _ => return,
+        };
+        // Nothing means to clear it, whoever's it is.
+        let Some(source) = source else {
+            let r = state.compositor.offer(kind, bwwm::ANY_SOURCE, &[]);
+            return state.sent(r);
+        };
+        let Some(types) = source.data::<Mutex<Types>>() else { return };
+        let (names, used) = {
+            let t = types.lock().unwrap();
+            (t.names.clone(), t.used_for.is_some())
+        };
+        if used {
+            return device.post_error(control_device::Error::UsedSource, "source was used before");
+        }
+        {
+            let mut types = types.lock().unwrap();
+            types.used_for = Some(kind);
+        }
+        state.publish(kind, Source::Control(source), &names);
+    }
+}
+
+impl Dispatch<ExtDataControlOfferV1, u32> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &ExtDataControlOfferV1,
+        request: control_offer::Request,
+        offer: &u32,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        if let control_offer::Request::Receive { mime_type, fd } = request {
             state.receive(*offer, &mime_type, fd);
         }
     }
