@@ -98,6 +98,10 @@ impl Apps {
             "" => ("", vec![]),
             _ => ("s", Writer::default().string(name).done()),
         };
+        self.request(member, signature, body)
+    }
+
+    fn request(&mut self, member: &str, signature: &str, body: Vec<u8>) -> Result<Message> {
         let m = Message {
             kind: CALL,
             path: DRIVER_PATH.into(),
@@ -117,6 +121,16 @@ impl Apps {
             wait(&[self.wait()], None)?;
             self.receive()?;
         }
+    }
+
+    /// Get those of these names that we don't have yet.
+    pub fn add_names(&mut self, services: &[&str]) -> Result<()> {
+        let missing: Vec<&str> = services.iter().copied().filter(|s| !self.names.contains_key(*s)).collect();
+        for name in missing {
+            // Take it if its owner lets us, and don't wait for it otherwise.
+            self.request("RequestName", "su", Writer::default().string(name).u32(2 | 4).done())?;
+        }
+        Ok(())
     }
 
     /// What to wait for before calling [`Apps::receive`].

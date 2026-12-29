@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! What apps can only have if the user agrees (`org.freedesktop.portal`): a picture
 //! of the screen, for which the shell asks, and files, for which `bw-files` does, see
-//! [`files`]. Apps can also read how they should look, see [`appearance`].
+//! [`files`]. Apps can also read how they should look, see [`appearance`],
+//! and keep the screen from locking, see [`awake`].
 //!
 //! An app gets the path of an object at once, and later a signal from there with the
 //! answer.
 use crate::appearance::{self, Look};
 use crate::apps::Apps;
+use crate::awake::{self, Awake};
 use crate::files::{self, Files};
 use bwbus::{map, Bus, Call, Value, SYSTEMB};
 use dbus_messages::{Any, Message, Writer};
@@ -40,6 +42,10 @@ const INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.portal.Scr
 <method name="SaveFile"><arg direction="in" name="parent_window" type="s"/><arg direction="in" name="title" type="s"/>
 <arg direction="in" name="options" type="a{sv}"/><arg direction="out" name="handle" type="o"/></method>
 <method name="SaveFiles"><arg direction="in" name="parent_window" type="s"/><arg direction="in" name="title" type="s"/>
+<arg direction="in" name="options" type="a{sv}"/><arg direction="out" name="handle" type="o"/></method>
+<property name="version" type="u" access="read"/>
+</interface><interface name="org.freedesktop.portal.Inhibit">
+<method name="Inhibit"><arg direction="in" name="window" type="s"/><arg direction="in" name="flags" type="u"/>
 <arg direction="in" name="options" type="a{sv}"/><arg direction="out" name="handle" type="o"/></method>
 <property name="version" type="u" access="read"/>
 </interface></node>"#;
@@ -77,6 +83,8 @@ fn version(interface: &str) -> Option<u32> {
     match interface {
         SCREENSHOT | SETTINGS => Some(2),
         files::INTERFACE => Some(4),
+        // Later ones also tell apps about the session.
+        awake::PORTAL => Some(1),
         _ => None,
     }
 }
@@ -100,7 +108,7 @@ fn name_of(process: u32) -> String {
 }
 
 impl Portal {
-    pub fn call(&mut self, apps: &mut Apps, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
+    pub fn call(&mut self, apps: &mut Apps, bus: &mut Bus, awake: &mut Awake, from: u32, m: &Message) -> Result<()> {
         let w = Writer::default;
         let texts = m.texts();
         let text = |i: usize| texts.get(i).and_then(|t| t.as_deref()).unwrap_or_default();
@@ -112,6 +120,7 @@ impl Portal {
                     apps.answer(from, m, "", vec![]);
                     self.forget(bus, id.unwrap())?;
                 }
+                (REQUEST | "", "Close") if awake.close(from, &m.path) => apps.answer(from, m, "", vec![]),
                 (_, "Introspect") => apps.answer(from, m, "s", w().string(REQUEST_INTROSPECTION).done()),
                 _ => apps.unknown_method(from, m),
             }
@@ -145,6 +154,18 @@ impl Portal {
             ("OpenFile" | "SaveFile" | "SaveFiles", "ssa{sv}") if [files::INTERFACE, ""].contains(&&*m.interface) => {
                 self.choose_files(apps, bus, from, m)?
             }
+            ("Inhibit", "sua{sv}") if [awake::PORTAL, ""].contains(&&*m.interface) => {
+                let path = self.path_for(from, &m.argument(2).unwrap_or(Any::Other));
+                if awake.has(&path) || self.requests.values().any(|r| r.path == path) {
+                    apps.fail(from, m, "This handle_token is in use");
+                } else if let Err(e) = awake.request(bus, from, &path, m)? {
+                    apps.fail(from, m, e);
+                } else {
+                    apps.answer(from, m, "o", w().string(&path).done());
+                    // It has begun, and lasts until the app closes this.
+                    apps.emit_to(from, &path, (REQUEST, "Response"), "ua{sv}", w().u32(0).array('{', |w| w).done());
+                }
+            }
             // Apps look for other portals like this, and do without if there is an error.
             ("Get", "ss") => match version(text(0)).filter(|_| text(1) == "version") {
                 Some(v) => apps.answer(from, m, "v", w().signature("u").u32(v).done()),
@@ -161,19 +182,24 @@ impl Portal {
         Ok(())
     }
 
-    /// Tell the app where the answer will come from. Returns our number for that, unless something is wrong.
-    fn begin(&mut self, apps: &mut Apps, from: u32, m: &Message, options: &Any, files: Option<Files>) -> Option<i64> {
-        if self.requests.len() >= MAX_REQUESTS {
-            apps.fail(from, m, "There are too many requests");
-            return None;
-        }
+    /// Where the answer to a new request will come from.
+    fn path_for(&mut self, from: u32, options: &Any) -> String {
         self.last += 1;
         let good =
             |t: &&str| !t.is_empty() && t.len() < 200 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         // The app chooses the end, so that it can listen before it asks.
         let token = Some(options.get("handle_token").text()).filter(good).map(String::from);
         let token = token.unwrap_or_else(|| format!("blackwind{}", self.last));
-        let path = format!("{PATH}/request/1_{from}/{token}");
+        format!("{PATH}/request/1_{from}/{token}")
+    }
+
+    /// Tell the app where the answer will come from. Returns our number for that, unless something is wrong.
+    fn begin(&mut self, apps: &mut Apps, from: u32, m: &Message, options: &Any, files: Option<Files>) -> Option<i64> {
+        if self.requests.len() >= MAX_REQUESTS {
+            apps.fail(from, m, "There are too many requests");
+            return None;
+        }
+        let path = self.path_for(from, options);
         if self.requests.values().any(|r| r.path == path) {
             apps.fail(from, m, "This handle_token is in use");
             return None;

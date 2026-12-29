@@ -82,6 +82,8 @@ programs:
   xdg:
     run: bw-xdg
     after: [dbus]
+    # Apps that show a film keep the screen from locking.
+    grants: [awake]
     restart: true
   linux-apps:
     run: bw-linux-apps

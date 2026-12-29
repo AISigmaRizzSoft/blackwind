@@ -334,6 +334,10 @@ pub struct Desktop {
     active: Option<Instant>,
     /// When something was last shown that keeps the screen from locking.
     awake: Option<Instant>,
+    /// Whether there was something like that the last time.
+    film: bool,
+    /// Programs that keep it from locking, and until when.
+    kept: BTreeMap<String, Instant>,
     /// See [`Event::Direct`].
     direct: bool,
     /// See [`Event::Locks`].
@@ -685,7 +689,18 @@ impl Desktop {
     /// When the screen gets locked if nothing happens until then.
     pub fn locks_at(&self) -> Option<Instant> {
         let after = self.habits.lock_after.filter(|_| !self.locked)?;
-        Some(self.active.max(self.awake).unwrap_or_else(Instant::now) + after)
+        let last = self.active.max(self.awake).max(self.kept.values().max().copied());
+        Some(last.unwrap_or_else(Instant::now) + after)
+    }
+
+    /// A program keeps the screen from locking for some seconds, or with 0 not any more.
+    pub fn stay_awake(&mut self, program: &str, seconds: u64) {
+        let now = Instant::now();
+        self.kept.retain(|p, until| p != program && *until > now);
+        match seconds {
+            0 => self.awake = Some(now),
+            _ => drop(self.kept.insert(program.into(), now + Duration::from_secs(seconds))),
+        }
     }
 
     /// Whether nobody was there for long enough.
@@ -693,9 +708,12 @@ impl Desktop {
         let asks = |w: &Window| self.layers.get(&w.key.0).is_some_and(|l| l.awake.contains(&w.key.1));
         // Somebody is probably watching a film.
         let film = |w: &Window| (w.state & FULLSCREEN != 0 || asks(w)) && !self.is_away(w);
-        if !self.locked && self.windows.iter().any(film) {
+        let film = !self.locked && self.windows.iter().any(film);
+        // Also once when it is over. It may be long ago that we were here.
+        if film || std::mem::replace(&mut self.film, film) {
             self.awake = Some(Instant::now());
         }
+        self.film = film;
         self.active.get_or_insert_with(Instant::now);
         if self.locks_at().is_some_and(|at| at <= Instant::now()) {
             self.lock_by_itself();

@@ -87,7 +87,7 @@ implemented. Source links point to the implementation in this directory.
 - An inhibitor counts while its surface shows something and is in a window that can be seen: not in one that is minimized
   or on a workspace that isn't shown. A window behind others still counts. After that, the time until the screen locks
   starts from the beginning.
-- SDL 2 looks for D-Bus first. If it finds nothing there, its inhibitor only ends with the window.
+- SDL 2 asks over D-Bus first, which `bw-xdg` answers. Without that, its inhibitor only ends with the window.
 
 ### Holding the pointer
 

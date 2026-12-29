@@ -25,5 +25,5 @@ programs:
     after: [dbus]
   asks:
     run: bw-test-portal
-    args: [bus, wait, close, "whole=1200x600:2c2543", wait, "whole=no", wait, "whole=no", wait, "choose=400x600:2f2748", wait, "choose=198x104:7c5cff", wait, "choose=no"]
+    args: [bus, wait, "awake:saver:0=no", "awake:portal:0=no", "awake:logout:0", close, "whole=1200x600:2c2543", wait, "whole=no", wait, "whole=no", wait, "choose=400x600:2f2748", wait, "choose=198x104:7c5cff", wait, "choose=no"]
     after: [xdg, window]

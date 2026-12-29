@@ -22,6 +22,7 @@ fn ungranted(bus: &mut Bus) -> Res {
         ("compositor", "habits"),
         ("compositor", "lock"),
         ("compositor", "unlock"),
+        ("compositor", "stay-awake"),
         ("systemb", "programs"),
         ("systemb", "apps"),
         ("systemb", "start-app"),

@@ -35,6 +35,8 @@
 //!   `lock` grant shows and gets input. Fails if there is none. If it ends, the screen stays locked and empty until
 //!   it is back.
 //! - `unlock` (needs `lock`): for that program, after it has checked the password.
+//! - `stay-awake {seconds}` (needs `awake`): don't lock the screen by itself for this long, up to a minute. A program
+//!   that wants more has to ask again in time, and ends it with 0. Then the time until it locks starts again.
 //! - `hand-over` (only systemb): become the next version. See `desktop/keep.rs`.
 //! - `screenshot {pointer}` (true to have the pointer in it), `pointer`, `button`, `scroll`, `key`, `close` (need
 //!   `debug`): inspect and drive the desktop. Input takes the same path that
@@ -99,6 +101,12 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
     if call.member == "unlock" {
         need("lock")?;
         desktop.unlock();
+        return Ok((map([]), vec![]));
+    }
+    if call.member == "stay-awake" {
+        need("awake")?;
+        let seconds = call.body.get("seconds").and_then(Value::int).ok_or("seconds must be a number")?;
+        desktop.stay_awake(&call.from, seconds.clamp(0, 60) as u64);
         return Ok((map([]), vec![]));
     }
     if call.member == "lock" && call.granted("lock") {

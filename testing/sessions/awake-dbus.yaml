@@ -1,0 +1,36 @@
+# For awake-dbus.yaml. The password is "bird", see testing/pam.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  lock:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_RUNTIME_DIR/pam"
+        ln -sf "$PWD/target/debug/libbw_test_pam.so" "$XDG_RUNTIME_DIR/pam/libpam.so.0"
+        export LD_LIBRARY_PATH="$XDG_RUNTIME_DIR/pam"
+        exec bw-lock --clock "Thursday, 24 December  09:41"
+    after: [compositor]
+    grants: [layer, lock]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  window:
+    run: bw-test-window
+    args: [Film]
+    after: [lock]
+    grants: [layer]
+  dbus:
+    run: bw-dbus
+    args: [bus]
+  xdg:
+    run: bw-xdg
+    after: [dbus]
+    grants: [awake]
+  asks:
+    run: bw-test-portal
+    args: [bus, "awake:logout:0", "awake:saver:4", "awake:portal:4", wait, wait, wait, wait, wait, wait, wait, wait, wait, wait, wait, wait, wait, wait, wait, wait, wait, wait, wait, wait]
+    after: [xdg, window]

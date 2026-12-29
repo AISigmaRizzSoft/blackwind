@@ -13,7 +13,8 @@
 //! `files:METHOD:OPTION,...` asks for files, and ANSWER is their paths with a space between
 //! them, below the folder in `TEST_FILES`, or `no`, and then what else was chosen.
 //! `KEY:NUMBER` or `KEY:COLOR`, with a space between several. `service:NAME` calls a
-//! service twice, and ANSWER is what it says each time, or the end of the error's name.
+//! service twice, and ANSWER is what it says each time, or the end of the error's name. `awake:HOW:SECONDS` keeps the
+//! screen from locking for this long, HOW being `saver`, `portal`, or `logout`, which isn't about the screen and stays. ANSWER is `no` if that must fail.
 //!
 //!     bw-test-portal SOCKET --serve NAME
 //!
@@ -202,6 +203,42 @@ impl App {
         Ok(all.join(" "))
     }
 
+    fn awake(&mut self, how: &str, token: &str) -> Result<()> {
+        const SAVER: &str = "org.freedesktop.ScreenSaver";
+        const INHIBIT: &str = "org.freedesktop.portal.Inhibit";
+        let (how, seconds) = how.split_once(':').ok_or_else(|| Error::other("for how long?"))?;
+        let wait = || std::thread::sleep(std::time::Duration::from_secs(seconds.parse().unwrap_or(0)));
+        if how == "saver" {
+            let path = "/org/freedesktop/ScreenSaver";
+            let w = Writer::default().string("Test").string("A film").done();
+            self.call(SAVER, path, (SAVER, "Inhibit"), ("ss", w))?;
+            let cookie = self.answer()?.argument(0).and_then(|n| n.number()).unwrap_or(0) as u32;
+            wait();
+            // Only the right one counts, and only once.
+            for (cookie, good) in [(cookie + 1, false), (cookie, true), (cookie, false)] {
+                self.call(SAVER, "/ScreenSaver", (SAVER, "UnInhibit"), ("u", Writer::default().u32(cookie).done()))?;
+                if self.answer().is_ok() != good {
+                    return Err(Error::other(format!("ending {cookie} should be {good}")));
+                }
+            }
+            return Ok(());
+        }
+        let flags = if how == "portal" { 8 | 4 } else { 1 };
+        let options = |w: Writer| w.entry("handle_token", "s").string(token);
+        let w = Writer::default().string("").u32(flags).array('{', options).done();
+        self.call(PORTAL, PATH, (INHIBIT, "Inhibit"), ("sua{sv}", w))?;
+        let path = self.answer()?.text(0);
+        if self.response(&path)?.argument(0).and_then(|n| n.number()) != Some(0) {
+            return Err(Error::other("the portal said no"));
+        }
+        wait();
+        if how == "portal" {
+            self.call(PORTAL, &path, ("org.freedesktop.portal.Request", "Close"), ("", vec![]))?;
+            self.answer()?;
+        }
+        Ok(())
+    }
+
     fn changed(&mut self) -> Result<String> {
         loop {
             let m = self.next()?;
@@ -315,6 +352,14 @@ impl App {
             }
             let (how, expected) = question.split_once('=').unwrap_or((question, ""));
             let service = how.strip_prefix("service:");
+            if let Some(how) = how.strip_prefix("awake:") {
+                match self.awake(how, &format!("question{i}")) {
+                    Err(_) if expected == "no" => {}
+                    Ok(()) if expected == "no" => return Err(Error::other(format!("question {i} was allowed"))),
+                    other => other?,
+                }
+                continue;
+            }
             if let Some(how) = how.strip_prefix("files:") {
                 let got = self.files(how, &format!("question{i}"))?;
                 if got != expected {

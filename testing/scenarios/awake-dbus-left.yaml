@@ -1,0 +1,19 @@
+# An app that is gone doesn't keep the screen from locking any more.
+session: ../sessions/awake-dbus-left.yaml
+steps:
+  - wait-program: {name: asks, state: ready}
+  - wait-focus: Film
+  - call:
+      program: compositor
+      member: habits
+      hover: false
+      hover-delay: 0
+      hover-margin: 0
+      lock-after: 2
+      lock-asleep: false
+      swap-escape: false
+      tiling: false
+  - pause: 3500
+  - wait-focus: Film
+  - call: {program: systemb, member: kill, name: asks}
+  - wait-focus: Lock screen

@@ -101,7 +101,7 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
      Linux apps -- bw-wayland      a layer for all of their windows
                    bw-x11          an X server that is a layer, too
                    bw-dbus         a D-Bus session bus
-                   bw-xdg          notifications, tray icons and screenshots for them, over D-Bus
+                   bw-xdg          notifications, tray icons, screenshots and so on for them, over D-Bus
                    bw-linux-apps   puts them in the launcher
 
   Windows programs -- bw-win32     a layer for their windows, through a driver for Wine
@@ -138,7 +138,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/screenshot` | `bw-screenshot`, which takes pictures of the screen when you press Print Screen |
 | `shell/files` | `bw-files`, which has the user choose files and folders, for the settings and other programs |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus. Starts services that apps call. `messages` in it is `libbw_dbus.so`, which reads and writes D-Bus messages |
-| `compat/xdg` | `bw-xdg`, what Linux apps expect of a desktop: notifications, tray icons, files that the user chooses, screenshots, and how they should look |
+| `compat/xdg` | `bw-xdg`, what Linux apps expect of a desktop: notifications, tray icons, files that the user chooses, screenshots, keeping the screen from locking, and how they should look |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps, and starts them with the front ends if the user wants that |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
 | `sessions` | The session to use, and the script that starts it |
@@ -170,10 +170,13 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 Games may keep the pointer to themselves while they have the keyboard. Super and Alt+Tab get you out.
 
 X11 and Wayland apps that show a film can keep the screen from locking by itself, for as long as their window can be
-seen.
+seen. Many ask over D-Bus instead, through `org.freedesktop.ScreenSaver` or the portal `org.freedesktop.portal.Inhibit`,
+which `bw-xdg` answers. These don't say which window it is for, so it lasts until the app takes it back or quits, even if
+its window is hidden. Session files from before this need `grants: [awake]` for `bw-xdg`.
 
 A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop, `screenshot`
 to take pictures of the screen, `apps` to offer apps for the launcher, `screen` to show the screen and send input,
+`awake` to keep the screen from locking,
 `lock` to unlock the screen, `debug` to watch and control the session. A program with a `launcher`
 name isn't started with the session but from the launcher. [`nested.yaml`](sessions/nested.yaml)
 is a complete session. systemb stamps every call with its sender and grants, so programs can't claim others.

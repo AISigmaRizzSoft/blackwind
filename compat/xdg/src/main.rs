@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! What Linux apps expect of a desktop, as specified by freedesktop.org (XDG): notifications, tray icons, and the portal
-//! with files that the user chooses, pictures of the screen and how apps should look.
+//! What Linux apps expect of a desktop, as specified by freedesktop.org (XDG): notifications, tray icons, keeping
+//! the screen from locking, and the portal with files that the user chooses, pictures of the screen and how apps should
+//! look.
 //!
 //!     bw-xdg
 //!
@@ -8,12 +9,14 @@
 //! file, and turns calls to them into calls to our shell. The bus itself knows nothing of them.
 mod appearance;
 mod apps;
+mod awake;
 mod files;
 mod notifications;
 mod portal;
 mod tray;
 
 use apps::Apps;
+use awake::Awake;
 use bwbus::{map, until_session_ends, Bus, Call, HAND_OVER, SYSTEMB};
 use bwos::{wait, Wait};
 use notifications::Notifications;
@@ -22,7 +25,7 @@ use std::io::{ErrorKind, Result};
 use std::time::Duration;
 use tray::Tray;
 
-const SERVICES: [&str; 3] = [notifications::NAME, tray::NAME, portal::NAME];
+const SERVICES: [&str; 4] = [notifications::NAME, tray::NAME, portal::NAME, awake::NAME];
 /// How often to look whether the shell is back.
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -31,6 +34,7 @@ struct Services {
     notifications: Notifications,
     tray: Tray,
     portal: Portal,
+    awake: Awake,
 }
 
 /// All that the next version of this program has to know.
@@ -41,25 +45,28 @@ struct Whole {
     services: Services,
 }
 
-bw_abi::keep!(struct Services { apps, notifications, tray, portal });
+bw_abi::keep!(struct Services { apps, notifications, tray, portal, awake = Awake::default() });
 bw_abi::keep!(struct Whole { bus, call, services });
 
 impl Services {
     /// Do what the messages led to, until there is nothing more.
     fn deliver(&mut self, bus: &mut Bus) -> Result<()> {
-        let Services { apps, notifications, tray, portal } = self;
+        let Services { apps, notifications, tray, portal, awake } = self;
         loop {
             for (from, m) in std::mem::take(&mut apps.calls) {
                 if m.path == tray::PATH {
                     tray.call(apps, from, &m);
                 } else if portal::is_ours(&m.path) {
-                    portal.call(apps, bus, from, &m)?;
+                    portal.call(apps, bus, awake, from, &m)?;
+                } else if awake::is_ours(&m.path) {
+                    awake.call(apps, bus, from, &m)?;
                 } else {
                     notifications.call(apps, bus, from, &m)?;
                 }
             }
             tray.follow(apps, bus)?;
             portal.follow(apps, bus)?;
+            awake.follow(apps, bus)?;
             if apps.calls.is_empty() && apps.answers.is_empty() && apps.heard.is_empty() {
                 return apps.flush();
             }
@@ -71,8 +78,8 @@ fn begin() -> Result<(Bus, Services)> {
     let mut bus = Bus::connect()?;
     let apps = Apps::connect(&mut bus, &SERVICES, &tray::LISTEN)?;
     bus.ready()?;
-    let (notifications, tray, portal) = Default::default();
-    Ok((bus, Services { apps, notifications, tray, portal }))
+    let (notifications, tray, portal, awake) = Default::default();
+    Ok((bus, Services { apps, notifications, tray, portal, awake }))
 }
 
 fn serve(bus: &mut Bus, s: &mut Services) -> Result<Call> {
@@ -95,6 +102,7 @@ fn serve(bus: &mut Bus, s: &mut Services) -> Result<Call> {
             return Ok(call);
         }
         let again = (s.tray.waits() || s.portal.waits()).then_some(RETRY);
+        let again = again.into_iter().chain(s.awake.patience()).min();
         if wait(&[Wait::read(bus.source()), s.apps.wait()], again)?[1] {
             s.apps.receive()?;
         }
@@ -103,8 +111,10 @@ fn serve(bus: &mut Bus, s: &mut Services) -> Result<Call> {
 
 fn run(earlier: Option<Whole>) -> Result<()> {
     let (mut bus, mut s) = match earlier {
-        Some(w) => {
+        Some(mut w) => {
             w.bus.took_over(&w.call)?;
+            // The version before may have had fewer.
+            w.services.apps.add_names(&SERVICES)?;
             (w.bus, w.services)
         }
         None => begin()?,
