@@ -3,7 +3,7 @@
 use bwbus::{map, Bus, Value, HAND_OVER, STAYS};
 use bwos::{wait, Channel, Wait};
 use bwwm::output::{encode, next_whole, Input, Show};
-use bwwm::{Area, Motion, FINE};
+use bwwm::{Area, Gesture, Motion, FINE};
 use std::error::Error;
 use std::time::Duration;
 
@@ -38,6 +38,9 @@ impl Mouse {
         let (body, mut handles) = bus.call("compositor", "connect-screen", map([]), &[])?;
         if body.get("holds").and_then(Value::bool) != Some(true) {
             return Err("the compositor doesn't know who holds the pointer".into());
+        }
+        if body.get("gestures").and_then(Value::bool) != Some(true) {
+            return Err("the compositor doesn't know gestures".into());
         }
         let mouse = Mouse { bus, channel: Channel::from_handle(handles.remove(0)), at: (0, 0), room: None, simple };
         if !simple {
@@ -89,6 +92,13 @@ impl Mouse {
         self.send(Input::Pointer { x: self.at.0, y: self.at.1 })
     }
 
+    /// It is a touchpad as well.
+    #[allow(dead_code)]
+    pub fn gestures(&mut self, all: &[Gesture]) -> Res {
+        all.iter().try_for_each(|g| self.send(Input::Gesture(*g)))?;
+        self.settle()
+    }
+
     pub fn go(&mut self, x: i32, y: i32) -> Res {
         self.push(x, y)?;
         self.settle()
@@ -98,11 +108,13 @@ impl Mouse {
         self.go(x - self.at.0, y - self.at.1)
     }
 
+    #[allow(dead_code)]
     fn windows(&mut self) -> Res<Vec<Value>> {
         let (body, _) = self.bus.call("compositor", "windows", map([]), &[])?;
         Ok(body.list().unwrap_or_default().to_vec())
     }
 
+    #[allow(dead_code)]
     /// Bring a window to the front, as the user can without the mouse.
     pub fn choose(&mut self, title: &str) -> Res {
         let all = self.windows()?;

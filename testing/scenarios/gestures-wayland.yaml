@@ -1,0 +1,5 @@
+# A touchpad, and a Wayland app that hears of its gestures. The program checks all of it.
+session: ../sessions/gestures-wayland.yaml
+steps:
+  - wait-program: {name: screen, state: exited, code: 0}
+  - wait-program: {name: wayland, state: ready}

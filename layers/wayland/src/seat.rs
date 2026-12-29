@@ -147,7 +147,7 @@ impl Seat {
     }
 }
 
-fn same_client(a: &impl Resource, b: &WlSurface) -> bool {
+pub fn same_client(a: &impl Resource, b: &WlSurface) -> bool {
     a.id().same_client_as(&b.id())
 }
 
@@ -346,9 +346,10 @@ impl State {
     }
 
     /// Tell the app where the pointer is, if it doesn't know.
-    fn catch_up(&mut self) {
+    pub fn catch_up(&mut self) {
         if self.told().is_some_and(|t| t.behind) {
             self.tell_motion();
+            self.tell_gesture();
             self.tell_position();
         }
     }

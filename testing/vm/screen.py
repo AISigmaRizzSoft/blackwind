@@ -7,9 +7,9 @@ Ubuntu 24.04:
     testing/vm/screen.py [FOLDER]
 
 It logs in at a greeter, uses the keyboard and mouse, changes to a text console and
-back, locks the screen, stops bw-screen, unplugs the monitor, changes its size, plugs in
-another one and arranges them in Settings, updates BlackWind, logs out, and sleeps. Pictures
-of them go to FOLDER, or else target/vm/pictures.
+back, does gestures on a touchpad, locks the screen, stops bw-screen, unplugs the monitor,
+changes its size, plugs in another one and arranges them in Settings, updates BlackWind,
+logs out, and sleeps. Pictures of them go to FOLDER, or else target/vm/pictures.
 
 Needs qemu-system-x86_64, Python, and the network once: the image (about 600 MB) stays
 in target/vm. No root. Being allowed to use /dev/kvm makes it about ten times faster.
@@ -79,10 +79,13 @@ def stage(share):
         programs |= set(re.findall(r"^ *run: *(\S+)", s.read_text(), re.M))
     for p in programs:
         shutil.copy(ROOT / "target/release" / p, share / "bin")
-    for abi in [p for of in ["libs/*", "layers/*", "knight/core", "knight/layers/*"] for p in ROOT.glob(of + "/src/abi.rs")]:
+    for abi in [p for of in ["libs/*", "layers/*", "compat/*/messages", "knight/core", "knight/layers/*"] for p in ROOT.glob(of + "/src/abi.rs")]:
         for name in re.findall(r'const NAME: .*"(.*)";', abi.read_text()):
             shutil.copy(ROOT / f"target/release/lib{name}.so", share / "lib")
     shutil.copy(ROOT / "sessions/start.sh", share / "bin/blackwind")
+    # For the test itself.
+    shutil.copy(ROOT / "testing/vm/touchpad.py", share.parent)
+    shutil.copy(ROOT / "target/release/bw-test-gestures-wayland", share.parent)
 
 
 class Machine:
@@ -257,6 +260,34 @@ def test(m):
     time.sleep(2 if KVM else 6)
     typed("one", "typing in it")
     m.picture("terminal")
+
+    m.root("export $(tr '\\0' '\\n' < /proc/$(pgrep -x foot)/environ | grep -E '^(WAYLAND_DISPLAY|XDG_RUNTIME_DIR)=')")
+    m.root("(setsid runuser -u me /share/bw-test-gestures-wayland -- --listen < /dev/null > /tmp/heard 2>&1 &)")
+    until(lambda: "listens" in m.root("cat /tmp/heard"), "an app for gestures")
+    # The pointer is still in the corner. Its window is all around the middle.
+    m.move(400, 400)
+    time.sleep(1 if KVM else 4)
+    wrong = m.root("python3 /share/touchpad.py")
+    assert not wrong, wrong
+    heard = m.root("cat /tmp/heard").split("\n")
+    print(*heard, sep="\n", file=(PICTURES / "gestures.txt").open("w"))
+    m.picture("gestures")
+
+    def gesture(first):
+        """How far it went in all, and what it said last."""
+        rest = heard[heard.index(first) + 1 :]
+        last = next(i for i, h in enumerate(rest) if not h.startswith("by "))
+        numbers = [[float(n) for n in re.findall(r"-?[\d.]+", h)] for h in rest[:last]]
+        return sum(n[0] for n in numbers), sum(n[1] for n in numbers), numbers and numbers[-1][2:], rest[last]
+
+    x, y, _, end = gesture("swipe 3")
+    assert x > 50 and abs(y) < 5 and end == "end", heard
+    x, y, (scale, _), end = gesture("pinch 2")
+    assert abs(x) < 20 and scale > 2 and end == "end", heard
+    assert gesture("hold 4")[3] == "end", heard
+    print("ok    swiping, pinching and holding on a touchpad", flush=True)
+    m.root("pkill -f bw-test-gestures")
+    typed("fingers", "typing in the terminal after that")
 
     m.key("ctrl", "alt", "f3")
     until(lambda: active() == "tty3" and not m.shows_desktop(small, "console"), "Ctrl+Alt+F3 shows a console")

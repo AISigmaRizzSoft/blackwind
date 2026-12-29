@@ -5,6 +5,7 @@
 //! There is one pointer and one keyboard, each with a "master" that apps listen
 //! to and a "slave" that stands for the real thing. We only ever report the
 //! masters, which is what everybody asks for.
+use crate::gestures::{PINCHES, SWIPES};
 use crate::input::Grab;
 use crate::server::*;
 use bw_abi::keep;
@@ -39,7 +40,7 @@ const BUTTONS: [&str; 7] = [
     "Button Horiz Wheel Right",
 ];
 
-fn fixed(v: i16) -> i32 {
+pub fn fixed(v: i16) -> i32 {
     (v as i32) << 16
 }
 
@@ -104,7 +105,7 @@ impl Server {
         all
     }
 
-    fn modifiers(&self, c: u32) -> (ModifierInfo, GroupInfo) {
+    pub fn modifiers(&self, c: u32) -> (ModifierInfo, GroupInfo) {
         let [base, latched, locked, effective] = self.input.keymap.all_modifiers();
         // Without the keyboard extension, the table of keys is that of the current
         // layout.
@@ -240,7 +241,8 @@ impl Server {
         }
     }
 
-    fn device_info(&mut self, id: u16) -> XIDeviceInfo {
+    /// As much as this app knows of.
+    fn device_info(&mut self, c: u32, id: u16) -> XIDeviceInfo {
         let class = |sourceid, data: DeviceClassData| {
             let mut class = DeviceClass { len: 0, sourceid, data };
             let mut bytes = Vec::new();
@@ -278,6 +280,9 @@ impl Server {
                 let scroll = DeviceClassDataScroll { number, scroll_type, flags, increment: whole(NOTCH) };
                 all.push(class(POINTER_SOURCE, DeviceClassData::Scroll(scroll)));
             }
+            if self.clients.get(&c).is_some_and(|c| c.knows_gestures) {
+                all.push(class(POINTER_SOURCE, DeviceClassData::Gesture(DeviceClassDataGesture { num_touches: 5 })));
+            }
             all
         } else {
             vec![class(KEYBOARD_SOURCE, DeviceClassData::Key(DeviceClassDataKey { keys: (8..=255).collect() }))]
@@ -300,14 +305,19 @@ impl Server {
                 Self::check_device(m.deviceid)?;
             }
             let mask = m.mask.first().map_or(0, |m| u32::from(*m));
-            // Everything about keys and buttons, and where the pointer is.
-            let private = 0x3e07e;
+            let swipe_ends = m.mask.get(1).is_some_and(|m| u32::from(*m) & 1 != 0);
+            if ![0, PINCHES].contains(&(mask & PINCHES)) || mask & SWIPES != if swipe_ends { SWIPES } else { 0 } {
+                return Err(Fail(BAD_VALUE, 0));
+            }
+            // Everything about keys, buttons and gestures, and where the pointer is.
+            let private = 0x3e07e | PINCHES | SWIPES;
             if mask & private != 0 && !self.may_watch(c, r.window) {
                 return Err(Fail(BAD_ACCESS, r.window));
             }
             let masks = &mut self.windows.get_mut(&r.window).unwrap().input_masks;
-            // Only one can get clicks, since it grabs the pointer.
-            if mask >> 4 & 1 != 0 && masks.iter().any(|((o, _), m)| *o != c && m >> 4 & 1 != 0) {
+            // Only one can get clicks, since it grabs the pointer. The same goes for gestures.
+            let alone = mask & (1 << 4 | PINCHES | SWIPES);
+            if masks.iter().any(|((o, _), m)| *o != c && m & alone != 0) {
                 return Err(Fail(BAD_ACCESS, r.window));
             }
             if masks.len() > MAX_MASKS * MAX_MASKS {
@@ -372,7 +382,10 @@ impl Server {
                 if r.major_version < 2 {
                     return Err(Fail(BAD_VALUE, r.major_version as u32));
                 }
-                let minor_version = if r.major_version > 2 { 2 } else { r.minor_version.min(2) };
+                let minor_version = if r.major_version > 2 { 4 } else { r.minor_version.min(4) };
+                if let Some(client) = self.clients.get_mut(&c) {
+                    client.knows_gestures = minor_version >= 4;
+                }
                 self.reply(c, XIQueryVersionReply { sequence: 0, length: 0, major_version: 2, minor_version });
             }
             R::XinputXIQueryDevice(r) => {
@@ -381,13 +394,14 @@ impl Server {
                     ALL_MASTERS => vec![POINTER, KEYBOARD],
                     d => Self::check_device(d).map(|_| vec![d])?,
                 };
-                let infos = ids.into_iter().map(|d| self.device_info(d)).collect();
+                let infos = ids.into_iter().map(|d| self.device_info(c, d)).collect();
                 self.reply(c, XIQueryDeviceReply { sequence: 0, length: 0, infos });
             }
             R::XinputXISelectEvents(r) => return self.select_events(c, r),
             R::XinputXIGetSelectedEvents(r) => {
                 let all = self.window(r.window)?.input_masks.iter().filter(|((o, _), _)| *o == c);
-                let masks = all.map(|((_, d), m)| EventMask { deviceid: *d, mask: vec![(*m).into()] }).collect();
+                let words = |m: u32| [m].into_iter().chain((m & SWIPES != 0).then_some(1)).map(Into::into).collect();
+                let masks = all.map(|((_, d), m)| EventMask { deviceid: *d, mask: words(*m) }).collect();
                 self.reply(c, XIGetSelectedEventsReply { sequence: 0, length: 0, masks });
             }
             R::XinputXIQueryPointer(r) => {

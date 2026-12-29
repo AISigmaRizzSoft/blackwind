@@ -6,7 +6,8 @@ use bwos::{Access, Channel, Handle, Received, SharedMemory, Source};
 use interface::abi::Asked;
 use interface::wire::*;
 use interface::{
-    Area, Event, Hold, Kind, Order, Paste, Record, Shape, Slot, MAX_CURSOR, MAX_ICON, MAX_LENT, MAX_WINDOWS, VERSION,
+    Area, Event, Gesture, Hold, Kind, Order, Paste, Record, Shape, Slot, MAX_CURSOR, MAX_ICON, MAX_LENT, MAX_WINDOWS,
+    VERSION,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind, Result};
@@ -135,7 +136,11 @@ impl Server {
         if waiting >= EVENTS_BEHIND
             && matches!(
                 event,
-                Event::PointerMove { .. } | Event::Motion { .. } | Event::DragMove { .. } | Event::Dragging { .. }
+                Event::PointerMove { .. }
+                    | Event::Motion { .. }
+                    | Event::Gesture { what: Gesture::Turn { .. } | Gesture::Move(_), .. }
+                    | Event::DragMove { .. }
+                    | Event::Dragging { .. }
             )
         {
             return true;

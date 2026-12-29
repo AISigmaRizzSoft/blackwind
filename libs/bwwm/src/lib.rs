@@ -32,6 +32,7 @@ pub mod scene;
 
 use bw_abi::{In, Keep, Keepsake, Kept, Out, State};
 use bwos::gpu::{GraphicsMemory, Layout};
+pub use bwos::Touch;
 use bwos::{Elsewhere, Handle, Source};
 use std::any::Any;
 use std::io::{Error, ErrorKind, Result};
@@ -304,6 +305,55 @@ pub struct Motion {
     pub raw_y: i32,
 }
 
+/// The scale and the angles of [`Gesture::Turn`] have this many parts.
+pub const WHOLE: i32 = 1 << 16;
+
+/// What fingers do on a touchpad, in this order. There is never more than one at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    Begin {
+        touch: Touch,
+        fingers: u32,
+    },
+    /// Only for a pinch, and right before its [`Gesture::Move`]: how far apart the fingers are compared to the beginning,
+    /// and by how many degrees they turned clockwise since the last time.
+    Turn {
+        scale: u32,
+        angle: i32,
+    },
+    /// By how much their middle moved. Not when they rest.
+    Move(Motion),
+    /// If it was cancelled, nothing should come of it.
+    End {
+        cancelled: bool,
+    },
+}
+
+impl Gesture {
+    /// Which of these it is, and the rest.
+    fn pack(self) -> (u32, [u32; 4]) {
+        match self {
+            Gesture::Begin { touch, fingers } => (0, [touch as u32, fingers, 0, 0]),
+            Gesture::Turn { scale, angle } => (1, [scale, angle as u32, 0, 0]),
+            Gesture::Move(m) => (2, [m.x, m.y, m.raw_x, m.raw_y].map(|v| v as u32)),
+            Gesture::End { cancelled } => (3, [cancelled as u32, 0, 0, 0]),
+        }
+    }
+
+    fn unpack(which: u32, [a, b, c, d]: [u32; 4]) -> Option<Gesture> {
+        Some(match which {
+            0 => {
+                let touch = [Touch::Swipe, Touch::Pinch, Touch::Hold].into_iter().find(|t| *t as u32 == a)?;
+                Gesture::Begin { touch, fingers: b }
+            }
+            1 => Gesture::Turn { scale: a, angle: b as i32 },
+            2 => Gesture::Move(Motion { x: a as i32, y: b as i32, raw_x: c as i32, raw_y: d as i32 }),
+            3 => Gesture::End { cancelled: a != 0 },
+            _ => return None,
+        })
+    }
+}
+
 /// A pixel has this many parts in a [`Motion`].
 pub const FINE: i32 = 256;
 
@@ -494,6 +544,12 @@ pub enum Event {
         window: u32,
         x: i32,
         y: i32,
+    },
+    /// Fingers do something on a touchpad. It goes to the window that the pointer is on when it begins, and the rest of
+    /// it does too, wherever the pointer is then. The end comes even if the window is gone.
+    Gesture {
+        window: u32,
+        what: Gesture,
     },
     /// A physical key, by evdev code.
     Key {
@@ -696,6 +752,10 @@ impl Event {
             Event::Used { ago, awake } => [38, 0, ago, awake as u32, 0, 0],
             Event::Keys { window, on } => [40, window, on as u32, 0, 0, 0],
             Event::KeysTaken { id, on } => [41, 0, id, on as u32, 0, 0],
+            Event::Gesture { window, what } => {
+                let (which, [a, b, c, d]) = what.pack();
+                [42 + which, window, a, b, c, d]
+            }
             Event::Monitor { number, count, id, area: a } => [30, number << 16 | count, a.x, a.y, a.w << 16 | a.h, id],
         }
     }
@@ -750,6 +810,7 @@ impl Event {
             39 => Event::History { x: a as i32, y: b as i32 },
             40 => Event::Keys { window, on: a != 0 },
             41 => Event::KeysTaken { id: a, on: b != 0 },
+            42..=45 => Event::Gesture { window, what: Gesture::unpack(kind - 42, [a, b, c, d])? },
             _ => return None,
         })
     }

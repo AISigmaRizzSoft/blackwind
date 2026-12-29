@@ -92,10 +92,10 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         }
         let (new, handle) = Output::new(screen, desktop.monitors()).map_err(|e| e.to_string())?;
         *output = Some(new);
-        let body = match desktop.last_pointer() {
-            Some((x, y)) => map([("holds", true.into()), ("x", i64::from(x).into()), ("y", i64::from(y).into())]),
-            None => map([("holds", true.into())]),
-        };
+        let mut body = map([("holds", true.into()), ("gestures", true.into())]);
+        if let (Some((x, y)), Value::Map(body)) = (desktop.last_pointer(), &mut body) {
+            body.extend([("x".to_string(), i64::from(x).into()), ("y".to_string(), i64::from(y).into())]);
+        }
         return Ok((body, vec![handle]));
     }
     if call.member == "unlock" {
@@ -355,6 +355,7 @@ fn lose(output: &mut Option<Output>, desktop: &mut Desktop, why: std::io::Error)
         eprintln!("compositor: dropped the program that shows the screen: {why}");
     }
     *output = None;
+    desktop.end_gesture();
     desktop.release_all();
     desktop.set_direct(false);
     // Scenes that it still had to show won't be, so that apps would wait.
@@ -439,6 +440,7 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
         // Before drawing, so that nothing shows where it doesn't stay.
         desktop.arrange();
         desktop.watch_holding();
+        desktop.watch_gesture();
         desktop.watch_keys();
         // Pace drawing like a real display would.
         let pace = |o: &Option<Output>| o.as_ref().map_or(FRAME, Output::pace);

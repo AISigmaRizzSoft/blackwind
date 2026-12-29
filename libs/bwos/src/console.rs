@@ -5,14 +5,18 @@
 //! Other sessions can take turns, such as a text console after Ctrl+Alt+F3. Then
 //! this has no screen and no input until it is back.
 use crate::gpu::{GraphicsMemory, Layout, RenderDevice};
-use crate::{SharedMemory, Wait};
+use crate::{SharedMemory, Touch, Wait};
 use drm::buffer::{self, Buffer, DrmFourcc};
 use drm::control::dumbbuffer::{DumbBuffer, DumbMapping};
 use drm::control::{connector, crtc, framebuffer, Device as _, Mode, ModeTypeFlags, PageFlipFlags};
 use drm::{Device as _, DriverCapability};
+use input::event::gesture::{
+    GestureEndEvent, GestureEventCoordinates, GestureEventTrait, GestureHoldEvent, GesturePinchEvent,
+    GesturePinchEventTrait, GestureSwipeEvent,
+};
 use input::event::keyboard::{KeyState, KeyboardEventTrait};
 use input::event::pointer::{Axis, ButtonState, PointerScrollEvent};
-use input::event::{DeviceEvent, EventTrait, KeyboardEvent, PointerEvent};
+use input::event::{DeviceEvent, EventTrait, GestureEvent, KeyboardEvent, PointerEvent};
 use input::{Device, DeviceCapability, Led, Libinput, LibinputInterface};
 use libseat::{Seat, SeatEvent};
 use std::cell::RefCell;
@@ -56,6 +60,24 @@ pub enum Event {
     Scroll {
         x: f64,
         y: f64,
+    },
+    /// This many fingers began to do something on a touchpad.
+    Began {
+        touch: Touch,
+        fingers: u32,
+    },
+    /// They went on by this much, as with [`Event::Move`].
+    Went {
+        x: f64,
+        y: f64,
+        raw: (f64, f64),
+        /// Only if they pinch: how far apart they are compared to the beginning, and by how many degrees they turned
+        /// clockwise since the last time.
+        pinch: Option<(f64, f64)>,
+    },
+    /// They are done, or it was something else after all.
+    Ended {
+        cancelled: bool,
     },
     /// Another session has the screen and input. Nothing is held any more.
     Away,
@@ -891,7 +913,30 @@ fn translate(event: input::Event, to: &mut Vec<Event>) {
             }
             _ => {}
         },
+        input::Event::Gesture(e) => to.extend(gesture(e)),
         _ => {}
+    }
+}
+
+fn gesture(event: GestureEvent) -> Option<Event> {
+    let fingers = event.finger_count().max(0) as u32;
+    let began = |touch| Some(Event::Began { touch, fingers });
+    fn went(e: &impl GestureEventCoordinates, pinch: Option<(f64, f64)>) -> Option<Event> {
+        Some(Event::Went { x: e.dx(), y: e.dy(), raw: (e.dx_unaccelerated(), e.dy_unaccelerated()), pinch })
+    }
+    fn ended(e: &impl GestureEndEvent) -> Option<Event> {
+        Some(Event::Ended { cancelled: e.cancelled() })
+    }
+    match event {
+        GestureEvent::Swipe(GestureSwipeEvent::Begin(_)) => began(Touch::Swipe),
+        GestureEvent::Swipe(GestureSwipeEvent::Update(e)) => went(&e, None),
+        GestureEvent::Swipe(GestureSwipeEvent::End(e)) => ended(&e),
+        GestureEvent::Pinch(GesturePinchEvent::Begin(_)) => began(Touch::Pinch),
+        GestureEvent::Pinch(GesturePinchEvent::Update(e)) => went(&e, Some((e.scale(), e.angle_delta()))),
+        GestureEvent::Pinch(GesturePinchEvent::End(e)) => ended(&e),
+        GestureEvent::Hold(GestureHoldEvent::Begin(_)) => began(Touch::Hold),
+        GestureEvent::Hold(GestureHoldEvent::End(e)) => ended(&e),
+        _ => None,
     }
 }
 

@@ -6,6 +6,7 @@ use bwos::gpu::GraphicsMemory;
 use bwos::unix::Watch;
 use bwwm::output::{possible, Input, Show, FRAMES};
 use bwwm::scene::Card;
+use bwwm::{Gesture, Motion, Touch, FINE, WHOLE};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
@@ -31,6 +32,12 @@ use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{self as params, Flags, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_hold_v1::{self, ZwpPointerGestureHoldV1},
+    zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
+    zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
+    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
 };
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
@@ -68,6 +75,8 @@ struct View {
     seat: WlSeat,
     pointer: Option<WlPointer>,
     keyboard: Option<WlKeyboard>,
+    /// To hear what fingers do on a touchpad.
+    gestures: Option<ZwpPointerGesturesV1>,
     inhibit: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     /// While all keys come here.
     inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
@@ -336,7 +345,15 @@ impl Dispatch<WlSeat, ()> for View {
     fn event(v: &mut Self, s: &WlSeat, e: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         let wl_seat::Event::Capabilities { capabilities: WEnum::Value(has) } = e else { return };
         if has.contains(wl_seat::Capability::Pointer) && v.pointer.is_none() {
-            v.pointer = Some(s.get_pointer(qh, ()));
+            let pointer = s.get_pointer(qh, ());
+            if let Some(g) = &v.gestures {
+                g.get_swipe_gesture(&pointer, qh, ());
+                g.get_pinch_gesture(&pointer, qh, ());
+                if g.version() >= 3 {
+                    g.get_hold_gesture(&pointer, qh, ());
+                }
+            }
+            v.pointer = Some(pointer);
         }
         if has.contains(wl_seat::Capability::Keyboard) && v.keyboard.is_none() {
             v.keyboard = Some(s.get_keyboard(qh, ()));
@@ -386,6 +403,77 @@ impl Dispatch<WlPointer, ()> for View {
             if (x, y) != (0, 0) {
                 v.send(Input::Scroll { x, y });
             }
+        }
+    }
+}
+
+impl View {
+    fn gesture(&mut self, what: Gesture) {
+        self.send(Input::Gesture(what));
+    }
+
+    fn fingers_moved(&mut self, dx: f64, dy: f64) {
+        let [x, y] = [dx, dy].map(|d| (d * FINE as f64).round() as i32);
+        self.gesture(Gesture::Move(Motion { x, y, raw_x: x, raw_y: y }));
+    }
+}
+
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for View {
+    fn event(
+        v: &mut Self,
+        _: &ZwpPointerGestureSwipeV1,
+        e: zwp_pointer_gesture_swipe_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_swipe_v1::Event;
+        match e {
+            Event::Begin { fingers, .. } => v.gesture(Gesture::Begin { touch: Touch::Swipe, fingers }),
+            Event::Update { dx, dy, .. } => v.fingers_moved(dx, dy),
+            Event::End { cancelled, .. } => v.gesture(Gesture::End { cancelled: cancelled != 0 }),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGesturePinchV1, ()> for View {
+    fn event(
+        v: &mut Self,
+        _: &ZwpPointerGesturePinchV1,
+        e: zwp_pointer_gesture_pinch_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_pinch_v1::Event;
+        match e {
+            Event::Begin { fingers, .. } => v.gesture(Gesture::Begin { touch: Touch::Pinch, fingers }),
+            Event::Update { dx, dy, scale, rotation, .. } => {
+                let whole = |v: f64| (v * WHOLE as f64).round();
+                v.gesture(Gesture::Turn { scale: whole(scale) as u32, angle: whole(rotation) as i32 });
+                v.fingers_moved(dx, dy);
+            }
+            Event::End { cancelled, .. } => v.gesture(Gesture::End { cancelled: cancelled != 0 }),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGestureHoldV1, ()> for View {
+    fn event(
+        v: &mut Self,
+        _: &ZwpPointerGestureHoldV1,
+        e: zwp_pointer_gesture_hold_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_hold_v1::Event;
+        match e {
+            Event::Begin { fingers, .. } => v.gesture(Gesture::Begin { touch: Touch::Hold, fingers }),
+            Event::End { cancelled, .. } => v.gesture(Gesture::End { cancelled: cancelled != 0 }),
+            _ => {}
         }
     }
 }
@@ -452,6 +540,7 @@ fn describe(
 
 delegate_noop!(View: ignore ZwpLinuxDmabufV1);
 delegate_noop!(View: ignore WlCompositor);
+delegate_noop!(View: ignore ZwpPointerGesturesV1);
 delegate_noop!(View: ignore WlSurface);
 delegate_noop!(View: ignore WlShm);
 delegate_noop!(View: ignore WlShmPool);
@@ -468,6 +557,7 @@ pub fn run(mut desktop: Desktop, device: Option<&Path>) -> Result<()> {
     let shm: WlShm = globals.bind(&qh, 1..=1, ()).map_err(failed)?;
     let seat: WlSeat = globals.bind(&qh, 1..=8, ()).map_err(failed)?;
     let inhibit = globals.bind(&qh, 1..=1, ()).ok();
+    let gestures = globals.bind(&qh, 1..=3, ()).ok();
 
     // The first thing the compositor says is how large the screen is.
     let (number, size, handle) = loop {
@@ -498,6 +588,7 @@ pub fn run(mut desktop: Desktop, device: Option<&Path>) -> Result<()> {
         seat,
         pointer: None,
         keyboard: None,
+        gestures,
         inhibit,
         inhibitor: None,
         refused: false,

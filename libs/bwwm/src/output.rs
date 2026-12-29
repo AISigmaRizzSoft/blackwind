@@ -11,7 +11,7 @@
 //! which window's memory goes where. That memory belongs to other programs, which
 //! draw their next picture only after [`Input::Shown`], or [`Input::Seen`] for the
 //! monitor that shows most of their window.
-use crate::{Area, Motion};
+use crate::{Area, Gesture, Motion};
 use bwos::{Channel, Handle, Received};
 use std::io::{Error, ErrorKind, Result};
 
@@ -197,6 +197,8 @@ pub enum Input {
     MovesPointer,
     /// What a mouse did, even if the pointer didn't move.
     Motion(Motion),
+    /// Only for compositors that say in their answer to `connect-screen` that they know `gestures`.
+    Gesture(Gesture),
     /// It did what [`Show::Keep`] with this number says, and places of the pointer from now on count from there.
     Kept {
         number: u32,
@@ -269,6 +271,10 @@ impl Pack for Input {
         if let Input::Motion(m) = *self {
             return [16, m.x as u32, m.y as u32, m.raw_x as u32, m.raw_y as u32, 0, 0, 0, 0, 0, 0, 0];
         }
+        if let Input::Gesture(g) = *self {
+            let (which, [a, b, c, d]) = g.pack();
+            return [18 + which, a, b, c, d, 0, 0, 0, 0, 0, 0, 0];
+        }
         let (kind, a, b) = match *self {
             Input::Done { memory, frame } => (1, memory, frame),
             Input::Size { width, height } => (2, width, height),
@@ -285,7 +291,7 @@ impl Pack for Input {
             Input::Seen { monitor, scene } => (13, monitor, scene),
             Input::MovesPointer => (15, 0, 0),
             Input::Kept { number } => (17, number, 0),
-            Input::Monitor { .. } | Input::Motion(_) => unreachable!("it was packed above"),
+            Input::Monitor { .. } | Input::Motion(_) | Input::Gesture(_) => unreachable!("it was packed above"),
         };
         [kind, a, b, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     }
@@ -309,6 +315,7 @@ impl Pack for Input {
             15 => Input::MovesPointer,
             16 => Input::Motion(Motion { x: a as i32, y: b as i32, raw_x: x as i32, raw_y: y as i32 }),
             17 => Input::Kept { number: a },
+            18..=21 => Input::Gesture(Gesture::unpack(kind - 18, [a, b, x, y])?),
             _ => return None,
         })
     }
@@ -361,6 +368,7 @@ pub fn next<T: Pack>(channel: &Channel) -> Result<Option<(T, Option<Handle>)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Touch;
 
     #[test]
     fn messages_survive() {
@@ -382,6 +390,10 @@ mod tests {
             Input::MovesPointer,
             Input::Motion(Motion { x: 1, y: -2, raw_x: 3, raw_y: -4 }),
             Input::Kept { number: 6 },
+            Input::Gesture(Gesture::Begin { touch: Touch::Hold, fingers: 3 }),
+            Input::Gesture(Gesture::Turn { scale: 5, angle: -6 }),
+            Input::Gesture(Gesture::Move(Motion { x: 1, y: -2, raw_x: 3, raw_y: -4 })),
+            Input::Gesture(Gesture::End { cancelled: true }),
             Input::Monitor { id: 9, number: 1, count: 2, area: Area { x: 3, y: 4, w: 5, h: 6 } },
         ];
         for i in input {

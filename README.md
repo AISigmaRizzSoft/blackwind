@@ -173,6 +173,9 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 
 Games may keep the pointer to themselves while they have the keyboard. Super and Alt+Tab get you out.
 
+On a touchpad, apps hear of fingers that swipe, pinch or rest, so that they can go back a page or zoom, for example. BlackWind
+itself does nothing with these yet.
+
 **Shortcuts** in the settings has other keys for all of these except those with the mouse, or none. It also starts apps with keys of your choice.
 
 ![Shortcuts in the settings](testing/scenarios/shortcuts-own.png)

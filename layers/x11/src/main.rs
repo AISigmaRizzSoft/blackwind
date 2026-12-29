@@ -21,6 +21,7 @@ mod draw;
 mod ext;
 mod fake;
 mod font;
+mod gestures;
 mod glx;
 mod gpu;
 mod hotkeys;
@@ -95,6 +96,7 @@ impl Server {
             | Event::Holding { .. } => return,
             Event::Used { ago, .. } => return self.was_used(ago),
             Event::Motion { by, .. } => return self.mouse_moved(by),
+            Event::Gesture { what, .. } => return self.gesture(what),
             Event::PointerShifted { .. } => return self.input.asked.done(),
             Event::Presented { .. } | Event::Removed { .. } | Event::Settled { .. } => return,
             Event::Direct { direct } => return self.set_direct(direct),

@@ -51,6 +51,17 @@ pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Most handles one message carries.
 pub const MAX_HANDLES: usize = 8;
 
+/// What fingers do together on a touchpad, other than scrolling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touch {
+    /// They go the same way.
+    Swipe,
+    /// They go apart, together or around each other.
+    Pinch,
+    /// They rest there.
+    Hold,
+}
+
 /// Result of a non-blocking receive.
 pub enum Received {
     Message(Vec<u8>, Vec<Handle>),

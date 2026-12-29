@@ -14,8 +14,8 @@
 //! What the library has read or not sent yet would be lost. It always reads whole requests, since apps send
 //! them that way. If it has something to send that an app doesn't take, there is no update.
 use crate::{
-    activation, awake, clipboard, cursor, decoration, gpu, icon, idle, keys, output, pointer, positioner, presentation,
-    seat, shell, surface, view,
+    activation, awake, clipboard, cursor, decoration, gestures, gpu, icon, idle, keys, output, pointer, positioner,
+    presentation, seat, shell, surface, view,
 };
 use crate::{App, Id, State};
 use bw_abi::{field, In, Keep, Out, State as Written};
@@ -56,6 +56,10 @@ use wayland_protocols::wp::linux_dmabuf::zv1::server::{
 use wayland_protocols::wp::pointer_constraints::zv1::server::{
     zwp_confined_pointer_v1::ZwpConfinedPointerV1, zwp_locked_pointer_v1::ZwpLockedPointerV1,
     zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
+};
+use wayland_protocols::wp::pointer_gestures::zv1::server::{
+    zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1, zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
+    zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1, zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
 };
 use wayland_protocols::wp::presentation_time::server::{
     wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
@@ -105,7 +109,7 @@ type Res<T> = std::result::Result<T, String>;
 pub type Globals = &'static [(&'static str, fn(&DisplayHandle, usize) -> GlobalId)];
 
 /// Without monitors, which come and go.
-const FIXED: [Globals; 16] = [
+const FIXED: [Globals; 17] = [
     surface::GLOBALS,
     shell::GLOBALS,
     seat::GLOBALS,
@@ -119,6 +123,7 @@ const FIXED: [Globals; 16] = [
     presentation::GLOBALS,
     decoration::GLOBALS,
     pointer::GLOBALS,
+    gestures::GLOBALS,
     awake::GLOBALS,
     idle::GLOBALS,
     keys::GLOBALS,
@@ -337,6 +342,10 @@ kinds! {
     ZwpPointerConstraintsV1: (),
     ZwpLockedPointerV1: (),
     ZwpConfinedPointerV1: (),
+    ZwpPointerGesturesV1: (),
+    ZwpPointerGestureSwipeV1: (),
+    ZwpPointerGesturePinchV1: (),
+    ZwpPointerGestureHoldV1: (),
     WpPresentation: (),
     WpPresentationFeedback: (),
     ZwpIdleInhibitManagerV1: (),
@@ -595,6 +604,7 @@ fields!(
     last_app,
     tokens = vec![],
     holding = Default::default(),
+    gestures = Default::default(),
     awake = Default::default(),
     idle = Default::default(),
     keys = Default::default(),

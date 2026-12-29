@@ -4,6 +4,7 @@
 //! Unlike on other servers, an app only gets what is meant for its own
 //! windows. The compositor doesn't give us anything else in the first place.
 use crate::cursor::Cursor;
+use crate::gestures;
 use crate::keymap::Keymap;
 use crate::server::*;
 use crate::warp::Asked;
@@ -66,13 +67,15 @@ pub struct Input {
     /// The compositor wants popups to go.
     pub dismiss: bool,
     pub asked: Asked,
+    /// What fingers do on the touchpad right now, if an app hears it.
+    pub gesture: Option<gestures::Now>,
 }
 
 keep!(
     struct Input {
         keymap, focus, active, pointer, over, inside, buttons, down, pointer_grab, keyboard_grab, button_grabs,
         key_grabs, held, wheel, grab_cursor, scrolled, emulated, repeating, dismiss,
-        asked = Asked::default()
+        asked = Asked::default(), gesture = None
     }
 );
 
@@ -130,6 +133,7 @@ impl Input {
             repeating: false,
             dismiss: false,
             asked: Asked::default(),
+            gesture: None,
         })
     }
 

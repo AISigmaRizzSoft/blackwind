@@ -41,7 +41,7 @@ use bwos::{Access, Handle, SharedMemory, Source};
 use bwwm::monitors::Monitors;
 use bwwm::output::Picture;
 use bwwm::{
-    Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_LENT, MAX_SIZE, MAX_WINDOWS,
+    Area, Event, Gesture, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_LENT, MAX_SIZE, MAX_WINDOWS,
 };
 use bwwm::{Kind, Order, Shape, MAX_CURSOR, MAX_ICON};
 use bwwm::{
@@ -410,6 +410,8 @@ pub struct Desktop {
     grab: Option<Key>,
     /// The same, even if that window is gone.
     pressed_on: Option<Key>,
+    /// The window that hears what fingers do on the touchpad right now.
+    gesture: Option<Key>,
     drag: Option<Drag>,
     buttons: u32,
     keys: BTreeSet<u32>,
@@ -2914,6 +2916,35 @@ impl Desktop {
         self.update_pointer(false);
         if let Some(k) = self.hover {
             self.send(k, Event::Scroll { window: k.1, x, y });
+        }
+    }
+
+    /// Fingers do something on a touchpad. All of it goes to the window where it began.
+    pub fn gesture(&mut self, what: Gesture) {
+        self.active = Some(Instant::now());
+        if let Gesture::Begin { .. } = what {
+            self.end_gesture();
+            self.update_pointer(false);
+            self.gesture = self.hover;
+        }
+        let to = if let Gesture::End { .. } = what { self.gesture.take() } else { self.gesture };
+        if let Some(k) = to {
+            self.send(k, Event::Gesture { window: k.1, what });
+        }
+    }
+
+    /// The window doesn't get the rest of it.
+    pub fn end_gesture(&mut self) {
+        if let Some(k) = self.gesture.take() {
+            self.send(k, Event::Gesture { window: k.1, what: Gesture::End { cancelled: true } });
+        }
+    }
+
+    /// End it if its window isn't there any more, or something else begins.
+    pub fn watch_gesture(&mut self) {
+        let there = |k: Key| self.is_present(k.0) && self.find(k).is_some_and(|w| !self.is_away(w));
+        if self.gesture.is_some_and(|k| !there(k)) || self.drag.is_some() || self.is_carrying() {
+            self.end_gesture();
         }
     }
 

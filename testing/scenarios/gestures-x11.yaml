@@ -1,0 +1,5 @@
+# A touchpad, and X11 apps that hear of its gestures. The program checks all of it.
+session: ../sessions/gestures-x11.yaml
+steps:
+  - wait-program: {name: screen, state: exited, code: 0}
+  - wait-program: {name: x11, state: ready}

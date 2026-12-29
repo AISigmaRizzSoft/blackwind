@@ -166,6 +166,7 @@ impl Desktop {
     /// The mouse is used elsewhere now.
     pub fn pointer_away(&mut self) {
         self.cancel_tap();
+        self.end_gesture();
         (self.device, self.ahead) = (None, (0, 0));
     }
 }

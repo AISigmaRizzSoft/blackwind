@@ -17,6 +17,7 @@ mod clipboard;
 mod cursor;
 mod decoration;
 mod earlier;
+mod gestures;
 mod gpu;
 mod icon;
 mod idle;
@@ -87,6 +88,8 @@ struct State {
     tokens: Vec<activation::Token>,
     /// Apps that hold the pointer, or follow the mouse.
     holding: pointer::Holding,
+    /// Apps that want to know what fingers do on a touchpad.
+    gestures: gestures::Gestures,
     /// Apps that keep the screen from locking.
     awake: awake::Awake,
     /// Apps that want to know when the user is away.
@@ -129,6 +132,7 @@ impl State {
             outputs: Default::default(),
             tokens: vec![],
             holding: Default::default(),
+            gestures: Default::default(),
             awake: Default::default(),
             idle: Default::default(),
             keys: Default::default(),
@@ -177,6 +181,7 @@ impl State {
             Event::Minimized { .. } | Event::Settled { .. } | Event::Screen { .. } => return,
             Event::Keys { window, on } => return self.takes_keys(window, on),
             Event::Used { ago, awake } => return self.was_used(ago, awake),
+            Event::Gesture { what, .. } => return self.gesture(what),
             Event::Direct { direct } => return self.set_direct(direct),
             Event::Locks { on } => return self.set_locks(on),
             Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),

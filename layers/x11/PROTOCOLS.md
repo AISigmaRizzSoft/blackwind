@@ -21,7 +21,7 @@ compatibility requires it.
 | `RANDR` | 1.5 | Partial | Monitor/output enumeration and notifications; host display configuration is not controlled by X clients. |
 | `X-Resource` | 1.2 | Partial | Client identity queries; resource accounting responses are intentionally limited. |
 | `Generic Event Extension` | 1.0 | Partial | Generic event framing used by supported extensions. |
-| `XInputExtension` | XI 2.2 (XI2 capped at 2.2) | Partial | Core pointer/keyboard devices, event selection, queries, and grabs; no physical device management. |
+| `XInputExtension` | XI 2.4 (XI2 capped at 2.4) | Partial | Core pointer/keyboard devices, event selection, queries, grabs, and gestures; no physical device management. |
 | `XKEYBOARD` | 1.0 | Partial | Keymap, names, state, and event selection; many mutating requests are ignored. |
 | `GLX` | 1.4 | Partial | GLX protocol backed by the layer's GPU path. See [`src/glx.rs`](src/glx.rs). |
 | `SYNC` | queried at runtime | Partial | Counters, alarms, fences, and waits. |
@@ -49,6 +49,13 @@ into another app's windows.
 - Raw motion of XI2 has the values with acceleration, and as raw ones those without. Moving the pointer makes none. The axes
   are relative ones, like those of any mouse.
 - Pointer barriers of XFIXES do nothing.
+
+### Gestures on a touchpad
+
+- Apps that ask for XI 2.4 can select the events for fingers that swipe and pinch, with the rules of that version: all three
+  events or none, and one app per window. X11 has nothing for fingers that rest. See [`src/gestures.rs`](src/gestures.rs).
+- A gesture stays with the window where it began. The end says that it was cancelled if the window goes away meanwhile.
+- `XIPassiveGrabDevice` for gestures succeeds, but does nothing.
 
 ### Holding the keyboard
 
@@ -102,7 +109,7 @@ user leaves the app or the app ends.
 
 - Review unsupported and no-op requests within each advertised extension and document compatibility
   behavior where it is intentional.
-- Expand XI2 device and event support as BlackWind gains more input device types; touch and tablet
+- Expand XI2 device and event support as BlackWind gains more input device types; touch screens and tablet
   devices are not currently exposed as XInput devices.
 - Add complete RandR provider, output property, monitor mutation, gamma, transform, and mode behavior
   only where it can be backed by BlackWind's display model.
@@ -138,6 +145,7 @@ this is not an exhaustive list of every X extension.
 | [`src/ext.rs`](src/ext.rs) | BIG-REQUESTS, XCMisc, MIT-SHM, XFIXES, SHAPE, RANDR, X-Resource, XINERAMA, VidMode |
 | [`src/render.rs`](src/render.rs) | RENDER pictures, compositing, glyphs, and gradients |
 | [`src/xinput.rs`](src/xinput.rs) | XI2 input extension |
+| [`src/gestures.rs`](src/gestures.rs) | Its gestures on a touchpad |
 | [`src/xinput1.rs`](src/xinput1.rs) | Legacy XInput extension |
 | [`src/xkb.rs`](src/xkb.rs) | XKEYBOARD |
 | [`src/sync.rs`](src/sync.rs) | SYNC counters, alarms, and fences |

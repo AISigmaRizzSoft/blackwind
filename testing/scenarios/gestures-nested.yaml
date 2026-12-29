@@ -1,0 +1,11 @@
+# What fingers do on a touchpad gets through to the apps of BlackWind in a window on another BlackWind.
+session: ../sessions/gestures-nested.yaml
+steps:
+  - wait-window: BlackWind (Ctrl+Shift to send all keys here)
+  - wait-line: {file: target/gestures.txt, line: "swipe 3"}
+  - wait-line: {file: target/gestures.txt, line: "by 1 -2"}
+  - wait-line: {file: target/gestures.txt, line: "end"}
+  - wait-line: {file: target/gestures.txt, line: "pinch 2"}
+  - wait-line: {file: target/gestures.txt, line: "by 1 0, scale 1.25, turn 0.5"}
+  - wait-line: {file: target/gestures.txt, line: "cancelled"}
+  - wait-line: {file: target/gestures.txt, line: "hold 4"}

@@ -1,0 +1,18 @@
+# For gestures-x11.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":40", /dev/null]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  screen:
+    run: bw-test-gestures-x11
+    after: [x11]
+    grants: [screen, debug]
+    env: {DISPLAY: ":40"}

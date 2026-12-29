@@ -33,6 +33,7 @@ implemented. Source links point to the implementation in this directory.
 | `zwp_keyboard_shortcuts_inhibit_manager_v1` | 1 | Supported | Apps get all keys, until the user takes them back. See [`src/keys.rs`](src/keys.rs). |
 | `zwp_relative_pointer_manager_v1` | 1 | Implemented | How the mouse moves, with and without acceleration. See [`src/pointer.rs`](src/pointer.rs). |
 | `zwp_pointer_constraints_v1` | 1 | Partial | A region counts as the rectangle around it. See [`src/pointer.rs`](src/pointer.rs). |
+| `zwp_pointer_gestures_v1` | 3 | Supported | What fingers do on a touchpad. See [`src/gestures.rs`](src/gestures.rs). |
 
 ## Implemented behavior
 
@@ -203,7 +204,7 @@ support is listed for reference; partial support remains tracked in the sections
 - [x] `zwp_linux_dmabuf_v1` (`linux-dmabuf`) — tracked under Stable above; XML is also retained in the legacy directory.
 - [ ] `zwp_linux_explicit_synchronization_v1` (`linux-explicit-synchronization`) — explicit acquire and release synchronization.
 - [x] `zwp_pointer_constraints_v1` (`pointer-constraints`) — lock or confine the pointer to a surface.
-- [ ] `zwp_pointer_gestures_v1` (`pointer-gestures`) — swipe and pinch gesture events.
+- [x] `zwp_pointer_gestures_v1` (`pointer-gestures`) — fingers that swipe, pinch and rest on a touchpad.
 - [x] `zwp_primary_selection_device_manager_v1` (`primary-selection`) — implemented with the limitations described above.
 - [x] `zwp_relative_pointer_manager_v1` (`relative-pointer`) — how the mouse moves, with and without acceleration.
 - [ ] `zwp_tablet_manager_v2` (`tablet`) — tracked under Stable above; XML is also retained in the legacy directory.
@@ -225,7 +226,7 @@ support is listed for reference; partial support remains tracked in the sections
 - Tell the layer when and how often monitors show pictures, for `wp_presentation` and the modes of `wl_output`.
 - Add other window-management extensions as applications require them.
 - Let nested sessions hold the pointer of the outer one.
-- Add gestures, tablet, and touch protocols when input devices and applications need them.
+- Add tablet and touch protocols when input devices and applications need them.
 - Add explicit synchronization and broader dma-buf support, including non-linear modifiers and
   multi-plane buffers.
 - Review unsupported or no-op requests within advertised protocol versions and implement or

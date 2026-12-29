@@ -1,0 +1,22 @@
+# The session in the window, for gestures-nested.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["400x260"]
+    essential: true
+  nested:
+    run: bw-nested
+    after: [compositor]
+    grants: [screen]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-1]
+    after: [compositor]
+    grants: [layer]
+  app:
+    run: sh
+    args: [-c, "exec bw-test-gestures-wayland --listen > target/gestures.txt"]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-1}

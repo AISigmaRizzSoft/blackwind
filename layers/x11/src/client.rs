@@ -26,6 +26,8 @@ pub struct Client {
     /// Requests may be longer than the first version allowed.
     pub long: bool,
     pub keyboard: Reader,
+    /// It asked for a version of XI2 that has them.
+    pub knows_gestures: bool,
     input: Vec<u8>,
     /// How much of the input was used already.
     used: usize,
@@ -61,7 +63,7 @@ pub struct Client {
 keep!(
     struct Client {
         stream, open, long, keyboard, input, used, output, handles, enclosed, waits_for, sequence, process, session,
-        session_is_ours, wine, name, program, folder, starters
+        session_is_ours, wine, name, program, folder, starters, knows_gestures = false
     }
 );
 
@@ -86,6 +88,7 @@ impl Client {
             stream: Watch(stream),
             open: false,
             long: false,
+            knows_gestures: false,
             keyboard: Reader::default(),
             input,
             used: 0,

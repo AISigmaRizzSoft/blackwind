@@ -34,7 +34,7 @@ use bwos::{wait, Access, Channel, SharedMemory, Wait};
 use bwwm::monitors::{id_of, Monitors};
 use bwwm::output::{encode, next_whole, Input, Show, FRAMES};
 use bwwm::scene::Card;
-use bwwm::{Area, Motion, FINE};
+use bwwm::{Area, Gesture, Motion, FINE, WHOLE};
 use std::io::{Error, Result};
 use std::path::Path;
 
@@ -65,6 +65,8 @@ struct Devices {
     /// The compositor wants to know what mice do, and says where the pointer has to stay.
     holds: bool,
     room: Option<Area>,
+    /// The compositor knows what fingers do on touchpads.
+    gestures: bool,
     /// The last place that a device with places said.
     place: Option<(f64, f64)>,
     /// Another session has them.
@@ -76,6 +78,11 @@ struct Devices {
 enum Do {
     Send(Input),
     SwitchTo(u32),
+}
+
+fn finely((x, y): (f64, f64), raw: (f64, f64)) -> Motion {
+    let fine = |v: f64| (v * FINE as f64).round() as i32;
+    Motion { x: fine(x), y: fine(y), raw_x: fine(raw.0), raw_y: fine(raw.1) }
 }
 
 impl Devices {
@@ -129,9 +136,8 @@ impl Devices {
         (!self.away).then_some(to)
     }
 
-    fn motion(&self, (x, y): (f64, f64), raw: (f64, f64)) -> Option<Do> {
-        let fine = |v: f64| (v * FINE as f64).round() as i32;
-        let motion = Motion { x: fine(x), y: fine(y), raw_x: fine(raw.0), raw_y: fine(raw.1) };
+    fn motion(&self, by: (f64, f64), raw: (f64, f64)) -> Option<Do> {
+        let motion = finely(by, raw);
         (self.holds && motion != Motion::default()).then_some(Do::Send(Input::Motion(motion)))
     }
 
@@ -192,6 +198,16 @@ impl Devices {
                     (x, y) => send(Input::Scroll { x, y }),
                 }
             }
+            Event::Began { .. } | Event::Went { .. } | Event::Ended { .. } if !self.gestures => vec![],
+            Event::Began { touch, fingers } => send(Input::Gesture(Gesture::Begin { touch, fingers })),
+            Event::Went { x, y, raw, pinch } => {
+                let whole = |v: f64| (v * WHOLE as f64).round();
+                let turn = pinch
+                    .map(|(scale, angle)| Gesture::Turn { scale: whole(scale) as u32, angle: whole(angle) as i32 });
+                let all = turn.into_iter().chain([Gesture::Move(finely((x, y), raw))]);
+                all.map(|g| Do::Send(Input::Gesture(g))).collect()
+            }
+            Event::Ended { cancelled } => send(Input::Gesture(Gesture::End { cancelled })),
             Event::Away => {
                 self.away = true;
                 self.keys.clear();
@@ -270,6 +286,7 @@ fn run() -> Result<()> {
         devices.holds = true;
         send(Input::MovesPointer)?;
     }
+    devices.gestures = answer_has("gestures");
     let mut memory: Option<Memory> = None;
     let mut own_pointer = !draw_pointer;
     let offer = |console: &Console, own: bool| {
@@ -597,6 +614,17 @@ mod tests {
         // Nothing is held any more.
         assert_eq!(d.event(key(61, true)).len(), 1);
         assert!(matches!(d.event(Event::Back)[..], [Do::Send(Input::Pointer { .. })]));
+    }
+
+    #[test]
+    fn gestures_are_for_compositors_that_know_them() {
+        let went = Event::Went { x: 0.5, y: -1.0, raw: (1.0, 0.0), pinch: Some((1.5, -0.25)) };
+        let mut d = Devices::default();
+        assert_eq!(d.event(went), []);
+        d.gestures = true;
+        let turn = Gesture::Turn { scale: 3 << 15, angle: -(1 << 14) };
+        let by = Gesture::Move(Motion { x: 128, y: -256, raw_x: 256, raw_y: 0 });
+        assert_eq!(d.event(went), [turn, by].map(|g| Do::Send(Input::Gesture(g))));
     }
 
     #[test]
