@@ -16,4 +16,10 @@ steps:
   - call: {program: systemb, member: kill, name: xdg}
   - pause: 1500
   - call: {program: systemb, member: set-permission, kind: package, of: org.example.App, remove: true}
+  - pause: 1500
+  - call: {program: systemb, member: set-permission, kind: package, of: org.example.App, what: microphone, answer: deny}
+  - pause: 1500
+  - call: {program: systemb, member: set-permission, kind: package, of: org.example.App, what: sound, answer: deny}
+  - pause: 1500
+  - call: {program: systemb, member: set-permission, kind: package, of: org.example.App, remove: true}
   - wait-program: {name: check, state: exited, code: 0}

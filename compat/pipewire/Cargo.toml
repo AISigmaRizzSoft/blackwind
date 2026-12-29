@@ -1,0 +1,11 @@
+[package]
+name = "bw-pipewire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bw-abi.workspace = true
+bwbus.workspace = true
+bwos.workspace = true

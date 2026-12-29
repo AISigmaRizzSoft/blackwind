@@ -170,6 +170,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bw-pipewire"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "bwbus",
+ "bwos",
+]
+
+[[package]]
 name = "bw-screen"
 version = "0.1.0"
 dependencies = [

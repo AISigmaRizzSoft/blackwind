@@ -228,6 +228,12 @@ pub fn package_of(process: u32) -> Option<String> {
     package_in(&text)
 }
 
+/// One of the processes in a package
+pub fn process_in(package: &str) -> Option<u32> {
+    let all = std::fs::read_dir("/proc").ok()?.flatten();
+    all.filter_map(|e| e.file_name().to_str()?.parse().ok()).find(|p| package_of(*p).as_deref() == Some(package))
+}
+
 fn package_in(text: &str) -> Option<String> {
     let app = text.lines().skip_while(|l| l.trim() != "[Application]").skip(1).take_while(|l| !l.starts_with('['));
     let name = app.filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "name")?.1.trim();

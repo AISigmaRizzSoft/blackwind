@@ -1184,7 +1184,7 @@ impl Desktop {
             "notify" | "close-notification" | "settings-changed" | "tell-settings" | "apps-changed" => Ok(map([])),
             "tray-set" => tray::check(&call.body).map(|_| map([])),
             "updated" if call.from != "systemb" => Err("only systemb knows that".into()),
-            "updated" | "tray-remove" | "tray-menu" | "gone" | "ask-permission" => Ok(map([])),
+            "updated" | "tray-remove" | "tray-menu" | "gone" | "ask-permission" | "permissions-changed" => Ok(map([])),
             "screenshot" if call.body.get("id").and_then(Value::int).is_none() => Err("id must be a number".into()),
             "screenshot" | "forget-screenshot" => Ok(map([])),
             m => Err(format!("shell has no method {m}")),
@@ -1231,6 +1231,7 @@ impl Desktop {
                 soft(self.s.call("systemb", "tell-when-gone", map([("program", call.from.as_str().into())])))?;
                 self.ask_permission(call.from, &call.body)
             }
+            "permissions-changed" if call.from == "systemb" => self.check_question(),
             "forget-screenshot" => self.forget_shot(|s| key.as_ref() == Some(s)),
             "updated" if good => self.updated(&call.body),
             "settings-changed" => self.use_settings(Settings::load()),

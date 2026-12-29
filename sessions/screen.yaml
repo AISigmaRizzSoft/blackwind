@@ -87,6 +87,11 @@ programs:
     # Apps that show a film keep the screen from locking.
     grants: [awake]
     restart: true
+  # Has PipeWire keep to who may use the microphone and play sound.
+  pipewire:
+    run: bw-pipewire
+    after: [shell]
+    restart: true
   linux-apps:
     run: bw-linux-apps
     after: [wayland, x11, xdg, shell]

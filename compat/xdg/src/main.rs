@@ -13,6 +13,7 @@ mod awake;
 mod files;
 mod flatpak;
 mod notifications;
+mod overrides;
 mod portal;
 mod tray;
 

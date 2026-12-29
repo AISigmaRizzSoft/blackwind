@@ -1,0 +1,42 @@
+# For testing/apps/sound.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1100x800"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  service:
+    run: testing/apps/sound.sh
+    args: [serve]
+  pipewire:
+    run: bw-pipewire
+    after: [shell]
+    restart: true
+  # These two only know PulseAudio.
+  chat:
+    run: testing/apps/sound.sh
+    args: [start, parec, --client-name=parec, -n, parec]
+    after: [pipewire]
+  player:
+    run: testing/apps/sound.sh
+    args: [start, pacat, /dev/zero]
+    after: [pipewire]
+  # Listens to the speaker, which isn't a microphone.
+  meter:
+    run: testing/apps/sound.sh
+    args: [start, parec, -d, speaker.monitor, --client-name=meter, -n, meter]
+    after: [pipewire]
+  recorder:
+    run: testing/apps/sound.sh
+    args: [start, pw-record, /tmp/bw-test-sound/recorded.wav]
+    after: [pipewire]
+  check:
+    run: testing/apps/sound.sh
+    args: [check]
+    after: [pipewire]

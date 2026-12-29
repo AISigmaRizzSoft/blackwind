@@ -5,8 +5,8 @@
 //! desktop. In a session of ours, nothing depends on it: we ask systemb ourselves.
 //!
 //! Only what a rule for the app says goes there, not what counts for all apps. What was there before comes back once
-//! the rule is gone, unless something else has changed it since.
-use crate::apps::Apps;
+//! the rule is gone, unless something else has changed it since. Flatpak's overrides are in `overrides.rs`.
+use crate::{apps::Apps, overrides};
 use bwbus::{map, Bus, Value, SYSTEMB};
 use dbus_messages::{Any, Writer, REPLY};
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +25,7 @@ struct Entry {
 }
 
 /// What we have a word for that the store doesn't have is only up to us, such as reading the clipboard.
-const ENTRIES: [Entry; 3] = [
+const ENTRIES: [Entry; 5] = [
     Entry { what: "screenshot", place: ("screenshot", "screenshot"), yes: &["yes"], no: &["no"] },
     Entry { what: "notifications", place: ("notifications", "notification"), yes: &["yes"], no: &["no"] },
     // This lists what apps may hold up. Only one of these is about the screen.
@@ -35,6 +35,8 @@ const ENTRIES: [Entry; 3] = [
         yes: &["logout", "switch", "suspend", "idle"],
         no: &["logout", "switch", "suspend"],
     },
+    Entry { what: "microphone", place: ("devices", "microphone"), yes: &["yes"], no: &["no"] },
+    Entry { what: "sound", place: ("devices", "speakers"), yes: &["yes"], no: &["no"] },
 ];
 
 /// The app and the number in [`ENTRIES`]
@@ -62,11 +64,24 @@ fn is_id(id: &str) -> bool {
     id.contains('.') && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
+/// What the user has of Flatpak
+fn own_folder() -> Option<PathBuf> {
+    let own = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    Some(own.or_else(|| Some(bwos::home_folder()?.join(".local/share")))?.join("flatpak"))
+}
+
+/// Apps for which both the microphone and playing sound have the answer no
+fn silent(wanted: &BTreeMap<Key, Vec<String>>) -> BTreeSet<String> {
+    let is_denied = |app: &str, what: &str| {
+        let e = ENTRIES.iter().position(|e| e.what == what).expect("it is in the list");
+        wanted.get(&(app.to_string(), e)).is_some_and(|l| l == ENTRIES[e].no)
+    };
+    wanted.keys().map(|(app, _)| app).filter(|a| is_denied(a, "microphone") && is_denied(a, "sound")).cloned().collect()
+}
+
 /// Whether a Flatpak with this id is installed. Its entry in the launcher has the same.
 fn is_installed(id: &str) -> bool {
-    let own = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let own = own.or_else(|| Some(bwos::home_folder()?.join(".local/share")));
-    let all = own.map(|o| o.join("flatpak")).into_iter().chain([PathBuf::from("/var/lib/flatpak")]);
+    let all = own_folder().into_iter().chain([PathBuf::from("/var/lib/flatpak")]);
     is_id(id) && all.into_iter().any(|f| f.join("app").join(id).is_dir())
 }
 
@@ -177,6 +192,12 @@ impl Flatpak {
     pub fn follow(&mut self, apps: &mut Apps, bus: &mut Bus) -> Result<()> {
         if std::mem::take(&mut self.is_old) {
             if let Some(wanted) = Flatpak::read_rules(bus)? {
+                if let (Some(folder), Ok(memory)) = (own_folder(), Flatpak::file()) {
+                    let memory = memory.with_file_name("flatpak-overrides");
+                    if let Err(e) = overrides::apply(&silent(&wanted), &folder, &memory) {
+                        eprintln!("xdg: can't change Flatpak's overrides: {e}");
+                    }
+                }
                 let ours = Flatpak::ours();
                 let is_done = |k: &&Key| ours.get(*k).map(|o| &o.set) == wanted.get(*k);
                 let all: BTreeSet<&Key> = wanted.keys().chain(ours.keys()).filter(|k| !is_done(k)).collect();

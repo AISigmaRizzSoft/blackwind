@@ -7,12 +7,14 @@ use std::io::{ErrorKind, Result};
 
 const SYSTEMB: &str = "systemb";
 /// What there is to allow, as the user knows it
-const ABOUT: [(&str, &str, &str); 5] = [
+const ABOUT: [(&str, &str, &str); 7] = [
     ("screenshot", "Take screenshots", ""),
     ("clipboard", "Read what you copy", "While you use other apps"),
+    ("microphone", "Listen to the microphone", ""),
     ("keys", "Have all keyboard shortcuts", "While you use the app"),
     ("awake", "Keep the screen on", "While you can see the app"),
     ("notifications", "Show notifications", ""),
+    ("sound", "Play sound", ""),
 ];
 const ANSWERS: [(&str, &str); 3] = [("allow", "Allow"), ("ask", "Ask"), ("deny", "Never")];
 /// How many apps to suggest

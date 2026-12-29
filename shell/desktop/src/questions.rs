@@ -13,11 +13,13 @@ pub const TOO_FAST: Duration = Duration::from_millis(400);
 const MOST: usize = 30;
 
 /// What an app wants, with what that means.
-const ABOUT: [(&str, &str, &str); 4] = [
+const ABOUT: [(&str, &str, &str); 6] = [
     ("clipboard", "read what you copy", "Also while you use other apps, and passwords too."),
+    ("microphone", "listen to the microphone", "Also while you use other apps."),
     ("keys", "have all keyboard shortcuts", "While you use it, Super and the others are for this app."),
     ("awake", "keep the screen on", "While you can see it, the screen doesn't lock by itself."),
     ("notifications", "show notifications", "They appear in a corner, whatever you are doing."),
+    ("sound", "play sound", "Without it, the app runs on in silence."),
 ];
 
 /// What systemb says about an app and a permission.
@@ -165,7 +167,21 @@ impl Desktop {
         Ok(())
     }
 
+    /// The user may have decided it elsewhere, such as in Settings.
+    pub fn check_question(&mut self) -> Result<()> {
+        let Some((process, what)) = self.questions.open.as_ref().map(|o| (o.asked.process, o.asked.what.clone()))
+        else {
+            return Ok(());
+        };
+        let Some(answer) = self.may(process, &what)?.map(|s| s.answer).filter(|a| a != "ask") else { return Ok(()) };
+        let o = self.questions.open.take().expect("it was there");
+        self.s.close(o.window)?;
+        self.tell_permission(&o.asked.asker, answer == "allow")?;
+        self.next_question()
+    }
+
     fn show_question(&mut self, asked: Asked, subject: Subject) -> Result<()> {
+        soft(self.s.call("systemb", "tell-permissions", map([])))?;
         let (_, wants, about) = ABOUT.iter().find(|(name, ..)| *name == asked.what).expect("it was checked");
         let window = self.s.open("Permission", 1, 1)?;
         let ui = self.s.ui(window);

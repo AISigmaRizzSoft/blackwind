@@ -106,6 +106,11 @@ impl Permits {
         Ok(if k.rule.or(k.once) == Some(true) { May::Yes } else { May::No })
     }
 
+    /// An app is gone, and its number will be for another.
+    pub fn forget(&mut self, app: u32) {
+        self.known.retain(|(a, _), _| *a != app);
+    }
+
     /// Something was called. True if it was about this, and [`Permits::may`] may say something else now.
     pub fn told(&mut self, call: &Call) -> bool {
         let text = |k| call.body.get(k).and_then(Value::str);

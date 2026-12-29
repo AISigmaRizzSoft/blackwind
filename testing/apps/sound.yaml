@@ -1,0 +1,34 @@
+# Apps get no sound from the microphone until the user allows it, and nobody hears those that may not play sound. They
+# run on, with silence. Needs PipeWire with its PulseAudio part, WirePlumber and pactl.
+session: ../sessions/sound.yaml
+steps:
+  - wait-focus: Permission
+  - pause: 1000
+  - move: [550, 700]
+  - expect-screen: asked
+  # This time
+  - move: [706, 415]
+  - click: left
+  - wait-no-window: Permission
+  - wait-focus: Permission
+  - pause: 1000
+  # Never
+  - move: [440, 415]
+  - click: left
+  - wait-no-window: Permission
+  - call: {program: systemb, member: set-permission, kind: app, of: player, what: sound, answer: deny}
+  - pause: 1500
+  # The next version knows what was for this time, and has nothing to ask.
+  - call: {program: systemb, member: update}
+  - pause: 1500
+  - wait-no-window: Permission
+  - call: {program: systemb, member: kill, name: pipewire}
+  # It has forgotten what was for this time. A decision elsewhere is also an answer.
+  - wait-focus: Permission
+  - pause: 1500
+  - call: {program: systemb, member: set-permission, what: microphone, answer: allow}
+  - wait-no-window: Permission
+  - pause: 1500
+  - call: {program: systemb, member: set-permission, kind: app, of: player, remove: true}
+  - call: {program: systemb, member: set-permission, kind: app, of: recorder, remove: true}
+  - wait-program: {name: check, state: exited, code: 0}

@@ -41,7 +41,7 @@ pub mod successor;
 #[cfg(target_os = "linux")]
 pub mod unix;
 #[cfg(target_os = "linux")]
-pub use unix::{guest_of, package_of, program_of, starters_of};
+pub use unix::{guest_of, package_of, process_in, program_of, starters_of};
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("bwos has no implementation for this platform yet");

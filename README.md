@@ -103,6 +103,7 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
                    bw-dbus         a D-Bus session bus
                    bw-xdg          notifications, tray icons, screenshots and so on for them, over D-Bus
                    bw-linux-apps   puts them in the launcher
+                   bw-pipewire     keeps them from the microphone and from playing sound, if you want that
 
   Windows programs -- bw-win32     a layer for their windows, through a driver for Wine
 
@@ -139,6 +140,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/files` | `bw-files`, which has the user choose files and folders, for the settings and other programs |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus. Starts services that apps call. `messages` in it is `libbw_dbus.so`, which reads and writes D-Bus messages |
 | `compat/xdg` | `bw-xdg`, what Linux apps expect of a desktop: notifications, tray icons, files that the user chooses, screenshots, keeping the screen from locking, and how they should look |
+| `compat/pipewire` | `bw-pipewire`, which has PipeWire keep to what apps may do. For as long as BlackWind has no sound service of its own |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps, and starts them with the front ends if the user wants that |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
 | `sessions` | The session to use, and the script that starts it |
@@ -420,20 +422,27 @@ What an app may do when it asks BlackWind for it. You choose for each whether th
 |---|---|---|
 | Take screenshots | Ask | The desktop portal |
 | Read what you copy | Ask | Wayland tools without a window, such as clipboard managers. Not one that you start in the terminal that you are using |
+| Listen to the microphone | Ask | Apps that use PipeWire or PulseAudio |
 | Have all keyboard shortcuts | Allow | Wayland apps. Super+Escape still takes them back |
 | Keep the screen on | Allow | Wayland, X11 and D-Bus |
 | Show notifications | Allow | D-Bus |
+| Play sound | Allow | Apps that use PipeWire or PulseAudio |
 
 A question has four answers. **This time** and **Not now** count until the app ends, and for one picture only with screenshots.
 **Always** and **Never** make a rule for the app. **Permissions** in the settings window lists the rules, and makes new ones: for an app
 in the launcher, alone or with all that it starts, for a program or all programs in a folder, and for a Windows program
 by the name of its file. If several rules fit, the most exact one counts: program, Windows program, app, folder, and then whatever started it.
 
-For a Flatpak, BlackWind also puts what you decide about screenshots, notifications and the screen into Flatpak's own permission store, so it
-counts on other desktops too. Once the rule is gone, what was there before comes back.
+An app that may not use the microphone or play sound doesn't notice: it hears silence, and nobody hears it. The same goes for as long as
+you are being asked about it. This needs PipeWire with WirePlumber, and `bw-pipewire` in the session file. In a window on another desktop, that desktop's apps
+stay as they are. Recording what the computer plays is no use of the microphone, and isn't asked about.
+
+For a Flatpak, BlackWind also puts what you decide into Flatpak's own permission store, so it
+counts on other desktops too. The store has nothing for the clipboard and keyboard shortcuts. A Flatpak that may neither use the microphone nor play sound is also cut
+off from the sound service, from its next start. Once the rule is gone, what was there before comes back.
 
 The rules are in `~/.config/blackwind/permissions.yaml`. BlackWind doesn't lock apps in, so they don't stop programs that want to harm you:
-any program of yours could change that file, for example. The microphone, sound, cameras and other apps' windows aren't covered yet.
+any program of yours could change that file, for example. An app can also use a sound card without PipeWire, if nothing else does. Cameras and other apps' windows aren't covered yet.
 
 ## Themes
 

@@ -133,8 +133,11 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
 - Add remaining portals, including screen sharing, with permission prompts.
 - Permission manager. systemb knows which app a process belongs to (`who-is`) and what the user lets it do (`may`),
   the shell asks, and Settings has a page with rules. That covers screenshots, reading the clipboard without a window,
-  all keyboard shortcuts, keeping the screen on, and notifications, and drives Flatpak's permission store. Still to do:
-  microphone and sound through PipeWire, then cameras, with Flatpak's overrides for sound and devices.
+  all keyboard shortcuts, keeping the screen on, notifications, the microphone and playing sound, and drives Flatpak's
+  permission store and its override for sound. Still to do: cameras, and a fence for apps that are denied a device,
+  with Flatpak's overrides for devices.
+- A sound service of our own, instead of PipeWire and WirePlumber. It asks systemb for the permissions `microphone` and
+  `sound` itself, and `bw-pipewire` goes.
 - Build a native screenshot tool, part of the shell and reached by a shortcut. It covers every monitor,
   in front of everything, full-screen windows and panels too, which apps such as
   Flameshot can't do reliably on Wayland. It needs neither portals nor D-Bus. Choosing an area,
