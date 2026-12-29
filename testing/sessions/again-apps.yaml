@@ -31,6 +31,7 @@ programs:
     args: [":59"]
     after: [compositor]
     grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
   dbus:
     run: bw-dbus
     args: [bus]
