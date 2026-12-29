@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -284,21 +285,22 @@ pub fn take_over<T: Keep>() -> Option<T> {
 /// ```
 ///
 /// Here `color` is red if an older version didn't write it, and `drawn` is never written. A type of somebody else can be
-/// written as another one that it converts to and from, with `kind as u32`.
+/// written as another one that it converts to and from, with `kind as u32`, or by the functions `write` and `read` of a
+/// module, with `kind with module`. The latter works for enums too.
 #[macro_export]
 macro_rules! keep {
-    (struct $name:ty { $($field:ident $(as $as:ty)? $(= $else:expr)?),* $(,)? } $(new { $($new:ident: $is:expr),* $(,)? })?) => {
+    (struct $name:ty { $($field:ident $(with $how:ident)? $(as $as:ty)? $(= $else:expr)?),* $(,)? } $(new { $($new:ident: $is:expr),* $(,)? })?) => {
         impl $crate::Keep for $name {
             fn write(&self, out: &mut $crate::Out) -> $crate::State {
                 #[allow(clippy::unneeded_field_pattern)]
                 let Self { $($field,)* $($($new: _,)*)? } = self;
-                $crate::State::Map([$((stringify!($field).to_string(), $crate::keep!(@write $field, out $(, $as)?)),)*].into())
+                $crate::State::Map([$((stringify!($field).to_string(), $crate::keep!(@write $field, out $(, $as)? $(, with $how)?)),)*].into())
             }
             fn read(state: &$crate::State, from: &mut $crate::In) -> ::std::result::Result<Self, String> {
                 Ok(Self {
                     $($field: match state.get(stringify!($field)) {
                         $(None => $else,)?
-                        s => $crate::keep!(@read s, stringify!($field), from $(, $as)?),
+                        s => $crate::keep!(@read s, stringify!($field), from $(, $as)? $(, with $how)?),
                     },)*
                     $($($new: $is,)*)?
                 })
@@ -306,19 +308,25 @@ macro_rules! keep {
         }
     };
     (@write $field:ident, $out:ident) => { $crate::Keep::write($field, $out) };
+    (@write $field:ident, $out:ident, with $how:ident) => { $how::write($field, $out) };
     (@write $field:ident, $out:ident, $as:ty) => { $crate::Keep::write(&<$as>::from(*$field), $out) };
-    (@read $state:ident, $name:expr, $from:ident) => { $crate::field($state, $name, $from)? };
-    (@read $state:ident, $name:expr, $from:ident, $as:ty) => {
+    (@read $state:expr, $name:expr, $from:ident) => { $crate::field($state, $name, $from)? };
+    (@read $state:expr, $name:expr, $from:ident, with $how:ident) => {
+        $crate::part($state, $name).and_then(|s| $how::read(s, $from)).map_err(|e| format!("{}: {e}", $name))?
+    };
+    (@read $state:expr, $name:expr, $from:ident, $as:ty) => {
         $crate::field::<$as>($state, $name, $from)?.into()
     };
-    (enum $name:ty { $($variant:ident $({ $($field:ident),* })? $(( $($part:ident),* ))?),* $(,)? }) => {
+    (enum $name:ty {
+        $($variant:ident $({ $($field:ident $(with $how:ident)?),* })? $(( $($part:ident $(with $by:ident)?),* ))?),* $(,)?
+    }) => {
         impl $crate::Keep for $name {
             fn write(&self, #[allow(unused)] out: &mut $crate::Out) -> $crate::State {
                 match self {
                     $(Self::$variant $({ $($field),* })? $(( $($part),* ))? => $crate::State::Map([
                         ("is".to_string(), $crate::State::Bytes(stringify!($variant).into())),
-                        $($((stringify!($field).to_string(), $crate::Keep::write($field, out)),)*)?
-                        $($((stringify!($part).to_string(), $crate::Keep::write($part, out)),)*)?
+                        $($((stringify!($field).to_string(), $crate::keep!(@write $field, out $(, with $how)?)),)*)?
+                        $($((stringify!($part).to_string(), $crate::keep!(@write $part, out $(, with $by)?)),)*)?
                     ].into()),)*
                 }
             }
@@ -326,8 +334,10 @@ macro_rules! keep {
                 let is: String = $crate::field(state.get("is"), "is", from)?;
                 match is.as_str() {
                     $(stringify!($variant) => {
-                        $($(let $field = $crate::field(state.get(stringify!($field)), stringify!($field), from)?;)*)?
-                        $($(let $part = $crate::field(state.get(stringify!($part)), stringify!($part), from)?;)*)?
+                        $($(let $field =
+                            $crate::keep!(@read state.get(stringify!($field)), stringify!($field), from $(, with $how)?);)*)?
+                        $($(let $part =
+                            $crate::keep!(@read state.get(stringify!($part)), stringify!($part), from $(, with $by)?);)*)?
                         Ok(Self::$variant $({ $($field),* })? $(( $($part),* ))?)
                     })*
                     _ => Err(format!("{} can't be {is}", stringify!($name))),
@@ -339,7 +349,12 @@ macro_rules! keep {
 
 #[doc(hidden)]
 pub fn field<T: Keep>(state: Option<&State>, name: &str, from: &mut In) -> Result<T, String> {
-    T::read(state.ok_or(format!("{name} is missing"))?, from).map_err(|e| format!("{name}: {e}"))
+    T::read(part(state, name)?, from).map_err(|e| format!("{name}: {e}"))
+}
+
+#[doc(hidden)]
+pub fn part<'a>(state: Option<&'a State>, name: &str) -> Result<&'a State, String> {
+    state.ok_or_else(|| format!("{name} is missing"))
 }
 
 macro_rules! numbers {
@@ -595,6 +610,50 @@ impl<T: Keep + 'static> Keep for Rc<T> {
     }
 }
 
+/// The same between threads.
+impl<T: Keep + 'static> Keep for Arc<T> {
+    fn write(&self, out: &mut Out) -> State {
+        let at = Arc::as_ptr(self).cast::<()>() as usize;
+        if let Some(i) = out.known.get(&at) {
+            return State::Number(*i as i64);
+        }
+        let i = out.shared.len();
+        out.known.insert(at, i);
+        out.shared.push(State::Number(0));
+        out.shared[i] = (**self).write(out);
+        State::Number(i as i64)
+    }
+    fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
+        let i = state.number()? as usize;
+        if let Some(made) = from.made.get(&i) {
+            return made.downcast_ref::<Arc<T>>().cloned().ok_or("it is something else, too".into());
+        }
+        let state = from.shared.get_mut(i).ok_or("something shared is missing")?;
+        let state = std::mem::replace(state, State::Number(0));
+        let made = Arc::new(T::read(&state, from)?);
+        from.made.insert(i, Rc::new(made.clone()));
+        Ok(made)
+    }
+}
+
+impl<T: Keep> Keep for std::sync::Mutex<T> {
+    fn write(&self, out: &mut Out) -> State {
+        self.lock().unwrap_or_else(|e| e.into_inner()).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
+        T::read(state, from).map(Into::into)
+    }
+}
+
+impl<T: Keep> Keep for std::cell::OnceCell<T> {
+    fn write(&self, out: &mut Out) -> State {
+        State::List(self.get().iter().map(|v| v.write(out)).collect())
+    }
+    fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
+        Ok(Option::<T>::read(state, from)?.map_or_else(Self::new, Into::into))
+    }
+}
+
 impl<T: Keep> Keep for std::cell::RefCell<T> {
     fn write(&self, out: &mut Out) -> State {
         self.borrow().write(out)
@@ -645,7 +704,7 @@ impl Keep for bwos::Pipe {
 mod unix {
     use super::*;
     use bwos::gpu::SharedFence;
-    use bwos::unix::SystemVMemory;
+    use bwos::unix::{AppMemory, SystemVMemory};
     use std::ffi::OsString;
     use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -674,6 +733,24 @@ mod unix {
         }
         fn read(state: &State, _: &mut In) -> ::std::result::Result<Self, String> {
             Ok(OsString::from_vec(state.bytes()?.into()).into())
+        }
+    }
+
+    impl Keep for std::fs::File {
+        fn write(&self, out: &mut Out) -> State {
+            out.handle(self.as_raw_fd().into())
+        }
+        fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
+            OwnedFd::read(state, from).map(Into::into)
+        }
+    }
+
+    impl Keep for AppMemory {
+        fn write(&self, out: &mut Out) -> State {
+            out.handle(self.as_fd().as_raw_fd().into())
+        }
+        fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
+            AppMemory::new(OwnedFd::read(state, from)?).map_err(|e| e.to_string())
         }
     }
 

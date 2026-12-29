@@ -5,8 +5,10 @@
 //!
 //! Pixels are copied out of the app's memory as soon as they are committed.
 //! After that the app can do what it likes with its buffer.
+use crate::earlier::{attached, object, objects, Globals};
 use crate::gpu::{buffer_gone, Card, Pixels};
-use crate::{Id, State};
+use crate::{App, Id, State};
+use bw_abi::keep;
 use bwos::unix::AppMemory;
 use bwwm::MAX_SIZE;
 use std::rc::Rc;
@@ -41,6 +43,7 @@ pub struct Rect {
     pub w: i32,
     pub h: i32,
 }
+keep!(struct Rect { x, y, w, h });
 
 impl Rect {
     pub fn right(&self) -> i32 {
@@ -116,7 +119,7 @@ fn region_bounds(region: &Region, clip: Rect) -> Option<Rect> {
 }
 
 /// Rectangles added (true) or removed (false), in order.
-type Region = Vec<(bool, Rect)>;
+pub type Region = Vec<(bool, Rect)>;
 
 /// What a surface shows.
 #[derive(Clone)]
@@ -134,6 +137,19 @@ pub struct Content {
     /// Ignore the top byte of each pixel.
     pub opaque: bool,
     pub pixels: Rc<Pixels>,
+}
+keep!(struct Content { w, h, transform with turned, scale, buffer_w, buffer_h, raw, opaque, pixels });
+
+mod turned {
+    use super::Transform;
+    use bw_abi::{In, Keep, Out, State};
+
+    pub fn write(t: &Transform, out: &mut Out) -> State {
+        (*t as u32).write(out)
+    }
+    pub fn read(state: &State, from: &mut In) -> Result<Transform, String> {
+        Transform::try_from(u32::read(state, from)?).map_err(|_| "not a transform".into())
+    }
 }
 
 impl Content {
@@ -155,6 +171,7 @@ struct Changes {
     offset: Option<(i32, i32)>,
     frames: Vec<WlCallback>,
 }
+keep!(struct Changes { content, input, opaque, offset, frames with objects });
 
 impl Changes {
     fn add(&mut self, newer: Changes) {
@@ -178,6 +195,7 @@ pub enum Role {
         sync: bool,
     },
 }
+keep!(enum Role { None, Cursor, Window, Sub { parent, sync } });
 
 pub struct Surface {
     pub resource: WlSurface,
@@ -211,11 +229,18 @@ pub struct Surface {
     /// Committed, but waiting for the parent's commit.
     cached: Option<Changes>,
 }
+keep!(
+    struct Surface {
+        resource with object, role, content, input, opaque, content_at, frames with objects, hurry, stack, next_stack,
+        buffer with attached, pending_offset, damage, next_scale, next_transform with turned, pending, cached,
+    }
+);
 
 pub struct Pool {
     memory: AppMemory,
     size: Mutex<i32>,
 }
+keep!(struct Pool { memory, size });
 
 pub struct BufferInfo {
     from: Origin,
@@ -223,6 +248,7 @@ pub struct BufferInfo {
     h: i32,
     opaque: bool,
 }
+keep!(struct BufferInfo { from, w, h, opaque });
 
 enum Origin {
     /// Shared memory, with the offset and the stride.
@@ -230,6 +256,12 @@ enum Origin {
     /// What `Card` knows by this number.
     Card(u32),
 }
+keep!(
+    enum Origin {
+        Pool(pool, offset, stride),
+        Card(number),
+    }
+);
 
 /// Take the pixels out of memory with `stride` of them from line to line. Our
 /// screen has scale 1. For others, taking every nth pixel will do.
@@ -307,8 +339,8 @@ impl BufferInfo {
                 Rc::new(Pixels::here(shrink(all, w, h, stride, 1)))
             }
             Origin::Card(n) => {
-                let memory = card.and_then(|c| c.memory(*n)).ok_or(std::io::ErrorKind::NotFound)?;
-                Rc::new(Pixels::lent(memory, buffer.clone(), 1))
+                let memory = card.and_then(|c| c.lend(*n, buffer)).ok_or(std::io::ErrorKind::NotFound)?;
+                Rc::new(Pixels::lent(memory))
             }
         };
         Ok(present(raw, self.w, self.h, scale, transform, self.opaque))
@@ -580,8 +612,8 @@ impl State {
                     return resource
                         .post_error(wl_surface::Error::InvalidSize, "buffer size is not a multiple of its scale");
                 }
-                let owner = resource.client().map(|c| c.id());
-                let theirs = self.surfaces.values().filter(|s| s.resource.client().map(|c| c.id()) == owner);
+                let owner = App::of(&resource);
+                let theirs = self.surfaces.values().filter(|s| App::of(&s.resource) == owner);
                 let used: usize = theirs
                     .filter_map(|s| s.content.as_ref())
                     .map(|c| {
@@ -721,11 +753,11 @@ impl State {
     }
 }
 
-pub fn globals(display: &DisplayHandle) {
-    display.create_global::<State, WlCompositor, ()>(5, ());
-    display.create_global::<State, WlSubcompositor, ()>(1, ());
-    display.create_global::<State, WlShm, ()>(1, ());
-}
+pub const GLOBALS: Globals = &[
+    ("wl_compositor", |d, _| d.create_global::<State, WlCompositor, ()>(5, ())),
+    ("wl_subcompositor", |d, _| d.create_global::<State, WlSubcompositor, ()>(1, ())),
+    ("wl_shm", |d, _| d.create_global::<State, WlShm, ()>(1, ())),
+];
 
 impl GlobalDispatch<WlCompositor, ()> for State {
     fn bind(

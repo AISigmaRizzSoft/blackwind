@@ -4,7 +4,7 @@
 use crate::{Channel, Handle, Source};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt};
 use std::path::{Path, PathBuf};
 
@@ -305,6 +305,24 @@ impl AppMemory {
         // Any bytes are valid pixels.
         let bytes = unsafe { std::slice::from_raw_parts_mut(to.as_mut_ptr().cast::<u8>(), to.len() * 4) };
         self.0.read_exact_at(bytes, offset)
+    }
+}
+
+impl AsFd for AppMemory {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+/// Make a number stand for another open file, for a library that has one and doesn't let go of it.
+///
+/// # Safety
+/// The number has to be open, and what it stands for must be exchangeable for whoever owns it.
+pub unsafe fn replace(number: RawFd, with: &impl AsFd) -> Result<()> {
+    // SAFETY: only affects the number, for which the caller answers.
+    match unsafe { libc::dup3(with.as_fd().as_raw_fd(), number, libc::O_CLOEXEC) } {
+        -1 => Err(Error::last_os_error()),
+        _ => Ok(()),
     }
 }
 

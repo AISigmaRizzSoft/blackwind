@@ -242,12 +242,14 @@ asked to end and have 4 seconds to save it. "Open apps again" in the settings, o
 `./install.sh` can run while you use BlackWind. A little later the shell says that another version is installed, and
 "Restart BlackWind" in the ⋮ menu changes to it. Your windows stay as they are, also if you are just dragging one.
 
-- systemb, the compositor, `x11`, `win32`, `dbus` and `xdg` write down all that they know, and the new version of each goes on from there in the same
-  process, with all connections open. It first tries whether it can read that. If not, the old one simply goes on.
+- systemb, the compositor, `wayland`, `x11`, `win32`, `dbus` and `xdg` write down all that they know, and the new version
+  of each goes on from there in the same process, with all connections open. It first tries whether it can read that. If
+  not, the old one simply goes on until you log in again. The notification at the end lists those.
 - The shell, the lock screen, and the program that drives the screen start again. What was open in the shell closes, such
   as a menu, and monitors may blink. A locked screen stays locked.
-- X11 apps and Windows programs stay connected to the new version. The part that Wayland apps are connected to,
-  `wayland`, stays the old one until you log in again, and so does `nested`. The notification at the end lists them.
+- Linux apps and Windows programs stay connected, and don't notice. Only a session in a window has a part that always
+  stays the old one, `nested`.
+- If a Wayland app is stuck and has more waiting for it than there is room for, `wayland` stays the old one, too.
 - With many pictures of apps in memory, their layer takes a moment: about 0.7 seconds for 400 MB.
 - If an update changes how the compositor talks to programs, it needs a new session, and the notification says so.
 - `~/.local/state/blackwind/session.log` says what happened.

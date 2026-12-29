@@ -1,0 +1,42 @@
+# The Wayland layer goes on as its installed version, and its apps don't notice.
+session: ../sessions/update-wayland.yaml
+steps:
+  - wait-focus: Hello
+  # With a menu open.
+  - move: [260, 195]
+  - click: left
+  - expect-screen: menu
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - expect-screen: menu
+  - move: [250, 245]
+  - click: left
+  - expect-screen: chosen
+  # While the user drags the window, with Shift held.
+  - key: 30
+  - key-down: 42
+  - move: [300, 130]
+  - press: left
+  - wait-drag: Hello
+  - move: [350, 100]
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - move: [400, 60]
+  - release: left
+  # Shift still counts, and only until it goes up.
+  - key: 48
+  - key-up: 42
+  - key: 48
+  - expect-screen: dragged
+  # Super+M, and back to the size from before.
+  - key-down: 125
+  - key: 50
+  - expect-screen: maximized
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - expect-screen: maximized
+  - key: 50
+  - key-up: 125
+  - expect-screen: dragged
+  - close: Hello
+  - wait-no-window: Hello

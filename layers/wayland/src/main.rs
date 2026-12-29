@@ -13,6 +13,7 @@
 //! make the compositor drop it.
 mod clipboard;
 mod cursor;
+mod earlier;
 mod gpu;
 mod output;
 mod positioner;
@@ -20,23 +21,27 @@ mod seat;
 mod shell;
 mod surface;
 
-use bwbus::{map, until_session_ends, Bus};
+use bwbus::{map, until_session_ends, Bus, Call, HAND_OVER, STAYS, SYSTEMB};
 use bwos::gpu::RenderDevice;
 use bwos::unix::Watch;
 use bwos::{wait, Wait};
 use bwwm::monitors::Monitors;
 use bwwm::{Client, Event};
+use earlier::Session;
 use gpu::Card;
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{Error, Result};
-use std::os::fd::AsFd;
-use std::path::Path;
+use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use surface::Surface;
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use wayland_server::protocol::wl_callback::WlCallback;
-use wayland_server::{Display, DisplayHandle, ListeningSocket};
+use wayland_server::{Client as Connection, DisplayHandle, Resource};
 
 /// Surfaces are known by number. Numbers are never reused.
 type Id = u32;
@@ -52,7 +57,7 @@ struct State {
     windows: BTreeMap<Id, shell::Window>,
     /// Records in use: whose they are and what they show. That is None while
     /// waiting for the compositor to let go of a closed window.
-    slots: BTreeMap<u32, (Option<ClientId>, Option<Id>)>,
+    slots: BTreeMap<u32, (Option<u32>, Option<Id>)>,
     last_buffer: u32,
     buffer_words: usize,
     seat: seat::Seat,
@@ -70,9 +75,41 @@ struct State {
     /// Frame callbacks of things that aren't in a window, such as cursors.
     later: Vec<WlCallback>,
     started: Instant,
+    /// How many apps there were.
+    last_app: u32,
+    globals: Vec<earlier::Global>,
+    /// While apps of an earlier version are taken over: what the next of their objects is about.
+    again: Option<Box<dyn std::any::Any + Send>>,
 }
 
 impl State {
+    fn new(display: DisplayHandle, compositor: Client, monitors: Monitors) -> Result<State> {
+        Ok(State {
+            display,
+            compositor,
+            lost: None,
+            surfaces: BTreeMap::new(),
+            last_id: 0,
+            windows: BTreeMap::new(),
+            slots: BTreeMap::new(),
+            last_buffer: 0,
+            buffer_words: 0,
+            seat: seat::Seat::new()?,
+            clipboard: Default::default(),
+            cursor: None,
+            card: None,
+            direct: false,
+            coming: monitors.clone(),
+            monitors,
+            outputs: Default::default(),
+            later: vec![],
+            started: Instant::now(),
+            last_app: 0,
+            globals: vec![],
+            again: None,
+        })
+    }
+
     fn time(&self) -> u32 {
         self.started.elapsed().as_millis() as u32
     }
@@ -164,18 +201,84 @@ impl State {
     }
 }
 
-struct App;
+/// What we know about the connection of an app.
+struct App {
+    number: u32,
+    /// The number of its socket, which the library owns.
+    socket: RawFd,
+}
 
 impl ClientData for App {
     fn initialized(&self, _: ClientId) {}
-    fn disconnected(&self, id: ClientId, reason: DisconnectReason) {
+    fn disconnected(&self, _: ClientId, reason: DisconnectReason) {
         if let DisconnectReason::ProtocolError(error) = reason {
-            eprintln!("wayland: client {id:?} protocol error: {error:?}");
+            eprintln!("wayland: app {} broke the rules: {error:?}", self.number);
         }
     }
 }
 
-fn run(name: &str, device: Option<&Path>) -> Result<()> {
+impl App {
+    fn on(connection: &Connection) -> &App {
+        connection.get_data().expect("all have this")
+    }
+
+    /// The number of the app that something belongs to, if it still exists.
+    fn of(resource: &impl Resource) -> Option<u32> {
+        resource.client().map(|c| App::on(&c).number)
+    }
+}
+
+/// The socket that apps connect to.
+struct Door {
+    listener: Watch<UnixListener>,
+    /// Others don't take the name while this is locked.
+    lock: File,
+    path: PathBuf,
+}
+bw_abi::keep!(struct Door { listener, lock, path });
+
+impl Door {
+    fn open(name: &str) -> Result<Door> {
+        let fail = |e: Error| Error::other(format!("socket {name}: {e}"));
+        let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|f| f.is_absolute());
+        let folder = folder.ok_or_else(|| fail(Error::other("XDG_RUNTIME_DIR isn't set")))?;
+        let (path, lock_path) = (folder.join(name), folder.join(format!("{name}.lock")));
+        let lock = loop {
+            let lock = File::options().create(true).append(true).open(&lock_path).map_err(fail)?;
+            lock.try_lock().map_err(|e| fail(e.into()))?;
+            // The one before may have removed it just now.
+            let is_same = |there: std::fs::Metadata| Ok::<_, Error>(there.ino() == lock.metadata()?.ino());
+            if std::fs::metadata(&lock_path).is_ok_and(|there| is_same(there).unwrap_or(false)) {
+                break lock;
+            }
+        };
+        // Left over from one that crashed.
+        if std::fs::symlink_metadata(&path).is_ok() {
+            std::fs::remove_file(&path).map_err(fail)?;
+        }
+        let listener = UnixListener::bind(&path).map_err(fail)?;
+        listener.set_nonblocking(true)?;
+        Ok(Door { listener: Watch(listener), lock, path })
+    }
+
+    /// Not when this is dropped, as it also is in a trial of the next version.
+    fn remove(&self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_added_extension("lock"));
+    }
+}
+
+/// All that the next version needs.
+struct Whole {
+    bus: Bus,
+    /// The one that asks for it
+    call: Call,
+    door: Door,
+    session: Session,
+}
+bw_abi::keep!(struct Whole { bus, call, door, session });
+
+fn begin(name: &str, device: Option<&Path>) -> Result<(Bus, Door, Session)> {
     let mut bus = Bus::connect()?;
     let (_, handles) = bus.call("compositor", "connect-layer", map([]), &[])?;
     let mut compositor = Client::new(handles)?;
@@ -188,13 +291,6 @@ fn run(name: &str, device: Option<&Path>) -> Result<()> {
         }
     }
 
-    let mut display = Display::<State>::new().map_err(Error::other)?;
-    let handle = display.handle();
-    surface::globals(&handle);
-    shell::globals(&handle);
-    seat::globals(&handle);
-    clipboard::globals(&handle);
-    cursor::globals(&handle);
     let find = || {
         let card = RenderDevice::find()?;
         if card.makes_lines() {
@@ -203,79 +299,115 @@ fn run(name: &str, device: Option<&Path>) -> Result<()> {
             Err(Error::other("its driver can't make memory that we can read"))
         }
     };
-    let card = match device.map_or_else(find, RenderDevice::at).and_then(Card::new) {
-        Ok(card) => {
-            gpu::globals(&handle);
-            Some(card)
-        }
-        Err(e) => {
-            eprintln!("wayland: apps draw without the graphics card: {e}");
-            None
-        }
-    };
-    let socket = ListeningSocket::bind(name).map_err(|e| Error::other(format!("socket {name}: {e}")))?;
-    let mut state = State {
-        display: handle,
-        compositor,
-        lost: None,
-        surfaces: BTreeMap::new(),
-        last_id: 0,
-        windows: BTreeMap::new(),
-        slots: BTreeMap::new(),
-        last_buffer: 0,
-        buffer_words: 0,
-        seat: seat::Seat::new()?,
-        clipboard: Default::default(),
-        cursor: None,
-        card,
-        direct: false,
-        monitors: monitors.clone(),
-        coming: monitors.clone(),
-        outputs: Default::default(),
-        later: vec![],
-        started: Instant::now(),
-    };
-    state.use_monitors(monitors);
+    let mut session = Session::new(compositor, monitors.clone())?;
+    match device.map_or_else(find, RenderDevice::at).and_then(Card::new) {
+        Ok(card) => session.state.card = Some(card),
+        Err(e) => eprintln!("wayland: apps draw without the graphics card: {e}"),
+    }
+    session.state.add_missing_globals();
+    session.state.use_monitors(monitors);
+    let door = Door::open(name)?;
     bus.ready()?;
+    Ok((bus, door, session))
+}
 
+fn run(name: &str, device: Option<&Path>, earlier: Option<Whole>) -> Result<()> {
+    let (mut bus, mut door, mut session) = match earlier {
+        Some(mut w) => {
+            w.session.resume()?;
+            w.bus.took_over(&w.call)?;
+            (w.bus, w.door, w.session)
+        }
+        None => begin(name, device)?,
+    };
+    // When the compositor surely shows nothing from before an update any more.
+    let settled = Instant::now() + Duration::from_millis(100);
     loop {
-        while let Some(event) = state.compositor.next_event()? {
-            state.event(event);
-        }
-        while let Some(p) = state.compositor.next_paste() {
-            state.paste(p);
-        }
-        while let Some(call) = bus.next_call()? {
-            bus.reply(&call, Err("no methods here".into()))?;
-        }
-        // Not fatal: the app may be gone already, or be out of handles.
-        while let Ok(Some(stream)) = socket.accept() {
-            let _ = display.handle().insert_client(stream, Arc::new(App));
-        }
-        display.dispatch_clients(&mut state)?;
-        state.draw_waiting();
-        display.flush_clients()?;
-        if let Some(e) = state.lost.take() {
-            return Err(e);
-        }
-        let timeout = (!state.later.is_empty()).then_some(Duration::from_millis(16));
-        let (apps, new) = (Watch(display.as_fd()), Watch(socket.as_fd()));
-        let drawing = state.waits();
-        let mut sources =
-            vec![Wait::read(state.compositor.source()), Wait::read(bus.source()), Wait::read(&apps), Wait::read(&new)];
-        sources.extend(drawing.iter().map(|m| Wait::read(&**m)));
-        if !wait(&sources, timeout)?.contains(&true) {
-            let time = state.time();
-            state.later.drain(..).for_each(|c| c.done(time));
+        match turn(&mut bus, &door, &mut session, settled) {
+            Ok(None) => {}
+            Ok(Some(call)) => {
+                let all = Whole { bus, call, door, session };
+                all.bus.hand_over(&all.call, &all)?;
+                // It didn't work.
+                (bus, door, session) = (all.bus, all.door, all.session);
+            }
+            Err(e) => {
+                door.remove();
+                return Err(e);
+            }
         }
     }
 }
 
+/// Do what there is to do, and wait for more. Returns early if systemb asks for the next version.
+fn turn(bus: &mut Bus, door: &Door, session: &mut Session, settled: Instant) -> Result<Option<Call>> {
+    let Session { display, state, .. } = session;
+    let mut hands_over = None;
+    while let Some(call) = bus.next_call()? {
+        if call.member == HAND_OVER && call.from == SYSTEMB {
+            hands_over = Some(call);
+            continue;
+        }
+        bus.reply(&call, Err("no methods here".into()))?;
+    }
+    while let Some(event) = state.compositor.next_event()? {
+        state.event(event);
+    }
+    while let Some(p) = state.compositor.next_paste() {
+        state.paste(p);
+    }
+    // Not fatal: the app may be gone already, or be out of handles.
+    while let Ok((stream, _)) = door.listener.0.accept() {
+        state.last_app += 1;
+        let app = App { number: state.last_app, socket: stream.as_raw_fd() };
+        let _ = display.handle().insert_client(stream, Arc::new(app));
+    }
+    display.dispatch_clients(state)?;
+    state.draw_waiting();
+    display.flush_clients()?;
+    if let Some(e) = state.lost.take() {
+        return Err(e);
+    }
+    if let Some(call) = hands_over {
+        let prepared = session.prepare();
+        if let Some(e) = session.state.lost.take() {
+            return Err(e);
+        }
+        match prepared {
+            Ok(()) => return Ok(Some(call)),
+            // Not a refusal, after which systemb may start us again without any apps.
+            Err(e) => bus.reply(&call, Ok((map([(STAYS, e.as_str().into())]), vec![])))?,
+        }
+        return Ok(None);
+    }
+    let old = state.card.as_mut().filter(|c| c.has_old());
+    let has_old = old.is_some();
+    if let Some(card) = old.filter(|_| Instant::now() >= settled) {
+        card.give_back();
+    }
+    let timeout = (has_old || !state.later.is_empty()).then_some(Duration::from_millis(16));
+    let apps = Watch(display.as_fd());
+    let drawing = state.waits();
+    let mut sources = vec![
+        Wait::read(state.compositor.source()),
+        Wait::read(bus.source()),
+        Wait::read(&apps),
+        Wait::read(&door.listener),
+    ];
+    sources.extend(drawing.iter().map(|m| Wait::read(&**m)));
+    if !wait(&sources, timeout)?.contains(&true) {
+        let time = state.time();
+        state.later.drain(..).for_each(|c| c.done(time));
+    }
+    Ok(None)
+}
+
 fn main() {
+    let earlier = bw_abi::take_over::<Whole>();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match &args[..] {
         [name, device @ ..] if !name.contains('/') && device.len() < 2 => {
-            until_session_ends(run(name, device.first().map(Path::new)))
+            until_session_ends(run(name, device.first().map(Path::new), earlier))
         }
         _ => Err(Error::other("usage: bw-wayland SOCKET_NAME [/dev/dri/renderD128]")),
     };

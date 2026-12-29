@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What the pointer looks like: a surface that an app draws, or the name of a
 //! shape.
+use crate::earlier::{maybe, Globals};
 use crate::surface::Role;
 use crate::{Id, State};
 use bwos::SharedMemory;
@@ -12,9 +13,14 @@ use wayland_protocols::wp::cursor_shape::v1::server::{
 use wayland_server::protocol::{wl_pointer, wl_pointer::WlPointer, wl_surface::WlSurface};
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
-pub fn globals(display: &DisplayHandle) {
-    display.create_global::<State, WpCursorShapeManagerV1, ()>(1, ());
+pub const GLOBALS: Globals =
+    &[("wp_cursor_shape_manager_v1", |d, _| d.create_global::<State, WpCursorShapeManagerV1, ()>(1, ()))];
+
+/// What says the shape of this pointer.
+pub struct Device {
+    pointer: Option<WlPointer>,
 }
+bw_abi::keep!(struct Device { pointer with maybe });
 
 fn shape(name: Name) -> Shape {
     match name {
@@ -138,24 +144,24 @@ impl Dispatch<WpCursorShapeManagerV1, ()> for State {
     ) {
         match request {
             wp_cursor_shape_manager_v1::Request::GetPointer { cursor_shape_device, pointer } => {
-                init.init(cursor_shape_device, Some(pointer));
+                init.init(cursor_shape_device, Device { pointer: Some(pointer) });
             }
             // There are no tablets, so nobody can have a tool for one.
             wp_cursor_shape_manager_v1::Request::GetTabletToolV2 { cursor_shape_device, .. } => {
-                init.init(cursor_shape_device, None);
+                init.init(cursor_shape_device, Device { pointer: None });
             }
             _ => {}
         }
     }
 }
 
-impl Dispatch<WpCursorShapeDeviceV1, Option<WlPointer>> for State {
+impl Dispatch<WpCursorShapeDeviceV1, Device> for State {
     fn request(
         state: &mut Self,
         _: &Client,
         device: &WpCursorShapeDeviceV1,
         request: wp_cursor_shape_device_v1::Request,
-        pointer: &Option<WlPointer>,
+        of: &Device,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
@@ -163,7 +169,7 @@ impl Dispatch<WpCursorShapeDeviceV1, Option<WlPointer>> for State {
         let Ok(name) = name.into_result() else {
             return device.post_error(wp_cursor_shape_device_v1::Error::InvalidShape, "unknown shape");
         };
-        if pointer.as_ref().is_some_and(|p| state.pointer_belongs_to(p)) {
+        if of.pointer.as_ref().is_some_and(|p| state.pointer_belongs_to(p)) {
             state.cursor = None;
             let r = state.compositor.pointer(shape(name));
             state.sent(r);

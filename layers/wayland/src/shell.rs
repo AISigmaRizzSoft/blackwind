@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Windows and popups (xdg-shell), and how they become BlackWind windows.
+use crate::earlier::{object, objects, Globals};
 use crate::gpu::Pixels;
 use crate::positioner::Placement;
 use crate::surface::{Rect, Role};
-use crate::{output, Id, State};
+use crate::{output, App, Id, State};
+use bw_abi::keep;
 use bwos::gpu::GraphicsMemory;
 use bwos::SharedMemory;
 use bwwm::changes::{catch_up, difference, write};
@@ -57,6 +59,13 @@ enum Kind {
         grab: bool,
     },
 }
+keep!(
+    enum Kind {
+        None,
+        Toplevel { resource with object, title, app, parent, state, asked, ask, resizing, tiled, size },
+        Popup { resource with object, parent, placement, rect, grab },
+    }
+);
 
 /// A part of a window, with its position.
 type Made = (Rc<Pixels>, i32, i32);
@@ -106,6 +115,13 @@ pub struct Window {
     least: (i32, i32),
     most: (i32, i32),
 }
+keep!(
+    struct Window {
+        resource with object, kind, geometry, next_geometry, configured, agreed, slot, buffers, front, serial, content,
+        drawn, fresh, painted, behind, inlaid, presented, changed, redraw, alpha, waiting with objects, area, at, on,
+        least, most,
+    }
+);
 
 const NOWHERE: Rect = Rect { x: 0, y: 0, w: 0, h: 0 };
 
@@ -157,8 +173,9 @@ fn within(r: Rect, area: Rect) -> Area {
 }
 
 impl State {
-    fn owner(&self, id: Id) -> Option<ClientId> {
-        Some(self.surfaces.get(&id)?.resource.client()?.id())
+    /// The number of the app.
+    fn owner(&self, id: Id) -> Option<u32> {
+        App::of(&self.surfaces.get(&id)?.resource)
     }
 
     /// Something about a window's surfaces was committed.
@@ -448,6 +465,11 @@ impl State {
         self.windows.values_mut().for_each(|w| (w.changed, w.redraw) = (true, true));
     }
 
+    /// After an update: draw what is on the screen without a copy once more, to know when its app gets it back.
+    pub fn show_inlays_again(&mut self) {
+        self.windows.values_mut().filter(|w| w.inlaid).for_each(|w| (w.changed, w.redraw) = (true, true));
+    }
+
     fn due(&self) -> Vec<Id> {
         self.windows.iter().filter(|(_, w)| w.is_due()).map(|(id, _)| *id).collect()
     }
@@ -623,9 +645,7 @@ impl State {
     }
 }
 
-pub fn globals(display: &DisplayHandle) {
-    display.create_global::<State, XdgWmBase, ()>(5, ());
-}
+pub const GLOBALS: Globals = &[("xdg_wm_base", |d, _| d.create_global::<State, XdgWmBase, ()>(5, ()))];
 
 impl GlobalDispatch<XdgWmBase, ()> for State {
     fn bind(

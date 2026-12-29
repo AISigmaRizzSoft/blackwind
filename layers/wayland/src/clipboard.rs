@@ -4,7 +4,9 @@
 //! The compositor keeps track of what is offered, by apps of all layers. Even
 //! what one app here takes from another goes through it, so there is only one
 //! way that things work.
+use crate::earlier::{object, objects, Globals};
 use crate::{keep_alive, Id, State};
+use bw_abi::keep;
 use bwwm::{Kind, Paste, COPY, MOVE_HERE};
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, OwnedFd};
@@ -34,6 +36,7 @@ pub struct Types {
     number: u32,
     used_for: Option<Kind>,
 }
+keep!(struct Types { names, actions, number, used_for });
 
 /// What an app offers.
 #[derive(Clone)]
@@ -41,6 +44,7 @@ enum Source {
     Data(WlDataSource),
     Primary(ZwpPrimarySelectionSourceV1),
 }
+keep!(enum Source { Data(source with object), Primary(source with object) });
 
 /// What an app made of a drag over it.
 #[derive(Default)]
@@ -55,6 +59,7 @@ pub struct Answer {
     dropped: bool,
     finished: bool,
 }
+keep!(struct Answer { offer, drag, allowed, accepted, action, dropped, finished });
 
 #[derive(Default)]
 pub struct Clipboard {
@@ -68,15 +73,20 @@ pub struct Clipboard {
     /// The surface that something is being dragged over.
     over: Option<Id>,
 }
+keep!(
+    struct Clipboard { devices with objects, primary_devices with objects, sources, last_source, offered, over }
+);
 
 /// The two protocols number the actions as BlackWind does.
 const _: () = assert!(DndAction::Copy.bits() == COPY && DndAction::Move.bits() == MOVE_HERE);
 const ACTIONS: u32 = COPY | MOVE_HERE;
 
-pub fn globals(display: &DisplayHandle) {
-    display.create_global::<State, WlDataDeviceManager, ()>(3, ());
-    display.create_global::<State, ZwpPrimarySelectionDeviceManagerV1, ()>(1, ());
-}
+pub const GLOBALS: Globals = &[
+    ("wl_data_device_manager", |d, _| d.create_global::<State, WlDataDeviceManager, ()>(3, ())),
+    ("zwp_primary_selection_device_manager_v1", |d, _| {
+        d.create_global::<State, ZwpPrimarySelectionDeviceManagerV1, ()>(1, ())
+    }),
+];
 
 fn is_of(r: &impl Resource, client: &Client) -> bool {
     r.client().is_some_and(|c| c.id() == client.id())

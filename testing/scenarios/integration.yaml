@@ -35,7 +35,7 @@ steps:
   - key: 57
   - key: 57
   - key: 57
-  - pause: 700
+  - pause: 2000
   - wait-program: {name: linux-apps, state: exited, code: 0}
   - key: 125
   - wait-focus: Launcher

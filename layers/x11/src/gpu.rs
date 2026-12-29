@@ -583,9 +583,8 @@ impl Server {
         all.into_iter().for_each(|id| self.mark(id));
         for thing in self.things.values() {
             let Thing::Pixmap(p) = thing else { continue };
-            // Nobody else has it yet. If it can't be read, its pixels stay as they are.
-            let mut surface = p.borrow_mut();
-            if let (Some(memory), Some(d)) = (surface.buffer.as_mut().and_then(Rc::get_mut), &self.device) {
+            // If it can't be read, its pixels stay as they are.
+            if let (Some(memory), Some(d)) = (&p.borrow().buffer, &self.device) {
                 let _ = d.adopt(memory);
             }
         }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Pointer and keyboard.
+use crate::earlier::{object, objects, Globals};
 use crate::{keep_alive, Id, State};
+use bw_abi::{keep, In, Keep, Out, State as Written};
 use bwos::unix::sealed_file;
 use std::collections::BTreeSet;
 use std::io::{Error, Result};
@@ -33,6 +35,7 @@ struct Told {
     /// It doesn't know where the pointer is now.
     behind: bool,
 }
+keep!(struct Told { base with object, moves, asked, behind });
 
 pub struct Seat {
     keymap: OwnedFd,
@@ -51,6 +54,38 @@ pub struct Seat {
     buttons: BTreeSet<u32>,
     last_serial: u32,
     told: Vec<Told>,
+}
+
+/// The modifiers and layouts that are held, latched and locked. The layouts themselves are loaded again.
+const MODS: [xkb::StateComponent; 3] = [xkb::STATE_MODS_DEPRESSED, xkb::STATE_MODS_LATCHED, xkb::STATE_MODS_LOCKED];
+const LAYOUTS: [xkb::StateComponent; 3] =
+    [xkb::STATE_LAYOUT_DEPRESSED, xkb::STATE_LAYOUT_LATCHED, xkb::STATE_LAYOUT_LOCKED];
+
+impl Keep for Seat {
+    fn write(&self, out: &mut Out) -> Written {
+        let mods = MODS.map(|part| self.xkb.serialize_mods(part));
+        let layouts = LAYOUTS.map(|part| self.xkb.serialize_layout(part));
+        Written::List(vec![
+            (self.held.clone(), mods, layouts).write(out),
+            objects::write(&self.pointers, out),
+            objects::write(&self.keyboards, out),
+            (self.focus, self.keyboard_on, self.pointer_on, self.buttons.clone(), self.last_serial).write(out),
+            self.told.write(out),
+        ])
+    }
+    fn read(state: &Written, from: &mut In) -> std::result::Result<Self, String> {
+        let [keys, pointers, keyboards, on, told] = state.list()? else { return Err("not a seat".into()) };
+        let mut s = Seat::new().map_err(|e| e.to_string())?;
+        let ([held, latched, locked], [a, b, c]): ([u32; 3], [u32; 3]);
+        (s.held, [held, latched, locked], [a, b, c]) = Keep::read(keys, from)?;
+        // It has to know which keys hold what, for when they go up.
+        s.held.clone().into_iter().for_each(|code| s.turn(code, true));
+        s.xkb.update_mask(held, latched, locked, a, b, c);
+        (s.pointers, s.keyboards) = (objects::read(pointers, from)?, objects::read(keyboards, from)?);
+        (s.focus, s.keyboard_on, s.pointer_on, s.buttons, s.last_serial) = Keep::read(on, from)?;
+        s.told = Keep::read(told, from)?;
+        Ok(s)
+    }
 }
 
 impl Seat {
@@ -93,8 +128,7 @@ impl Seat {
         locked |= if on & bwwm::CAPS_LOCK != 0 { caps } else { 0 };
         locked |= if on & bwwm::NUM_LOCK != 0 { num } else { 0 };
         let (held, latched) = (get(xkb::STATE_MODS_DEPRESSED), get(xkb::STATE_MODS_LATCHED));
-        let [a, b, c] = [xkb::STATE_LAYOUT_DEPRESSED, xkb::STATE_LAYOUT_LATCHED, xkb::STATE_LAYOUT_LOCKED]
-            .map(|part| self.xkb.serialize_layout(part));
+        let [a, b, c] = LAYOUTS.map(|part| self.xkb.serialize_layout(part));
         self.xkb.update_mask(held, latched, locked, a, b, c);
     }
 
@@ -393,9 +427,7 @@ impl State {
     }
 }
 
-pub fn globals(display: &DisplayHandle) {
-    display.create_global::<State, WlSeat, ()>(7, ());
-}
+pub const GLOBALS: Globals = &[("wl_seat", |d, _| d.create_global::<State, WlSeat, ()>(7, ()))];
 
 impl GlobalDispatch<WlSeat, ()> for State {
     fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlSeat>, _: &(), init: &mut DataInit<'_, Self>) {

@@ -200,6 +200,7 @@ dependencies = [
 name = "bw-wayland"
 version = "0.1.0"
 dependencies = [
+ "bw-abi",
  "bwbus",
  "bwos",
  "bwwm",

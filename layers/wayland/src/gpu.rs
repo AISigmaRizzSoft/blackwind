@@ -5,8 +5,10 @@
 //! card also draws the screen, the compositor gets the memory as it is. Otherwise
 //! we copy each picture when its window is drawn. Until the card has finished,
 //! the window waits, and other apps don't.
+use crate::earlier::{object, Globals};
 use crate::surface::{shrink, BufferInfo, Rect};
 use crate::{Id, State};
+use bw_abi::{keep, In, Keep, Out, State as Written};
 use bwos::gpu::{GraphicsMemory, Layout, RenderDevice};
 use bwos::unix::sealed_file;
 use bwwm::{Inlay, MAX_SIZE};
@@ -14,7 +16,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::io::Result;
 use std::os::fd::{AsFd, OwnedFd};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::{Mutex, Once};
 use wayland_protocols::wp::linux_dmabuf::zv1::server::{
     zwp_linux_buffer_params_v1::{self as params, ZwpLinuxBufferParamsV1},
@@ -43,17 +45,66 @@ pub struct Card {
     last: u32,
     /// How many lines went to the log.
     said: u32,
+    /// What apps wait for.
+    lent: RefCell<Vec<Weak<Lent>>>,
+    /// What the version before this one hadn't given back.
+    old: Vec<Rc<Lent>>,
+}
+
+impl Keep for Card {
+    fn write(&self, out: &mut Out) -> Written {
+        let lent: Vec<Rc<Lent>> = self.lent.borrow().iter().filter_map(Weak::upgrade).collect();
+        Written::List(vec![
+            self.device.write(out),
+            self.memory.write(out),
+            self.last.write(out),
+            self.said.write(out),
+            lent.write(out),
+        ])
+    }
+    fn read(state: &Written, from: &mut In) -> std::result::Result<Self, String> {
+        let [device, memory, last, said, lent] = state.list()? else { return Err("not a graphics card".into()) };
+        let mut card = Card::new(Keep::read(device, from)?).map_err(|e| e.to_string())?;
+        (card.memory, card.last, card.said) =
+            (Keep::read(memory, from)?, Keep::read(last, from)?, Keep::read(said, from)?);
+        card.old = Keep::read(lent, from)?;
+        card.lent = card.old.iter().map(Rc::downgrade).collect::<Vec<_>>().into();
+        Ok(card)
+    }
 }
 
 impl Card {
     pub fn new(device: RenderDevice) -> Result<Card> {
         let entry = |f: &u32| [&f.to_ne_bytes()[..], &[0; 4], &LINEAR.to_ne_bytes()].concat();
         let table = sealed_file(&FORMATS.iter().flat_map(entry).collect::<Vec<u8>>())?;
-        Ok(Card { number: device.number()?, device, table, memory: HashMap::new(), last: 0, said: 0 })
+        let number = device.number()?;
+        let (memory, lent, old) = Default::default();
+        Ok(Card { number, device, table, memory, last: 0, said: 0, lent, old })
     }
 
-    pub fn memory(&self, n: u32) -> Option<Rc<GraphicsMemory>> {
-        self.memory.get(&n).cloned()
+    /// Take what an app has drawn there, until nobody has it any more.
+    pub fn lend(&self, n: u32, buffer: &WlBuffer) -> Option<Rc<Lent>> {
+        let lent = Rc::new(Lent { memory: self.memory.get(&n)?.clone(), buffer: buffer.clone(), scale: 1 });
+        let mut all = self.lent.borrow_mut();
+        all.retain(|l| l.strong_count() > 0);
+        all.push(Rc::downgrade(&lent));
+        Some(lent)
+    }
+
+    /// After an update. If something can't be read, it stays invisible, as it would have been before.
+    pub fn resume(&self) {
+        for memory in self.memory.values().chain(self.old.iter().map(|l| &l.memory)) {
+            let _ = self.device.adopt(memory);
+        }
+    }
+
+    /// The compositor may still have shown some of what was lent before the update. Now it doesn't.
+    pub fn give_back(&mut self) {
+        self.old.clear();
+    }
+
+    pub fn has_old(&self) -> bool {
+        !self.old.is_empty()
     }
 
     pub fn forget(&mut self, n: u32) {
@@ -67,6 +118,7 @@ pub struct Lent {
     buffer: WlBuffer,
     scale: usize,
 }
+keep!(struct Lent { memory, buffer with object, scale });
 
 impl Drop for Lent {
     fn drop(&mut self) {
@@ -80,14 +132,15 @@ pub struct Pixels {
     here: OnceCell<Vec<u32>>,
     lent: RefCell<Option<Rc<Lent>>>,
 }
+keep!(struct Pixels { here, lent });
 
 impl Pixels {
     pub fn here(pixels: Vec<u32>) -> Pixels {
         Pixels { here: pixels.into(), lent: RefCell::default() }
     }
 
-    pub fn lent(memory: Rc<GraphicsMemory>, buffer: WlBuffer, scale: usize) -> Pixels {
-        Pixels { here: OnceCell::new(), lent: Some(Rc::new(Lent { memory, buffer, scale })).into() }
+    pub fn lent(lent: Rc<Lent>) -> Pixels {
+        Pixels { here: OnceCell::new(), lent: Some(lent).into() }
     }
 
     /// To change them, if they aren't the graphics card's.
@@ -165,10 +218,11 @@ pub struct Parts {
     plane: Option<(OwnedFd, u32, u32, u64)>,
     used: bool,
 }
+keep!(struct Parts { plane, used });
 
-pub fn globals(display: &DisplayHandle) {
-    display.create_global::<State, ZwpLinuxDmabufV1, ()>(4, ());
-}
+/// Only with a graphics card.
+pub const NAME: &str = "zwp_linux_dmabuf_v1";
+pub const GLOBALS: Globals = &[(NAME, |d, _| d.create_global::<State, ZwpLinuxDmabufV1, ()>(4, ()))];
 
 impl GlobalDispatch<ZwpLinuxDmabufV1, ()> for State {
     fn bind(

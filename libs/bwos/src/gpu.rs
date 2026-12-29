@@ -177,17 +177,17 @@ impl RenderDevice {
 
     /// Memory that an app made with this card.
     pub fn open(&self, fd: OwnedFd, layout: Layout) -> Result<GraphicsMemory> {
-        let mut memory = GraphicsMemory::open(fd, layout)?;
-        self.adopt(&mut memory)?;
+        let memory = GraphicsMemory::open(fd, layout)?;
+        self.adopt(&memory)?;
         Ok(memory)
     }
 
     /// The same for memory that came another way.
-    pub fn adopt(&self, memory: &mut GraphicsMemory) -> Result<()> {
-        if !matches!(memory.way, Way::Mapped { writable: true, .. }) {
+    pub fn adopt(&self, memory: &GraphicsMemory) -> Result<()> {
+        if !matches!(memory.way(), Way::Mapped { writable: true, .. }) {
             // Some drivers keep the processor out. The card can copy it for us.
-            match (self.import(memory), &memory.way) {
-                (Ok(way), _) => memory.way = way,
+            match (self.import(memory), memory.way()) {
+                (Ok(way), _) => _ = memory.better.set(way),
                 (Err(e), Way::Denied) => return Err(e),
                 (Err(_), _) => {}
             }
@@ -329,6 +329,8 @@ pub struct GraphicsMemory {
     layout: Layout,
     size: usize,
     way: Way,
+    /// Found later, see [`RenderDevice::adopt`]
+    better: OnceCell<Way>,
 }
 
 /// How to get at the pixels.
@@ -358,6 +360,10 @@ impl Source for GraphicsMemory {
 }
 
 impl GraphicsMemory {
+    fn way(&self) -> &Way {
+        self.better.get().unwrap_or(&self.way)
+    }
+
     fn open(fd: OwnedFd, layout: Layout) -> Result<GraphicsMemory> {
         let raw = fd.as_raw_fd();
         // Both kinds can't shrink, which would kill us.
@@ -382,7 +388,7 @@ impl GraphicsMemory {
             libc::MAP_FAILED => Way::Denied,
             at => Way::Mapped { at: at.cast(), size, plain, writable },
         };
-        Ok(GraphicsMemory { file: fd.into(), layout, size, way })
+        Ok(GraphicsMemory { file: fd.into(), layout, size, way, better: OnceCell::new() })
     }
 
     /// Shared memory that takes the place of a card's, for tests.
@@ -407,12 +413,12 @@ impl GraphicsMemory {
 
     /// Whether [`GraphicsMemory::read`] works.
     pub fn is_readable(&self) -> bool {
-        !matches!(self.way, Way::Denied)
+        !matches!(self.way(), Way::Denied)
     }
 
     /// Whether it isn't a card's at all, as in tests.
     pub(crate) fn is_plain(&self) -> bool {
-        matches!(self.way, Way::Mapped { plain: true, .. })
+        matches!(self.way(), Way::Mapped { plain: true, .. })
     }
 
     pub fn layout(&self) -> Layout {
@@ -483,7 +489,7 @@ impl GraphicsMemory {
         if width == 0 || height == 0 {
             return Ok(());
         }
-        match &self.way {
+        match self.way() {
             Way::Denied => Err(ErrorKind::PermissionDenied.into()),
             Way::Mapped { writable: false, .. } if flags & WRITE != 0 => Err(ErrorKind::PermissionDenied.into()),
             Way::Mapped { at, plain, .. } => {

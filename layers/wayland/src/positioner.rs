@@ -2,6 +2,7 @@
 //! Where menus and other popups go.
 use crate::surface::Rect;
 use crate::State;
+use bw_abi::keep;
 use std::sync::Mutex;
 use wayland_protocols::xdg::shell::server::xdg_positioner::{
     self, Anchor, ConstraintAdjustment, Gravity, XdgPositioner,
@@ -21,6 +22,19 @@ pub struct Placement {
     gravity: (i32, i32),
     offset: (i32, i32),
     adjust: ConstraintAdjustment,
+}
+keep!(struct Placement { size, anchor_rect, anchor, gravity, offset, adjust with adjustment });
+
+mod adjustment {
+    use super::ConstraintAdjustment;
+    use bw_abi::{In, Keep, Out, State};
+
+    pub fn write(a: &ConstraintAdjustment, out: &mut Out) -> State {
+        a.bits().write(out)
+    }
+    pub fn read(state: &State, from: &mut In) -> Result<ConstraintAdjustment, String> {
+        u32::read(state, from).map(ConstraintAdjustment::from_bits_truncate)
+    }
 }
 
 impl Default for Placement {
