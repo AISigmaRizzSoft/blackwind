@@ -1,0 +1,17 @@
+# For testing/scenarios/screenshot-monitors.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x480+560+0", "560x400+0+50"]
+    essential: true
+  screenshot:
+    run: bw-screenshot
+    after: [compositor]
+    grants: [layer, screenshot]
+    env: {KNIGHT_FONTS: testing/fonts}
+  files:
+    run: bw-files
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}

@@ -134,6 +134,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications, tray |
 | `shell/settings` | The settings window |
 | `shell/lock` | `bw-lock`, which asks for the password while the screen is locked |
+| `shell/screenshot` | `bw-screenshot`, which takes pictures of the screen when you press Print Screen |
 | `shell/files` | `bw-files`, which has the user choose files and folders, for the settings and other programs |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus. Starts services that apps call. `messages` in it is `libbw_dbus.so`, which reads and writes D-Bus messages |
 | `compat/xdg` | `bw-xdg`, what Linux apps expect of a desktop: notifications, tray icons, files that the user chooses, screenshots, and how they should look |
@@ -161,11 +162,12 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | Super+O | Tiles above each other instead of next to each other, or the other way around |
 | Super+G | Let one window float above the tiles, or not |
 | Super+L | Lock the screen |
+| Print Screen | Take a [screenshot](#screenshots) |
 | Super+left drag, Super+right drag | Move, resize |
 
-A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop,
-`apps` to offer apps for the launcher, `screen` to show the screen and send input, `lock` to unlock the screen,
-`debug` to watch and control the session. A program with a `launcher`
+A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop, `screenshot`
+to take pictures of the screen, `apps` to offer apps for the launcher, `screen` to show the screen and send input,
+`lock` to unlock the screen, `debug` to watch and control the session. A program with a `launcher`
 name isn't started with the session but from the launcher. [`nested.yaml`](sessions/nested.yaml)
 is a complete session. systemb stamps every call with its sender and grants, so programs can't claim others.
 
@@ -346,6 +348,15 @@ apps ask through the desktop portal (`org.freedesktop.portal.FileChooser`), whic
   there yet.
 
 ## Screenshots
+
+![Choosing a part of the screen](testing/scenarios/screenshot-larger.png)
+
+Press Print Screen. Every monitor stands still and darkens: drag over an area, which may reach from one to the next, adjust it by its handles,
+then **Copy** it or **Save** it. Esc cancels. It doesn't ask for permission, because it is part of BlackWind: the session
+grants it `screenshot`, which lets a program take pictures and cover the screen, and nothing more. Drawing on the picture
+and choosing a window aren't there yet.
+
+### Apps that take screenshots
 
 ![Flameshot asks for a picture](testing/scenarios/portal-whole.png)
 

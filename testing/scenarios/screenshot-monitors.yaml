@@ -1,0 +1,26 @@
+# Both monitors stand still, and a selection can go from one to the other.
+session: ../sessions/screenshot-monitors.yaml
+steps:
+  - pause: 1000
+  - move: [800, 240]
+  - key: 99
+  - wait-window: Screenshot
+  - pause: 500
+  - expect-screen: asked
+  # From the second monitor to the main one.
+  - move: [300, 150]
+  - press: left
+  - move: [900, 300]
+  - release: left
+  - pause: 500
+  - expect-screen: across
+  # Taken by an edge on the second monitor.
+  - move: [300, 225]
+  - press: left
+  - move: [150, 225]
+  - release: left
+  - pause: 500
+  - expect-screen: wider
+  - key: 1
+  - pause: 500
+  - expect-screen: gone

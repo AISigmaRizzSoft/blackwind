@@ -19,6 +19,7 @@
 //! | Super+G | Let one of them float, or not |
 //! | Super+O | Have tiles above each other instead of next to each other, or the other way |
 //! | Super+L | Lock the screen |
+//! | Print Screen | Take a screenshot, if a tool for that is running |
 //! | Ctrl+Alt+Shift+Super+D | Toggle the hovered-window inspector |
 //! | Super alone | Open the launcher, if a shell is running |
 //! | Super+left drag | Move |
@@ -95,6 +96,7 @@ mod key {
     pub const BACK: [u32; 2] = [103, 105];
     pub const ON: [u32; 2] = [106, 108];
     pub const UP: u32 = 103;
+    pub const PRINT: u32 = 99;
     pub const DOWN: u32 = 108;
     pub const LEFT: u32 = 105;
     pub const RIGHT: u32 = 106;
@@ -113,6 +115,8 @@ struct Layer {
     name: String,
     /// Part of the desktop shell: may place its windows and see all others.
     shell: bool,
+    /// Told when the user wants a picture of the screen.
+    screenshot: bool,
     /// Unlocks the screen. Its windows show while that is locked, and no others.
     locker: bool,
     /// None once it's gone, while [`Desktop::is_left`] windows of it are still there.
@@ -556,6 +560,7 @@ impl Desktop {
         let layer = Layer {
             name: name.into(),
             shell,
+            screenshot: false,
             locker,
             server: Some(server),
             gone: None,
@@ -1074,7 +1079,9 @@ impl Desktop {
         if old.is_some_and(|w| w.record.popup.map(|p| p.parent) != record.popup.map(|p| p.parent)) {
             return Err("window changed its parent".into());
         }
-        if record.shell.is_some() && (!(layer.shell || layer.locker) || record.popup.is_some()) {
+        // The screenshot tool can only cover things.
+        let covers = layer.screenshot && record.shell.is_some_and(|s| s.level == Level::Overlay);
+        if record.shell.is_some() && (!(layer.shell || layer.locker || covers) || record.popup.is_some()) {
             return Err("only the shell may place windows".into());
         }
         if old.is_some_and(|w| w.record.shell.is_some() != record.shell.is_some()) {
@@ -2982,6 +2989,10 @@ impl Desktop {
         }
     }
 
+    pub fn takes_screenshots(&mut self, name: &str) {
+        self.layers.values_mut().filter(|l| l.name == name).for_each(|l| l.screenshot = true);
+    }
+
     fn has_shell(&self) -> bool {
         self.layers.values().any(|l| l.shell && l.gone.is_none())
     }
@@ -3013,6 +3024,11 @@ impl Desktop {
             // Without a shell nobody could start it.
             key::ENTER if sup && self.has_shell() => {
                 self.tell_shell(Event::Terminal);
+            }
+            // Without the tool, apps get the key.
+            key::PRINT if self.layers.values().any(|l| l.screenshot && l.gone.is_none()) => {
+                let ids: Vec<u32> = self.layers.iter().filter(|(_, l)| l.screenshot).map(|(id, _)| *id).collect();
+                ids.into_iter().for_each(|id| self.send((id, 0), Event::Screenshot));
             }
             key::TAB if alt => {
                 let back = key::SHIFT.iter().any(|k| self.keys.contains(k));

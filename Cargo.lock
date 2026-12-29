@@ -170,6 +170,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bw-screenshot"
+version = "0.1.0"
+dependencies = [
+ "bw-app",
+ "bw-native",
+ "bwbus",
+ "bwos",
+ "knight",
+ "png",
+]
+
+[[package]]
 name = "bw-settings"
 version = "0.1.0"
 dependencies = [

@@ -71,10 +71,13 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
     };
     if call.member == "connect-layer" {
         need("layer")?;
-        return Ok((
-            map([]),
-            desktop.add_layer(&call.from, call.granted("shell"), call.granted("lock")).map_err(|e| e.to_string())?,
-        ));
+        return Ok((map([]), {
+            let handles = desktop.add_layer(&call.from, call.granted("shell"), call.granted("lock"));
+            if call.granted("screenshot") {
+                desktop.takes_screenshots(&call.from);
+            }
+            handles.map_err(|e| e.to_string())?
+        }));
     }
     if call.member == "connect-screen" {
         need("screen")?;
@@ -113,7 +116,9 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         "show-workspace",
         "move-to-workspace",
     ];
-    if !FOR_SHELL.contains(&call.member.as_str()) || !call.granted("shell") {
+    // The screenshot tool takes pictures and nothing else, and never of a locked screen.
+    let is_tool = call.member == "screenshot" && call.granted("screenshot") && !desktop.is_locked();
+    if !is_tool && (!FOR_SHELL.contains(&call.member.as_str()) || !call.granted("shell")) {
         need("debug")?;
         const WHILE_LOCKED: [&str; 7] = ["windows", "screenshot", "lock", "pointer", "button", "scroll", "key"];
         if desktop.is_locked() && !WHILE_LOCKED.contains(&call.member.as_str()) {
@@ -165,10 +170,9 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             let pointer = call.body.get("pointer").and_then(Value::bool) == Some(true);
             let pointer = pointer.then(|| desktop.pointer());
             let handle = screen.capture(pointer).and_then(|m| m.handle()).map_err(|e| e.to_string())?;
-            return Ok((
-                map([("width", (screen.w as i64).into()), ("height", (screen.h as i64).into())]),
-                vec![handle],
-            ));
+            let (x, y) = desktop.pointer().0;
+            let about = [("width", screen.w), ("height", screen.h), ("x", x), ("y", y)];
+            return Ok((map(about.map(|(k, v)| (k, i64::from(v).into()))), vec![handle]));
         }
         "thumbnail" => {
             let side = |key| unsigned(key).map(|v| v.clamp(1, 1024));

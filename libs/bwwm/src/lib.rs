@@ -485,6 +485,8 @@ pub enum Event {
     Launcher,
     /// For the shell: the user wants a terminal.
     Terminal,
+    /// For the screenshot tool: the user wants a picture of the screen.
+    Screenshot,
     /// What can be pasted now, or is being dragged over a window. See
     /// [`Client::formats`]. Zero for nothing. `source` is the layer's own number
     /// for it if it comes from here, and zero otherwise.
@@ -604,6 +606,7 @@ impl Event {
             Event::Workspace { monitor, x, y, width, height } => [28, monitor, x as u32, y as u32, width, height],
             Event::Direct { direct } => [29, 0, direct as u32, 0, 0, 0],
             Event::Terminal => [32, 0, 0, 0, 0, 0],
+            Event::Screenshot => [34, 0, 0, 0, 0, 0],
             Event::Locked { locked } => [31, 0, locked as u32, 0, 0, 0],
             Event::Locks { on } => [33, 0, on, 0, 0, 0],
             Event::Monitor { number, count, id, area: a } => [30, number << 16 | count, a.x, a.y, a.w << 16 | a.h, id],
@@ -649,6 +652,7 @@ impl Event {
             31 => Event::Locked { locked: a != 0 },
             33 => Event::Locks { on: a },
             32 => Event::Terminal,
+            34 => Event::Screenshot,
             _ => return None,
         })
     }

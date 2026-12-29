@@ -149,6 +149,7 @@ impl State {
             | Event::Locked { .. }
             | Event::Switch { .. }
             | Event::Terminal
+            | Event::Screenshot
             | Event::Launcher
             | Event::Dragging { .. } => return,
             Event::Minimized { .. } | Event::Settled { .. } | Event::Screen { .. } => return,

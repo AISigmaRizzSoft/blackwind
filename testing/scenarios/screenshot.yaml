@@ -1,0 +1,22 @@
+# Print Screen: choose a part, adjust it, then save it through the file dialog.
+session: ../sessions/screenshot.yaml
+steps:
+  - pause: 1000
+  - move: [400, 250]
+  - key: 99
+  - wait-window: Screenshot
+  - expect-screen: asked
+  - move: [150, 100]
+  - press: left
+  - move: [450, 300]
+  - release: left
+  - expect-screen: chosen
+  # The corner at the bottom right.
+  - move: [450, 300]
+  - press: left
+  - move: [600, 380]
+  - release: left
+  - expect-screen: larger
+  - key: 1
+  - pause: 500
+  - expect-screen: gone

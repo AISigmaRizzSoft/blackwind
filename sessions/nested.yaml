@@ -33,6 +33,12 @@ programs:
     after: [compositor]
     grants: [layer]
     restart: true
+  # Print Screen. It may take pictures of the screen without asking.
+  screenshot:
+    run: bw-screenshot
+    after: [compositor]
+    grants: [layer, screenshot]
+    restart: true
   settings:
     run: bw-settings
     launcher: Settings
