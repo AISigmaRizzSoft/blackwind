@@ -11,7 +11,7 @@ steps:
   - move: [547, 124]
   - click: left
   - pause: 300
-  - move: [645, 351]
+  - move: [645, 389]
   - click: left
   # "term". The app has another name for its window.
   - key: 20

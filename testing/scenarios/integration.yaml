@@ -1,0 +1,71 @@
+# Settings in its real size, and its page about apps that aren't made for BlackWind.
+session: ../sessions/integration.yaml
+steps:
+  - wait-program: {name: linux-apps, state: exited, code: 0}
+  - key: 125
+  - wait-focus: Launcher
+  - expect-screen: apps
+  - key: 31
+  - key: 28
+  - wait-focus: Settings
+  - pause: 300
+  # Over the button to close to the last tab.
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 57
+  - expect-screen: opened
+  # The second switch that can be used: no Linux apps in the launcher, at once.
+  - key: 15
+  - key: 15
+  - key: 57
+  - wait-program: {name: linux-apps, state: exited, code: 0}
+  - pause: 500
+  - expect-screen: without-xdg
+  - key: 125
+  - wait-focus: Launcher
+  - expect-screen: no-apps
+  - key: 1
+  - wait-focus: Settings
+  # On, off and on again, faster than anyone can look for apps.
+  - key: 57
+  - key: 57
+  - key: 57
+  - pause: 700
+  - wait-program: {name: linux-apps, state: exited, code: 0}
+  - key: 125
+  - wait-focus: Launcher
+  - expect-screen: apps-again
+  # In a narrow tile, the tabs take several rows.
+  - key: 1
+  - wait-focus: Settings
+  - key-down: 125
+  - key: 21
+  - key-up: 125
+  - key: 125
+  - wait-focus: Launcher
+  - key: 24
+  - key: 28
+  - wait-focus: Other
+  - key: 125
+  - wait-focus: Launcher
+  - key: 20
+  - key: 35
+  - key: 28
+  - wait-focus: Third
+  - key-down: 125
+  - key: 105
+  - key-up: 125
+  - pause: 500
+  - expect-screen: tile
+  - move: [640, 400]
+  - press: left
+  - move: [600, 400]
+  - move: [380, 400]
+  - release: left
+  - pause: 500
+  - expect-screen: narrow-tile

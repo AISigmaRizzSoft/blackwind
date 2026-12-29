@@ -35,6 +35,7 @@ programs:
     after: [xdg, shell]
   settings:
     run: bw-settings
+    args: [--size, 520x440]
     after: [app]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}

@@ -35,6 +35,7 @@
 //!   are in total.
 //! - `start-app {id}`
 //! - `run-command {command}`
+//! - `find-apps`: have those that offer apps look for them again, as the user wants others now.
 //! - `running-apps`: the ids of those that were started and still run, the oldest first. One
 //!   that was started twice is there twice. One that only opens something in another app is there as that one.
 //! - `update`: have everything go on as the version that is installed now, without ending the session. When that is over,
@@ -126,6 +127,8 @@ struct Broker {
     /// The user wants one.
     wants_update: bool,
     update: Option<update::Update>,
+    /// Programs that offer apps, and have to do that again.
+    outdated: BTreeSet<String>,
 }
 
 fn log(text: std::fmt::Arguments) {
@@ -192,6 +195,7 @@ impl Broker {
             serial: 0,
             wants_update: false,
             update: None,
+            outdated: BTreeSet::new(),
         }
     }
 
@@ -254,6 +258,10 @@ impl Broker {
             log(format_args!("{name} keeps failing, giving up"));
         }
         runtime.exit = Some(code);
+        if self.outdated.remove(name) && code == 0 {
+            runtime.exit = None;
+            return self.start_waiting();
+        }
         if program.essential {
             log(format_args!("ending the session: {name} is essential"));
             self.result = Some(code);
@@ -389,6 +397,20 @@ impl Broker {
 
     fn has_grant(&self, name: &str, grant: &str) -> bool {
         self.peers.get(name).is_some_and(|p| p.grants.iter().any(|g| g == grant))
+    }
+
+    /// Those that offer apps say what there is, and then most of them have nothing more to do.
+    fn find_apps(&mut self) {
+        for (name, p) in self.programs.iter().filter(|(_, p)| p.grants.iter().any(|g| g == "apps")) {
+            let Some(r) = self.runtime.get_mut(name).filter(|_| p.launcher.is_none()) else { continue };
+            if r.exit == Some(0) {
+                r.exit = None;
+            } else if r.process.is_some() && !r.ready {
+                // It is at it, but may have looked at something old.
+                self.outdated.insert(name.clone());
+            }
+        }
+        self.start_waiting();
     }
 
     fn offer_apps(&mut self, from: &str, body: &Value) -> std::result::Result<Value, String> {
@@ -552,7 +574,8 @@ impl Broker {
             "start-service" if self.has_grant(from, "apps") => self.start_service(from, body),
             "offer-apps" | "start-service" => Err("needs the apps grant".into()),
             "update" | "is-outdated" if self.has_grant(from, "debug") => self.serve_update(member),
-            "apps" | "start-app" | "run-command" | "running-apps" | "end-session" | "update" | "is-outdated"
+            "apps" | "start-app" | "run-command" | "find-apps" | "running-apps" | "end-session" | "update"
+            | "is-outdated"
                 if !self.has_grant(from, "shell") =>
             {
                 Err("needs the shell grant".into())
@@ -572,6 +595,10 @@ impl Broker {
             }
             "start-app" => self.start_app(body.get("id").and_then(Value::str).unwrap_or_default()),
             "run-command" => self.run_command(body.get("command").and_then(Value::str).unwrap_or_default()),
+            "find-apps" => {
+                self.find_apps();
+                Ok(map([]))
+            }
             "running-apps" => {
                 let is_running =
                     |(n, p): &(&String, &Program)| p.launcher.is_some() && self.runtime[*n].process.is_some();

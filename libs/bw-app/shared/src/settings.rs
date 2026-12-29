@@ -13,6 +13,7 @@ const LIGHT: &str = "
     @define-color window_fg #231e33;
     @define-color view_bg #ffffff;
     @define-color headerbar_bg #ece8f6;
+    @define-color warning #946200;
 ";
 
 /// 1: before there was a tray. 2: before there were workspaces.
@@ -39,6 +40,8 @@ fn parse(text: &str) -> Settings {
     s.reopen = y["reopen"].as_bool().unwrap_or(s.reopen);
     s.terminal = y["terminal"].as_str().unwrap_or_default().into();
     s.front_ends = y["front-ends"].as_bool().unwrap_or(s.front_ends);
+    s.wine_driver = y["wine-driver"].as_bool().unwrap_or(s.wine_driver);
+    s.xdg_apps = y["xdg-apps"].as_bool().unwrap_or(s.xdg_apps);
     s.wallpaper = y["wallpaper"].as_str().unwrap_or_default().into();
     let apps = y["desktop"].as_vec().map(Vec::as_slice).unwrap_or_default();
     s.desktop = apps.iter().filter_map(|a| Some(a.as_str()?.to_string())).collect();
@@ -88,12 +91,15 @@ fn write(s: &Settings) -> String {
         reopen,
         terminal,
         desktop_icons,
+        wine_driver,
+        xdg_apps,
         ..
     } = s;
     let icons = DesktopIcons::ALL.iter().find(|(i, _)| i == desktop_icons).map_or("main", |(_, name)| *name);
     let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
     format!(
         "version: {VERSION}\ndark: {dark}\naccent: {}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
+         wine-driver: {wine_driver}\nxdg-apps: {xdg_apps}\n\
          swap-escape: {swap_escape}\ncaps-lock: {caps_lock}\nnum-lock: {num_lock}\nscroll-lock: {scroll_lock}\n\
          hover: {hover}\nhover-delay: {hover_delay}\nhover-margin: {hover_margin}\n\
          lock-after: {lock_after}\nlock-asleep: {lock_asleep}\ntiling: {tiling}\nreopen: {reopen}\nterminal: {}\n\
@@ -175,6 +181,8 @@ mod tests {
             text_size: 20,
             kana: true,
             front_ends: true,
+            wine_driver: true,
+            xdg_apps: false,
             swap_escape: true,
             caps_lock: true,
             num_lock: true,

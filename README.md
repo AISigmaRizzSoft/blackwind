@@ -59,10 +59,10 @@ update. Everything is in `/opt/blackwind`, except the file that greeters look fo
 - It uses all monitors on one graphics card, each at its preferred size. Settings has a map of them if there are
   several: drag them to where they stand, choose the main one, which has the panels, or turn one off. This is kept in
   `~/.config/blackwind/monitors.yaml`. Monitors on a second graphics card stay off.
-- "Theme other apps too" in the settings gives GTK 4 apps BlackWind's look. It is experimental, off at first, and
-  counts for apps that you open from the launcher afterwards. They use our stand-in for GTK, which
-  `install.sh` builds if it finds `libgtk-4-dev` (Debian and Ubuntu), a C compiler and Python. Run it again after
-  GTK was updated. Flatpak apps bring their own GTK and stay as they are.
+- [Settings, Integration](#other-apps) needs two parts that `install.sh` builds if it can: the stand-in for GTK 4
+  (`libgtk-4-dev` on Debian and Ubuntu, a C compiler and Python), and the driver for Wine, for which
+  [its page](compat/wine/README.md) has the list. Without them, their switches are gray. Run it again after GTK was
+  updated.
 - The [lock screen](#lock-screen) is new too. The screen never turns off by itself.
 - If the program that drives the screen crashes, it starts again and your windows are still there.
 - If it returns to the greeter, `~/.local/state/blackwind/session.log` says why.
@@ -193,6 +193,22 @@ Some of them change how all apps are used, whatever they are made with:
 
 `terminal` is the app that Super+Enter starts: its name in the launcher, or its id, such as `kitty` or `org.kde.konsole`.
 Without it, BlackWind takes the first one that it knows. Only apps in the launcher can be started.
+
+## Other apps
+
+![The page about integration](testing/scenarios/settings-integration.png)
+
+"Integration" in the settings is about apps that weren't made for BlackWind. The first two switches are off at first,
+and count for apps that you open from the launcher afterwards.
+
+- "Unify user interface", or `front-ends: true`, gives apps BlackWind's look. It is experimental: they get our stand-in
+  for their toolkit, so far for GTK 4. Flatpak apps bring their own GTK and stay as they are.
+- "Wine integration", or `wine-driver: true`, has Windows programs talk to BlackWind directly instead of through X11.
+  It is for Wine 9.0; other versions, and Steam's Proton, stay as they are. There is no Direct3D, OpenGL or Vulkan yet.
+  Close all programs of a Wine prefix for it to change over.
+- "XDG", or `xdg-apps: false`, is about the apps that are installed on Linux. Without it, the launcher has none of them,
+  and neither do Super+Enter and the desktop.
+- Apps from Wine bottles aren't there yet.
 
 ## Tiles
 

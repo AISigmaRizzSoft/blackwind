@@ -10,11 +10,16 @@
 //! for `WAYLAND_DISPLAY`. Apps for the terminal are only offered with
 //! `--terminal`, which is put in front of their command.
 //!
+//! If the user doesn't want these apps in the launcher, it offers none. systemb
+//! runs it again when that changes.
+//!
 //! The second form is how the launcher starts each of them. If the user wants
 //! other apps to have BlackWind's theme, it puts the folder `front-ends` first
 //! in `LD_LIBRARY_PATH`. That has the stand-ins for toolkits, and nothing else.
-//! Then it becomes the app. The setting is read each time, so it counts for
-//! the next app that is opened.
+//! If Wine should use our driver, a stand-in for `wine` that sees to that comes
+//! first in `PATH`. Then it becomes the app. The settings are read each time, so
+//! they count for the next app that is opened.
+use bw_app::settings::{add_on, Settings};
 use bwbus::{map, until_session_ends, Bus, Value};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -225,11 +230,6 @@ fn find(terminal: &[String]) -> Vec<App> {
     apps
 }
 
-/// The folder with the front ends, seen from the one that this program is in.
-fn front_ends(programs: &Path) -> Option<PathBuf> {
-    [programs.join("front-ends"), programs.with_file_name("lib").join("front-ends")].into_iter().find(|p| p.is_dir())
-}
-
 /// Search in this folder before all others.
 fn first(folder: &Path, others: Option<&OsStr>) -> OsString {
     let mut path = folder.as_os_str().to_owned();
@@ -249,13 +249,21 @@ fn desktop_for(program: &str) -> Option<&'static str> {
 
 /// Become an app. Returns only if that doesn't work.
 fn start(command: &[String]) -> std::io::Result<()> {
-    const PATH: &str = "LD_LIBRARY_PATH";
+    const LIBRARIES: &str = "LD_LIBRARY_PATH";
+    const PROGRAMS: &str = "PATH";
     let (program, args) = command.split_first().ok_or(std::io::Error::other("--start needs a command"))?;
     let mut env = vec![];
-    if bw_app::Settings::load().front_ends {
-        match std::env::current_exe()?.parent().and_then(front_ends) {
-            Some(folder) => env.push((PATH, first(&folder, std::env::var_os(PATH).as_deref()))),
+    let settings = Settings::load();
+    if settings.front_ends {
+        match add_on("front-ends") {
+            Some(folder) => env.push((LIBRARIES, first(&folder, std::env::var_os(LIBRARIES).as_deref()))),
             None => eprintln!("linux-apps: there are no front ends, so {program} keeps its own look"),
+        }
+    }
+    if settings.wine_driver {
+        match add_on("wine-driver") {
+            Some(folder) => env.push((PROGRAMS, first(&folder.join("bin"), std::env::var_os(PROGRAMS).as_deref()))),
+            None => eprintln!("linux-apps: there is no driver for Wine, so it uses X11"),
         }
     }
     if let Some(desktop) = desktop_for(program) {
@@ -277,7 +285,7 @@ fn run() -> std::io::Result<()> {
         _ => return Err(std::io::Error::other("usage: bw-linux-apps [--terminal COMMAND] or --start COMMAND...")),
     };
     let mut bus = Bus::connect()?;
-    let apps = find(&terminal);
+    let apps = if Settings::load().xdg_apps { find(&terminal) } else { vec![] };
     let mut offer = |some: &[App], more: bool| {
         let list = some.iter().map(|a| {
             let start = [starter.as_str(), "--start"].into_iter();

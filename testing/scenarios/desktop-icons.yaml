@@ -15,6 +15,7 @@ steps:
   - key: 15
   - key: 15
   - key: 57
+  - key: 15
   - pause: 300
   - key-down: 42
   - key: 15
@@ -33,7 +34,7 @@ steps:
   - pause: 300
   - expect-screen: setting
   # The panel on the left is only on the main one.
-  - move: [1118, 155]
+  - move: [1118, 231]
   - click: left
   - pause: 300
   - expect-screen: everywhere
@@ -48,7 +49,7 @@ steps:
   - expect-screen: menu
   - key: 1
   - wait-no-window: Menu
-  - move: [883, 155]
+  - move: [883, 231]
   - click: left
   - pause: 300
   # Then the launcher doesn't offer to put any there.

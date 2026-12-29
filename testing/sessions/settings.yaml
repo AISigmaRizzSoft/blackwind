@@ -6,6 +6,7 @@ programs:
     essential: true
   settings:
     run: bw-settings
+    args: [--size, 520x440, --add-ons, "front-ends,wine-driver"]
     after: [compositor]
     grants: [layer]
     env:

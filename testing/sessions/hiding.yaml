@@ -23,6 +23,7 @@ programs:
     env: {KNIGHT_FONTS: testing/fonts}
   settings:
     run: bw-settings
+    args: [--size, 520x440]
     after: [shell]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}

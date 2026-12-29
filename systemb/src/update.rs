@@ -234,13 +234,8 @@ impl Broker {
         for (name, file) in files.collect::<Vec<_>>() {
             self.runtime.get_mut(&name).into_iter().for_each(|r| r.file = file);
         }
-        // These say what apps there are, and then most of them have nothing more to do. The list may be another one now.
-        for (name, p) in self.programs.iter().filter(|(_, p)| p.grants.iter().any(|g| g == "apps")) {
-            if let Some(r) = self.runtime.get_mut(name).filter(|r| r.exit == Some(0) && p.launcher.is_none()) {
-                r.exit = None;
-            }
-        }
-        self.start_waiting();
+        // The list may be another one now.
+        self.find_apps();
         let kept = Value::List(update.kept.iter().map(|k| k.as_str().into()).collect());
         let mut body = map([("kept", kept)]);
         if let (Value::Map(b), Some(why)) = (&mut body, &update.failed) {

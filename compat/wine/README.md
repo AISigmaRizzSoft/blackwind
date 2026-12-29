@@ -9,6 +9,9 @@ It is LGPL-2.1-or-later like Wine, whose internal headers it needs. Three that U
 
 ## Use
 
+`install.sh` builds and installs it. "Wine integration" in the settings turns it on for apps from the launcher. To try
+it from the source folder:
+
 ```bash
 compat/wine/build.sh
 ```
@@ -20,6 +23,9 @@ WIN32_DISPLAY=win32-0 compat/wine/bw-wine notepad
 `win32-0` is the name that the session file gives to `bw-win32`, as in
 [`windows.yaml`](../../testing/sessions/windows.yaml). `bw-wine` enters the driver in the settings of the
 Wine prefix, before X11 and Wayland, so the same prefix still works on other desktops.
+
+The launcher does it with `bin/wine`, the same script, in front of the real Wine in `PATH`. It leaves other versions than
+9.0 alone.
 
 ## What it needs
 

@@ -94,7 +94,7 @@ steps:
   # Light mode, for the shell as well.
   - move: [646, 184]
   - click: left
-  - move: [694, 332]
+  - move: [694, 370]
   - click: left
   - expect-screen: light
   # Maximized from the menu of its window button, up to the panel.

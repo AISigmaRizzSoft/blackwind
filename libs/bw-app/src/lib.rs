@@ -154,9 +154,23 @@ pub struct App {
 
 impl App {
     /// Connect to the session. The window opens on the first call to
-    /// [`App::next_action`], so fill it before that.
+    /// [`App::next_action`], so fill it before that. It is smaller than this if
+    /// the main monitor doesn't have the room.
     pub fn new(title: &str, css: &str, width: u32, height: u32) -> Result<App> {
         let mut session = Session::new(css)?;
+        // They are sent before anything else.
+        let mut monitors = Monitors::default();
+        loop {
+            match session.next(None)? {
+                News::System(SystemEvent::Screen { .. }) => break,
+                News::System(e) => drop(monitors.hear(&e)),
+                _ => {}
+            }
+        }
+        // Some space around it, and for the frame.
+        let room = |side: u32| side.saturating_sub(40).max(1);
+        let work = monitors.all()[0].work;
+        let (width, height) = (width.min(room(work.w)), height.min(room(work.h)));
         let window = session.open(title, width, height)?;
         Ok(App { session, window, ready: false })
     }

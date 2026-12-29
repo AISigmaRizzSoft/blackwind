@@ -24,6 +24,7 @@ programs:
     env: {KNIGHT_FONTS: testing/fonts}
   settings:
     run: bw-settings
+    args: [--size, 520x440]
     launcher: Settings
     after: [shell]
     grants: [layer]

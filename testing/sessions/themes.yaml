@@ -14,7 +14,7 @@ programs:
     env: {KNIGHT_FONTS: testing/fonts}
   settings:
     run: sh
-    args: [-c, 'mkdir -p "$XDG_CONFIG_HOME/blackwind" && cp -r testing/themes "$XDG_CONFIG_HOME/blackwind/" && exec bw-settings']
+    args: [-c, 'mkdir -p "$XDG_CONFIG_HOME/blackwind" && cp -r testing/themes "$XDG_CONFIG_HOME/blackwind/" && exec bw-settings --size 520x440']
     after: [shell]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}

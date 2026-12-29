@@ -1080,7 +1080,12 @@ impl Desktop {
     fn use_settings(&mut self, settings: Settings) -> Result<()> {
         // It may be about something that is gone now.
         self.stop_dragging()?;
+        let other_apps = settings.xdg_apps != self.s.settings().xdg_apps;
         self.s.apply(settings)?;
+        if other_apps {
+            // We hear about it when they are there.
+            soft(self.s.call("systemb", "find-apps", map([])))?;
+        }
         self.memory.changed();
         self.tell_habits()?;
         self.show_background()?;

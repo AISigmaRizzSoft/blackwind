@@ -32,6 +32,10 @@ pub(crate) enum Kind {
         vertical: bool,
         spacing: f32,
     },
+    /// A row that goes on below if there is too little room.
+    Flow {
+        spacing: f32,
+    },
     /// `cut` puts an ellipsis where there is no room.
     Label {
         text: String,
@@ -266,6 +270,11 @@ impl Ui {
 
     pub fn row(&mut self, spacing: f32) -> Id {
         self.create("box", Kind::Box { vertical: false, spacing })
+    }
+
+    /// A row that goes on in another one below if there is too little room.
+    pub fn flow(&mut self, spacing: f32) -> Id {
+        self.create("box", Kind::Flow { spacing })
     }
 
     pub fn column(&mut self, spacing: f32) -> Id {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# The setting "Theme other apps too": where apps from the launcher look for libraries first.
+# The settings "Unify user interface" and "Wine integration": where apps from the launcher look first.
 set -e
 cd "$(dirname "$0")/.."
 here=$(mktemp -d)
@@ -31,6 +31,46 @@ export LD_LIBRARY_PATH=/a:/b
 expect "$here/lib/front-ends:/a:/b"
 echo "front-ends: false" >"$settings"
 expect /a:/b
+
+# Wine. The real one is a script that says how it was called.
+wine() {
+    said=$(PATH="$here/real:$PATH" "$here/bin/bw-linux-apps" --start env "$@" sh -c 'wine a "b  c"' 2>/dev/null | tail -1)
+}
+mkdir -p "$here/real" "$here/home" "$here/lib/wine-driver/bin" "$here/lib/wine-driver/x86_64-unix"
+touch "$here/lib/wine-driver/x86_64-unix/winebw.so"
+cp compat/wine/bw-wine "$here/lib/wine-driver/bin/wine"
+cat >"$here/real/wine" <<'END'
+#!/bin/sh
+[ "$1" != --version ] || { echo "wine-$VERSION (some system)"; exit; }
+[ "$1" != reg ] || echo "$*" >>"$HOME/reg"
+echo "${WINEDLLPATH:+driver} $1 $2"
+END
+chmod +x "$here/real/wine"
+is() { [ "$said" = "$1" ] || { echo "testing/front-ends.sh: expected \"$1\" from wine, but got \"$said\"" >&2; exit 1; }; }
+unset WINEPREFIX WINEDLLPATH BW_WINE_DRIVER
+wine HOME="$here/home" WIN32_DISPLAY=x VERSION=9.0
+is " a b  c"
+echo "wine-driver: true" >"$settings"
+wine HOME="$here/home" WIN32_DISPLAY=x VERSION=9.0
+is "driver a b  c"
+grep -q 'Graphics /d bw,x11,wayland /f' "$here/home/reg"
+# What the user has chosen stays the second choice, and once is enough.
+mkdir "$here/home/.wine"
+printf '[Software\\\\Wine\\\\Drivers] 1\n#time=1\n"Graphics"="wayland"\n\n' >"$here/home/.wine/user.reg"
+wine HOME="$here/home" WIN32_DISPLAY=x VERSION=9.0
+grep -q 'Graphics /d bw,wayland /f' "$here/home/reg"
+sed -i 's/"wayland"/"bw,wayland"/' "$here/home/.wine/user.reg"
+rm "$here/home/reg"
+wine HOME="$here/home" WIN32_DISPLAY=x VERSION=9.0
+is "driver a b  c"
+# Another version, or a session without the layer: as if there was no driver.
+wine HOME="$here/home" WIN32_DISPLAY=x VERSION=9.10
+is " a b  c"
+wine -u WIN32_DISPLAY HOME="$here/home" VERSION=9.0
+is " a b  c"
+[ ! -e "$here/home/reg" ]
+echo "wine-driver: false" >"$settings"
+
 # It is the app itself afterwards, and one that isn't there is an error.
 [ "$("$here/bin/bw-linux-apps" --start false || echo $?)" = 1 ]
 said=$("$here/bin/bw-linux-apps" --start /no/such 2>&1) && exit 1

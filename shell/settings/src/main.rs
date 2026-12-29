@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! `bw-settings`: how BlackWind looks, and how to type in its windows.
+//! What the user can choose about BlackWind.
+//!
+//!     bw-settings [--size WIDTHxHEIGHT] [--add-ons NAME,...]
+//!
+//! With `--add-ons`, exactly these count as installed. Both are for tests.
 mod monitors;
 mod wallpaper;
 
-use bw_app::settings::{custom_accent, DesktopIcons, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES};
+use bw_app::settings::{
+    add_on, custom_accent, DesktopIcons, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES,
+};
 use bw_app::{map, themes, Action, Align, App, Id, News, Origin, Press, Settings, SystemEvent, Ui};
 use std::io::{Error, Result};
 use std::path::PathBuf;
@@ -42,6 +48,7 @@ const CSS: &str = "
 .browser-items button { background: transparent; padding: 4px 8px; min-height: 28px }
 .new-row { min-height: 4px; border-radius: 2px; background: @accent }
 .moves { padding: 9px 0 }
+.experimental { color: @warning; font-weight: bold }
 ";
 
 /// One with its value next to it.
@@ -157,21 +164,44 @@ struct Window {
     themes: Vec<(Id, String)>,
     name: Id,
     save: Id,
-    front_ends: Id,
+    front_ends: Optional,
+    wine_driver: Optional,
+    xdg_apps: Id,
     reset: Id,
     /// Says what went wrong, or where something was saved.
     status: Id,
 }
 
+/// A switch for something that isn't always installed.
+struct Optional {
+    row: Id,
+    switch: Id,
+    is_here: bool,
+}
+
+impl Optional {
+    fn show(&self, ui: &mut Ui, on: bool) {
+        ui.set_on(self.switch, on);
+        // It can be turned off in any case.
+        ui.set_enabled(self.row, on || self.is_here);
+    }
+}
+
 /// A line with a name, what it means, and something to change it with.
 fn line(ui: &mut Ui, card: Id, name: &str, about: &str, control: Id) -> Id {
+    let about = [(about, "dim")];
+    line_with(ui, card, name, if about[0].0.is_empty() { &[] } else { &about }, control)
+}
+
+/// The same with several paragraphs, each with its style class.
+fn line_with(ui: &mut Ui, card: Id, name: &str, about: &[(&str, &str)], control: Id) -> Id {
     let row = ui.row(16.0);
     let texts = ui.column(1.0);
     let title = ui.text(name);
     ui.add(texts, title);
-    if !about.is_empty() {
-        let about = ui.paragraph(about);
-        ui.set_class(about, "dim", true);
+    for (text, class) in about {
+        let about = ui.paragraph(text);
+        ui.set_class(about, class, true);
         ui.add(texts, about);
     }
     ui.set_expand(texts, true, false);
@@ -193,12 +223,17 @@ fn card(ui: &mut Ui, page: Id, title: &str) -> Id {
     card
 }
 
-const PAGE_NAMES: [&str; 5] = ["Displays", "Input", "Windows", "Session", "Appearance"];
+const PAGE_NAMES: [&str; 6] = ["Displays", "Input", "Windows", "Session", "Appearance", "Integration"];
 
-fn page(ui: &mut Ui, scroll: Id, title: &str, visible: bool) -> Id {
+/// Each scrolls on its own. The first is the one to be seen.
+fn page(ui: &mut Ui, pages: &mut Vec<Id>, title: &str) -> Id {
+    let scroll = ui.scroll();
+    ui.set_expand(scroll, true, true);
+    ui.set_visible(scroll, pages.is_empty());
+    ui.add(ui.root(), scroll);
+    pages.push(scroll);
     let page = ui.column(10.0);
     ui.set_class(page, "page", true);
-    ui.set_visible(page, visible);
     let title = ui.text(title);
     ui.set_class(title, "title", true);
     ui.add(page, title);
@@ -258,7 +293,7 @@ fn picker_css(ui: &mut Ui, w: &Window, settings: &Settings) {
     ui.set_css(Origin::App, &css);
 }
 
-fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
+fn build(ui: &mut Ui, custom_accents: Vec<String>, has: &dyn Fn(&str) -> bool) -> Window {
     let header = ui.row(8.0);
     ui.set_class(header, "headerbar", true);
     let title = ui.text("Settings");
@@ -271,7 +306,8 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
     ui.add(header, close);
     ui.add(ui.root(), header);
 
-    let tabs = ui.row(4.0);
+    // In a narrow window, such as a tile, they take several rows.
+    let tabs = ui.flow(4.0);
     ui.set_class(tabs, "tabs", true);
     ui.add(ui.root(), tabs);
     let mut navigation = vec![];
@@ -283,14 +319,11 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
         ui.add(tabs, button);
         navigation.push(button);
     }
-    let scroll = ui.scroll();
-    ui.set_expand(scroll, true, true);
-    ui.add(ui.root(), scroll);
-
-    let display = page(ui, scroll, "Displays", true);
+    let mut pages = vec![];
+    let display = page(ui, &mut pages, "Displays");
     let monitors = monitors::Card::new(ui, display);
 
-    let input = page(ui, scroll, "Input", false);
+    let input = page(ui, &mut pages, "Input");
     let typing = card(ui, input, "Typing");
     let kana = ui.switch(false);
     line(ui, typing, "Kana input", "Latin letters become kana. Space changes to katakana, Enter accepts.", kana);
@@ -306,7 +339,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
         on
     });
 
-    let window_page = page(ui, scroll, "Windows", false);
+    let window_page = page(ui, &mut pages, "Windows");
     let windows = card(ui, window_page, "Window behavior");
     let hover = ui.switch(false);
     line(ui, windows, "Select windows by hovering", "The window under the pointer gets the keyboard.", hover);
@@ -322,7 +355,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
     let lock_asleep = ui.switch(true);
     line(ui, lock, "Lock after sleep", "When the computer wakes up", lock_asleep);
 
-    let session_page = page(ui, scroll, "Session", false);
+    let session_page = page(ui, &mut pages, "Session");
     let session = card(ui, session_page, "Login");
     let reopen = ui.switch(true);
     line(ui, session, "Open apps again", "After logging in, where they were", reopen);
@@ -330,7 +363,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
     ui.set_align(terminal, Align::Fill, Align::Center);
     line(ui, session, "Terminal", "The app in the launcher that Super+Enter starts", terminal);
 
-    let appearance = page(ui, scroll, "Appearance", false);
+    let appearance = page(ui, &mut pages, "Appearance");
     let look = card(ui, appearance, "Style");
     let dark = ui.switch(true);
     line(ui, look, "Dark style", "", dark);
@@ -390,9 +423,38 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
     ui.add(saving, save);
     line(ui, theme, "Save the current look", "Colors, panels, wallpaper and style sheet", saving);
     ui.set_label(name, "Name of the theme");
-    let front_ends = ui.switch(false);
-    let about = "Experimental. Apps made with GTK 4 get this look the next time you open them.";
-    line(ui, theme, "Theme other apps too", about, front_ends);
+
+    let integration = page(ui, &mut pages, "Integration");
+    let other = card(ui, integration, "Other apps");
+    let is_here = has("front-ends");
+    let switch = ui.switch(false);
+    let mut about = vec![
+        ("EXPERIMENTAL", "experimental"),
+        ("Spoofs common UI toolkits, so that apps made with them look like BlackWind. Some may not work.", "dim"),
+        ("Counts for apps that you open from now on.", "dim"),
+        ("Supported toolkits:", "dim"),
+        ("•  GTK 4", "dim"),
+    ];
+    about.extend((!is_here).then_some(("Not installed", "dim")));
+    let row = line_with(ui, other, "Unify user interface", &about, switch);
+    let front_ends = Optional { row, switch, is_here };
+    let is_here = has("wine-driver");
+    let switch = ui.switch(false);
+    let mut about = vec![
+        ("Windows programs in Wine 9.0 use BlackWind's own driver instead of X11.", "dim"),
+        ("It has no Direct3D, OpenGL or Vulkan yet, which most games need.", "dim"),
+    ];
+    about.extend((!is_here).then_some(("Not installed", "dim")));
+    let row = line_with(ui, other, "Wine integration", &about, switch);
+    let wine_driver = Optional { row, switch, is_here };
+
+    let sources = card(ui, integration, "App list");
+    let xdg_apps = ui.switch(true);
+    let about = "Installed Linux apps. Super+Enter needs one of them.";
+    line(ui, sources, "XDG", about, xdg_apps);
+    let bottles = ui.switch(false);
+    let row = line(ui, sources, "Wine bottles", "Unimplemented", bottles);
+    ui.set_enabled(row, false);
 
     let footer = ui.row(8.0);
     ui.set_class(footer, "footer", true);
@@ -409,7 +471,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
     Window {
         close,
         navigation,
-        pages: vec![display, input, window_page, session_page, appearance],
+        pages,
         monitors,
         dark,
         accents,
@@ -437,6 +499,8 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
         name,
         save,
         front_ends,
+        wine_driver,
+        xdg_apps,
         reset,
         status,
     }
@@ -463,7 +527,9 @@ fn list_themes(ui: &mut Ui, w: &mut Window) {
 fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     ui.set_on(w.dark, s.dark);
     ui.set_on(w.kana, s.kana);
-    ui.set_on(w.front_ends, s.front_ends);
+    w.front_ends.show(ui, s.front_ends);
+    w.wine_driver.show(ui, s.wine_driver);
+    ui.set_on(w.xdg_apps, s.xdg_apps);
     w.size.show(ui, s.text_size, "px");
     ui.set_on(w.swap_escape, s.swap_escape);
     ui.set_on(w.caps_lock, s.caps_lock);
@@ -506,8 +572,22 @@ fn main() -> std::io::Result<()> {
 }
 
 fn run() -> std::io::Result<()> {
-    let mut app = App::new("Settings", CSS, 520, 440)?;
-    let mut w = build(app.ui(), load_custom_accents());
+    let (mut size, mut add_ons) = ((960, 720), None);
+    let mut args = std::env::args().skip(1);
+    while let Some(flag) = args.next() {
+        let value = args.next().unwrap_or_default();
+        match (flag.as_str(), value.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
+            ("--size", Some(s)) => size = s,
+            ("--add-ons", _) => add_ons = Some(value),
+            _ => return Err(Error::other("usage: bw-settings [--size WIDTHxHEIGHT] [--add-ons NAME,...]")),
+        }
+    }
+    let has = |name: &str| match &add_ons {
+        Some(names) => names.split(',').any(|n| n == name),
+        None => add_on(name).is_some(),
+    };
+    let mut app = App::new("Settings", CSS, size.0, size.1)?;
+    let mut w = build(app.ui(), load_custom_accents(), &has);
     list_themes(app.ui(), &mut w);
     let settings = app.session.settings().clone();
     show(app.ui(), &w, &settings);
@@ -592,7 +672,9 @@ fn run() -> std::io::Result<()> {
             Action::Toggled(id, on) if id == w.lock_asleep => s.lock_asleep = on,
             Action::Toggled(id, on) if id == w.tiling => s.tiling = on,
             Action::Toggled(id, on) if id == w.reopen => s.reopen = on,
-            Action::Toggled(id, on) if id == w.front_ends => s.front_ends = on,
+            Action::Toggled(id, on) if id == w.front_ends.switch => s.front_ends = on,
+            Action::Toggled(id, on) if id == w.wine_driver.switch => s.wine_driver = on,
+            Action::Toggled(id, on) if id == w.xdg_apps => s.xdg_apps = on,
             Action::Toggled(id, _) if w.custom_buttons.contains(&id) => {
                 if let Some(i) = w.custom_buttons.iter().position(|button| *button == id) {
                     if let Some(color) = w.custom_accents.get(i) {

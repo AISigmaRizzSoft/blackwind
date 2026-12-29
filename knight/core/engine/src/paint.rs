@@ -792,7 +792,7 @@ impl Ui {
                 inner_clip = clip.overlap(&canvas.scaled(area));
                 bar = scroll_bar(area, *offset, *content);
             }
-            Kind::Box { .. } | Kind::Button { .. } => {}
+            Kind::Box { .. } | Kind::Flow { .. } | Kind::Button { .. } => {}
         }
         canvas.drawings(&below, corner, inner_clip);
         for c in self.node(id).children.clone() {

@@ -6,11 +6,11 @@ programs:
     essential: true
   x11:
     run: bw-x11
-    args: [":47"]
+    args: [":63"]
     after: [compositor]
     grants: [layer]
   app:
     run: gtk3-widget-factory
     args: []
     after: [x11]
-    env: {DISPLAY: ":47", LC_ALL: C.UTF-8, GDK_BACKEND: x11}
+    env: {DISPLAY: ":63", LC_ALL: C.UTF-8, GDK_BACKEND: x11}

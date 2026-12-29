@@ -1,0 +1,31 @@
+# For integration.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1280x900"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  linux-apps:
+    run: bw-linux-apps
+    after: [shell]
+    grants: [apps]
+    env:
+      XDG_DATA_DIRS: testing/linux-apps
+      XDG_DATA_HOME: /nonexistent
+      LC_ALL: C.UTF-8
+  settings:
+    run: bw-settings
+    launcher: Settings
+    # No driver for Wine.
+    args: [--add-ons, front-ends]
+    after: [shell]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}
+  other: {run: bw-test-window, launcher: Other, args: [Other, 2f2748, any], after: [shell], grants: [layer]}
+  third: {run: bw-test-window, launcher: Third, args: [Third, 27483a, any], after: [shell], grants: [layer]}

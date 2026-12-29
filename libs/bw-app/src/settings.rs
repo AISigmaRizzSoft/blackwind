@@ -6,6 +6,7 @@
 //! the theme that was chosen.
 use crate::panels::{self, Panel};
 use std::io::Result;
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -40,6 +41,10 @@ pub struct Settings {
     pub terminal: String,
     /// Linux apps get the stand-ins for their toolkits that draw with libknight.
     pub front_ends: bool,
+    /// Windows programs that run in Wine get our driver, if it fits.
+    pub wine_driver: bool,
+    /// The launcher has the Linux apps that are installed.
+    pub xdg_apps: bool,
     /// PNG, JPEG or WebP file to show behind everything. Empty for the theme's background.
     pub wallpaper: String,
     /// Ids of the apps with an icon on the desktop.
@@ -104,6 +109,8 @@ impl Default for Settings {
             reopen: true,
             terminal: String::new(),
             front_ends: false,
+            wine_driver: false,
+            xdg_apps: true,
             wallpaper: String::new(),
             desktop: vec![],
             desktop_icons: DesktopIcons::Main,
@@ -111,6 +118,13 @@ impl Default for Settings {
             theme: String::new(),
         }
     }
+}
+
+/// The folder of something that isn't always installed, such as `front-ends`. It is next to the programs, or in `lib`.
+pub fn add_on(name: &str) -> Option<PathBuf> {
+    let programs = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let places = [programs.join(name), programs.with_file_name(name), programs.with_file_name("lib").join(name)];
+    places.into_iter().find(|p| p.is_dir())
 }
 
 #[doc(hidden)]

@@ -9,6 +9,7 @@
 @define-color control alpha(@window_fg, 0.09);
 @define-color accent #8b6cff;
 @define-color accent_fg #ffffff;
+@define-color warning #f5c542;
 
 window {
     background: @window_bg;

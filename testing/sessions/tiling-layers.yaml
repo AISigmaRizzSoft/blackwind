@@ -23,7 +23,7 @@ programs:
     grants: [layer]
   x11:
     run: bw-x11
-    args: [":48"]
+    args: [":65"]
     after: [compositor]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts}
@@ -43,7 +43,7 @@ programs:
     run: sh
     args: [-c, "sleep 2; exec bw-test-x11 X11"]
     after: [shell, x11]
-    env: {DISPLAY: ":48"}
+    env: {DISPLAY: ":65"}
   three:
     run: sh
     args: [-c, "sleep 3; exec bw-test-win32 Win32"]
@@ -51,7 +51,7 @@ programs:
     env: {WIN32_DISPLAY: win32-test}
   four:
     run: sh
-    args: [-c, "sleep 4; exec bw-settings"]
+    args: [-c, "sleep 4; exec bw-settings --size 520x440"]
     after: [shell]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none, LANG: C.UTF-8}

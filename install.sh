@@ -54,6 +54,20 @@ else
     echo "and GTK's files for developers, such as libgtk-4-dev."
 fi
 
+# The driver for Wine, too.
+wine_driver=
+if command -v wine >/dev/null; then
+    echo "Building the driver for Wine"
+    rm -rf target/release/wine-driver
+    if compat/wine/build.sh --release >target/wine-driver.log 2>&1; then
+        wine_driver=target/release/wine-driver
+    else
+        rm -rf target/release/wine-driver
+        echo "That didn't work, so Windows programs will use X11. target/wine-driver.log says why."
+        echo "It needs Wine 9.0 and some files for developers, see compat/wine/README.md."
+    fi
+fi
+
 echo "Installing to $dir"
 [ ! -e "$dir" ] || $root "$dir/uninstall.sh" --quiet
 # First, so that whatever fails after this can be cleaned up.
@@ -69,6 +83,12 @@ for f in $front_ends; do
     $root install -D -m 644 "$f" "$dir/lib/front-ends/$(basename "$f")"
     $root install -m 644 LICENSES/LGPL-2.1-or-later.txt "$dir/lib/LICENSE-front-ends"
 done
+if [ -n "$wine_driver" ]; then
+    (cd "$wine_driver" && find . -type f) | while read -r f; do
+        $root install -D -m 755 "$wine_driver/$f" "$dir/lib/wine-driver/$f"
+    done
+    $root install -m 644 LICENSES/LGPL-2.1-or-later.txt "$dir/lib/wine-driver/LICENSE"
+fi
 $root install -m 755 sessions/start.sh "$dir/bin/blackwind"
 $root install -m 644 sessions/*.yaml "$dir/sessions/"
 $root install -m 644 LICENSE "$dir/LICENSE"

@@ -3,16 +3,47 @@
 # Runs a Windows program with Wine and our driver: bw-wine PROGRAM [ARGUMENT...]
 # WIN32_DISPLAY says where bw-win32 listens. The driver is looked for where
 # build.sh puts it, or in BW_WINE_DRIVER.
+#
+# build.sh puts a copy of this next to the driver as bin/wine. That folder comes
+# first in PATH if the user turned on "Wine integration" in Settings. As that, it
+# only uses the driver if everything fits, and is just the real Wine otherwise.
 here=$(dirname "$(readlink -f "$0")")
-driver=${BW_WINE_DRIVER:-$here/../../target/wine-driver}
-[ -f "$driver/x86_64-unix/winebw.so" ] || { echo "bw-wine: no driver in $driver" >&2; exit 1; }
+driver=$here/..
+[ -f "$driver/x86_64-unix/winebw.so" ] || driver=$here/../../target/wine-driver
+driver=${BW_WINE_DRIVER:-$driver}
+
+# The real one is the first that isn't next to such a driver.
+wine=$(
+    IFS=:
+    set -f
+    for folder in $PATH; do
+        [ -x "$folder/wine" ] && [ ! -f "$folder/../x86_64-unix/winebw.so" ] && echo "$folder/wine" && break
+    done
+)
+[ -n "$wine" ] || { echo "${0##*/}: Wine isn't installed" >&2; exit 127; }
+if [ "${0##*/}" = wine ]; then
+    case $1 in '' | --version | --help) exec "$wine" "$@" ;; esac
+    [ -n "$WIN32_DISPLAY" ] || exec "$wine" "$@"
+    # Wine's interface for drivers is another one in each version.
+    case $(env -u TMPDIR "$wine" --version 2>/dev/null) in
+    wine-9.0 | "wine-9.0 "*) ;;
+    *)
+        echo "wine: BlackWind's driver is for Wine 9.0 only, so this uses X11" >&2
+        exec "$wine" "$@"
+        ;;
+    esac
+fi
+[ -f "$driver/x86_64-unix/winebw.so" ] || { echo "${0##*/}: no driver in $driver" >&2; exit 1; }
 export WINEDLLPATH="$driver${WINEDLLPATH:+:$WINEDLLPATH}"
 # Wine 9.0 of Ubuntu crashes at once if this is set.
 unset TMPDIR
 # Which driver to use is in the registry. The others stay as a second choice, so
 # that the same programs still run on other desktops.
 prefix=${WINEPREFIX:-$HOME/.wine}
-if ! grep -q '^"Graphics"="bw' "$prefix/user.reg" 2>/dev/null; then
-    env -u DISPLAY -u WAYLAND_DISPLAY wine reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d bw,x11,wayland /f >/dev/null
-fi
-exec wine "$@"
+chosen=$(sed -n '/^\[Software\\\\Wine\\\\Drivers\]/,/^$/s/^"Graphics"="\(.*\)"$/\1/p' "$prefix/user.reg" 2>/dev/null)
+case $chosen in
+bw | bw,*) ;;
+*) env -u DISPLAY -u WAYLAND_DISPLAY "$wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics \
+    /d "bw,${chosen:-x11,wayland}" /f >/dev/null ;;
+esac
+exec "$wine" "$@"

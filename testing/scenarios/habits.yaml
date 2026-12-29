@@ -24,6 +24,7 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key: 57
   - key-down: 42
   - key: 15
@@ -31,8 +32,10 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key-up: 42
   - key: 57
+  - key: 15
   - key: 15
   - key: 15
   - key: 15
@@ -56,8 +59,10 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key-up: 42
   - key: 57
+  - key: 15
   - key: 15
   - key: 15
   - key: 15

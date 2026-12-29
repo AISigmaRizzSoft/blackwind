@@ -12,7 +12,7 @@ programs:
     env: {KNIGHT_FONTS: testing/fonts}
   x11:
     run: bw-x11
-    args: [":47"]
+    args: [":64"]
     after: [compositor]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts}
@@ -25,4 +25,4 @@ programs:
     run: testing/apps/wine.sh
     args: [target/windows/fullscreen.exe]
     after: [x11, other]
-    env: {DISPLAY: ":47"}
+    env: {DISPLAY: ":64"}

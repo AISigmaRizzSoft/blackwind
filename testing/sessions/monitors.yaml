@@ -11,6 +11,7 @@ programs:
     essential: true
   settings:
     run: bw-settings
+    args: [--size, 520x440]
     after: [compositor, screen]
     grants: [layer]
     env:

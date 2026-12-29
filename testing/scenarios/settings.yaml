@@ -5,7 +5,7 @@ steps:
   - wait-focus: Settings
   - expect-screen: opened
 
-  # Everything works from the keyboard. Over the button to close to the last page.
+  # Everything works from the keyboard. Over the button to close to the page about the look.
   - key: 15
   - key: 15
   - key: 15
@@ -13,7 +13,8 @@ steps:
   - key: 15
   - key: 15
   - key: 57
-  # Light style.
+  # Light style, over the last tab.
+  - key: 15
   - key: 15
   - key: 57
   - expect-screen: light
@@ -41,8 +42,10 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key-up: 42
   - key: 57
+  - key: 15
   - key: 15
   - key: 15
   - key: 15
@@ -138,41 +141,54 @@ steps:
   - move: [300, 250]
   - scroll: [0, -20]
   - expect-screen: scrolled
-  # The slider is on the last page.
-  - move: [545, 100]
+  # The slider is on the page about the look.
+  - move: [158, 137]
   - click: left
   - pause: 200
+  - move: [300, 250]
+  - scroll: [0, 4]
   - expect-screen: look
-  - move: [437, 391]
+  - move: [416, 238]
   - press: left
-  - move: [200, 391]
+  - move: [180, 238]
   - release: left
   - expect-screen: small
-  # At the end of the page: front ends for other apps.
+  # The last page: front ends for other apps, and the driver for Wine.
+  - move: [510, 89]
+  - click: left
+  - pause: 200
+  - expect-screen: integration
+  - move: [538, 263]
+  - click: left
+  - move: [538, 362]
+  - click: left
+  - expect-screen: integrated
+  # Back where it was: each page scrolls on its own.
+  - move: [418, 89]
+  - click: left
+  - pause: 200
+  - move: [300, 250]
   - scroll: [0, 60]
   - expect-screen: end
-  - move: [538, 378]
-  - click: left
-  - expect-screen: front-ends
   # The scroll bar, by its middle, and by a click above it.
-  - move: [616, 373]
+  - move: [595, 373]
   - press: left
-  - move: [616, 273]
+  - move: [595, 273]
   - release: left
   - expect-screen: bar-dragged
-  - move: [616, 130]
+  - move: [595, 130]
   - click: left
   - expect-screen: bar-clicked
   # Its corner, from just outside. It doesn't get too small for what is in it.
-  - move: [623, 472]
+  - move: [601, 472]
   - expect-pointer: corner
   - press: left
   - wait-drag: Settings
-  - move: [636, 440]
+  - move: [614, 440]
   - expect-screen: resized
   - release: left
-  - move: [605, 40]
-  - move: [606, 50]
+  - move: [584, 40]
+  - move: [583, 50]
   - click: left
   - wait-no-window: Settings
   - wait-program: {name: settings, state: exited, code: 0}

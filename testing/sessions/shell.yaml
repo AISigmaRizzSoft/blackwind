@@ -23,6 +23,7 @@ programs:
     grants: [layer]
   settings:
     run: bw-settings
+    args: [--size, 520x440]
     launcher: Settings
     after: [compositor]
     grants: [layer]

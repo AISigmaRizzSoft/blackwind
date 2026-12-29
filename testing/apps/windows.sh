@@ -25,7 +25,11 @@ case $1 in
 windows-*)
     # A program that crashed would leave this.
     rm -f target/windows/said
-    $wine target/windows/$1.exe target/windows/said || end 1
+    # Like from the launcher, with "Wine integration" turned on.
+    mkdir -p target/windows/config/blackwind
+    echo "wine-driver: true" >target/windows/config/blackwind/settings.yaml
+    XDG_CONFIG_HOME="$PWD/target/windows/config" target/debug/bw-linux-apps --start \
+        wine target/windows/$1.exe target/windows/said || end 1
     # How often it is told these depends on the time.
     grep -vE '^(active|leave|size 0)' target/windows/said | diff testing/apps/windows.txt - || end 1
     grep -q '^leave' target/windows/said || { echo "it never knew that the pointer had left"; end 1; }

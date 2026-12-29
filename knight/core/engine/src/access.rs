@@ -33,7 +33,7 @@ impl Ui {
             let n = self.node(id);
             let mut out = Node::new(match &n.kind {
                 _ if id == self.root() => Role::Window,
-                Kind::Box { .. } => Role::GenericContainer,
+                Kind::Box { .. } | Kind::Flow { .. } => Role::GenericContainer,
                 Kind::Label { .. } => Role::Label,
                 Kind::Image { .. } => Role::Image,
                 Kind::Button { press: Press::Radio, .. } => Role::RadioButton,
@@ -80,7 +80,7 @@ impl Ui {
                         out.set_placeholder(f.placeholder.as_str());
                     }
                 }
-                Kind::Box { .. } | Kind::Scroll { .. } | Kind::Image { .. } => {
+                Kind::Box { .. } | Kind::Flow { .. } | Kind::Scroll { .. } | Kind::Image { .. } => {
                     if let Some(l) = &n.label {
                         out.set_label(l.as_str());
                     }

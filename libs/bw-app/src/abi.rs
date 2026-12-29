@@ -76,7 +76,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 14;
+    const MAJOR: u32 = 15;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -130,6 +130,8 @@ pub struct Chosen {
     scroll_lock: bool,
     hover: bool,
     front_ends: bool,
+    wine_driver: bool,
+    xdg_apps: bool,
     lock_asleep: bool,
     tiling: bool,
     reopen: bool,
@@ -196,6 +198,8 @@ impl Wired for Settings {
             hover_delay: v.hover_delay,
             hover_margin: v.hover_margin,
             front_ends: v.front_ends,
+            wine_driver: v.wine_driver,
+            xdg_apps: v.xdg_apps,
             lock_after: v.lock_after,
             lock_asleep: v.lock_asleep,
             tiling: v.tiling,
@@ -216,6 +220,8 @@ impl Wired for Settings {
             hover_delay: w.hover_delay,
             hover_margin: w.hover_margin,
             front_ends: w.front_ends,
+            wine_driver: w.wine_driver,
+            xdg_apps: w.xdg_apps,
             lock_after: w.lock_after,
             lock_asleep: w.lock_asleep,
             tiling: w.tiling,

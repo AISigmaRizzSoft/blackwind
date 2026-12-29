@@ -16,6 +16,8 @@ macro_rules! ui_functions {
         fn exists[&](id: Id) -> bool;
         fn root[&]() -> Id;
         fn row[&mut](spacing: f32) -> Id;
+        /// A row that goes on in another one below if there is too little room.
+        fn flow[&mut](spacing: f32) -> Id;
         fn column[&mut](spacing: f32) -> Id;
         /// Text that stays on one line.
         fn text[&mut](text: str) -> Id;
@@ -125,7 +127,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "knight";
-    const MAJOR: u32 = 1;
+    const MAJOR: u32 = 2;
 }
 
 pub(crate) fn functions() -> &'static Functions {

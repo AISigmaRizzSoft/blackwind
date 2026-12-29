@@ -28,7 +28,7 @@ programs:
         for f in Bilder/Broken.jpg Bilder/Day.jpg Bilder/Night.png Bilder/More/1.png Bilder/More/2.png Bilder/More/3.png \
             share/backgrounds/Dusk.webp; do echo "$HOME/$f"; done >"$XDG_CONFIG_HOME/blackwind/wallpapers"
         echo 'XDG_PICTURES_DIR="$HOME/Bilder"' >"$XDG_CONFIG_HOME/user-dirs.dirs"
-        XDG_DATA_HOME="$HOME/none" XDG_DATA_DIRS="$HOME/share" exec bw-settings
+        XDG_DATA_HOME="$HOME/none" XDG_DATA_DIRS="$HOME/share" exec bw-settings --size 520x440
     after: [shell]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts}

@@ -45,6 +45,21 @@ fn share(space: f32, wants: &[(Want, bool)]) -> Vec<f32> {
         .collect()
 }
 
+/// Where to put things of these widths, from left to right and then below: in which row, and how far to the right.
+fn flow(space: f32, spacing: f32, widths: &[f32]) -> Vec<(usize, f32)> {
+    let (mut row, mut x) = (0, 0.0);
+    let mut out = vec![];
+    for w in widths {
+        // Rounding must not break a row that just fits.
+        if x > 0.0 && x + w > space + 0.5 {
+            (row, x) = (row + 1, 0.0);
+        }
+        out.push((row, x));
+        x += w + spacing;
+    }
+    out
+}
+
 impl Ui {
     fn shown(&self, id: Id) -> Vec<Id> {
         self.node(id).children.iter().copied().filter(|c| self.node(*c).visible).collect()
@@ -59,7 +74,7 @@ impl Ui {
 
     fn spacing(&self, id: Id, count: usize) -> f32 {
         match self.node(id).kind {
-            Kind::Box { spacing, .. } => spacing * count.saturating_sub(1) as f32,
+            Kind::Box { spacing, .. } | Kind::Flow { spacing } => spacing * count.saturating_sub(1) as f32,
             _ => 0.0,
         }
     }
@@ -103,6 +118,10 @@ impl Ui {
             }
             Kind::Image { size, .. } => Want::fixed(size.0),
             Kind::Slider { .. } | Kind::Entry(_) => Want { min: 40.0, natural: FIELD_WIDTH },
+            Kind::Flow { .. } => {
+                let gaps = self.spacing(id, wants.len());
+                Want { min: largest(|w| w.min), natural: wants.iter().map(|w| w.natural).sum::<f32>() + gaps }
+            }
             _ if self.is_row(id) => {
                 let gaps = self.spacing(id, wants.len());
                 Want {
@@ -145,6 +164,10 @@ impl Ui {
                 let line = self.fonts.get().lines_of(&s);
                 Want::fixed(line(s.font_size))
             }
+            Kind::Flow { .. } => {
+                let rows = self.flow_rows(id, inside, &children);
+                Want::fixed(rows.last().map_or(0.0, |r| r.y + r.h))
+            }
             _ if self.is_row(id) => {
                 let widths = self.row_widths(id, inside, &children);
                 let wants: Vec<Want> = children.iter().zip(widths).map(|(c, w)| self.want_height(*c, w)).collect();
@@ -169,6 +192,21 @@ impl Ui {
     fn row_widths(&mut self, id: Id, space: f32, children: &[Id]) -> Vec<f32> {
         let wants: Vec<_> = children.iter().map(|c| (self.want_width(*c), self.expands(*c, false))).collect();
         share(space - self.spacing(id, children.len()), &wants)
+    }
+
+    /// Where the children of a flow go inside of it.
+    fn flow_rows(&mut self, id: Id, space: f32, children: &[Id]) -> Vec<Rect> {
+        let gap = self.spacing(id, 2);
+        let widths: Vec<f32> = children.iter().map(|c| self.want_width(*c).natural.min(space)).collect();
+        let heights: Vec<f32> = children.iter().zip(&widths).map(|(c, w)| self.want_height(*c, *w).natural).collect();
+        let places = flow(space, gap, &widths);
+        let height = |row: usize| {
+            let there = places.iter().zip(&heights).filter(|((r, _), _)| *r == row);
+            there.map(|(_, h)| *h).fold(0.0, f32::max)
+        };
+        let top = |row: usize| (0..row).map(|r| height(r) + gap).sum();
+        let place = |(&(row, x), &w): (&(usize, f32), &f32)| Rect { x, y: top(row), w, h: height(row) };
+        places.iter().zip(&widths).map(place).collect()
     }
 
     /// Lay out a label's text if that wasn't done for this width yet.
@@ -236,6 +274,12 @@ impl Ui {
             }
             return;
         }
+        if matches!(self.node(id).kind, Kind::Flow { .. }) {
+            for (c, r) in children.iter().zip(self.flow_rows(id, inside.w, &children)) {
+                self.place(*c, Rect { x: inside.x + r.x, y: inside.y + r.y, ..r });
+            }
+            return;
+        }
         let mut wants = vec![];
         for c in &children {
             wants.push((self.want_height(*c, inside.w), self.expands(*c, true)));
@@ -298,6 +342,14 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flowing() {
+        assert_eq!(flow(100.0, 10.0, &[40.0, 50.0, 30.0]), [(0, 0.0), (0, 50.0), (1, 0.0)]);
+        // One that is too wide still gets a row, and nothing makes an empty one.
+        assert_eq!(flow(20.0, 10.0, &[40.0, 20.0, 5.0]), [(0, 0.0), (1, 0.0), (2, 0.0)]);
+        assert_eq!(flow(0.0, 10.0, &[]), []);
+    }
 
     #[test]
     fn sharing() {
