@@ -12,7 +12,7 @@
 //! position before that is old news.
 use crate::view::{Picture, View};
 use crate::{Id, Key, Layer};
-use bw32::{ex_style, style, Drag, Layered, Notice, Rect, Show, State, STACK_BACK, STACK_FRONT};
+use bw32::{ex_style, style, Drag, Layered, Notice, Rect, Show, State, MAX_ICON, STACK_BACK, STACK_FRONT};
 use bw_app::titlebar::{Button, TitleBar};
 use bw_native::{Order, Place, Popup};
 use bwos::{Access, Handle, SharedMemory};
@@ -38,6 +38,9 @@ pub struct Window {
     pub shape: Option<Vec<Rect>>,
     /// None if a layered window hasn't said how yet.
     pub layered: Option<Layered>,
+    /// Its size and pixels, if it has one, and whether the compositor should hear of it.
+    icon: Option<((u32, u32), Vec<u32>)>,
+    new_icon: bool,
     memory: Option<SharedMemory>,
     pixels: Vec<u32>,
     size: (i32, i32),
@@ -83,10 +86,10 @@ pub struct Window {
 
 bw_abi::keep!(
     struct Window {
-        program, state, title, shape, layered, memory, pixels, size, odd, has_drawn, waits, dirty, slot, parent, committed,
+        program, state, title, shape, layered, icon = None, memory, pixels, size, odd, has_drawn, waits, dirty, slot, parent, committed,
         wants_focus, activate, passive, count, known, normal, place, placing, level, asked, minimized, drag
     // The title bar comes with the next picture.
-    } new { frame: None, buttons: vec![] }
+    } new { frame: None, buttons: vec![], new_icon: true }
 );
 
 /// Which parts of a window are what, on its session's screen.
@@ -310,6 +313,8 @@ impl Layer {
                 title: String::new(),
                 shape: None,
                 layered: None,
+                icon: None,
+                new_icon: false,
                 memory: None,
                 pixels: vec![],
                 size: (0, 0),
@@ -393,7 +398,7 @@ impl Layer {
         self.slots.remove(&slot);
         let w = self.windows.get_mut(&key).unwrap();
         (w.committed, w.parent, w.level, w.asked, w.minimized) = (false, None, 0, false, false);
-        (w.placing, w.drag, w.dirty) = (true, None, true);
+        (w.placing, w.drag, w.dirty, w.new_icon) = (true, None, true, w.icon.is_some());
         self.window_gone(key);
         let r = self.display.destroy(slot);
         self.sent(r);
@@ -775,11 +780,44 @@ impl Layer {
         if new && passive {
             self.catch_up(key);
         }
+        self.send_icon(key);
         None
+    }
+
+    /// Tell the compositor, if it has the window and that is new.
+    pub fn send_icon(&mut self, key: Key) {
+        let w = &self.windows[&key];
+        let Some(slot) = w.slot.filter(|_| w.new_icon && w.committed && w.parent.is_none()) else { return };
+        let (size, pixels) = w.icon.as_ref().map_or(((0, 0), &[][..]), |(size, pixels)| (*size, pixels));
+        let r = self.display.icon(slot, size, pixels);
+        if self.sent(r) == Some(true) {
+            self.windows.get_mut(&key).unwrap().new_icon = false;
+        }
     }
 }
 
 impl Window {
+    /// Without a size, it has none.
+    pub fn set_icon(&mut self, size: (u32, u32), memory: Option<Handle>) -> Result<(), String> {
+        self.new_icon = true;
+        if size.0 == 0 || size.1 == 0 {
+            self.icon = None;
+            return Ok(());
+        }
+        if size.0 > MAX_ICON || size.1 > MAX_ICON {
+            return Err(format!("an icon of {}x{} pixels", size.0, size.1));
+        }
+        let memory = memory.ok_or("an icon without memory")?;
+        let memory = SharedMemory::open(memory, Access::ReadOnly).map_err(|e| e.to_string())?;
+        let mut pixels = vec![0; (size.0 * size.1) as usize];
+        if memory.words() < pixels.len() {
+            return Err("an icon is larger than its memory".into());
+        }
+        memory.copy_out(0, &mut pixels);
+        self.icon = Some((size, pixels));
+        Ok(())
+    }
+
     fn area(&self) -> i64 {
         self.size.0 as i64 * self.size.1 as i64
     }

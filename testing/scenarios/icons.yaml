@@ -4,20 +4,29 @@ steps:
   - wait-focus: X11
   - wait-focus: Old
   - wait-focus: Wayland
+  - wait-focus: Windows
   # The last one has none.
   - wait-focus: None
   - pause: 500
   - expect-screen: panel
-  # Back to the one from Wayland with Alt+Tab, which shows them too.
+  # Back to the one from win32 with Alt+Tab, which shows them too.
   - key-down: 56
   - key: 15
   - pause: 300
   - expect-screen: switcher
   - key-up: 56
+  - wait-focus: Windows
+  - key: 30
+  - pause: 300
+  - key-down: 56
+  - key: 15
+  - key: 15
+  - key-up: 56
   - wait-focus: Wayland
   - key: 30
   - pause: 300
   - key-down: 56
+  - key: 15
   - key: 15
   - key: 15
   - key: 15

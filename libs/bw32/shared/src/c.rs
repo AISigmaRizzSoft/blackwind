@@ -8,7 +8,8 @@ use crate::keyboard::{for_char, type_key};
 use bwos::unix::{from_fd, into_fd, is_open};
 use interface::keyboard::DEAD;
 use interface::{
-    Drag, Frame, Held, Keys, Layered, Notice, Pointer, Rect, Request, Show, State, Typed, MAX_OTHERS, MAX_RECTS,
+    Drag, Frame, Held, Keys, Layered, Notice, Pointer, Rect, Request, Show, State, Typed, MAX_ICON, MAX_OTHERS,
+    MAX_RECTS,
 };
 use std::collections::BTreeSet;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -354,6 +355,20 @@ unsafe extern "C" fn bw32_pointer_image(
         }
         let pixels = unsafe { list(pixels, (width * height) as usize) }?;
         done(shared(at)?.client.point_with(pixels, (width, height), (x, y)))
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn bw32_icon(at: *const c_void, window: u32, pixels: *const u32, width: u32, height: u32) -> c_int {
+    run("bw32_icon", -1, || {
+        let (size, pixels) = match pixels.is_null() {
+            true => ((0, 0), &[][..]),
+            false if (1..=MAX_ICON).contains(&width) && (1..=MAX_ICON).contains(&height) => {
+                ((width, height), unsafe { list(pixels, (width * height) as usize) }?)
+            }
+            false => return refuse(format!("{width} x {height} is no size for an icon")),
+        };
+        shared(at)?.client.icon(window, pixels, size).map(|known| known as c_int).map_err(|_| None)
     })
 }
 

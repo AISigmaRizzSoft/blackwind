@@ -26,8 +26,10 @@ static const struct user_driver_funcs funcs =
 #if BW_NEW_WINE
     .pActivateWindow = BW_ActivateWindow,
     .pCreateWindowSurface = BW_CreateWindowSurface,
+    .pSetWindowIcons = BW_SetWindowIcons,
 #else
     .pSetFocus = BW_SetFocus,
+    .pSetWindowIcon = BW_SetWindowIcon,
 #endif
     .pSetLayeredWindowAttributes = BW_SetLayeredWindowAttributes,
     .pSetParent = BW_SetParent,

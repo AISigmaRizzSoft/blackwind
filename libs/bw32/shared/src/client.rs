@@ -3,7 +3,7 @@
 use bwos::unix::connect;
 use bwos::{wait, Channel, Handle, Received, SharedMemory, Wait};
 use interface::abi::Told;
-use interface::{socket_path, Frame, Notice, Pointer, Rect, Request, VERSION};
+use interface::{socket_path, Frame, Notice, Pointer, Rect, Request, KNOWS_ICONS, VERSION};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Result};
 use std::sync::{Mutex, MutexGuard};
@@ -21,6 +21,8 @@ pub struct Client {
     channel: Channel,
     windows: Mutex<BTreeMap<u32, Window>>,
     pub session: u64,
+    /// What the layer said that it knows.
+    knows: u32,
 }
 
 impl Client {
@@ -28,10 +30,10 @@ impl Client {
     /// and `name` that of the program.
     pub fn connect(display: &str, session: u64, name: &str) -> Result<Client> {
         let channel = connect(&socket_path(display)?)?;
-        let mut client = Client { channel, windows: Mutex::default(), session };
+        let mut client = Client { channel, windows: Mutex::default(), session, knows: 0 };
         client.send(&Request::Hello { version: VERSION, session, name: name.into() })?;
         match client.next(None)? {
-            Some((Notice::Welcome { session }, _)) => client.session = session,
+            Some((Notice::Welcome { session, knows }, _)) => (client.session, client.knows) = (session, knows),
             _ => return Err(ErrorKind::ConnectionRefused.into()),
         }
         Ok(client)
@@ -143,5 +145,17 @@ impl Client {
         let memory = SharedMemory::create(pixels.len() * 4)?;
         memory.copy_in(0, pixels);
         self.send_with(&Request::Pointer(Pointer::Image { size, hot }), &[&memory.handle()?])
+    }
+    /// The icon of a window, `size.0 * size.1` pixels, or none. False if the layer is too old for that.
+    pub fn icon(&self, window: u32, pixels: &[u32], size: (u32, u32)) -> Result<bool> {
+        if self.knows & KNOWS_ICONS == 0 {
+            return Ok(false);
+        }
+        if pixels.is_empty() {
+            return self.send(&Request::Icon { window, size: (0, 0) }).map(|()| true);
+        }
+        let memory = SharedMemory::create(pixels.len() * 4)?;
+        memory.copy_in(0, pixels);
+        self.send_with(&Request::Icon { window, size }, &[&memory.handle()?]).map(|()| true)
     }
 }

@@ -217,7 +217,7 @@ and count for apps that you open from the launcher afterwards.
 
 Panels and Alt+Tab show the icon that an app has for its window, and otherwise the one from the launcher. X11 apps say it
 with `_NET_WM_ICON`, or with pixmaps in `WM_HINTS`, and Wayland apps with `xdg-toplevel-icon`, as pictures. An icon that is
-only a name counts as none. Windows apps don't say theirs yet.
+only a name counts as none. Windows programs have one for the window or its class.
 
 ## Tiles
 

@@ -169,7 +169,7 @@ static UINT standard_cursor( const UNICODE_STRING *module, const UNICODE_STRING 
 }
 
 /* As pixels with alpha that their colors are multiplied with. */
-static UINT *cursor_pixels( const ICONINFO *icon, SIZE *size )
+UINT *icon_pixels( const ICONINFO *icon, SIZE *size )
 {
     char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[2] )];
     BITMAPINFO *info = (BITMAPINFO *)buffer;
@@ -253,7 +253,7 @@ void BW_SetCursor( HWND hwnd, HCURSOR cursor )
     }
     if (!NtUserGetIconInfo( cursor, &icon, &module, &name, NULL, 0 )) return;
     if ((id = standard_cursor( &module, &name ))) bw32_pointer( layer, id );
-    else if ((pixels = cursor_pixels( &icon, &size )))
+    else if ((pixels = icon_pixels( &icon, &size )))
     {
         bw32_pointer_image( layer, pixels, size.cx, size.cy, min( icon.xHotspot, size.cx - 1 ),
                             min( icon.yHotspot, size.cy - 1 ));

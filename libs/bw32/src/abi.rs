@@ -25,6 +25,8 @@ macro_rules! client_functions {
         fn destroy[&](window: u32) -> std::io::Result<()>;
         /// Change the pointer to a picture of `size.0 * size.1` pixels.
         fn point_with[&](pixels: [u32], size: (u32, u32), hot: (u32, u32)) -> std::io::Result<()>;
+        /// The icon of a window, `size.0 * size.1` pixels, or none. False if the layer is too old for that.
+        fn icon[&](window: u32, pixels: [u32], size: (u32, u32)) -> std::io::Result<bool>;
         }
     };
 }
@@ -41,7 +43,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw32";
-    const MAJOR: u32 = 2;
+    const MAJOR: u32 = 3;
 }
 
 pub(crate) fn functions() -> &'static Functions {

@@ -411,6 +411,33 @@ static void tell( HWND hwnd )
         NtGdiDeleteObjectApp( region );
     }
     if (layered) bw32_layered( layer, number( hwnd ), alpha, key, has_alpha );
+    /* The program may have to be asked, so that waits until it reads its messages. */
+    NtUserPostMessage( hwnd, WM_BW_ICON, 0, 0 );
+}
+
+/* The window's own icon comes before that of its class. Without either, the desktop
+ * may know a better one than Wine's logo. */
+static void tell_icon( HWND hwnd )
+{
+    static const WPARAM types[] = { ICON_BIG, ICON_SMALL2 };
+    static const int offsets[] = { GCLP_HICON, GCLP_HICONSM };
+    UINT *pixels = NULL;
+    ICONINFO icon;
+    SIZE size = { 0, 0 };
+    HICON handle;
+    UINT i;
+
+    for (i = 0; i < 4 && !pixels; i++)
+    {
+        if (i < 2) handle = (HICON)NtUserMessageCall( hwnd, WM_GETICON, types[i], 0, 0, NtUserSendMessage, FALSE );
+        else handle = (HICON)NtUserGetClassLongPtrW( hwnd, offsets[i - 2] );
+        if (!handle || !NtUserGetIconInfo( handle, &icon, NULL, NULL, NULL, 0 )) continue;
+        pixels = icon_pixels( &icon, &size );
+        if (icon.hbmColor) NtGdiDeleteObjectApp( icon.hbmColor );
+        if (icon.hbmMask) NtGdiDeleteObjectApp( icon.hbmMask );
+    }
+    bw32_icon( layer, number( hwnd ), pixels, size.cx, size.cy );
+    free( pixels );
 }
 
 /***********************************************************************
@@ -711,6 +738,16 @@ void BW_SetWindowText( HWND hwnd, LPCWSTR text )
     if (is_told( hwnd )) tell_title( hwnd, text );
 }
 
+/* Newer versions of Wine come with the pictures, but also with its logo if there are none. */
+#if BW_NEW_WINE
+void BW_SetWindowIcons( HWND hwnd, HICON big, const ICONINFO *big_info, HICON small, const ICONINFO *small_info )
+#else
+void BW_SetWindowIcon( HWND hwnd, UINT type, HICON icon )
+#endif
+{
+    if (is_told( hwnd )) NtUserPostMessage( hwnd, WM_BW_ICON, 0, 0 );
+}
+
 void BW_SetWindowRgn( HWND hwnd, HRGN region, BOOL redraw )
 {
     if (is_told( hwnd )) tell_region( hwnd, region );
@@ -985,6 +1022,9 @@ LRESULT BW_WindowMessage( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
         break;
     case WM_BW_FOCUS:
         focus( hwnd, wp );
+        break;
+    case WM_BW_ICON:
+        if (is_told( hwnd )) tell_icon( hwnd );
         break;
     case WM_BW_SCREEN:
         screen_changed();

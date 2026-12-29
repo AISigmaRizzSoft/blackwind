@@ -3,7 +3,8 @@
 session: ../sessions/monitors-win32.yaml
 steps:
   - wait-focus: Adventure
-  - expect-screen: window
+  # With the icon of its class. In full screen it gets another one.
+  - expect-screen: began
   - key: 64
   - expect-screen: covers
   # A window that is brought here goes in front of the game.
@@ -41,7 +42,7 @@ steps:
   - wait-focus: Adventure
   - expect-screen: covers
   - key: 64
-  - expect-screen: window
+  - expect-screen: began
   - key: 63
   - expect-screen: full
   # Whatever the user does on the other one, this one stays as it is.

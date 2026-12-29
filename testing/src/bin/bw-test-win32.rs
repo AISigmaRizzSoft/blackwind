@@ -7,10 +7,14 @@
 //! With `custom` it draws its own title bar. A right click opens a menu, D a
 //! dialog, and F fills a screen of 320 by 200, as old games do. Escape goes back
 //! from each. Typed letters and clicks show as squares.
+//! With `ICON` set it has one of its own, and typing changes it.
 use bw32::{ex_style, style, Client, Drag, Frame, Held, Keys, Notice, Rect, Request, Show, State, Typed};
 use bw32::{STACK_BACK, STACK_FRONT};
 use std::collections::BTreeMap;
 use std::io::Result;
+
+#[path = "../icon.rs"]
+mod icon;
 
 /// What a frame has with win32's usual settings.
 const TOP: i32 = 26;
@@ -44,6 +48,8 @@ struct Program {
     normal: Rect,
     /// The press that closed the menu has a release too.
     swallow: bool,
+    /// How many it had.
+    icons: u32,
 }
 
 fn clients(window: Rect, custom: bool, maximized: bool) -> Rect {
@@ -162,8 +168,23 @@ impl Program {
         self.focus_on(MAIN)
     }
 
+    fn set_icon(&mut self) -> Result<()> {
+        if std::env::var_os("ICON").is_some() {
+            const SIDE: u32 = 48;
+            let premultiply = |p: u32| {
+                let (alpha, part) = (p >> 24, |shift: u32| (((p >> shift) & 0xff) * (p >> 24) / 255) << shift);
+                alpha << 24 | part(16) | part(8) | part(0)
+            };
+            let pixels: Vec<u32> = icon::icon(SIDE, self.icons).into_iter().map(premultiply).collect();
+            self.client.icon(MAIN, &pixels, (SIDE, SIDE))?;
+            self.icons += 1;
+        }
+        Ok(())
+    }
+
     fn typed(&mut self, c: char) -> Result<()> {
         let window = self.focus;
+        self.set_icon()?;
         match c {
             '\u{1b}' if window != MAIN => return self.go_back(window),
             'd' if window == MAIN => return self.open_dialog(),
@@ -306,11 +327,13 @@ fn main() -> Result<()> {
         pointer: (0, 0),
         normal: Rect::default(),
         swallow: false,
+        icons: 0,
     };
     let boxes = style::MINIMIZEBOX | style::MAXIMIZEBOX;
     let frame = style::CAPTION | style::THICKFRAME | style::SYSMENU | boxes;
     p.open(MAIN, Rect::new(120, 80, 280, 200), 0, frame, 0, 0xffffff)?;
     p.client.send(&Request::Title { window: MAIN, text: title })?;
+    p.set_icon()?;
     p.focus_on(MAIN)?;
     loop {
         p.draw()?;

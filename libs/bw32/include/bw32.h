@@ -103,6 +103,9 @@ int bw32_layered(const struct bw32_client *, uint32_t window, uint8_t alpha, int
 /* Returns 0 if the layer is still busy, and nothing was shown. */
 int bw32_show(const struct bw32_client *, uint32_t window, const uint32_t *pixels, uint32_t width,
               uint32_t height, struct bw32_rect damage);
+/* Its icon, of at most 256 x 256 pixels like those of bw32_pointer_image, or null for none.
+ * Returns 0 if the layer is from before there were any. */
+int bw32_icon(const struct bw32_client *, uint32_t window, const uint32_t *pixels, uint32_t width, uint32_t height);
 /* Behind that one, or 0 for the front and 1 for the back. */
 int bw32_stack(const struct bw32_client *, uint32_t window, uint32_t after);
 int bw32_foreground(const struct bw32_client *, uint32_t window);

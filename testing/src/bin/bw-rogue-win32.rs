@@ -125,7 +125,7 @@ impl Random {
 
     fn request(&mut self) -> (Request, Option<Handle>) {
         let window = self.window();
-        let r = match self.below(24) {
+        let r = match self.below(25) {
             0..=6 => Request::Window { window, state: self.state() },
             7 => Request::Destroy { window },
             8 => Request::Title { window, text: self.text() },
@@ -158,6 +158,10 @@ impl Random {
                 return (Request::Pointer(Pointer::Image { size, hot }), memory);
             }
             20 => Request::Mode { width: self.number() as u32, height: self.number() as u32 },
+            24 => {
+                let size = (self.below(258), self.below(258));
+                return (Request::Icon { window, size }, self.memory((size.0 * size.1 * 4) as usize));
+            }
             21 => Request::KeepClipboard,
             22 => Request::Copied { formats: self.formats() },
             _ => {

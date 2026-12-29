@@ -48,6 +48,9 @@ int main(void)
         NO(bw32_drag(c, 1, 0), -1);
         NO(bw32_pointer(c, 0), -1);
         NO(bw32_pointer_image(c, &pixel, 1, 1, 0, 0), -1);
+        NO(bw32_icon(c, 1, &pixel, 1, 1), -1);
+        NO(bw32_icon(c, 1, &pixel, UINT32_MAX, UINT32_MAX), -1);
+        NO(bw32_icon(c, 1, NULL, 0, 0), -1);
         NO(bw32_mode(c, 0, 0), -1);
         NO(bw32_keep_clipboard(c), -1);
         NO(bw32_copied(c, "x"), -1);

@@ -28,6 +28,12 @@ programs:
     after: [compositor]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts}
+  win32:
+    run: bw-win32
+    args: [win32-icons]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
   one:
     run: sh
     args: [-c, "sleep 1; exec bw-test-x11 X11"]
@@ -45,6 +51,11 @@ programs:
     env: {WAYLAND_DISPLAY: blackwind-icons, ICON: "1"}
   four:
     run: sh
-    args: [-c, "sleep 4; exec bw-test-x11 None"]
+    args: [-c, "sleep 4; bw-test-win32 Windows &"]
+    after: [shell, win32]
+    env: {WIN32_DISPLAY: win32-icons, ICON: "1"}
+  five:
+    run: sh
+    args: [-c, "sleep 5; exec bw-test-x11 None"]
     after: [shell, x11, wayland]
     env: {DISPLAY: ":67"}

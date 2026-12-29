@@ -30,6 +30,10 @@ use wire::{Reader, Writer};
 pub const VERSION: u32 = 2;
 /// How many monitors there can be besides the main one
 pub const MAX_OTHERS: usize = 15;
+/// Largest side of an icon.
+pub const MAX_ICON: u32 = 256;
+/// What a layer may know besides what all of this version do, for [`Notice::Welcome`].
+pub const KNOWS_ICONS: u32 = 1;
 /// Longest title and longest list of rectangles or formats, in bytes.
 pub const MAX_TEXT: usize = 1024;
 pub const MAX_RECTS: usize = 2048;
@@ -268,6 +272,12 @@ pub enum Request {
     Paste {
         format: String,
     },
+    /// The icon of a window: the first pixels of a memory that comes along, like those of [`Pointer::Image`]. Without a
+    /// size it has none. Only for layers that know [`KNOWS_ICONS`].
+    Icon {
+        window: u32,
+        size: (u32, u32),
+    },
 }
 
 /// Which state a window should be in.
@@ -284,6 +294,8 @@ pub enum Notice {
     /// The answer to [`Request::Hello`].
     Welcome {
         session: u64,
+        /// [`KNOWS_ICONS`], or zero from layers before that. They throw out who asks for what they don't know.
+        knows: u32,
     },
     /// Size of the main monitor, which begins at 0, 0, and the part without
     /// panels. Before anything else, and when it changes.
@@ -446,6 +458,7 @@ impl Request {
                 w.word(15);
                 w.text(format);
             }
+            Request::Icon { window, size } => w.words(&[16, *window, size.0, size.1]),
         }
         w.done()
     }
@@ -506,6 +519,7 @@ impl Request {
             13 => Request::KeepClipboard,
             14 => Request::Copied { formats: formats(r)? },
             15 => Request::Paste { format: r.text()? },
+            16 => Request::Icon { window: r.word()?, size: (r.word()?, r.word()?) },
             _ => return None,
         })
     }
@@ -515,7 +529,7 @@ impl Notice {
     pub fn pack(&self) -> Vec<u8> {
         let mut w = Writer::default();
         match self {
-            Notice::Welcome { session } => w.words(&[1, *session as u32, (*session >> 32) as u32]),
+            Notice::Welcome { session, knows } => w.words(&[1, *session as u32, (*session >> 32) as u32, *knows]),
             Notice::Screen { width, height, real, work, others } => {
                 w.words(&[2, *width, *height, real.0, real.1]);
                 w.rect(work);
@@ -563,7 +577,7 @@ impl Notice {
     pub fn unpack(bytes: &[u8]) -> Option<Notice> {
         let r = &mut Reader::new(bytes);
         Some(match r.word()? {
-            1 => Notice::Welcome { session: r.word()? as u64 | (r.word()? as u64) << 32 },
+            1 => Notice::Welcome { session: r.word()? as u64 | (r.word()? as u64) << 32, knows: r.word().unwrap_or(0) },
             2 => Notice::Screen {
                 width: r.word()?,
                 height: r.word()?,
@@ -653,6 +667,7 @@ mod tests {
             Request::KeepClipboard,
             Request::Copied { formats: texts.clone() },
             Request::Paste { format: "#8".into() },
+            Request::Icon { window: w, size: (48, 32) },
         ];
         for m in requests {
             let bytes = m.pack();
@@ -661,7 +676,7 @@ mod tests {
             (0..bytes.len()).for_each(|n| assert!(Request::unpack(&bytes[..n]).is_err(), "{m:?} cut at {n}"));
         }
         let notices = [
-            Notice::Welcome { session: 0xfedc_ba98_7654_3210 },
+            Notice::Welcome { session: 0xfedc_ba98_7654_3210, knows: KNOWS_ICONS },
             Notice::Screen {
                 width: 1,
                 height: 2,
@@ -687,5 +702,8 @@ mod tests {
         for m in notices {
             assert_eq!(Notice::unpack(&m.pack()), Some(m));
         }
+        // As a layer says it that doesn't know icons.
+        let before = Notice::unpack(&Notice::Welcome { session: 5, knows: 0 }.pack()[..12]);
+        assert_eq!(before, Some(Notice::Welcome { session: 5, knows: 0 }));
     }
 }

@@ -241,7 +241,7 @@ impl Layer {
         let p = self.programs.get_mut(&id).unwrap();
         (p.session, p.name) = (Some(session), name.chars().take(60).collect());
         let secret = self.sessions[&session].secret;
-        self.tell(id, Notice::Welcome { session: secret });
+        self.tell(id, Notice::Welcome { session: secret, knows: bw32::KNOWS_ICONS });
         self.tell(id, self.screen_notice(session));
         self.tell(id, Notice::Keyboard(self.input.keyboard.keys.clone()));
         Ok(())
@@ -329,6 +329,12 @@ impl Layer {
                 if let Some(k) = its(window) {
                     let w = self.windows.get_mut(&k).unwrap();
                     (w.layered, w.dirty) = (Some(layered), true);
+                }
+            }
+            Request::Icon { window, size } => {
+                if let Some(k) = its(window) {
+                    self.windows.get_mut(&k).unwrap().set_icon(size, handle)?;
+                    self.send_icon(k);
                 }
             }
             Request::Show { window, width, height, damage } => {

@@ -34,6 +34,7 @@ enum
 {
     WM_BW_CONFIGURE = WM_WINE_FIRST_DRIVER_MSG + 0x100,
     WM_BW_FOCUS,
+    WM_BW_ICON,
     /* These go to the clipboard's window. */
     WM_BW_CLIPBOARD,
     WM_BW_WANTED,
@@ -87,6 +88,11 @@ LRESULT BW_SysCommand( HWND, WPARAM, LPARAM );
 void BW_DestroyWindow( HWND );
 void BW_SetWindowStyle( HWND, INT, STYLESTRUCT * );
 void BW_SetWindowText( HWND, LPCWSTR );
+#if BW_NEW_WINE
+void BW_SetWindowIcons( HWND, HICON, const ICONINFO *, HICON, const ICONINFO * );
+#else
+void BW_SetWindowIcon( HWND, UINT, HICON );
+#endif
 void BW_SetWindowRgn( HWND, HRGN, BOOL );
 void BW_SetParent( HWND, HWND, HWND );
 void BW_SetLayeredWindowAttributes( HWND, COLORREF, BYTE, DWORD );
@@ -114,6 +120,8 @@ UINT BW_MapVirtualKeyEx( UINT, UINT, HKL );
 SHORT BW_VkKeyScanEx( WCHAR, HKL );
 INT BW_GetKeyNameText( LONG, LPWSTR, INT );
 void BW_SetCursor( HWND, HCURSOR );
+/* As pixels with alpha that their colors are multiplied with. */
+UINT *icon_pixels( const ICONINFO *, SIZE * );
 void BW_DestroyCursorIcon( HCURSOR );
 void on_input( const struct bw32_notice * );
 

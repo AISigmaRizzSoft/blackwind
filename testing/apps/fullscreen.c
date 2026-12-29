@@ -3,7 +3,8 @@
  * switching the screen: a black window over everything, and before it the game's
  * own window without a frame, as large as its shape allows.
  * F6 to F8 make the window itself cover the screen, in the ways of other games.
- * F9 shows the black window once more, which puts it on top. */
+ * F9 shows the black window once more, which puts it on top.
+ * It has an icon from its class, and another one once it was in full screen. */
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -12,6 +13,26 @@
 enum { WIDTH = 320, HEIGHT = 208 };
 static HWND game, back;
 static BOOL full, covers;
+
+static HICON make_icon( COLORREF color )
+{
+    enum { SIDE = 32 };
+    static BYTE mask[SIDE * SIDE / 8], colors[SIDE * SIDE * 4];
+    int i, x, y;
+
+    /* A diamond. */
+    for (i = 0; i < SIDE * SIDE; i++)
+    {
+        x = abs( i % SIDE * 2 + 1 - SIDE );
+        y = abs( i / SIDE * 2 + 1 - SIDE );
+        if (!i) memset( mask, 0, sizeof(mask) );
+        if (x + y > SIDE) mask[i / 8] |= 0x80 >> i % 8;
+        colors[i * 4] = x + y > SIDE ? 0 : GetBValue( color );
+        colors[i * 4 + 1] = x + y > SIDE ? 0 : GetGValue( color );
+        colors[i * 4 + 2] = x + y > SIDE ? 0 : GetRValue( color );
+    }
+    return CreateIcon( GetModuleHandle( NULL ), SIDE, SIDE, 1, 32, mask, colors );
+}
 
 static void resize( void )
 {
@@ -25,6 +46,7 @@ static void resize( void )
         UpdateWindow( back );
         SetWindowLong( game, GWL_STYLE, WS_VISIBLE | WS_CLIPSIBLINGS );
         SetForegroundWindow( game );
+        SendMessage( game, WM_SETICON, ICON_BIG, (LPARAM)make_icon( RGB( 90, 220, 120 )));
         w = min( sw, sh * WIDTH / HEIGHT );
         h = min( sh, sw * HEIGHT / WIDTH );
     }
@@ -123,6 +145,7 @@ int WINAPI WinMain( HINSTANCE instance, HINSTANCE before, LPSTR command, int sho
     MSG msg;
 
     class.hCursor = LoadCursor( NULL, IDC_ARROW );
+    class.hIcon = make_icon( RGB( 250, 200, 60 ));
     RegisterClass( &class );
     black.hbrBackground = GetStockObject( BLACK_BRUSH );
     RegisterClass( &black );
