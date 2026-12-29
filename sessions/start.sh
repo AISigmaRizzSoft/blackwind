@@ -35,6 +35,8 @@ clean() {
     rm -rf "$inner"
 }
 trap clean EXIT
+# Tells bw-dbus that it may start such services.
+export BLACKWIND_KEEPS_MOUNTS=1
 trap 'exit 130' INT TERM HUP
 # The window is on the outer desktop, whose socket needs a full path now.
 case $WAYLAND_DISPLAY in

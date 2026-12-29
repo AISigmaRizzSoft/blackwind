@@ -159,6 +159,12 @@ impl Services {
                 broker.refuse(from, &m, NO_SERVICE, &format!("The name {name} is not on the bus"));
                 continue;
             };
+            let folder = std::env::var("XDG_RUNTIME_DIR").ok();
+            if !is_safe(folder.as_deref(), std::env::var_os("BLACKWIND_KEEPS_MOUNTS").is_some()) {
+                eprintln!("dbus: {name} can only start after logging in again");
+                broker.refuse(from, &m, NO_SERVICE, &format!("The service {name} can't be started"));
+                continue;
+            }
             let command = Value::List(command.iter().map(|w| w.as_str().into()).collect());
             let body = map([("id", name.as_str().into()), ("command", command)]);
             match bus.call(SYSTEMB, "start-service", body, &[]) {
@@ -206,6 +212,13 @@ impl Services {
     }
 }
 
+/// Older versions of `start.sh` empty the session's folder at the end, with all that services have mounted there. One
+/// of those still runs if BlackWind was updated without logging out.
+fn is_safe(folder: Option<&str>, keeps_mounts: bool) -> bool {
+    let name = folder.and_then(|f| f.trim_end_matches('/').rsplit('/').next()).unwrap_or_default();
+    keeps_mounts || !name.starts_with("blackwind-")
+}
+
 fn refuse_all(broker: &mut Broker, calls: Vec<(u32, Message)>, error: &str, text: &str) {
     calls.into_iter().filter(|(from, _)| broker.is_here(*from)).collect::<Vec<_>>().into_iter().for_each(
         |(from, m)| {
@@ -239,6 +252,13 @@ mod tests {
         for bad in ["", "[D-BUS Service]\nName=a.b", "[D-BUS Service]\nExec=a", "[D-BUS Service]\nName=a\nExec=a"] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn old_sessions() {
+        let ours = Some("/run/user/1000/blackwind-Ab12Cd/");
+        assert!(is_safe(ours, true) && !is_safe(ours, false));
+        assert!(is_safe(Some("/run/user/1000"), false) && is_safe(None, false));
     }
 
     #[test]
