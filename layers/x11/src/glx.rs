@@ -75,6 +75,11 @@ fn configs() -> Vec<Config> {
         for samples in [0, 4] {
             for visual in [VISUAL, VISUAL_ALPHA] {
                 for double in [true, false] {
+                    // The transparent visual is double-buffered, so all of its configs have to be. A context from a
+                    // single-buffered one draws to the front, even in a window that swaps.
+                    if visual == VISUAL_ALPHA && !double {
+                        continue;
+                    }
                     for (depth, stencil) in [(24, 8), (24, 0), (16, 0), (0, 0)] {
                         let id = 0x200 + all.len() as u32;
                         let visual = if visual == VISUAL && !double { VISUAL_SINGLE } else { visual };
@@ -560,7 +565,8 @@ mod tests {
         for (i, v) in all.iter().enumerate() {
             assert_eq!(v.id, 0x200 + i as u32);
             assert_eq!(v.attributes().len(), length);
-            assert!(VISUALS.iter().any(|(_, id)| *id == v.visual));
+            // Apps choose a config by its visual, so the two have to agree on this.
+            assert!(VISUAL_CONFIGS.iter().any(|w| (w.visual, w.double) == (v.visual, v.double)));
         }
         for (v, (_, id)) in VISUAL_CONFIGS.iter().zip(VISUALS) {
             assert_eq!(v.visual, id);
