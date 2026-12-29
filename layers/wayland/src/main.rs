@@ -12,6 +12,7 @@
 //! One process serves all Wayland apps, so nothing an app does may crash it or
 //! make the compositor drop it.
 mod activation;
+mod awake;
 mod clipboard;
 mod cursor;
 mod decoration;
@@ -83,6 +84,8 @@ struct State {
     tokens: Vec<activation::Token>,
     /// Apps that hold the pointer, or follow the mouse.
     holding: pointer::Holding,
+    /// Apps that keep the screen from locking.
+    awake: awake::Awake,
     /// For title bars, with their height.
     look: Option<(Look, i32)>,
     /// Frame callbacks of things that aren't in a window, such as cursors.
@@ -117,6 +120,7 @@ impl State {
             outputs: Default::default(),
             tokens: vec![],
             holding: Default::default(),
+            awake: Default::default(),
             look: decoration::load(),
             later: vec![],
             started: Instant::now(),
@@ -393,6 +397,7 @@ fn turn(bus: &mut Bus, door: &Door, session: &mut Session, settled: Instant) -> 
     display.dispatch_clients(state)?;
     state.draw_waiting();
     state.update_holding();
+    state.update_awake();
     display.flush_clients()?;
     if let Some(e) = state.lost.take() {
         return Err(e);

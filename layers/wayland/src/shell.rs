@@ -343,6 +343,7 @@ impl State {
             *shows = None;
         }
         self.slot_gone(slot);
+        self.slot_sleeps(slot);
         let r = self.compositor.remove(slot as usize);
         self.sent(r);
         for n in old {

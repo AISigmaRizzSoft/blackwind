@@ -26,6 +26,9 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
 };
+use wayland_protocols::wp::idle_inhibit::zv1::client::{
+    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
@@ -155,6 +158,7 @@ ignore!(WlBuffer, WlCallback, WlCompositor, WlDataDeviceManager, WlDataOffer, Wl
 ignore!(WlOutput, WlPointer, WlRegion, WlSeat, WlShm, WlShmPool, WlSubcompositor, WlSubsurface, WlSurface);
 ignore!(WpCursorShapeDeviceV1, WpCursorShapeManagerV1, ZwpPrimarySelectionDeviceManagerV1);
 ignore!(ZwpPrimarySelectionOfferV1, ZwpPrimarySelectionSourceV1);
+ignore!(ZwpIdleInhibitManagerV1, ZwpIdleInhibitorV1);
 ignore!(WpFractionalScaleManagerV1, WpFractionalScaleV1, WpPresentation, WpPresentationFeedback);
 ignore!(WpSinglePixelBufferManagerV1, WpViewport, WpViewporter, XdgActivationV1, XdgActivationTokenV1);
 ignore!(ZxdgDecorationManagerV1, ZxdgToplevelDecorationV1);
@@ -180,6 +184,7 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let colors: WpSinglePixelBufferManagerV1 = globals.bind(&q, 1..=1, ())?;
     let scales: WpFractionalScaleManagerV1 = globals.bind(&q, 1..=1, ())?;
     let presentation: WpPresentation = globals.bind(&q, 1..=2, ())?;
+    let awake: ZwpIdleInhibitManagerV1 = globals.bind(&q, 1..=1, ())?;
     let activation: XdgActivationV1 = globals.bind(&q, 1..=1, ())?;
     let relative: ZwpRelativePointerManagerV1 = globals.bind(&q, 1..=1, ())?;
     let constraints: ZwpPointerConstraintsV1 = globals.bind(&q, 1..=1, ())?;
@@ -403,6 +408,11 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
                 let part = [n(), n(), n(), n()].map(|n| if slip { n as f64 } else { (n as f64 / 300.0).max(0.1) });
                 v.set_source(part[0] / 2.0, part[1] / 2.0, part[2] / 2.0, part[3] / 2.0);
                 presentation.feedback(&s, &q, ());
+                // Some end before their surface, others after it or never.
+                let inhibitor = awake.create_inhibitor(&s, &q, ());
+                if r.below(2) == 0 {
+                    inhibitor.destroy();
+                }
                 match r.below(6) {
                     0 => v.set_source(-1.0, -1.0, -1.0, -1.0),
                     1 if slip => v.set_destination(-1, -1),

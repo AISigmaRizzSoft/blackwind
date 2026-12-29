@@ -28,6 +28,7 @@ implemented. Source links point to the implementation in this directory.
 | `zxdg_decoration_manager_v1` | 2 | Supported | Our title bars for apps that want them. Only with fonts installed. See [`src/decoration.rs`](src/decoration.rs). |
 | `xdg_activation_v1` | 1 | Partial | An app in use lets another Wayland app come to the front. See [`src/activation.rs`](src/activation.rs). |
 | `wp_presentation` | 2 | Partial | When pictures were seen, but not how often the monitor shows new ones. See [`src/presentation.rs`](src/presentation.rs). |
+| `zwp_idle_inhibit_manager_v1` | 1 | Supported | Apps keep the screen from locking while their window can be seen. See [`src/awake.rs`](src/awake.rs). |
 | `zwp_relative_pointer_manager_v1` | 1 | Implemented | How the mouse moves, with and without acceleration. See [`src/pointer.rs`](src/pointer.rs). |
 | `zwp_pointer_constraints_v1` | 1 | Partial | A region counts as the rectangle around it. See [`src/pointer.rs`](src/pointer.rs). |
 
@@ -80,6 +81,13 @@ implemented. Source links point to the implementation in this directory.
 - `wp_presentation` reports the time at which the layer hears that the picture is on screen, in `CLOCK_MONOTONIC`, and
   the monitor. The refresh interval and counter are 0 and no flags are set, since the layer doesn't know them. Pictures
   that were replaced before they were drawn, or that belong to a cursor or a hidden window, are discarded.
+
+### Keeping the screen from locking
+
+- An inhibitor counts while its surface shows something and is in a window that can be seen: not in one that is minimized
+  or on a workspace that isn't shown. A window behind others still counts. After that, the time until the screen locks
+  starts from the beginning.
+- SDL 2 looks for D-Bus first. If it finds nothing there, its inhibitor only ends with the window.
 
 ### Holding the pointer
 
@@ -171,7 +179,7 @@ support is listed for reference; partial support remains tracked in the sections
 #### Legacy unstable
 
 - [ ] `zwp_fullscreen_shell_v1` (`fullscreen-shell`) — legacy fullscreen-shell role.
-- [ ] `zwp_idle_inhibit_manager_v1` (`idle-inhibit`) — inhibit idle behavior for selected surfaces.
+- [x] `zwp_idle_inhibit_manager_v1` (`idle-inhibit`) — inhibit idle behavior for selected surfaces.
 - [ ] `zwp_input_method_manager_v2` (`input-method`) — input-method side of text input.
 - [ ] `zwp_input_timestamps_manager_v1` (`input-timestamps`) — timestamps for input events.
 - [ ] `zwp_keyboard_shortcuts_inhibit_manager_v1` (`keyboard-shortcuts-inhibit`) — inhibit compositor shortcuts for a surface.
@@ -229,6 +237,7 @@ support is listed for reference; partial support remains tracked in the sections
 | [`src/decoration.rs`](src/decoration.rs) | xdg-decoration and our title bars |
 | [`src/activation.rs`](src/activation.rs) | xdg-activation |
 | [`src/presentation.rs`](src/presentation.rs) | presentation-time |
+| [`src/awake.rs`](src/awake.rs) | idle-inhibit |
 | [`src/clipboard.rs`](src/clipboard.rs) | Data device, clipboard, primary selection, and drag-and-drop |
 | [`src/gpu.rs`](src/gpu.rs) | linux-dmabuf buffers and feedback |
 | [`src/cursor.rs`](src/cursor.rs) | Cursor surfaces and cursor-shape protocol |

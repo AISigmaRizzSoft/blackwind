@@ -169,7 +169,8 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 
 Games may keep the pointer to themselves while they have the keyboard. Super and Alt+Tab get you out.
 
-An X11 app that shows a film can keep the screen from locking by itself, for as long as its window can be seen.
+X11 and Wayland apps that show a film can keep the screen from locking by itself, for as long as their window can be
+seen.
 
 A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop, `screenshot`
 to take pictures of the screen, `apps` to offer apps for the launcher, `screen` to show the screen and send input,
