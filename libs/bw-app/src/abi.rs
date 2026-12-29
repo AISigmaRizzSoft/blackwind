@@ -2,7 +2,7 @@
 //! What crosses between programs and `libbw_app.so`. Programs use the rest of this crate instead.
 use crate::keyboard::{KeyboardFunctions, Stroke};
 use crate::panels::{Edge, On, Panel, Part};
-use crate::settings::SettingsFunctions;
+use crate::settings::{DesktopIcons, SettingsFunctions};
 use crate::themes::ThemeFunctions;
 use crate::titlebar::{Button, TitleBarFunctions, Used};
 use crate::{News, Session, Settings, SystemEvent};
@@ -76,7 +76,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 13;
+    const MAJOR: u32 = 14;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -120,6 +120,8 @@ pub struct Chosen {
     hover_delay: i64,
     hover_margin: i64,
     lock_after: i64,
+    /// Its place in [`DesktopIcons::ALL`]
+    desktop_icons: u8,
     dark: bool,
     kana: bool,
     swap_escape: bool,
@@ -180,6 +182,8 @@ impl Wired for Settings {
             theme: str::give(&v.theme),
             terminal: str::give(&v.terminal),
             desktop: <[String]>::give(&v.desktop),
+            desktop_icons: DesktopIcons::ALL.iter().position(|(i, _)| *i == v.desktop_icons).expect("all are in there")
+                as u8,
             panels: v.panels.iter().map(Panel::give).collect(),
             text_size: v.text_size,
             dark: v.dark,
@@ -218,6 +222,7 @@ impl Wired for Settings {
             reopen: w.reopen,
             wallpaper: str::keep(w.wallpaper),
             desktop: Vec::<String>::keep(w.desktop),
+            desktop_icons: DesktopIcons::ALL.get(w.desktop_icons as usize).map_or(DesktopIcons::Main, |(i, _)| *i),
             panels: Vec::<Panel>::keep(w.panels),
             theme: str::keep(w.theme),
             terminal: str::keep(w.terminal),

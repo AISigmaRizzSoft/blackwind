@@ -3,7 +3,7 @@
 mod monitors;
 mod wallpaper;
 
-use bw_app::settings::{custom_accent, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES};
+use bw_app::settings::{custom_accent, DesktopIcons, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES};
 use bw_app::{map, themes, Action, Align, App, Id, News, Origin, Press, Settings, SystemEvent, Ui};
 use std::io::{Error, Result};
 use std::path::PathBuf;
@@ -150,6 +150,8 @@ struct Window {
     reopen: Id,
     terminal: Id,
     wallpaper: wallpaper::Card,
+    /// In the order of [`DesktopIcons::ALL`].
+    icons: Vec<Id>,
     /// Holds a button for each theme.
     list: Id,
     themes: Vec<(Id, String)>,
@@ -359,6 +361,23 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
     let picker = ColorPicker::new(ui, custom);
     let wallpaper = wallpaper::Card::new(ui, appearance);
 
+    let desktop = card(ui, appearance, "Desktop");
+    let choices = ui.row(4.0);
+    ui.set_align(choices, Align::End, Align::Center);
+    let mut icons = vec![];
+    for (icons_on, _) in DesktopIcons::ALL {
+        let button = ui.empty_button(Press::Radio);
+        let label = ui.text(match icons_on {
+            DesktopIcons::Nowhere => "Nowhere",
+            DesktopIcons::Main => "Main monitor",
+            DesktopIcons::All => "Everywhere",
+        });
+        ui.add(button, label);
+        ui.add(choices, button);
+        icons.push(button);
+    }
+    line(ui, desktop, "Icons", "", choices);
+
     let theme = card(ui, appearance, "Themes");
     let list = ui.column(6.0);
     ui.set_class(list, "themes", true);
@@ -412,6 +431,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
         reopen,
         terminal,
         wallpaper,
+        icons,
         list,
         themes: vec![],
         name,
@@ -468,6 +488,9 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     }
     for (button, name) in &w.themes {
         ui.set_class(*button, "chosen", *name == s.theme);
+    }
+    for (button, (icons, _)) in w.icons.iter().zip(DesktopIcons::ALL) {
+        ui.set_on(*button, icons == s.desktop_icons);
     }
     for (i, (name, _)) in ACCENTS.iter().enumerate() {
         ui.set_on(w.accents[i], *name == s.accent);
@@ -576,6 +599,10 @@ fn run() -> std::io::Result<()> {
                         s.accent = color.clone();
                     }
                 }
+            }
+            Action::Toggled(id, _) if w.icons.contains(&id) => {
+                let i = w.icons.iter().position(|button| *button == id).unwrap();
+                s.desktop_icons = DesktopIcons::ALL[i].0;
             }
             Action::Toggled(id, _) => {
                 if let Some(i) = w.accents.iter().position(|a| *a == id) {

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Reads and writes the user's settings, and makes style sheets of them.
 use crate::{panels, themes};
-use interface::settings::{custom_accent, Settings, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES};
+use interface::settings::{
+    custom_accent, DesktopIcons, Settings, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES,
+};
 use std::io::{Error, Result};
 use std::path::{Path, PathBuf};
 use yaml_rust2::{Yaml, YamlLoader};
@@ -40,6 +42,8 @@ fn parse(text: &str) -> Settings {
     s.wallpaper = y["wallpaper"].as_str().unwrap_or_default().into();
     let apps = y["desktop"].as_vec().map(Vec::as_slice).unwrap_or_default();
     s.desktop = apps.iter().filter_map(|a| Some(a.as_str()?.to_string())).collect();
+    let icons = |name: &str| DesktopIcons::ALL.iter().find(|(_, n)| *n == name);
+    s.desktop_icons = y["desktop-icons"].as_str().and_then(icons).map_or(s.desktop_icons, |(i, _)| *i);
     s.text_size = y["text-size"].as_i64().filter(|t| TEXT_SIZES.contains(t)).unwrap_or(s.text_size);
     s.theme = y["theme"].as_str().unwrap_or_default().into();
     s
@@ -83,15 +87,17 @@ fn write(s: &Settings) -> String {
         tiling,
         reopen,
         terminal,
+        desktop_icons,
         ..
     } = s;
+    let icons = DesktopIcons::ALL.iter().find(|(i, _)| i == desktop_icons).map_or("main", |(_, name)| *name);
     let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
     format!(
         "version: {VERSION}\ndark: {dark}\naccent: {}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
          swap-escape: {swap_escape}\ncaps-lock: {caps_lock}\nnum-lock: {num_lock}\nscroll-lock: {scroll_lock}\n\
          hover: {hover}\nhover-delay: {hover_delay}\nhover-margin: {hover_margin}\n\
          lock-after: {lock_after}\nlock-asleep: {lock_asleep}\ntiling: {tiling}\nreopen: {reopen}\nterminal: {}\n\
-         wallpaper: {}\ndesktop: [{}]\ntheme: {}\n{}",
+         wallpaper: {}\ndesktop: [{}]\ndesktop-icons: {icons}\ntheme: {}\n{}",
         quote(accent),
         quote(terminal),
         quote(wallpaper),
@@ -181,6 +187,7 @@ mod tests {
             tiling: true,
             reopen: false,
             terminal: "foot: #1".into(),
+            desktop_icons: DesktopIcons::Nowhere,
             ..Default::default()
         };
         let s = Settings { wallpaper: "/a \"b\"\\: é\n#".into(), desktop: vec!["x y".into(), "yes".into()], ..s };
@@ -192,7 +199,7 @@ mod tests {
         let s = Settings { theme: "My: own".into(), panels, ..s };
         assert_eq!(parse(&write(&s)), s);
         assert_eq!(
-            parse("text-size: 999\nhover-delay: -1\nhover-margin: 61\nlock-after: 61\naccent: [1]\nfuture: 1"),
+            parse("text-size: 999\nhover-delay: -1\nhover-margin: 61\nlock-after: 61\naccent: [1]\ndesktop-icons: up\nfuture: 1"),
             Settings::default()
         );
         for broken in ["", ": : :", "- 1", "\"", "dark: maybe"] {

@@ -44,6 +44,7 @@ mod tray;
 mod update;
 
 use bw_app::panels::Part;
+use bw_app::settings::DesktopIcons;
 use bw_app::{
     map, Action, Align, Call, Id, Image, Key, Level, Monitors, News, Session, Settings, Shell, SystemEvent, Ui, Value,
     CAPS_LOCK, NUM_LOCK, SCROLL_LOCK,
@@ -227,10 +228,10 @@ struct Desktop {
     spaces: Vec<Spaces>,
     /// The same.
     backgrounds: Vec<Background>,
-    /// Icons on the desktop.
-    pins: Vec<(Id, String)>,
+    /// Icons on the desktop, with their windows.
+    pins: Vec<(u32, Id, String)>,
     /// The last one clicked, for double clicks.
-    clicked: Option<(Id, Instant)>,
+    clicked: Option<(u32, Id, Instant)>,
     /// The picture that was asked for, and whether it can be shown.
     wallpaper: Option<(String, bool)>,
     panels: Vec<Panel>,
@@ -522,12 +523,29 @@ impl Desktop {
     }
 
     fn show_icons(&mut self) {
-        let settings = self.s.settings().clone();
-        let ui = self.s.ui(self.backgrounds[0].window);
-        let root = ui.root();
-        ui.clear(root);
         self.pins.clear();
-        let (beside, above) = (self.work[0].x - self.screen.x, self.work[0].y - self.screen.y);
+        let shown = match self.s.settings().desktop_icons {
+            DesktopIcons::Nowhere => 0,
+            DesktopIcons::Main => 1,
+            DesktopIcons::All => self.backgrounds.len(),
+        };
+        for monitor in 0..self.backgrounds.len() {
+            let ui = self.s.ui(self.backgrounds[monitor].window);
+            ui.clear(ui.root());
+            if monitor < shown {
+                self.show_icons_on(monitor);
+            }
+        }
+    }
+
+    fn show_icons_on(&mut self, monitor: usize) {
+        let desktop = self.s.settings().desktop.clone();
+        let Background { window, area, .. } = self.backgrounds[monitor];
+        // The panels of a new monitor come after this, and then it is done again.
+        let work = self.work.get(monitor).copied().unwrap_or(area);
+        let ui = self.s.ui(window);
+        let root = ui.root();
+        let (beside, above) = (work.x - area.x, work.y - area.y);
         // Clear of the panels.
         let room = |ui: &mut Ui, w: i32, h: i32| ui.image(Image::new(1, 1, vec![0]).unwrap(), w as f32, h as f32);
         if above > 0 {
@@ -541,9 +559,8 @@ impl Desktop {
         }
         ui.add(root, columns);
         // Columns from the top left, as many as it takes.
-        let rows = ((self.work[0].h - 40).max(0) / 110).max(1) as usize;
-        let pinned: Vec<&App> =
-            settings.desktop.iter().filter_map(|id| self.apps.iter().find(|a| a.id == *id)).collect();
+        let rows = ((work.h - 40).max(0) / 110).max(1) as usize;
+        let pinned: Vec<&App> = desktop.iter().filter_map(|id| self.apps.iter().find(|a| a.id == *id)).collect();
         for some in pinned.chunks(rows) {
             let column = ui.column(6.0);
             ui.add(columns, column);
@@ -558,7 +575,7 @@ impl Desktop {
                 ui.add(inside, name);
                 ui.add(button, inside);
                 ui.add(column, button);
-                self.pins.push((button, app.id.clone()));
+                self.pins.push((window, button, app.id.clone()));
             }
         }
     }
@@ -1237,7 +1254,10 @@ impl Desktop {
                         let pinned = self.s.settings().desktop.contains(&app);
                         let name = if pinned { "Remove from desktop" } else { "Add to desktop" };
                         let y = self.s.ui(window).rect(id).y as i32;
-                        let mut entries = vec![("Open", Do::Start(app.clone())), (name, Do::Pin(app.clone(), !pinned))];
+                        let mut entries = vec![("Open", Do::Start(app.clone()))];
+                        if self.s.settings().desktop_icons != DesktopIcons::Nowhere {
+                            entries.push((name, Do::Pin(app.clone(), !pinned)));
+                        }
                         if !self.panels.is_empty() {
                             entries.push(("Add to panel", Do::Place(app)));
                         }
@@ -1293,12 +1313,15 @@ impl Desktop {
 
     fn background_action(&mut self, background: usize, action: Action) -> Result<()> {
         let Background { window, area: on, .. } = self.backgrounds[background];
-        let app = |d: &Desktop, id: Id| d.pins.iter().find(|p| p.0 == id).map(|p| p.1.clone());
+        let app = |d: &Desktop, id: Id| d.pins.iter().find(|p| (p.0, p.1) == (window, id)).map(|p| p.2.clone());
         match action {
             Action::Clicked(id) => {
-                let twice = self.clicked.take().is_some_and(|(last, at)| last == id && at.elapsed() < DOUBLE_CLICK);
+                let twice = self
+                    .clicked
+                    .take()
+                    .is_some_and(|(w, last, at)| (w, last) == (window, id) && at.elapsed() < DOUBLE_CLICK);
                 if !twice {
-                    self.clicked = Some((id, Instant::now()));
+                    self.clicked = Some((window, id, Instant::now()));
                 } else if let Some(app) = app(self, id) {
                     self.start(&app)?;
                 }

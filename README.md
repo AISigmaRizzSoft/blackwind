@@ -177,6 +177,8 @@ there, and `panels`.
 three folders deep, and in `backgrounds` where the system keeps data (`XDG_DATA_DIRS`). Each monitor shows as much of
 the picture as fits its shape. Color profiles are ignored, so photos in a wide gamut look a little pale.
 
+`desktop-icons` says where the icons are: `nowhere`, `main` for the main monitor, or `all`.
+
 Some of them change how all apps are used, whatever they are made with:
 
 - `swap-escape`: Caps Lock and Escape change places. Shortcuts of the program that drives the screen, such as

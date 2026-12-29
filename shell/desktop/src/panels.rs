@@ -272,10 +272,12 @@ impl Desktop {
         for (monitor, screen) in screens.into_iter().enumerate() {
             works.push(self.arrange_on(monitor, screen)?);
         }
-        // The rest is on the main one.
         let old = std::mem::replace(&mut self.work, works);
-        if old.first() != self.work.first() {
+        if old != self.work {
             self.show_icons();
+        }
+        // The rest is on the main one.
+        if old.first() != self.work.first() {
             self.place_toasts()?;
         }
         Ok(())

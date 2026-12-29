@@ -44,9 +44,25 @@ pub struct Settings {
     pub wallpaper: String,
     /// Ids of the apps with an icon on the desktop.
     pub desktop: Vec<String>,
+    /// Where those are shown.
+    pub desktop_icons: DesktopIcons,
     pub panels: Vec<Panel>,
     /// The theme that was chosen last. Empty for none.
     pub theme: String,
+}
+
+/// On which monitors the desktop has its icons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopIcons {
+    Nowhere,
+    Main,
+    All,
+}
+
+impl DesktopIcons {
+    /// With their names in files.
+    pub const ALL: [(DesktopIcons, &str); 3] =
+        [(DesktopIcons::Nowhere, "nowhere"), (DesktopIcons::Main, "main"), (DesktopIcons::All, "all")];
 }
 
 /// Names and colors to choose from.
@@ -90,6 +106,7 @@ impl Default for Settings {
             front_ends: false,
             wallpaper: String::new(),
             desktop: vec![],
+            desktop_icons: DesktopIcons::Main,
             panels: panels::standard(),
             theme: String::new(),
         }

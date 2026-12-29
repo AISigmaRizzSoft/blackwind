@@ -1,0 +1,36 @@
+# For desktop-icons.yaml. The main monitor is on the right.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x560+640+0", "640x480+0+0"]
+    essential: true
+  shell:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_CONFIG_HOME/blackwind"
+        cat >"$XDG_CONFIG_HOME/blackwind/settings.yaml" <<END
+        version: 3
+        desktop: [test-window, settings]
+        panels:
+          - {edge: bottom, monitor: all, length: full, parts: [launcher, windows, clock, session]}
+          - {edge: left, length: fit, parts: [clock]}
+        END
+        exec bw-shell --clock "Thu 24 Dec  09:41"
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  settings:
+    run: bw-settings
+    launcher: Settings
+    after: [shell]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}
+  test-window:
+    run: bw-test-window
+    args: [From the desktop, "602038"]
+    launcher: Test window
+    after: [compositor]
+    grants: [layer]

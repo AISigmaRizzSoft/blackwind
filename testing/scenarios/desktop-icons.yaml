@@ -1,0 +1,60 @@
+# Icons on the desktop: on the main monitor, on all, or on none.
+session: ../sessions/desktop-icons.yaml
+steps:
+  - wait-program: {name: shell, state: ready}
+  - pause: 300
+  - move: [760, 160]
+  - expect-screen: main
+  - click: left
+  - click: left
+  - wait-focus: Settings
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 57
+  - pause: 300
+  - key-down: 42
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key-up: 42
+  - pause: 300
+  - expect-screen: setting
+  # The panel on the left is only on the main one.
+  - move: [1118, 155]
+  - click: left
+  - pause: 300
+  - expect-screen: everywhere
+  # Icons on the other one do the same.
+  - move: [50, 40]
+  - click: left
+  - click: left
+  - wait-focus: From the desktop
+  - move: [50, 130]
+  - click: right
+  - wait-window: Menu
+  - expect-screen: menu
+  - key: 1
+  - wait-no-window: Menu
+  - move: [883, 155]
+  - click: left
+  - pause: 300
+  # Then the launcher doesn't offer to put any there.
+  - key: 125
+  - wait-focus: Launcher
+  - move: [740, 150]
+  - click: right
+  - wait-window: Menu
+  - expect-screen: nowhere
