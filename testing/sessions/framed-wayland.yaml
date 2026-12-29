@@ -1,0 +1,19 @@
+# For framed-wayland.yaml. systemb doesn't see the program itself, as with apps, so it isn't asked to go on as its next
+# version.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  framed:
+    run: sh
+    args: [-c, bw-test-framed &]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}

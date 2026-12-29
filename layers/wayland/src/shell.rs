@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Windows and popups (xdg-shell), and how they become BlackWind windows.
+use crate::decoration::Bar;
 use crate::earlier::{object, objects, Globals};
 use crate::gpu::Pixels;
 use crate::icon::Picture;
 use crate::positioner::Placement;
+use crate::presentation::discard;
 use crate::surface::{Rect, Role};
 use crate::{output, App, Id, State};
 use bw_abi::keep;
@@ -16,6 +18,7 @@ use bwwm::{
 };
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::WpPresentationFeedback;
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::XdgPositioner,
@@ -101,11 +104,13 @@ pub struct Window {
     /// What we last sent is on screen, so the other buffer is free.
     presented: bool,
     /// Something changed since, and whether that includes the picture.
-    changed: bool,
+    pub changed: bool,
     redraw: bool,
     /// Some of the picture is see-through.
     alpha: bool,
     waiting: Vec<WlCallback>,
+    /// Asks when what we last sent is on screen.
+    feedback: Vec<WpPresentationFeedback>,
     /// What the buffer covers, relative to the main surface.
     pub area: Rect,
     /// Where the geometry of a toplevel is on screen.
@@ -118,12 +123,15 @@ pub struct Window {
     pub icon: Option<Arc<Picture>>,
     /// The compositor doesn't know that one yet.
     pub new_icon: bool,
+    /// The title bar, if it is us who draw it.
+    pub bar: Bar,
 }
 keep!(
     struct Window {
         resource with object, kind, geometry, next_geometry, configured, agreed, slot, buffers, front, serial, content,
         drawn, fresh, painted, behind, inlaid, presented, changed, redraw, alpha, waiting with objects, area, at, on,
-        least, most, icon = None, new_icon = false,
+        least, most, icon = None, new_icon = false, feedback with objects = vec![],
+        bar = Bar::default(),
     }
 );
 
@@ -158,6 +166,7 @@ impl Window {
             redraw: false,
             alpha: false,
             waiting: vec![],
+            feedback: vec![],
             area: NOWHERE,
             at: (0, 0),
             on: 0,
@@ -165,7 +174,20 @@ impl Window {
             most: (0, 0),
             icon: None,
             new_icon: false,
+            bar: Bar::default(),
         }
+    }
+
+    /// None for popups.
+    pub fn title_and_state(&self) -> Option<(&str, u32)> {
+        match &self.kind {
+            Kind::Toplevel { title, state, .. } => Some((title, *state)),
+            _ => None,
+        }
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.configured
     }
 
     fn words(&self) -> usize {
@@ -196,6 +218,7 @@ impl State {
         let geometry = w.next_geometry.take();
         let redraw = redraw || geometry.is_some() && geometry != w.geometry;
         w.geometry = geometry.or(w.geometry);
+        let redraw = w.bar.commit() || redraw;
         if !shown {
             if w.slot.is_some() {
                 // Hidden. Showing it again starts from the beginning.
@@ -207,6 +230,7 @@ impl State {
             }
             if let Some(s) = self.surfaces.get_mut(&id) {
                 self.later.append(&mut s.frames);
+                discard(&mut s.feedback);
             }
             return;
         }
@@ -310,6 +334,7 @@ impl State {
         let Some(w) = self.windows.get_mut(&id) else { return };
         let Some(slot) = w.slot.take() else { return };
         self.later.append(&mut w.waiting);
+        discard(&mut w.feedback);
         (w.presented, w.changed, w.serial) = (true, false, 0);
         w.new_icon = w.icon.is_some();
         self.buffer_words -= w.words();
@@ -324,6 +349,7 @@ impl State {
             self.sent(r);
         }
         self.dismiss_popups(id);
+        self.seat.on_bar.take_if(|b| b.0 == id);
         if self.has_focus(id) {
             self.set_focus(id, false);
         }
@@ -339,6 +365,15 @@ impl State {
         // Ends even if an app made a loop, since each one is hidden first.
         for p in self.popups_on(id) {
             self.close(p);
+        }
+    }
+
+    /// Show a window in front, if the compositor agrees.
+    pub fn activate(&mut self, id: Id) {
+        let Some(w) = self.windows.get(&id).filter(|w| matches!(w.kind, Kind::Toplevel { .. })) else { return };
+        if let Some(slot) = w.shown_slot() {
+            let r = self.compositor.activate(slot);
+            self.sent(r);
         }
     }
 
@@ -374,13 +409,13 @@ impl State {
         found
     }
 
-    /// Where a window's geometry is on screen.
+    /// Where a window's geometry is on screen, without our title bar.
     fn origin(&self, mut id: Id) -> (i32, i32) {
         let (mut x, mut y) = (0i32, 0i32);
         for _ in 0..MAX_WINDOWS {
             let Some(w) = self.windows.get(&id) else { break };
             let Kind::Popup { parent, rect, .. } = &w.kind else {
-                return (x.saturating_add(w.at.0), y.saturating_add(w.at.1));
+                return (x.saturating_add(w.at.0), y.saturating_add(w.at.1).saturating_add(self.bar_height(id)));
             };
             (x, y) = (x.saturating_add(rect.x), y.saturating_add(rect.y));
             id = *parent;
@@ -388,10 +423,13 @@ impl State {
         (x, y)
     }
 
-    fn send_configure(&mut self, id: Id) {
+    pub fn send_configure(&mut self, id: Id) {
         let (serial, focused) = (self.serial(), self.has_focus(id));
         let ((.., all_w, all_h), (.., free_w, free_h)) = (self.on(id).place(), self.on(id).work());
-        let Some(w) = self.windows.get(&id) else { return };
+        let bar = self.look.as_ref().map_or(0, |l| l.1);
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        let full = w.title_and_state().is_some_and(|t| t.1 & FULLSCREEN != 0);
+        let bar = if w.bar.tell(serial, full) { bar } else { 0 };
         match &w.kind {
             Kind::None => return,
             Kind::Toplevel { resource, state, resizing, tiled, size, .. } => {
@@ -411,9 +449,11 @@ impl State {
                     s if s & FULLSCREEN != 0 => (all_w, all_h),
                     _ => (free_w, free_h),
                 };
+                // Without what we put on top. Zero stays zero.
+                let height = if height > bar { height - bar } else { height.min(1) };
                 if resource.version() >= 4 {
                     // Apps that remember a larger size should shrink to fit.
-                    resource.configure_bounds(free_w, free_h);
+                    resource.configure_bounds(free_w, free_h - bar);
                 }
                 resource.configure(width, height, marks.collect());
             }
@@ -434,24 +474,31 @@ impl State {
             *tiled = bits & TILED != 0;
             *asked = false;
             *size = (width as i32, height as i32);
+            self.renew_bar(id);
             self.send_configure(id);
+        }
+    }
+
+    /// Popups that want the keyboard go when the user does something else.
+    pub fn close_menus(&mut self, id: Id) {
+        for p in self.popups_on(id) {
+            if matches!(self.windows[&p].kind, Kind::Popup { grab: true, .. }) {
+                self.close(p);
+            }
         }
     }
 
     pub fn focus(&mut self, id: Id, focused: bool) {
         if !focused {
-            for p in self.popups_on(id) {
-                if matches!(self.windows[&p].kind, Kind::Popup { grab: true, .. }) {
-                    self.close(p);
-                }
-            }
+            self.close_menus(id);
         }
         self.set_focus(id, focused);
+        self.renew_bar(id);
         self.send_configure(id);
     }
 
     /// The app wants to turn a state on or off.
-    fn want_state(&mut self, id: Id, bit: u32, on: bool) {
+    pub fn want_state(&mut self, id: Id, bit: u32, on: bool) {
         let Some(w) = self.windows.get_mut(&id) else { return };
         let Kind::Toplevel { state, ask, .. } = &mut w.kind else { return };
         *state = if on { *state | bit } else { *state & !bit };
@@ -468,6 +515,8 @@ impl State {
         if let Some(w) = self.windows.get_mut(&id).filter(|w| w.serial == serial) {
             w.presented = true;
             w.waiting.drain(..).for_each(|c| c.done(time));
+            let feedback = std::mem::take(&mut w.feedback);
+            self.tell_presented(feedback, self.monitors.of(self.place_of(id)));
         }
     }
 
@@ -524,26 +573,34 @@ impl State {
     fn draw(&mut self, id: Id) {
         let parts = self.parts(id);
         let Some(area) = self.bounds(&parts) else { return };
+        let geometry = self.windows[&id].geometry.and_then(|g| g.overlap(&area)).unwrap_or(area);
+        let bar = self.draw_bar(id, geometry);
+        // What the app has together with our title bar.
+        let with_bar = |r: Rect| bar.as_ref().map_or(r, |(_, at)| r.union(at));
+        let (area, geometry) = (with_bar(area), with_bar(geometry));
+        let bar_height = bar.as_ref().map_or(0, |(_, at)| at.h);
         let w = &self.windows[&id];
         let slot = w.slot.unwrap() as usize;
         let mut record = Record { width: area.w as u32, height: area.h as u32, ..Default::default() };
-        let geometry = w.geometry.and_then(|g| g.overlap(&area)).unwrap_or(area);
         record.geometry = within(geometry, area);
-        record.input =
-            self.input_bounds(&parts).and_then(|r| r.overlap(&area)).map_or(Area::default(), |r| within(r, area));
+        let input = self.input_bounds(&parts).and_then(|r| r.overlap(&area));
+        let input = input.map(with_bar).or(bar.as_ref().map(|(_, at)| *at));
+        record.input = input.map_or(Area::default(), |r| within(r, area));
         match &w.kind {
             Kind::Toplevel { title, app, parent, .. } => {
                 (record.title, record.app) = (title.clone(), app.clone());
                 record.owner = parent.and_then(|p| self.windows.get(&p)?.slot);
                 // Apps with a shadow have their edges there.
-                let size = |(w, h): (i32, i32)| (w.max(0) as u32, h.max(0) as u32);
+                let above = |h: i32| if h > 0 { h.saturating_add(bar_height) } else { 0 };
+                let size = |(w, h): (i32, i32)| (w.max(0) as u32, above(h) as u32);
                 (record.least, record.most) = (size(w.least), size(w.most));
                 record.grip = geometry == area && (w.least != w.most || w.most == (0, 0));
             }
             Kind::Popup { parent, rect, .. } => {
                 // `hide` takes popups down before their parent.
+                let above = self.bar_height(*parent);
                 let Some(parent) = self.windows.get(parent).and_then(|p| p.slot) else { return };
-                record.popup = Some(Popup { parent, x: rect.x, y: rect.y });
+                record.popup = Some(Popup { parent, x: rect.x, y: rect.y.saturating_add(above) });
             }
             Kind::None => return,
         }
@@ -563,7 +620,7 @@ impl State {
             && w.area == area
             && w.drawn.len() == made_of.len()
             && w.drawn.iter().zip(&made_of).all(same);
-        let new = w.inlaid != inlay.is_some() || w.redraw && !is_same;
+        let new = w.inlaid != inlay.is_some() || w.redraw && !is_same || w.bar.on && w.bar.new;
         // Only some parts, if that is enough.
         let painted = w.painted.iter().filter_map(|(s, r)| {
             let (_, x, y) = rest.iter().find(|(part, ..)| part == s)?;
@@ -572,7 +629,7 @@ impl State {
         let painted = painted.reduce(|a, b| a.union(&b));
         let part = if new || w.area != area { Some(area) } else { painted };
         if let Some(part) = part {
-            let (pixels, alpha) = self.compose(&rest, part);
+            let (pixels, alpha) = self.compose(&rest, part, bar.as_ref().map(|(pixels, at)| (&pixels[..], *at)));
             let alpha = alpha || part != area && w.alpha;
             let width = area.w as usize;
             let all = Area { x: 0, y: 0, w: area.w as u32, h: area.h as u32 };
@@ -626,11 +683,13 @@ impl State {
         for (part, ..) in &parts {
             let s = self.surfaces.get_mut(part).unwrap();
             w.waiting.append(&mut s.frames);
+            w.feedback.append(&mut s.feedback);
             s.hurry = false;
         }
         let first = w.serial == 0;
         w.serial += 1;
         w.painted.clear();
+        w.bar.new = false;
         (w.changed, w.redraw, w.presented) = (false, false, false);
         record.content = w.content;
         record.changed = w.fresh;
@@ -764,8 +823,9 @@ impl Dispatch<XdgSurface, Id> for State {
                     window.next_geometry = Some(Rect { x, y, w, h });
                 }
             }
-            xdg_surface::Request::AckConfigure { .. } => {
+            xdg_surface::Request::AckConfigure { serial } => {
                 if let Some(w) = state.windows.get_mut(id) {
+                    w.bar.agreed(serial);
                     w.agreed = w.configured;
                 }
             }
@@ -815,6 +875,7 @@ impl Dispatch<XdgToplevel, Id> for State {
                     w.changed |= slot.is_some() && *title != new;
                     *title = new;
                 }
+                state.renew_bar(*id);
             }
             // The compositor checks that the user is holding a button.
             xdg_toplevel::Request::Move { .. } => {

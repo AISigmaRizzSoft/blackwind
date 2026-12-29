@@ -7,6 +7,7 @@
 //! the window waits, and other apps don't.
 use crate::earlier::{object, Globals};
 use crate::surface::{shrink, BufferInfo, Rect};
+use crate::view::Making;
 use crate::{Id, State};
 use bw_abi::{keep, In, Keep, Out, State as Written};
 use bwos::gpu::{GraphicsMemory, Layout, RenderDevice};
@@ -131,16 +132,22 @@ impl Drop for Lent {
 pub struct Pixels {
     here: OnceCell<Vec<u32>>,
     lent: RefCell<Option<Rc<Lent>>>,
+    /// What else they come from.
+    made: Option<(Rc<Pixels>, Making)>,
 }
-keep!(struct Pixels { here, lent });
+keep!(struct Pixels { here, lent, made = None });
 
 impl Pixels {
     pub fn here(pixels: Vec<u32>) -> Pixels {
-        Pixels { here: pixels.into(), lent: RefCell::default() }
+        Pixels { here: pixels.into(), lent: RefCell::default(), made: None }
     }
 
     pub fn lent(lent: Rc<Lent>) -> Pixels {
-        Pixels { here: OnceCell::new(), lent: Some(lent).into() }
+        Pixels { here: OnceCell::new(), lent: Some(lent).into(), made: None }
+    }
+
+    pub fn made(from: Rc<Pixels>, how: Making) -> Pixels {
+        Pixels { here: OnceCell::new(), lent: RefCell::default(), made: Some((from, how)) }
     }
 
     /// To change them, if they aren't the graphics card's.
@@ -151,6 +158,9 @@ impl Pixels {
     /// Waits for the card, if it hasn't finished.
     pub fn get(&self) -> &[u32] {
         self.here.get_or_init(|| {
+            if let Some((from, how)) = &self.made {
+                return how.make(from.get());
+            }
             let Some(l) = self.lent.take() else { return vec![] };
             let Layout { width: w, height: h, .. } = l.memory.layout();
             let mut all = vec![0; w * h];
@@ -169,6 +179,9 @@ impl Pixels {
 
     /// What to wait for before `get` returns at once.
     pub fn unfinished(&self) -> Option<Rc<GraphicsMemory>> {
+        if let Some((from, _)) = self.made.as_ref().filter(|_| self.here.get().is_none()) {
+            return from.unfinished();
+        }
         let lent = self.lent.borrow();
         lent.as_ref().map(|l| &l.memory).filter(|m| !m.is_finished()).cloned()
     }

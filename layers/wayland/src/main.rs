@@ -11,17 +11,22 @@
 //!
 //! One process serves all Wayland apps, so nothing an app does may crash it or
 //! make the compositor drop it.
+mod activation;
 mod clipboard;
 mod cursor;
+mod decoration;
 mod earlier;
 mod gpu;
 mod icon;
 mod output;
 mod positioner;
+mod presentation;
 mod seat;
 mod shell;
 mod surface;
+mod view;
 
+use bw_app::titlebar::Look;
 use bwbus::{map, until_session_ends, Bus, Call, HAND_OVER, STAYS, SYSTEMB};
 use bwos::gpu::RenderDevice;
 use bwos::unix::Watch;
@@ -73,6 +78,10 @@ struct State {
     /// The same, while some of them are still being told.
     coming: Monitors,
     outputs: output::Outputs,
+    /// For apps to put windows of others in front.
+    tokens: Vec<activation::Token>,
+    /// For title bars, with their height.
+    look: Option<(Look, i32)>,
     /// Frame callbacks of things that aren't in a window, such as cursors.
     later: Vec<WlCallback>,
     started: Instant,
@@ -103,6 +112,8 @@ impl State {
             coming: monitors.clone(),
             monitors,
             outputs: Default::default(),
+            tokens: vec![],
+            look: decoration::load(),
             later: vec![],
             started: Instant::now(),
             last_app: 0,

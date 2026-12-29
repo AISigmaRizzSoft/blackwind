@@ -13,7 +13,9 @@
 //!
 //! What the library has read or not sent yet would be lost. It always reads whole requests, since apps send
 //! them that way. If it has something to send that an app doesn't take, there is no update.
-use crate::{clipboard, cursor, gpu, icon, output, positioner, seat, shell, surface};
+use crate::{
+    activation, clipboard, cursor, decoration, gpu, icon, output, positioner, presentation, seat, shell, surface, view,
+};
 use crate::{App, Id, State};
 use bw_abi::{field, In, Keep, Out, State as Written};
 use bwos::unix::replace;
@@ -33,9 +35,15 @@ use wayland_protocols::ext::data_control::v1::server::{
 use wayland_protocols::wp::cursor_shape::v1::server::{
     wp_cursor_shape_device_v1::WpCursorShapeDeviceV1, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
+use wayland_protocols::wp::fractional_scale::v1::server::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
+};
 use wayland_protocols::wp::linux_dmabuf::zv1::server::{
     zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
+use wayland_protocols::wp::presentation_time::server::{
+    wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
 };
 use wayland_protocols::wp::primary_selection::zv1::server::{
     zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
@@ -43,12 +51,23 @@ use wayland_protocols::wp::primary_selection::zv1::server::{
     zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
     zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
 };
+use wayland_protocols::wp::single_pixel_buffer::v1::server::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
+use wayland_protocols::wp::viewporter::server::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
+use wayland_protocols::xdg::activation::v1::server::{
+    xdg_activation_token_v1::XdgActivationTokenV1, xdg_activation_v1::XdgActivationV1,
+};
+use wayland_protocols::xdg::decoration::zv1::server::{
+    zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+};
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::XdgPopup, xdg_positioner::XdgPositioner, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel,
     xdg_wm_base::XdgWmBase,
 };
 use wayland_protocols::xdg::toplevel_icon::v1::server::{
     xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, xdg_toplevel_icon_v1::XdgToplevelIconV1,
+};
+use wayland_protocols::xdg::xdg_output::zv1::server::{
+    zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1::ZxdgOutputV1,
 };
 use wayland_server::backend::{ClientId, GlobalId, ObjectId};
 use wayland_server::protocol::{
@@ -68,8 +87,20 @@ type Res<T> = std::result::Result<T, String>;
 pub type Globals = &'static [(&'static str, fn(&DisplayHandle, usize) -> GlobalId)];
 
 /// Without monitors, which come and go.
-const FIXED: [Globals; 7] =
-    [surface::GLOBALS, shell::GLOBALS, seat::GLOBALS, clipboard::GLOBALS, cursor::GLOBALS, gpu::GLOBALS, icon::GLOBALS];
+const FIXED: [Globals; 12] = [
+    surface::GLOBALS,
+    shell::GLOBALS,
+    seat::GLOBALS,
+    clipboard::GLOBALS,
+    cursor::GLOBALS,
+    gpu::GLOBALS,
+    icon::GLOBALS,
+    view::GLOBALS,
+    output::OTHERS,
+    activation::GLOBALS,
+    presentation::GLOBALS,
+    decoration::GLOBALS,
+];
 
 pub struct Global {
     name: String,
@@ -103,7 +134,12 @@ impl State {
     /// At the start, and what is new after an update.
     pub fn add_missing_globals(&mut self) {
         for (name, _) in FIXED.iter().flat_map(|l| l.iter()) {
-            if self.count_globals(name) == 0 && (*name != gpu::NAME || self.card.is_some()) {
+            let can = match *name {
+                gpu::NAME => self.card.is_some(),
+                decoration::NAME => self.look.is_some(),
+                _ => true,
+            };
+            if can && self.count_globals(name) == 0 {
                 self.add_global(name, 0);
             }
         }
@@ -263,6 +299,19 @@ kinds! {
     WpCursorShapeDeviceV1: cursor::Device,
     XdgToplevelIconManagerV1: (),
     XdgToplevelIconV1: Mutex<icon::Icon>,
+    WpViewporter: (),
+    WpViewport: Id,
+    WpFractionalScaleManagerV1: (),
+    WpFractionalScaleV1: (),
+    WpSinglePixelBufferManagerV1: (),
+    ZxdgOutputManagerV1: (),
+    ZxdgOutputV1: usize,
+    XdgActivationV1: (),
+    XdgActivationTokenV1: Mutex<bool>,
+    ZxdgDecorationManagerV1: (),
+    ZxdgToplevelDecorationV1: Id,
+    WpPresentation: (),
+    WpPresentationFeedback: (),
 }
 
 /// The first object of each app, which is always there.
@@ -481,14 +530,17 @@ impl Session {
 }
 
 macro_rules! fields {
-    ($($field:ident),* $(,)?) => {
+    ($($field:ident $(= $else:expr)?),* $(,)?) => {
         /// What doesn't need special care.
         fn write_fields(s: &State, out: &mut Out) -> Written {
             Written::Map([$((stringify!($field).to_string(), s.$field.write(out))),*].into())
         }
 
         fn read_fields(s: &mut State, state: &Written, from: &mut In) -> Res<()> {
-            $(s.$field = field(state.get(stringify!($field)), stringify!($field), from)?;)*
+            $(s.$field = match state.get(stringify!($field)) {
+                $(None => $else,)?
+                state => field(state, stringify!($field), from)?,
+            };)*
             Ok(())
         }
     };
@@ -508,6 +560,7 @@ fields!(
     coming,
     started,
     last_app,
+    tokens = vec![],
 );
 
 impl Keep for Session {
@@ -524,6 +577,7 @@ impl Keep for Session {
                 ("globals", globals.write(out)),
                 ("apps", apps),
                 ("known", objects::write(&s.outputs.known, out)),
+                ("logical", objects::write(&s.outputs.logical, out)),
                 ("later", objects::write(&s.later, out)),
                 ("fields", write_fields(s, out)),
             ]
@@ -566,6 +620,8 @@ impl Keep for Session {
         }
 
         s.outputs.known = objects::read(part("known")?, from)?;
+        // Earlier versions had none.
+        s.outputs.logical = state.get("logical").map_or(Ok(vec![]), |o| objects::read(o, from))?;
         s.later = objects::read(part("later")?, from)?;
         read_fields(s, part("fields")?, from)?;
         APPS.set(None);

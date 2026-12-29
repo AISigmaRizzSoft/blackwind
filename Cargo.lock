@@ -201,9 +201,11 @@ name = "bw-wayland"
 version = "0.1.0"
 dependencies = [
  "bw-abi",
+ "bw-app",
  "bwbus",
  "bwos",
  "bwwm",
+ "knight",
  "wayland-protocols",
  "wayland-server",
  "xkbcommon",

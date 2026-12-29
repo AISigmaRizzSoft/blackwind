@@ -23,15 +23,30 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
+};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
 };
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
     zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
     zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
     zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+};
+use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
+use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::XdgActivationTokenV1, xdg_activation_v1::XdgActivationV1,
+};
+use wayland_protocols::xdg::decoration::zv1::client::{
+    zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+    zxdg_toplevel_decoration_v1::{Mode, ZxdgToplevelDecorationV1},
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_popup::XdgPopup, xdg_positioner::*, xdg_surface, xdg_surface::XdgSurface, xdg_toplevel::*,
@@ -132,6 +147,9 @@ ignore!(WlBuffer, WlCallback, WlCompositor, WlDataDeviceManager, WlDataOffer, Wl
 ignore!(WlOutput, WlPointer, WlRegion, WlSeat, WlShm, WlShmPool, WlSubcompositor, WlSubsurface, WlSurface);
 ignore!(WpCursorShapeDeviceV1, WpCursorShapeManagerV1, ZwpPrimarySelectionDeviceManagerV1);
 ignore!(ZwpPrimarySelectionOfferV1, ZwpPrimarySelectionSourceV1);
+ignore!(WpFractionalScaleManagerV1, WpFractionalScaleV1, WpPresentation, WpPresentationFeedback);
+ignore!(WpSinglePixelBufferManagerV1, WpViewport, WpViewporter, XdgActivationV1, XdgActivationTokenV1);
+ignore!(ZxdgDecorationManagerV1, ZxdgToplevelDecorationV1);
 ignore!(XdgPopup, XdgPositioner, XdgToplevel, XdgWmBase);
 
 /// Returns how many requests it got through before it was thrown out.
@@ -148,6 +166,15 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let _output: WlOutput = globals.bind(&q, 1..=4, ())?;
     let primary: ZwpPrimarySelectionDeviceManagerV1 = globals.bind(&q, 1..=1, ())?;
     let shapes: WpCursorShapeManagerV1 = globals.bind(&q, 1..=1, ())?;
+    let viewporter: WpViewporter = globals.bind(&q, 1..=1, ())?;
+    let colors: WpSinglePixelBufferManagerV1 = globals.bind(&q, 1..=1, ())?;
+    let scales: WpFractionalScaleManagerV1 = globals.bind(&q, 1..=1, ())?;
+    let presentation: WpPresentation = globals.bind(&q, 1..=2, ())?;
+    let activation: XdgActivationV1 = globals.bind(&q, 1..=1, ())?;
+    // Not there without fonts.
+    let decorations: Option<ZxdgDecorationManagerV1> = globals.bind(&q, 1..=2, ()).ok();
+    let mut decorated: Vec<ZxdgToplevelDecorationV1> = vec![];
+    let mut views: Vec<(WlSurface, WpViewport)> = vec![];
     let pointer = seat.get_pointer(&q, ());
     let shape = shapes.get_pointer(&pointer, &q, ());
     let _keyboard = seat.get_keyboard(&q, ());
@@ -168,7 +195,7 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let careless = [3, 40, 400, 4000][r.below(4)];
     for n in 0..3000 {
         let slip = r.below(careless) == 0;
-        match r.below(34) {
+        match r.below(44) {
             0 | 1 => surfaces.push(compositor.create_surface(&q, ())),
             2 | 3 => {
                 // The usual way to a window.
@@ -347,6 +374,64 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
                 if r.below(3) == 0 {
                     // In use, perhaps.
                     buffers.pop().inspect(|b| b.destroy());
+                }
+            }
+            34 | 35 => {
+                let s = if slip { r.pick(&surfaces) } else { Some(compositor.create_surface(&q, ())) };
+                let Some(s) = s else { continue };
+                views.push((s.clone(), viewporter.get_viewport(&s, &q, ())));
+                scales.get_fractional_scale(&s, &q, ());
+                surfaces.push(s);
+            }
+            36..=38 => {
+                let Some((s, v)) = r.pick(&views) else { continue };
+                let mut n = || if slip { r.number() } else { 1 + r.below(300) as i32 };
+                v.set_destination(n(), n());
+                let part = [n(), n(), n(), n()].map(|n| if slip { n as f64 } else { (n as f64 / 300.0).max(0.1) });
+                v.set_source(part[0] / 2.0, part[1] / 2.0, part[2] / 2.0, part[3] / 2.0);
+                presentation.feedback(&s, &q, ());
+                match r.below(6) {
+                    0 => v.set_source(-1.0, -1.0, -1.0, -1.0),
+                    1 if slip => v.set_destination(-1, -1),
+                    2 if slip => v.destroy(),
+                    _ => {}
+                }
+                if let Some(b) = r.pick(&buffers).filter(|_| r.below(3) > 0) {
+                    s.attach(Some(&b), 0, 0);
+                }
+                s.commit();
+            }
+            39 => {
+                let mut n = || r.number() as u32;
+                buffers.push(colors.create_u32_rgba_buffer(n(), n(), n(), n(), &q, ()));
+            }
+            40 => {
+                let token = activation.get_activation_token(&q, ());
+                (0..if slip { 2 } else { 1 }).for_each(|_| token.commit());
+                token.destroy();
+                if let Some(s) = r.pick(&surfaces) {
+                    presentation.feedback(&s, &q, ());
+                    activation.activate("x".repeat(r.below(300)), &s);
+                }
+            }
+            41 => {
+                let Some(top) = r.pick(&tops).filter(|_| decorations.is_some()) else { continue };
+                // Before the others, if this is a careful one.
+                if !slip {
+                    decorated.drain(..).for_each(|d| d.destroy());
+                }
+                decorated.extend(decorations.as_ref().map(|d| d.get_toplevel_decoration(&top, &q, ())));
+            }
+            42 | 43 => {
+                let Some(d) = r.pick(&decorated) else { continue };
+                match r.below(4) {
+                    0 => d.unset_mode(),
+                    1 => d.set_mode(Mode::ClientSide),
+                    2 => d.set_mode(Mode::ServerSide),
+                    _ => {
+                        d.destroy();
+                        decorated.retain(|o| *o != d);
+                    }
                 }
             }
             26 | 27 => drop(queue.roundtrip(&mut Quiet).map_err(|_| n)),

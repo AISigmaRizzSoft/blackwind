@@ -1,0 +1,12 @@
+# What Wayland apps can ask for beyond the basics. The app checks most of it itself.
+session: ../sessions/extras-wayland.yaml
+steps:
+  - wait-focus: Checked
+  - expect-screen: shown
+  # The parts of pictures and their sizes stay the same.
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - expect-screen: shown
+  - close: Checked
+  - wait-no-window: Checked
+  - wait-program: {name: wayland, state: ready}

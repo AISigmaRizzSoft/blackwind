@@ -53,6 +53,8 @@ pub struct Seat {
     pointer_on: Option<(Id, i32, i32)>,
     buttons: BTreeSet<u32>,
     last_serial: u32,
+    /// The window whose title bar the pointer is on, and where on that.
+    pub on_bar: Option<(Id, i32, i32)>,
     told: Vec<Told>,
 }
 
@@ -108,6 +110,7 @@ impl Seat {
             pointer_on: None,
             buttons: BTreeSet::new(),
             last_serial: 0,
+            on_bar: None,
             told: vec![],
         })
     }
@@ -261,6 +264,12 @@ impl State {
     pub fn pointer_moved(&mut self, window: Id, x: i32, y: i32) {
         let Some(area) = self.windows.get(&window).map(|w| w.area) else { return };
         let (x, y) = (x + area.x, y + area.y);
+        if self.seat.buttons.is_empty() {
+            if self.point_at_bar(window, x, y) {
+                return self.leave_pointer();
+            }
+            self.leave_bar();
+        }
         let parts = self.parts(window);
         // While a button is held, everything goes where it was pressed.
         let held = self.seat.pointer_on.filter(|_| !self.seat.buttons.is_empty());
@@ -361,10 +370,14 @@ impl State {
         // The compositor only takes the pointer away from a held button when it
         // starts a move or resize. The release won't come.
         self.seat.buttons.clear();
+        self.leave_bar();
         self.leave_pointer();
     }
 
     pub fn button(&mut self, button: u32, pressed: bool) {
+        if self.seat.on_bar.is_some() {
+            return self.press_bar(button, pressed);
+        }
         // evdev codes for left, middle and right.
         let Some(code) = [0x110, 0x112, 0x111].get(button.wrapping_sub(1) as usize).copied() else { return };
         if if pressed { !self.seat.buttons.insert(code) } else { !self.seat.buttons.remove(&code) } {

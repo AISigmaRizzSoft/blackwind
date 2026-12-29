@@ -5,14 +5,19 @@
 //!
 //! Pixels are copied out of the app's memory as soon as they are committed.
 //! After that the app can do what it likes with its buffer.
-use crate::earlier::{attached, object, objects, Globals};
+use crate::earlier::{attached, maybe, object, objects, Globals};
 use crate::gpu::{buffer_gone, Card, Pixels};
+use crate::presentation::discard;
+use crate::view::{Making, View};
 use crate::{App, Id, State};
 use bw_abi::keep;
 use bwos::unix::AppMemory;
 use bwwm::MAX_SIZE;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_v1::WpFractionalScaleV1;
+use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::WpPresentationFeedback;
+use wayland_protocols::wp::viewporter::server::wp_viewport::WpViewport;
 use wayland_server::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_callback::{self, WlCallback},
@@ -35,6 +40,7 @@ const MAX_SUBSURFACES: usize = 256;
 const MAX_RECTS: usize = 1024;
 /// Pixels one app may have in all its surfaces: 1 GiB.
 const MAX_PIXELS: usize = 256 << 20;
+const TOO_MANY: &str = "too many pixels in use";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -129,18 +135,19 @@ pub struct Content {
     /// The client transform represented by `pixels`.
     transform: Transform,
     scale: i32,
+    view: View,
     buffer_w: i32,
     buffer_h: i32,
-    /// Full-resolution buffer pixels retained so a scale or transform-only
-    /// commit can reinterpret the current contents after the client releases it.
+    /// Full-resolution buffer pixels retained so a commit of only a
+    /// scale, transform or view can reinterpret the current contents after the client releases it.
     raw: Option<Rc<Pixels>>,
     /// Ignore the top byte of each pixel.
     pub opaque: bool,
     pub pixels: Rc<Pixels>,
 }
-keep!(struct Content { w, h, transform with turned, scale, buffer_w, buffer_h, raw, opaque, pixels });
+keep!(struct Content { w, h, transform with turned, scale, buffer_w, buffer_h, raw, opaque, pixels, view = View::default() });
 
-mod turned {
+pub mod turned {
     use super::Transform;
     use bw_abi::{In, Keep, Out, State};
 
@@ -162,7 +169,7 @@ impl Content {
 
 /// Changes that take effect together.
 #[derive(Default)]
-struct Changes {
+pub struct Changes {
     content: Option<Option<Content>>,
     input: Option<Option<Region>>,
     /// Pixels the client promises are opaque, in surface coordinates.
@@ -170,8 +177,9 @@ struct Changes {
     /// Buffer origin in surface-local coordinates.
     offset: Option<(i32, i32)>,
     frames: Vec<WlCallback>,
+    pub feedback: Vec<WpPresentationFeedback>,
 }
-keep!(struct Changes { content, input, opaque, offset, frames with objects });
+keep!(struct Changes { content, input, opaque, offset, frames with objects, feedback with objects = vec![] });
 
 impl Changes {
     fn add(&mut self, newer: Changes) {
@@ -180,6 +188,7 @@ impl Changes {
         self.opaque = newer.opaque.or(self.opaque.take());
         self.offset = newer.offset.or(self.offset.take());
         self.frames.extend(newer.frames);
+        self.feedback.extend(newer.feedback);
     }
 }
 
@@ -209,6 +218,8 @@ pub struct Surface {
     /// Where the current buffer begins in surface-local coordinates.
     content_at: (i32, i32),
     pub frames: Vec<WlCallback>,
+    /// Asks when the content that is there now is on screen.
+    pub feedback: Vec<WpPresentationFeedback>,
     /// A picture was replaced before the graphics card had finished it.
     pub hurry: bool,
     /// Subsurfaces from back to front, with their positions. Includes the
@@ -225,14 +236,19 @@ pub struct Surface {
     damage: Option<Rect>,
     next_scale: i32,
     next_transform: Transform,
-    pending: Changes,
+    pub next_view: View,
+    pub pending: Changes,
     /// Committed, but waiting for the parent's commit.
     cached: Option<Changes>,
+    pub viewport: Option<WpViewport>,
+    pub fractional: Option<WpFractionalScaleV1>,
 }
 keep!(
     struct Surface {
         resource with object, role, content, input, opaque, content_at, frames with objects, hurry, stack, next_stack,
         buffer with attached, pending_offset, damage, next_scale, next_transform with turned, pending, cached,
+        feedback with objects = vec![], next_view = View::default(), viewport with maybe = None,
+        fractional with maybe = None,
     }
 );
 
@@ -255,11 +271,14 @@ enum Origin {
     Pool(Arc<Pool>, i32, i32),
     /// What `Card` knows by this number.
     Card(u32),
+    /// A single pixel
+    Color(u32),
 }
 keep!(
     enum Origin {
         Pool(pool, offset, stride),
         Card(number),
+        Color(color),
     }
 );
 
@@ -284,6 +303,10 @@ impl BufferInfo {
         BufferInfo { from: Origin::Card(number), w, h, opaque }
     }
 
+    pub fn of_color(color: u32) -> BufferInfo {
+        BufferInfo { from: Origin::Color(color), w: 1, h: 1, opaque: color >> 24 == 255 }
+    }
+
     /// Bring what a surface shows up to date where it has changed, and return
     /// where that was. None if this needs everything.
     fn read_part(
@@ -291,15 +314,11 @@ impl BufferInfo {
         buffer: &WlBuffer,
         old: &mut Content,
         damage: Rect,
-        transform: Transform,
+        making: &Making,
     ) -> std::io::Result<Option<Rect>> {
         let Origin::Pool(pool, offset, stride) = &self.from else { return Ok(None) };
-        if transform != Transform::Normal {
-            return Ok(None);
-        }
         let whole = Rect { x: 0, y: 0, w: self.w, h: self.h };
-        if old.transform != transform
-            || old.scale != 1
+        if !making.is_plain()
             || old.raw.is_some()
             || (old.buffer_w, old.buffer_h) != (self.w, self.h)
             || (old.w, old.h, old.opaque) != (self.w, self.h, self.opaque)
@@ -340,13 +359,7 @@ impl BufferInfo {
     }
 
     /// Shared memory is copied at once, and given back.
-    fn read(
-        &self,
-        buffer: &WlBuffer,
-        card: Option<&Card>,
-        scale: i32,
-        transform: Transform,
-    ) -> std::io::Result<Content> {
+    fn read(&self, buffer: &WlBuffer, card: Option<&Card>, making: Making) -> std::io::Result<Content> {
         let (w, h) = (self.w as usize, self.h as usize);
         let raw = match &self.from {
             Origin::Pool(pool, offset, stride) => {
@@ -356,31 +369,20 @@ impl BufferInfo {
                 buffer.release();
                 Rc::new(Pixels::here(shrink(all, w, h, stride, 1)))
             }
+            Origin::Color(color) => {
+                buffer.release();
+                Rc::new(Pixels::here(vec![*color]))
+            }
             Origin::Card(n) => {
                 let memory = card.and_then(|c| c.lend(*n, buffer)).ok_or(std::io::ErrorKind::NotFound)?;
                 Rc::new(Pixels::lent(memory))
             }
         };
-        Ok(present(raw, self.w, self.h, scale, transform, self.opaque))
+        Ok(present(raw, making, self.opaque))
     }
 }
 
-/// A client says it already applied this transform. The compositor must undo it.
-fn inverse(transform: Transform) -> Transform {
-    match transform {
-        Transform::Normal => Transform::Normal,
-        Transform::_90 => Transform::_270,
-        Transform::_180 => Transform::_180,
-        Transform::_270 => Transform::_90,
-        Transform::Flipped => Transform::Flipped,
-        Transform::Flipped90 => Transform::Flipped90,
-        Transform::Flipped180 => Transform::Flipped180,
-        Transform::Flipped270 => Transform::Flipped270,
-        _ => Transform::Normal,
-    }
-}
-
-fn transform_pixels(source: &[u32], width: usize, height: usize, transform: Transform) -> Vec<u32> {
+pub fn transform_pixels(source: &[u32], width: usize, height: usize, transform: Transform) -> Vec<u32> {
     let swaps = matches!(transform, Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270);
     let (to_width, to_height) = if swaps { (height, width) } else { (width, height) };
     let mut to = vec![0; to_width * to_height];
@@ -403,41 +405,25 @@ fn transform_pixels(source: &[u32], width: usize, height: usize, transform: Tran
     to
 }
 
-fn present(raw: Rc<Pixels>, buffer_w: i32, buffer_h: i32, scale: i32, transform: Transform, opaque: bool) -> Content {
-    let (width, height) = (buffer_w as usize / scale as usize, buffer_h as usize / scale as usize);
-    let source = if scale == 1 {
-        raw.clone()
-    } else {
-        Rc::new(Pixels::here(shrink(
-            raw.get().to_vec(),
-            buffer_w as usize,
-            buffer_h as usize,
-            buffer_w as usize,
-            scale as usize,
-        )))
+/// The pixels are only made once they are needed.
+fn present(raw: Rc<Pixels>, making: Making, opaque: bool) -> Content {
+    let ((buffer_w, buffer_h), (w, h)) = (making.buffer, making.size);
+    let (transform, scale, view) = (making.transform, making.scale, making.view);
+    let (pixels, raw) = match making.is_plain() {
+        true => (raw, None),
+        false => (Rc::new(Pixels::made(raw.clone(), making)), Some(raw)),
     };
-    let (w, h, pixels, raw) = if transform == Transform::Normal {
-        (width as i32, height as i32, source, (scale != 1).then_some(raw))
-    } else {
-        let relative = inverse(transform);
-        let swaps = matches!(relative, Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270);
-        let (w, h) = if swaps { (height, width) } else { (width, height) };
-        let pixels = transform_pixels(source.get(), width, height, relative);
-        (w as i32, h as i32, Rc::new(Pixels::here(pixels)), Some(raw))
-    };
-    Content { w, h, transform, scale, buffer_w, buffer_h, raw, opaque, pixels }
+    Content { w, h, transform, scale, view, buffer_w, buffer_h, raw, opaque, pixels }
 }
 
-fn reinterpret(content: &Content, scale: i32, transform: Transform) -> Content {
-    present(
-        content.raw.clone().unwrap_or_else(|| content.pixels.clone()),
-        content.buffer_w,
-        content.buffer_h,
-        scale,
-        transform,
-        content.opaque,
-    )
+impl Content {
+    /// How much an app uses for this.
+    fn used(&self) -> usize {
+        let buffer = self.buffer_w as usize * self.buffer_h as usize;
+        buffer + if self.raw.is_some() { self.w as usize * self.h as usize } else { 0 }
+    }
 }
+
 /// Put one premultiplied color over another.
 fn over(top: u32, under: u32) -> u32 {
     let a = 255 - (top >> 24);
@@ -538,13 +524,19 @@ impl State {
         Some(all)
     }
 
-    /// Put a window together. The result is `area.w * area.h` pixels, and
+    /// Put a window together, and perhaps something of ours at some place. The result is `area.w * area.h` pixels, and
     /// whether any of it is see-through.
-    pub fn compose(&self, parts: &[(Id, i32, i32)], area: Rect) -> (Vec<u32>, bool) {
+    pub fn compose(&self, parts: &[(Id, i32, i32)], area: Rect, ours: Option<(&[u32], Rect)>) -> (Vec<u32>, bool) {
         let mut out = vec![0; (area.w * area.h) as usize];
         for (id, x, y) in parts {
             if let Some(c) = &self.surfaces[id].content {
                 blend(c, self.surfaces[id].opaque.as_ref(), self.surfaces[id].content_at, *x, *y, area, &mut out);
+            }
+        }
+        if let Some((pixels, at, r)) = ours.and_then(|(pixels, at)| Some((pixels, at, at.overlap(&area)?))) {
+            for y in r.y..r.bottom() {
+                let from = &pixels[((y - at.y) * at.w + r.x - at.x) as usize..][..r.w as usize];
+                out[((y - area.y) * area.w + r.x - area.x) as usize..][..r.w as usize].copy_from_slice(from);
             }
         }
         let alpha = out.iter().fold(u32::MAX, |a, p| a & p) >> 24 != 255;
@@ -600,10 +592,21 @@ impl State {
         false
     }
 
+    /// Pixels that the app of a surface has in all of its surfaces.
+    fn used_by(&self, id: Id) -> usize {
+        let owner = App::of(&self.surfaces[&id].resource);
+        let theirs = self.surfaces.values().filter(|s| App::of(&s.resource) == owner);
+        let held = |s: &'_ Surface| {
+            let cached = s.cached.as_ref().and_then(|c| c.content.as_ref()?.as_ref());
+            s.content.iter().chain(cached).map(Content::used).sum::<usize>()
+        };
+        theirs.map(held).sum()
+    }
+
     fn commit(&mut self, id: Id) {
         let Some(s) = self.surfaces.get_mut(&id) else { return };
         let mut changes = std::mem::take(&mut s.pending);
-        let (resource, scale, transform) = (s.resource.clone(), s.next_scale, s.next_transform);
+        let (scale, transform, view) = (s.next_scale, s.next_transform, s.next_view);
         let offset = s.pending_offset.take();
         let has_buffer = s.buffer.is_some();
         if has_buffer || offset.is_some() {
@@ -619,46 +622,44 @@ impl State {
                     Some(content) => content.as_ref(),
                     None => s.content.as_ref(),
                 };
-                if let Some(content) = current.filter(|c| c.transform != transform || c.scale != scale) {
-                    changes.content = Some(Some(reinterpret(content, scale, transform)));
+                let differs = |c: &&Content| (c.transform, c.scale, c.view) != (transform, scale, view);
+                if let Some(c) = current.filter(differs) {
+                    let making = match Making::new((c.buffer_w, c.buffer_h), scale, transform, view) {
+                        Ok(making) => making,
+                        Err(wrong) => return s.complain(wrong),
+                    };
+                    let new = present(c.raw.clone().unwrap_or_else(|| c.pixels.clone()), making, c.opaque);
+                    if self.used_by(id) + new.used() > MAX_PIXELS {
+                        return self.surfaces[&id].resource.post_error(wl_shm::Error::InvalidFd, TOO_MANY);
+                    }
+                    changes.content = Some(Some(new));
                 }
             }
             Some(None) => changes.content = Some(None),
             Some(Some(buffer)) => {
                 let Some(info) = buffer.data::<BufferInfo>() else { return };
-                if info.w % scale != 0 || info.h % scale != 0 {
-                    return resource
-                        .post_error(wl_surface::Error::InvalidSize, "buffer size is not a multiple of its scale");
-                }
-                let owner = App::of(&resource);
-                let theirs = self.surfaces.values().filter(|s| App::of(&s.resource) == owner);
-                let used: usize = theirs
-                    .filter_map(|s| s.content.as_ref())
-                    .map(|c| {
-                        (c.buffer_w as usize * c.buffer_h as usize)
-                            + if c.raw.is_some() { c.w as usize * c.h as usize } else { 0 }
-                    })
-                    .sum();
-                let buffer_pixels = info.w as usize * info.h as usize;
-                let surface_pixels = (info.w / scale) as usize * (info.h / scale) as usize;
-                let extra = if scale != 1 || transform != Transform::Normal { surface_pixels } else { 0 };
-                if used + buffer_pixels + extra > MAX_PIXELS {
-                    return buffer.post_error(wl_shm::Error::InvalidFd, "too many pixels in use");
+                let making = match Making::new((info.w, info.h), scale, transform, view) {
+                    Ok(making) => making,
+                    Err(wrong) => return s.complain(wrong),
+                };
+                let extra = if making.is_plain() { 0 } else { making.size.0 as usize * making.size.1 as usize };
+                if self.used_by(id) + info.w as usize * info.h as usize + extra > MAX_PIXELS {
+                    return buffer.post_error(wl_shm::Error::InvalidFd, TOO_MANY);
                 }
                 // Damage rectangles can be patched directly only when surface
-                // and buffer coordinates are the same. Scaled or transformed
+                // and buffer coordinates are the same. Other
                 // buffers take the full-read path, which is correct regardless
                 // of the coordinate space used by the damage request.
-                let at_once = scale == 1 && transform == Transform::Normal && !self.waits_for_parent(id);
+                let at_once = making.is_plain() && !self.waits_for_parent(id);
                 let s = self.surfaces.get_mut(&id).unwrap();
                 let content = s.content.as_mut().filter(|_| at_once && s.cached.is_none());
                 let result = match (content, damage) {
-                    (Some(c), Some(d)) => info.read_part(&buffer, c, d, transform),
+                    (Some(c), Some(d)) => info.read_part(&buffer, c, d, &making),
                     _ => Ok(None),
                 };
                 let result = result.and_then(|part| match part {
                     Some(_) => Ok((part, None)),
-                    None => Ok((None, Some(Some(info.read(&buffer, self.card.as_ref(), scale, transform)?)))),
+                    None => Ok((None, Some(Some(info.read(&buffer, self.card.as_ref(), making)?)))),
                 });
                 match result {
                     Ok(new) => (painted, changes.content) = new,
@@ -668,7 +669,9 @@ impl State {
         }
         if self.waits_for_parent(id) {
             let s = self.surfaces.get_mut(&id).unwrap();
-            s.cached.get_or_insert_default().add(changes);
+            let cached = s.cached.get_or_insert_default();
+            discard(&mut cached.feedback);
+            cached.add(changes);
             return;
         }
         let redraw = self.apply(id, changes);
@@ -704,6 +707,8 @@ impl State {
             s.content_at = offset;
         }
         s.frames.extend(earlier.frames);
+        discard(&mut s.feedback);
+        s.feedback = earlier.feedback;
         if let Some(stack) = s.next_stack.take() {
             redraw |= stack != s.stack;
             s.stack = stack;
@@ -724,6 +729,7 @@ impl State {
             self.window_changed(root, redraw);
         } else if let Some(s) = self.surfaces.get_mut(&id) {
             self.later.append(&mut s.frames);
+            discard(&mut s.feedback);
             if redraw && self.cursor.is_some_and(|c| c.0 == id) {
                 self.draw_cursor();
             }
@@ -759,7 +765,10 @@ impl State {
         self.remove_window(id);
         self.cursor.take_if(|c| c.0 == id);
         self.detach(id);
-        if let Some(s) = self.surfaces.remove(&id) {
+        if let Some(mut s) = self.surfaces.remove(&id) {
+            discard(&mut s.feedback);
+            discard(&mut s.pending.feedback);
+            s.cached.iter_mut().for_each(|c| discard(&mut c.feedback));
             // Its subsurfaces are on their own now, and invisible.
             for (child, ..) in s.stack.iter().chain(s.next_stack.iter().flatten()) {
                 if let Some(c) = self.surfaces.get_mut(child) {
@@ -820,8 +829,12 @@ impl Dispatch<WlCompositor, ()> for State {
                     damage: None,
                     next_scale: 1,
                     next_transform: Transform::Normal,
+                    next_view: View::default(),
                     pending: Changes::default(),
                     cached: None,
+                    feedback: vec![],
+                    viewport: None,
+                    fractional: None,
                 };
                 state.surfaces.insert(n, surface);
             }

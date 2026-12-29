@@ -39,6 +39,8 @@ pub struct TitleBar {
     pressed: Option<Instant>,
     /// Whether the button that is down went down here.
     holds: bool,
+    /// As it was last drawn
+    width: i32,
 }
 
 impl TitleBar {
@@ -81,7 +83,7 @@ impl TitleBar {
         let root = ui.root();
         ui.add(root, bar);
         let height = height.unwrap_or_else(|| ui.height_for(400.0).ceil() as i32).clamp(1, 200);
-        TitleBar { ui, title: label, buttons, height, pressed: None, holds: false }
+        TitleBar { ui, title: label, buttons, height, pressed: None, holds: false, width: 0 }
     }
 
     pub fn holds(&self) -> bool {
@@ -111,6 +113,10 @@ impl TitleBar {
             Some((x, y)) => Event::PointerMove { x: x as f32, y: y as f32 },
             None => Event::PointerLeave,
         });
+        // Without this, it doesn't know that something looks different.
+        if self.width > 0 {
+            self.ui.layout(self.width as f32, self.height as f32);
+        }
     }
 
     /// Whether a point is on one of the buttons.
@@ -142,6 +148,7 @@ impl TitleBar {
 
     /// Draw at this width, `width * height` pixels.
     pub fn draw(&mut self, width: i32, active: bool) -> Vec<u32> {
+        self.width = width;
         self.ui.event(Event::WindowFocus(active));
         self.ui.layout(width as f32, self.height as f32);
         let mut bar = vec![0; (width * self.height) as usize];

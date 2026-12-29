@@ -1,0 +1,60 @@
+# A Wayland app that would rather not draw a title bar gets ours.
+session: ../sessions/framed-wayland.yaml
+steps:
+  - wait-focus: Framed
+  - expect-screen: opened
+  # Its menu opens where the pointer is.
+  - move: [300, 200]
+  - click: left
+  - expect-screen: menu
+  # The title bar takes the pointer, and the menu away.
+  - move: [394, 119]
+  - expect-screen: menu-and-button
+  - press: left
+  - expect-screen: pressed
+  - release: left
+  - expect-screen: maximized
+  # After an update too.
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - expect-screen: maximized
+  # Twice on the bar, for the size from before.
+  - move: [300, 16]
+  - click: left
+  - pause: 100
+  - click: left
+  - expect-screen: restored
+  # By its title bar.
+  - move: [280, 119]
+  - press: left
+  - wait-drag: Framed
+  - move: [180, 49]
+  - release: left
+  - expect-screen: moved
+  # It draws one itself, or that is what it says.
+  - move: [200, 130]
+  - click: right
+  - expect-screen: without
+  - click: left
+  - expect-screen: menu-without
+  - click: left
+  - expect-screen: without
+  - click: right
+  - expect-screen: moved
+  # By its corner.
+  - move: [344, 230]
+  - press: left
+  - wait-drag: Framed
+  - move: [444, 280]
+  - release: left
+  - expect-screen: larger
+  # The whole screen has no room for one.
+  - move: [200, 130]
+  - click: middle
+  - expect-screen: whole
+  - click: middle
+  - expect-screen: larger
+  - move: [422, 49]
+  - click: left
+  - wait-no-window: Framed
+  - wait-program: {name: wayland, state: ready}

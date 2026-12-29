@@ -26,6 +26,7 @@ programs:
     args: [blackwind-0]
     after: [compositor]
     grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
   x11:
     run: bw-x11
     args: [":59"]

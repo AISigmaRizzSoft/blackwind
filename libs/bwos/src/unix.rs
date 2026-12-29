@@ -50,6 +50,14 @@ pub fn fd_of(source: &dyn crate::Source) -> RawFd {
     source.raw()
 }
 
+/// What the system's steady clock (`CLOCK_MONOTONIC`) says, to compare with other programs.
+pub fn uptime() -> std::time::Duration {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // Can't fail, as every Linux has that clock.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
 /// Whether there is such a descriptor.
 pub fn is_open(fd: RawFd) -> bool {
     unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }

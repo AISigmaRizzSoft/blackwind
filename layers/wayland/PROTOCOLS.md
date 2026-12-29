@@ -21,6 +21,13 @@ implemented. Source links point to the implementation in this directory.
 | `zwp_linux_dmabuf_v1` | 4 | Partial | Imports supported one-plane, linear GPU buffers and advertises feedback. See [`src/gpu.rs`](src/gpu.rs). |
 | `wp_cursor_shape_manager_v1` | 1 | Partial | Pointer cursor shapes; tablet cursor devices have no tablet capability. See [`src/cursor.rs`](src/cursor.rs). |
 | `xdg_toplevel_icon_manager_v1` | 1 | Partial | Pictures for single windows; names are ignored. See [`src/icon.rs`](src/icon.rs). |
+| `wp_viewporter` | 1 | Supported | Cropping and scaling of surfaces, done by the processor. See [`src/view.rs`](src/view.rs). |
+| `wp_single_pixel_buffer_manager_v1` | 1 | Supported | Buffers of one color, with 8 bits for each channel. |
+| `wp_fractional_scale_manager_v1` | 1 | Supported | Always says 1, the scale of all BlackWind monitors so far. |
+| `zxdg_output_manager_v1` | 3 | Supported | Place, size and name of monitors. The same as in `wl_output`, as the scale is 1. |
+| `zxdg_decoration_manager_v1` | 2 | Supported | Our title bars for apps that want them. Only with fonts installed. See [`src/decoration.rs`](src/decoration.rs). |
+| `xdg_activation_v1` | 1 | Partial | An app in use lets another Wayland app come to the front. See [`src/activation.rs`](src/activation.rs). |
+| `wp_presentation` | 2 | Partial | When pictures were seen, but not how often the monitor shows new ones. See [`src/presentation.rs`](src/presentation.rs). |
 
 ## Implemented behavior
 
@@ -38,6 +45,10 @@ implemented. Source links point to the implementation in this directory.
   content. Transform or scale changes committed without attaching a new buffer re-render it.
   Incremental damage updates are used only when surface and buffer coordinates match; other cases
   take a full-buffer read.
+- `wp_viewport` crops and scales after the buffer's scale and transform. Several pixels that become one are averaged, and
+  those between two are blended. Sources that aren't whole pixels work, too. Destinations are limited to the size that
+  buffers may have. A surface that is really cropped or scaled can't go to the screen without a copy, and its pixels are
+  made once its window is drawn, so that nobody waits for the graphics card.
 - Surface offsets apply to committed content. For `wl_surface` versions 1–4, attach offsets are
   supported; version 5 rejects nonzero attach offsets and uses the `offset` request.
 - Input-region bounds account for ordered additions and subtractions, clipped to current surface
@@ -55,6 +66,18 @@ implemented. Source links point to the implementation in this directory.
 - Popup placement uses the xdg-positioner size, anchor, gravity, constraint adjustments, and
   offset. Popups are tied to a parent window.
 - Window move/resize requests are routed through BlackWind's compositor policy.
+
+### Title bars, activation and presentation
+
+- With `xdg-decoration`, apps that don't say what they want or ask for the server's side get a title bar from us. Those
+  that ask for their own keep it. Full screen windows have none. Sizes, limits and popup places that an app sees are
+  about its own part, without the title bar. Destroying a toplevel before its decoration is tolerated.
+- `xdg-activation` tokens only work if the app that asked for them had the keyboard at that moment, once, and for a
+  minute. Others are handed out as well, but do nothing. The compositor has the last word: it doesn't take the keyboard
+  away from an app of another layer, such as an X11 one. App ids, serials and surfaces of a token are ignored.
+- `wp_presentation` reports the time at which the layer hears that the picture is on screen, in `CLOCK_MONOTONIC`, and
+  the monitor. The refresh interval and counter are 0 and no flags are set, since the layer doesn't know them. Pictures
+  that were replaced before they were drawn, or that belong to a cursor or a hidden window, are discarded.
 
 ### Input and outputs
 
@@ -96,8 +119,8 @@ support is listed for reference; partial support remains tracked in the sections
 
 #### Stable
 
-- [ ] `wp_presentation` (`presentation-time`) — presentation feedback and timing.
-- [ ] `wp_viewporter` (`viewporter`) — source and destination rectangles for surface buffers.
+- [x] `wp_presentation` (`presentation-time`) — presentation feedback and timing.
+- [x] `wp_viewporter` (`viewporter`) — source and destination rectangles for surface buffers.
 - [x] `zwp_linux_dmabuf_v1` (`linux-dmabuf`) — implemented with the limitations described above.
 - [x] `xdg_wm_base` (`xdg-shell`) — implemented with the limitations described above.
 - [ ] `zwp_tablet_manager_v2` (`tablet`) — tablet tools, pads, and tablet-seat input.
@@ -119,12 +142,12 @@ support is listed for reference; partial support remains tracked in the sections
 - [ ] `ext_transient_seat_manager_v1` (`ext-transient-seat`) — temporary input seats.
 - [ ] `ext_workspace_manager_v1` (`ext-workspace`) — workspace enumeration and control.
 - [ ] `wp_fifo_manager_v1` (`fifo`) — paced surface commits.
-- [ ] `wp_fractional_scale_manager_v1` (`fractional-scale`) — fractional output scale and preferred buffer scale.
+- [x] `wp_fractional_scale_manager_v1` (`fractional-scale`) — fractional output scale and preferred buffer scale.
 - [ ] `wp_linux_drm_syncobj_manager_v1` (`linux-drm-syncobj`) — explicit synchronization with DRM sync objects.
 - [ ] `wp_security_context_manager_v1` (`security-context`) — restricted client connection setup.
-- [ ] `wp_single_pixel_buffer_manager_v1` (`single-pixel-buffer`) — single-color buffers.
+- [x] `wp_single_pixel_buffer_manager_v1` (`single-pixel-buffer`) — single-color buffers.
 - [ ] `wp_tearing_control_manager_v1` (`tearing-control`) — per-surface tearing presentation hint.
-- [ ] `xdg_activation_v1` (`xdg-activation`) — user-interaction tokens for activating surfaces.
+- [x] `xdg_activation_v1` (`xdg-activation`) — user-interaction tokens for activating surfaces.
 - [ ] `xdg_dialog_v1` (`xdg-dialog`) — dialog metadata and modal relationships.
 - [ ] `xdg_system_bell_v1` (`xdg-system-bell`) — system bell requests.
 - [ ] `xdg_toplevel_drag_manager_v1` (`xdg-toplevel-drag`) — dragging toplevels between surfaces.
@@ -146,21 +169,22 @@ support is listed for reference; partial support remains tracked in the sections
 - [ ] `zwp_relative_pointer_manager_v1` (`relative-pointer`) — unaccelerated relative pointer motion.
 - [ ] `zwp_tablet_manager_v2` (`tablet`) — tracked under Stable above; XML is also retained in the legacy directory.
 - [ ] `zwp_text_input_manager_v3` (`text-input`) — client text-input and IME interaction.
-- [ ] `zxdg_decoration_manager_v1` (`xdg-decoration`) — client/server-side decoration negotiation.
+- [x] `zxdg_decoration_manager_v1` (`xdg-decoration`) — client/server-side decoration negotiation.
 - [ ] `zxdg_exporter_v1` and `zxdg_importer_v1` (`xdg-foreign`) — exporting and importing surface handles.
-- [ ] `zxdg_output_manager_v1` (`xdg-output`) — logical output geometry and scale.
+- [x] `zxdg_output_manager_v1` (`xdg-output`) — logical output geometry and scale.
 - [x] `xdg_wm_base` (`xdg-shell`) — tracked under Stable above; XML is also retained in the legacy directory.
 - [ ] `zwp_xwayland_keyboard_grab_manager_v1` (`xwayland-keyboard-grab`) — keyboard grabs for Xwayland surfaces.
 
 ### Compatibility and usability
 
-- Broaden Wayland protocol support; most protocol families remain unimplemented.
+- Broaden Wayland protocol support; many protocol families remain unimplemented.
 - Add text-input/input-method protocols for real IME integration (IBus/Fcitx). The built-in Knight
   kana input method does not provide the Wayland text-input protocol.
-- Add fractional scaling and `wp_viewporter` behavior. Current surfaces use integer buffer scale.
-- Add xdg-decoration negotiation and other window-management extensions as applications require
-  them.
-- Add presentation feedback and frame timing beyond basic `wl_surface.frame` callbacks.
+- Give monitors scales other than 1. `wp_viewporter` and `wp_fractional_scale_v1` are ready for that.
+- Let the graphics card scale the contents of viewports, which matters for videos.
+- Let tokens of `xdg-activation` work across layers, and those that the shell makes for apps that it starts.
+- Tell the layer when and how often monitors show pictures, for `wp_presentation` and the modes of `wl_output`.
+- Add other window-management extensions as applications require them.
 - Add relative pointer, pointer constraints, gestures, tablet, and touch protocols when input
   devices and applications need them.
 - Add explicit synchronization and broader dma-buf support, including non-linear modifiers and
@@ -186,7 +210,11 @@ support is listed for reference; partial support remains tracked in the sections
 | [`src/shell.rs`](src/shell.rs) | xdg-shell roles, configure flow, and window requests |
 | [`src/positioner.rs`](src/positioner.rs) | xdg-positioner popup geometry |
 | [`src/seat.rs`](src/seat.rs) | `wl_seat`, keyboard, and pointer |
-| [`src/output.rs`](src/output.rs) | `wl_output` |
+| [`src/output.rs`](src/output.rs) | `wl_output`, xdg-output |
+| [`src/view.rs`](src/view.rs) | Viewporter, fractional-scale, single-pixel buffers |
+| [`src/decoration.rs`](src/decoration.rs) | xdg-decoration and our title bars |
+| [`src/activation.rs`](src/activation.rs) | xdg-activation |
+| [`src/presentation.rs`](src/presentation.rs) | presentation-time |
 | [`src/clipboard.rs`](src/clipboard.rs) | Data device, clipboard, primary selection, and drag-and-drop |
 | [`src/gpu.rs`](src/gpu.rs) | linux-dmabuf buffers and feedback |
 | [`src/cursor.rs`](src/cursor.rs) | Cursor surfaces and cursor-shape protocol |

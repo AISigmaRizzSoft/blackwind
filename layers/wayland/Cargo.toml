@@ -7,9 +7,11 @@ publish.workspace = true
 
 [dependencies]
 bw-abi.workspace = true
+bw-app.workspace = true
 bwos.workspace = true
 bwbus.workspace = true
 bwwm.workspace = true
+knight.workspace = true
 wayland-protocols = { workspace = true, features = ["server", "staging", "unstable"] }
 wayland-server.workspace = true
 xkbcommon.workspace = true
