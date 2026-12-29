@@ -60,7 +60,7 @@ impl Fonts {
     }
 
     fn some(raw: *mut ()) -> Option<Fonts> {
-        (!raw.is_null()).then_some(Fonts { raw })
+        (!raw.is_null()).then(|| Fonts { raw })
     }
 }
 

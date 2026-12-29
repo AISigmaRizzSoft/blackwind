@@ -13,10 +13,11 @@ have, or as a session of its own that drives the screen, keyboard and mouse itse
 
 ## Try it
 
-Needs Rust on Linux 5.4 or later, and libxkbcommon, libinput 1.19, libseat and libudev. On Debian and Ubuntu:
+Needs Rust and a C compiler on Linux 5.4 or later, a font, and libxkbcommon, libinput 1.19, libseat and libudev.
+[DEPENDS.md](DEPENDS.md) lists everything, also for Arch, and what is optional. On Debian and Ubuntu:
 
 ```bash
-sudo apt install libxkbcommon-dev libinput-dev libseat-dev libudev-dev
+sudo apt install gcc libc6-dev pkg-config libxkbcommon-dev libinput-dev libseat-dev libudev-dev fonts-dejavu-core
 ```
 
 This opens BlackWind in a window on the X11 or Wayland desktop you are using:
