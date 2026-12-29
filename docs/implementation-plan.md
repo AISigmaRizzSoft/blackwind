@@ -134,8 +134,9 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
 - Build a native screenshot tool, part of the shell and reached by a shortcut. It covers every monitor,
   in front of everything, full-screen windows and panels too, which apps such as
   Flameshot can't do reliably on Wayland. It needs neither portals nor D-Bus. Choosing an area,
-  saving and copying are there ([design](../design/screenshot-tool.png)). Still to do: the draw, shape,
-  text and pixelate tools, their properties, choosing a window, and the portal's question using the
+  drawing,
+  saving and copying are there ([design](../design/screenshot-tool.png)). Still to do: the shape,
+  text and pixelate tools, the tool properties, choosing a window, and the portal's question using the
   same interface.
 - D-Bus services start on demand: `bw-dbus` finds them, systemb starts them. Apps need that to save
   their settings (dconf).

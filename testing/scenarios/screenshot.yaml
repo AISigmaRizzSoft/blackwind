@@ -1,4 +1,4 @@
-# Print Screen: choose a part, adjust it, then save it through the file dialog.
+# Print Screen: choose a part, adjust it, draw on it and take that back.
 session: ../sessions/screenshot.yaml
 steps:
   - pause: 1000
@@ -17,6 +17,49 @@ steps:
   - move: [600, 380]
   - release: left
   - expect-screen: larger
+  # The pen, on the left.
+  - move: [110, 260]
+  - click: left
+  - move: [250, 180]
+  - press: left
+  - move: [300, 250]
+  - move: [420, 200]
+  - release: left
+  # Jumping around counts as shaking the pointer, which enlarges it for a moment.
+  - pause: 1500
+  - expect-pointer: pen
+  # Three notches up make it thicker.
+  - scroll: [0, -3]
+  - move: [250, 300]
+  - press: left
+  - move: [500, 300]
+  - release: left
+  - pause: 1500
+  - expect-pointer: thicker
+  # Scribbling isn't taken for shaking the pointer to find it.
+  - pause: 1500
+  - press: left
+  - move: [300, 320]
+  - move: [500, 320]
+  - move: [300, 330]
+  - expect-pointer: scribbling
+  - release: left
+  # Outside of the part, it shows darker.
+  - move: [660, 60]
+  - press: left
+  - move: [720, 420]
+  - release: left
+  - expect-screen: outside
+  - key-down: 29
+  - key: 44
+  - key-up: 29
+  - key-down: 29
+  - key: 44
+  - key-up: 29
+  - key-down: 29
+  - key: 44
+  - key-up: 29
+  - expect-screen: undone
   - key: 1
   - pause: 500
   - expect-screen: gone

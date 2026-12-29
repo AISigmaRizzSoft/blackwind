@@ -2562,7 +2562,11 @@ impl Desktop {
         let from = self.pointer;
         let (x, y) = self.reach((x, y));
         self.pointer = self.monitors.nearest(x, y);
-        self.watch_shake((self.pointer.0 - from.0, self.pointer.1 - from.1));
+        // Drawing goes back and forth, and a large pointer would be in the way of that.
+        let draws = self.grab.is_some_and(|(layer, _)| self.layers.get(&layer).is_some_and(|l| l.screenshot));
+        if !draws {
+            self.watch_shake((self.pointer.0 - from.0, self.pointer.1 - from.1));
+        }
         self.continue_drag();
         self.update_pointer(true);
         self.watch_hover();

@@ -354,9 +354,10 @@ apps ask through the desktop portal (`org.freedesktop.portal.FileChooser`), whic
 ![Choosing a part of the screen](testing/scenarios/screenshot-larger.png)
 
 Press Print Screen. Every monitor stands still and darkens: drag over an area, which may reach from one to the next, adjust it by its handles,
-then **Copy** it or **Save** it. Esc cancels. It doesn't ask for permission, because it is part of BlackWind: the session
-grants it `screenshot`, which lets a program take pictures and cover the screen, and nothing more. Drawing on the picture
-and choosing a window aren't there yet.
+then **Copy** it or **Save** it. Esc cancels. With **Draw**, on the left, you draw on the screen in your accent color, of which the chosen area is kept: the
+scroll wheel makes the line thicker or thinner, and Ctrl+Z takes the last one back. It doesn't ask for permission, because it is part of BlackWind: the session
+grants it `screenshot`, which lets a program take pictures and cover the screen, and nothing more. Shapes, text, hiding
+parts of the picture and choosing a window aren't there yet.
 
 ### Apps that take screenshots
 
