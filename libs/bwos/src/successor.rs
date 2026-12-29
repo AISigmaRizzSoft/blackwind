@@ -26,8 +26,31 @@ pub(crate) fn is_trial() -> bool {
 /// What the version before this one has left.
 pub struct Legacy {
     pub state: Vec<u8>,
+    /// What [`become_next`] got as `large`
+    pub large: Large,
     /// Only find out whether this version understands it, change nothing outside of this process, and call [`end_trial`].
     pub is_trial: bool,
+}
+
+/// Words that stay in the memory between both versions until somebody wants them
+pub struct Large {
+    memory: SharedMemory,
+    first: usize,
+}
+
+impl Large {
+    /// None if there aren't as many. In a trial they are all zero unless it needs them.
+    pub fn read(&self, start: usize, count: usize, for_trial: bool) -> Option<Vec<u32>> {
+        let end = start.checked_add(count)?;
+        if end > self.memory.words() - self.first {
+            return None;
+        }
+        let mut words = vec![0; count];
+        if for_trial || !is_trial() {
+            self.memory.copy_out(self.first + start, &mut words);
+        }
+        Some(words)
+    }
 }
 
 /// Say whether this version could take over, and end without tidying up what belongs to the other one.
@@ -50,26 +73,32 @@ pub fn legacy() -> Option<Legacy> {
     let (number, length): (RawFd, usize) = (number.parse().ok()?, length.parse().ok()?);
     // SAFETY: whoever set this variable has opened it for us.
     let memory = SharedMemory::open(unsafe { Handle::from_number(number.into()) }, Access::ReadOnly).ok()?;
-    let mut words = vec![0; memory.words()];
+    let first = length.div_ceil(4);
+    if first > memory.words() {
+        return None;
+    }
+    let mut words = vec![0; first];
     memory.copy_out(0, &mut words);
     let mut state: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
     state.truncate(length);
-    Some(Legacy { state, is_trial })
+    Some(Legacy { state, large: Large { memory, first }, is_trial })
 }
 
 /// Go on as this program, with the same arguments. It gets the state with [`legacy`], and these handles with the
 /// numbers that they have here. First it has to say that it understands that. If it doesn't, or something else is
-/// wrong, this returns and everything is as before.
-pub fn become_next(program: &Path, state: &[u8], handles: &[i64]) -> Error {
-    try_next(program, state, handles).unwrap_or_else(|e| e)
+/// wrong, this returns and everything is as before. `large` is for much data, which isn't copied more than necessary.
+pub fn become_next(program: &Path, state: &[u8], large: &[u32], handles: &[i64]) -> Error {
+    try_next(program, state, large, handles).unwrap_or_else(|e| e)
 }
 
 /// What went wrong, before or during the last step.
-fn try_next(program: &Path, state: &[u8], handles: &[i64]) -> Result<Error> {
-    let memory = SharedMemory::create(state.len().max(1))?;
+fn try_next(program: &Path, state: &[u8], large: &[u32], handles: &[i64]) -> Result<Error> {
+    let first = state.len().div_ceil(4);
+    let memory = SharedMemory::create(((first + large.len()) * 4).max(1))?;
     let mut bytes = state.to_vec();
     bytes.resize(state.len().next_multiple_of(4), 0);
     memory.copy_in(0, &bytes.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect::<Vec<_>>());
+    memory.copy_in(first, large);
     let file = memory.handle()?;
     let mut open: Vec<RawFd> = handles.iter().map(|n| *n as RawFd).collect();
     open.push(file.number() as RawFd);

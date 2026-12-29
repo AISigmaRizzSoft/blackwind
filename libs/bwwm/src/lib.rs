@@ -980,6 +980,13 @@ impl Keep for Shape {
 }
 
 bw_abi::keep!(struct Place { x, y, count });
+bw_abi::keep!(
+    enum Kind {
+        Copied,
+        Selected,
+        Dragged,
+    }
+);
 
 /// A layer's end.
 pub struct Client {

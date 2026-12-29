@@ -8,6 +8,7 @@ use crate::draw::Target;
 use crate::region::{Rect, Region};
 use crate::server::*;
 use crate::surface::{read_image, Shared, Surface};
+use bw_abi::{keep, In, Keep, Out, State};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -38,11 +39,22 @@ enum Source {
     Gradient(Rc<Gradient>),
 }
 
+keep!(
+    enum Source {
+        Drawable(id),
+        Pixmap(pixmap),
+        Solid(color),
+        Gradient(gradient),
+    }
+);
+
 struct Gradient {
     shape: Shape,
     /// Position, and the color without alpha multiplied in.
     stops: Vec<(f32, [f32; 4])>,
 }
+
+keep!(struct Gradient { shape, stops });
 
 enum Shape {
     Linear([f64; 2], [f64; 2]),
@@ -50,6 +62,14 @@ enum Shape {
     Radial([f64; 3], [f64; 3]),
     Conical([f64; 2], f64),
 }
+
+keep!(
+    enum Shape {
+        Linear(from, to),
+        Radial(inner, outer),
+        Conical(center, angle),
+    }
+);
 
 #[derive(Clone)]
 pub struct Picture {
@@ -65,9 +85,26 @@ pub struct Picture {
     clip_at: (i32, i32),
 }
 
+keep!(struct Picture { source, format, repeat as u32, transform, smooth, by_component, inferiors, clip, clip_at });
+
 struct Glyph {
     info: Glyphinfo,
     image: Rc<Surface>,
+}
+
+impl Keep for Glyph {
+    fn write(&self, out: &mut Out) -> State {
+        let i = &self.info;
+        State::List(vec![
+            (i.width, i.height).write(out),
+            [i.x, i.y, i.x_off, i.y_off].write(out),
+            self.image.write(out),
+        ])
+    }
+    fn read(state: &State, from: &mut In) -> Result<Self, String> {
+        let ((width, height), [x, y, x_off, y_off], image) = Keep::read(state, from)?;
+        Ok(Glyph { info: Glyphinfo { width, height, x, y, x_off, y_off }, image })
+    }
 }
 
 pub struct GlyphSet {
@@ -75,6 +112,8 @@ pub struct GlyphSet {
     glyphs: HashMap<u32, Glyph>,
     pixels: usize,
 }
+
+keep!(struct GlyphSet { format, glyphs, pixels });
 
 fn depth_of(format: u32) -> Res<u8> {
     Ok(match format {

@@ -7,6 +7,7 @@ use crate::cursor::Cursor;
 use crate::keymap::Keymap;
 use crate::server::*;
 use crate::xinput::Wheel;
+use bw_abi::{keep, In, Keep, Out, State};
 use std::io::Result;
 use std::time::{Duration, Instant};
 use x11rb_protocol::protocol::xproto::*;
@@ -18,10 +19,22 @@ const MAX_GRABS: usize = 4096;
 /// Focus is wherever the pointer is, or nowhere.
 const POINTER_ROOT: u32 = 1;
 
+/// The window for keys, and what should happen when it is gone.
+pub struct Focus(pub u32, pub InputFocus);
+
+impl Keep for Focus {
+    fn write(&self, out: &mut Out) -> State {
+        (self.0, u8::from(self.1)).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let (window, revert): (u32, u8) = Keep::read(state, from)?;
+        Ok(Focus(window, revert.into()))
+    }
+}
+
 pub struct Input {
     pub keymap: Keymap,
-    /// The window for keys, and what should happen when it is gone.
-    pub focus: (u32, InputFocus),
+    pub focus: Focus,
     /// The top that the user chose.
     pub active: Option<u32>,
     /// On the screen.
@@ -52,6 +65,13 @@ pub struct Input {
     pub dismiss: bool,
 }
 
+keep!(
+    struct Input {
+        keymap, focus, active, pointer, over, inside, buttons, down, pointer_grab, keyboard_grab, button_grabs,
+        key_grabs, held, wheel, grab_cursor, scrolled, emulated, repeating, dismiss
+    }
+);
+
 #[derive(Clone, Copy)]
 pub struct Grab {
     pub client: u32,
@@ -69,6 +89,8 @@ pub struct Grab {
     pub cursor: u32,
 }
 
+keep!(struct Grab { client, window, owner_events, mask, until_up, implicit, xi, cursor });
+
 #[derive(Clone, Copy)]
 struct Waiting {
     grab: Grab,
@@ -77,11 +99,13 @@ struct Waiting {
     modifiers: u16,
 }
 
+keep!(struct Waiting { grab, detail, modifiers });
+
 impl Input {
     pub fn new() -> Result<Input> {
         Ok(Input {
             keymap: Keymap::new()?,
-            focus: (0, InputFocus::NONE),
+            focus: Focus(0, InputFocus::NONE),
             active: None,
             pointer: (0, 0),
             over: None,
@@ -584,7 +608,7 @@ impl Server {
     }
 
     pub fn set_focus(&mut self, window: u32, revert: InputFocus) {
-        let old = std::mem::replace(&mut self.input.focus, (window, revert)).0;
+        let old = std::mem::replace(&mut self.input.focus, Focus(window, revert)).0;
         let mode = if self.input.keyboard_grab.is_some() { NotifyMode::WHILE_GRABBED } else { NotifyMode::NORMAL };
         self.cross_focus(old, window, mode);
     }
@@ -671,7 +695,7 @@ impl Server {
             i.inside = ROOT;
         }
         if i.focus.0 == id {
-            i.focus = (0, InputFocus::NONE);
+            i.focus = Focus(0, InputFocus::NONE);
         }
         self.drop_grabs_if(|g| g.window == id);
     }

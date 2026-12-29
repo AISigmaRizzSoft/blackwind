@@ -62,8 +62,7 @@ struct Session {
 
 struct Layer {
     display: Display,
-    /// None only while it isn't known whether this version takes over.
-    look: Option<Look>,
+    look: Look,
     monitors: Monitors,
     programs: BTreeMap<Id, Program>,
     sessions: BTreeMap<Id, Session>,
@@ -84,7 +83,7 @@ bw_abi::keep!(struct Session { secret, view, mode_by, clipboard });
 bw_abi::keep!(
     struct Layer {
         display, monitors, programs, sessions, last_id, windows, stacked, slots, input, transfers
-    } new { look: None, lost: None }
+    } new { look: load_look().map_err(|e| e.to_string())?, lost: None }
 );
 bw_abi::keep!(struct Whole { speaks, bus, call, listener, layer });
 
@@ -428,7 +427,7 @@ fn begin() -> Result<(Bus, Listener, Layer)> {
     }
     let layer = Layer {
         display,
-        look: Some(load_look()?),
+        look: load_look()?,
         monitors,
         programs: BTreeMap::new(),
         sessions: BTreeMap::new(),
@@ -448,7 +447,6 @@ fn begin() -> Result<(Bus, Listener, Layer)> {
 fn run(earlier: Option<Whole>) -> Result<()> {
     let (mut bus, mut listener, mut layer) = match earlier {
         Some(mut w) => {
-            w.layer.look = Some(load_look()?);
             // For their title bars.
             w.layer.windows.values_mut().for_each(|w| w.dirty = true);
             w.bus.took_over(&w.call)?;

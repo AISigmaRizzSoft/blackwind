@@ -6,18 +6,20 @@
 //! Otherwise, or if there is more in that part of the window, we copy each picture
 //! into its window when it is time.
 use crate::draw::Target;
+use crate::manage::Top;
 use crate::region::{Rect, Region};
 use crate::server::*;
 use crate::surface::{depth_mask, Shared, Surface};
 use crate::sync::Fence;
+use bw_abi::{keep, In, Keep, Out, State};
 use bwos::gpu::{clock, GraphicsMemory, Layout, SharedFence};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::os::fd::OwnedFd;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 use x11rb_protocol::protocol::present::{
-    self, Capability, CompleteKind, CompleteMode, CompleteNotifyEvent, ConfigureNotifyEvent, IdleNotifyEvent, Notify,
+    self, Capability, CompleteKind, CompleteMode, CompleteNotifyEvent, ConfigureNotifyEvent, IdleNotifyEvent,
     PixmapRequest, QueryCapabilitiesReply, SelectInputRequest, COMPLETE_NOTIFY_EVENT, CONFIGURE_NOTIFY_EVENT,
     IDLE_NOTIFY_EVENT,
 };
@@ -53,7 +55,7 @@ impl Surface {
     pub fn push(&self) {
         if let Some(b) = &self.buffer {
             // If it is only for reading, the app gets what it wanted.
-            let _ = b.write(0, self.pixels.chunks_exact(self.w as usize).enumerate());
+            let _ = GraphicsMemory::write(b, 0, self.pixels.chunks_exact(self.w as usize).enumerate());
         }
     }
 }
@@ -75,15 +77,41 @@ pub struct Used {
     serial: u32,
     pixmap: u32,
     idle_fence: u32,
-    free: Free,
+    free: Rc<RefCell<Vec<Freed>>>,
 }
 
 /// The same without the way to tell: window, serial, pixmap and fence.
-type Free = Rc<RefCell<Vec<(u32, u32, u32, u32)>>>;
+type Freed = (u32, u32, u32, u32);
+
+/// What nobody has any more, and what somebody does.
+#[derive(Default)]
+struct Free {
+    list: Rc<RefCell<Vec<Freed>>>,
+    used: Vec<Weak<Used>>,
+}
+
+/// The compositor may still show a picture for a moment. But the next version can't know when that ends, so it gives
+/// all of them back after its first pictures.
+impl Keep for Free {
+    fn write(&self, out: &mut Out) -> State {
+        let used = self.used.iter().filter_map(Weak::upgrade).map(|u| u.what());
+        self.list.borrow().iter().copied().chain(used).collect::<Vec<_>>().write(out)
+    }
+    fn read(state: &State, from: &mut In) -> Result<Self, String> {
+        let list: Vec<Freed> = Keep::read(state, from)?;
+        Ok(Free { list: Rc::new(RefCell::new(list)), used: vec![] })
+    }
+}
+
+impl Used {
+    fn what(&self) -> Freed {
+        (self.window, self.serial, self.pixmap, self.idle_fence)
+    }
+}
 
 impl Drop for Used {
     fn drop(&mut self) {
-        self.free.borrow_mut().push((self.window, self.serial, self.pixmap, self.idle_fence));
+        self.free.borrow_mut().push(self.what());
     }
 }
 
@@ -111,8 +139,11 @@ struct Picture {
     at: (i32, i32),
     wait_fence: u32,
     idle_fence: u32,
-    notifies: Vec<Notify>,
+    /// Other windows that want to know, each with a serial.
+    notifies: Vec<(u32, u32)>,
 }
+
+keep!(struct Picture { surface, pixmap, update, at, wait_fence, idle_fence, notifies });
 
 /// Something to do or say at some picture of the screen.
 struct Job {
@@ -124,12 +155,16 @@ struct Job {
     picture: Option<Picture>,
 }
 
+keep!(struct Job { client, window, serial, target, picture });
+
 struct Watcher {
     id: u32,
     client: u32,
     window: u32,
     mask: u32,
 }
+
+keep!(struct Watcher { id, client, window, mask });
 
 #[derive(Default)]
 pub struct Presenting {
@@ -141,6 +176,8 @@ pub struct Presenting {
     pub direct: bool,
     free: Free,
 }
+
+keep!(struct Presenting { jobs, watchers, shown, direct, free });
 
 impl Presenting {
     pub fn forget(&mut self, client: u32) {
@@ -426,7 +463,7 @@ impl Server {
             at: (r.x_off as i32, r.y_off as i32),
             wait_fence: r.wait_fence,
             idle_fence: r.idle_fence,
-            notifies: r.notifies.into_owned(),
+            notifies: r.notifies.iter().map(|n| (n.window, n.serial)).collect(),
         };
         self.add_job(Job { client: c, window: r.window, serial: r.serial, target, picture: Some(picture) })
     }
@@ -510,9 +547,12 @@ impl Server {
             // It may have been somewhere else.
             c.settle();
         }
-        let free = self.presenting.free.clone();
+        let free = self.presenting.free.list.clone();
         let used = Used { window: job.window, serial: job.serial, pixmap: p.pixmap, idle_fence: p.idle_fence, free };
-        c.inlay = Some(Inlay { memory: memory.clone(), buffer, at, alpha, used: Rc::new(used) });
+        let (used, all) = (Rc::new(used), &mut self.presenting.free.used);
+        all.retain(|u| u.strong_count() > 0);
+        all.push(Rc::downgrade(&used));
+        c.inlay = Some(Inlay { memory: memory.clone(), buffer, at, alpha, used });
         drop(c);
         self.mark_inlay(top, same);
         true
@@ -527,6 +567,30 @@ impl Server {
         }
     }
 
+    /// The next version can't know what the compositor still shows of graphics memory, so nothing may need that now.
+    /// Returns which windows have a title bar.
+    pub fn prepare(&mut self) -> Vec<u32> {
+        let direct = self.presenting.direct;
+        self.set_direct(false);
+        self.presenting.direct = direct;
+        self.windows.iter().filter(|(_, w)| w.top.as_ref().is_some_and(Top::has_frame)).map(|(id, _)| *id).collect()
+    }
+
+    /// The other side of [`Server::prepare`].
+    pub fn resume(&mut self, framed: &[u32]) {
+        framed.iter().for_each(|id| self.make_frame(*id));
+        let all: Vec<u32> = self.windows.iter().filter(|(_, w)| w.top.is_some()).map(|(id, _)| *id).collect();
+        all.into_iter().for_each(|id| self.mark(id));
+        for thing in self.things.values() {
+            let Thing::Pixmap(p) = thing else { continue };
+            // Nobody else has it yet. If it can't be read, its pixels stay as they are.
+            let mut surface = p.borrow_mut();
+            if let (Some(memory), Some(d)) = (surface.buffer.as_mut().and_then(Rc::get_mut), &self.device) {
+                let _ = d.adopt(memory);
+            }
+        }
+    }
+
     /// Copy the inlay of a top, and show that instead.
     pub fn settle(&mut self, top: u32) {
         let Some(t) = self.windows.get(&top).and_then(|w| w.top.as_ref()) else { return };
@@ -538,7 +602,7 @@ impl Server {
 
     /// Give back what the compositor doesn't need any more.
     pub fn give_back(&mut self) {
-        let free = std::mem::take(&mut *self.presenting.free.borrow_mut());
+        let free = std::mem::take(&mut *self.presenting.free.list.borrow_mut());
         free.into_iter().for_each(|(window, serial, pixmap, fence)| self.is_free(window, serial, pixmap, fence));
     }
 
@@ -587,7 +651,7 @@ impl Server {
         let kind = if job.picture.is_some() { CompleteKind::PIXMAP } else { CompleteKind::NOTIFY_MSC };
         let (ust, msc) = (clock(), count());
         let mut all = vec![(job.window, job.serial)];
-        all.extend(job.picture.iter().flat_map(|p| &p.notifies).map(|n| (n.window, n.serial)));
+        all.extend(job.picture.iter().flat_map(|p| &p.notifies).copied());
         for (window, serial) in all {
             self.tell_watchers(window, present::EventMask::COMPLETE_NOTIFY, |event| CompleteNotifyEvent {
                 response_type: GE_GENERIC_EVENT,

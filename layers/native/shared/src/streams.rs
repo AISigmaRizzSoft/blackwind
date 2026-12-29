@@ -42,7 +42,7 @@ impl Keep for Outgoing {
 /// Only what is left of the data.
 impl Keep for Sending {
     fn write(&self, out: &mut Out) -> State {
-        let left = u8::write_all(&mut self.data[self.at..].iter(), out);
+        let left = u8::write_all(&[&self.data[self.at..]], out);
         State::List(vec![Keep::write(&self.to, out), left, self.since.write(out)])
     }
     fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {

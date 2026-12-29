@@ -5,7 +5,9 @@
 //! Without the keyboard extension there is only the current layout, and apps
 //! are told when it changes. What AltGr types is in the second group, which
 //! apps know how to reach.
+use bw_abi::{In, Keep, Out, State};
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::io::{Error, Result};
 use x11rb_protocol::protocol::xkb::{KTMapEntry, KeySymMap, KeyType};
 use xkbcommon::xkb;
@@ -100,6 +102,30 @@ pub struct Keymap {
     table: OnceCell<Table>,
     /// Keys for each modifier, equally many.
     pub modifiers: [Vec<u8>; 8],
+    /// Those that are down
+    down: BTreeSet<u8>,
+}
+
+/// The modifiers and layouts that are held, latched and locked. The layouts themselves are loaded again.
+const MODS: [xkb::StateComponent; 3] = [xkb::STATE_MODS_DEPRESSED, xkb::STATE_MODS_LATCHED, xkb::STATE_MODS_LOCKED];
+const LAYOUTS: [xkb::StateComponent; 3] =
+    [xkb::STATE_LAYOUT_DEPRESSED, xkb::STATE_LAYOUT_LATCHED, xkb::STATE_LAYOUT_LOCKED];
+
+impl Keep for Keymap {
+    fn write(&self, out: &mut Out) -> State {
+        let mods = MODS.map(|part| self.state.serialize_mods(part));
+        let layouts = LAYOUTS.map(|part| self.state.serialize_layout(part));
+        (self.down.clone(), mods, layouts).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let (down, [held, latched, locked], [a, b, c]): (BTreeSet<u8>, [u32; 3], [u32; 3]) = Keep::read(state, from)?;
+        let mut k = Keymap::new().map_err(|e| e.to_string())?;
+        // It has to know which keys hold what, for when they go up.
+        down.iter().for_each(|code| _ = k.update(*code, true));
+        k.state.update_mask(held, latched, locked, a, b, c);
+        k.layout = k.state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+        Ok(k)
+    }
 }
 
 impl Keymap {
@@ -123,7 +149,14 @@ impl Keymap {
         }
         let most = modifiers.iter().map(Vec::len).max().unwrap_or(0).max(1);
         modifiers.iter_mut().for_each(|m| m.resize(most, 0));
-        Ok(Keymap { state: xkb::State::new(&keymap), keymap, layout: 0, table: OnceCell::new(), modifiers })
+        Ok(Keymap {
+            state: xkb::State::new(&keymap),
+            keymap,
+            layout: 0,
+            table: OnceCell::new(),
+            modifiers,
+            down: BTreeSet::new(),
+        })
     }
 
     /// Takes the codes of the protocol, which are 8 higher than the kernel's.
@@ -131,6 +164,11 @@ impl Keymap {
     pub fn update(&mut self, code: u8, pressed: bool) -> bool {
         let direction = if pressed { xkb::KeyDirection::Down } else { xkb::KeyDirection::Up };
         self.state.update_key((code as u32).into(), direction);
+        if pressed {
+            self.down.insert(code);
+        } else {
+            self.down.remove(&code);
+        }
         let layout = self.state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
         std::mem::replace(&mut self.layout, layout) != layout
     }
@@ -144,8 +182,7 @@ impl Keymap {
         locked |= if on & bwwm::CAPS_LOCK != 0 { caps } else { 0 };
         locked |= if on & bwwm::NUM_LOCK != 0 { num } else { 0 };
         let (held, latched) = (get(xkb::STATE_MODS_DEPRESSED), get(xkb::STATE_MODS_LATCHED));
-        let [a, b, c] = [xkb::STATE_LAYOUT_DEPRESSED, xkb::STATE_LAYOUT_LATCHED, xkb::STATE_LAYOUT_LOCKED]
-            .map(|part| self.state.serialize_layout(part));
+        let [a, b, c] = LAYOUTS.map(|part| self.state.serialize_layout(part));
         self.state.update_mask(held, latched, locked, a, b, c);
     }
 
@@ -154,6 +191,7 @@ impl Keymap {
         let locked = self.state.serialize_mods(xkb::STATE_MODS_LOCKED);
         let layout = self.state.serialize_layout(xkb::STATE_LAYOUT_LOCKED);
         self.state = xkb::State::new(&self.keymap);
+        self.down.clear();
         self.state.update_mask(0, 0, locked, 0, 0, layout);
         self.layout = self.state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
     }

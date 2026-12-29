@@ -6,6 +6,7 @@ use crate::region::Rect;
 use crate::server::*;
 use crate::surface::{copy, Mode, Shared, Surface};
 use crate::window::Window;
+use bw_abi::keep;
 pub use bw_app::titlebar::Look;
 use bw_app::titlebar::{Button, TitleBar, Used};
 use bw_native::{Order, Place, Popup, MAXIMIZED, MAX_SIZE};
@@ -77,12 +78,22 @@ pub struct Top {
     shown: bool,
 }
 
+keep!(
+    struct Top {
+        canvas, slot, parent, owner, extents, state, asked, chose, begins, first, wanted, place, dirty, shown
+    } new { frame: None, told: Told::default(), drawn: false, new_inlay: false }
+);
+
 impl Top {
     /// What we add around the app's part: left, top, and in total each way.
     fn added(&self) -> (i32, i32, i32, i32) {
         let title = self.frame.as_ref().filter(|_| self.state & FULLSCREEN == 0).map_or(0, |f| f.height);
         let m = if title > 0 && self.state & MAXIMIZED == 0 { MARGIN } else { 0 };
         (m, m + title, 2 * m, 2 * m + title)
+    }
+
+    pub fn has_frame(&self) -> bool {
+        self.frame.is_some()
     }
 
     /// Where the app's part starts.
@@ -327,6 +338,16 @@ impl Server {
         let max = (if max.0 == 0 { most.0 } else { max.0 }, if max.1 == 0 { most.1 } else { max.1 });
         let step = pair(64, 9, (1, 1));
         [pair(16, 5, base), max, (step.0.max(1), step.1.max(1)), base]
+    }
+
+    /// The title bar of a window that had one in the version before this one.
+    pub fn make_frame(&mut self, id: u32) {
+        let title = self.title(id);
+        let mut frame = TitleBar::new(&self.look, &title, &Button::ALL, None);
+        if let Some(top) = self.windows.get_mut(&id).and_then(|w| w.top.as_mut()) {
+            frame.set_maximized(top.state & MAXIMIZED != 0);
+            top.frame = Some(frame);
+        }
     }
 
     fn wants_frame(&mut self, id: u32) -> bool {

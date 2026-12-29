@@ -178,15 +178,21 @@ impl RenderDevice {
     /// Memory that an app made with this card.
     pub fn open(&self, fd: OwnedFd, layout: Layout) -> Result<GraphicsMemory> {
         let mut memory = GraphicsMemory::open(fd, layout)?;
+        self.adopt(&mut memory)?;
+        Ok(memory)
+    }
+
+    /// The same for memory that came another way.
+    pub fn adopt(&self, memory: &mut GraphicsMemory) -> Result<()> {
         if !matches!(memory.way, Way::Mapped { writable: true, .. }) {
             // Some drivers keep the processor out. The card can copy it for us.
-            match (self.import(&memory), &memory.way) {
+            match (self.import(memory), &memory.way) {
                 (Ok(way), _) => memory.way = way,
                 (Err(e), Way::Denied) => return Err(e),
                 (Err(_), _) => {}
             }
         }
-        Ok(memory)
+        Ok(())
     }
 
     fn import(&self, memory: &GraphicsMemory) -> Result<Way> {
@@ -566,6 +572,12 @@ unsafe fn stream(from: *const u8, to: *mut u8, blocks: usize) {
 ///
 /// Used through the file, since a mapping would kill us if the app shrank it.
 pub struct SharedFence(File);
+
+impl std::os::fd::AsRawFd for SharedFence {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
 
 impl SharedFence {
     pub fn new(fd: OwnedFd) -> Result<SharedFence> {

@@ -2,6 +2,7 @@
 //! The connection of one app: bytes in and out.
 use crate::server::*;
 use crate::xkb::Reader;
+use bw_abi::keep;
 use bwos::gpu::{read_with_handles, write_with_handles};
 use bwos::unix::{program_of, session_of, starters_of, Watch};
 use std::collections::VecDeque;
@@ -56,6 +57,13 @@ pub struct Client {
     /// The process that started it, the one before, and so on.
     starters: Vec<u32>,
 }
+
+keep!(
+    struct Client {
+        stream, open, long, keyboard, input, used, output, handles, enclosed, waits_for, sequence, process, session,
+        session_is_ours, wine, name, program, folder, starters
+    }
+);
 
 fn number(b: &[u8]) -> usize {
     u16::from_le_bytes([b[0], b[1]]) as usize

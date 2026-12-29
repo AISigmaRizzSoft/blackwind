@@ -14,6 +14,7 @@ use crate::surface::{Shared, Surface};
 use crate::sync::{Alarm, Fence};
 use crate::window::Window;
 use crate::{color, draw::Gc, manage::Look};
+use bw_abi::keep;
 use bw_native::Display;
 use bwos::gpu::RenderDevice;
 use bwos::unix::SystemVMemory;
@@ -149,6 +150,9 @@ pub enum Thing {
     Alarm(Box<Alarm>),
 }
 
+keep!(enum Thing { Pixmap(p), Gc(gc), Font { cursors }, Cursor(c), Colormap, Picture(p), GlyphSet(s), Region(r), Memory(m), Glx(g),
+    Fence(f), Counter(n), Alarm(a) });
+
 pub struct Server {
     pub clients: BTreeMap<u32, Client>,
     pub things: HashMap<u32, Thing>,
@@ -185,6 +189,13 @@ pub struct Server {
     pub device: Option<RenderDevice>,
     pub presenting: Presenting,
 }
+
+keep!(
+    struct Server {
+        clients, things, windows, atoms, atom_names, selections, drag, pointer, screen_watchers, display, said,
+        input, screen, monitors, coming, started, slots, leaving, device, presenting
+    } new { glyphs: Glyphs::load(), look: crate::load_look().map_err(|e| e.to_string())?, visible: Default::default(), lost: None }
+);
 
 /// The parser makes room for as many things as a request says it has, before it
 /// looks whether they are there. Few requests can say more than 65535.
@@ -695,7 +706,7 @@ impl Server {
             R::TranslateCoordinates(r) => self.translate(c, r),
             R::SetInputFocus(r) => self.set_input_focus(c, r),
             R::GetInputFocus(_) => {
-                let (focus, revert_to) = self.input.focus;
+                let crate::input::Focus(focus, revert_to) = self.input.focus;
                 self.reply(c, GetInputFocusReply { revert_to, sequence: 0, length: 0, focus });
                 Ok(())
             }

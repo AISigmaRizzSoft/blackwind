@@ -7,6 +7,7 @@
 use crate::font;
 use crate::server::*;
 use crate::surface::Surface;
+use bw_abi::keep;
 use bwwm::{Shape, MAX_CURSOR};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -23,12 +24,21 @@ pub enum Look {
     Image(Rc<Image>),
 }
 
+keep!(
+    enum Look {
+        Shape(shape),
+        Image(image),
+    }
+);
+
 #[derive(PartialEq)]
 pub struct Image {
     pub pixels: Vec<u32>,
     pub size: (u32, u32),
     pub hot: (u32, u32),
 }
+
+keep!(struct Image { pixels, size, hot });
 
 #[derive(Default)]
 pub struct Pointer {
@@ -41,6 +51,8 @@ pub struct Pointer {
     /// How often each app has asked to hide it.
     hidden: BTreeMap<u32, u32>,
 }
+
+keep!(struct Pointer { shown, on, frame, hidden });
 
 /// The names that themes use.
 fn by_name(name: &[u8]) -> Option<Shape> {

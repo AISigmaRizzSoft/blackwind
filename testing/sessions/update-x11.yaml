@@ -1,0 +1,19 @@
+# For update-x11.yaml. systemb doesn't see the program itself, as with apps, so it isn't asked to go on as its next
+# version.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":71"]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  window:
+    run: sh
+    args: [-c, bw-test-x11 Hello &]
+    after: [x11]
+    env: {DISPLAY: ":71"}

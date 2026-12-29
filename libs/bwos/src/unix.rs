@@ -212,6 +212,7 @@ pub fn sealed_file(bytes: &[u8]) -> Result<OwnedFd> {
 ///
 /// Unlike [`AppMemory`] it can be mapped: such a segment can't shrink.
 pub struct SystemVMemory {
+    id: i32,
     at: *mut u8,
     size: usize,
     writable: bool,
@@ -233,12 +234,25 @@ impl SystemVMemory {
         }
         // Ask again: another segment may have got this number in between.
         let same = unsafe { libc::shmctl(id, libc::IPC_STAT, &mut info) } == 0 && info.shm_perm.cuid == user();
-        let memory = SystemVMemory { at: at.cast(), size: info.shm_segsz, writable };
+        let memory = SystemVMemory { id, at: at.cast(), size: info.shm_segsz, writable };
         if same {
             Ok(memory)
         } else {
             Err(ErrorKind::PermissionDenied.into())
         }
+    }
+
+    /// One that nobody has any more.
+    pub fn gone(id: i32) -> Self {
+        SystemVMemory { id, at: std::ptr::null_mut(), size: 0, writable: false }
+    }
+
+    pub fn id(&self) -> i32 {
+        self.id
+    }
+
+    pub fn is_writable(&self) -> bool {
+        self.writable
     }
 
     /// None if it doesn't have that many bytes there. The app may write at the
@@ -264,7 +278,9 @@ impl SystemVMemory {
 
 impl Drop for SystemVMemory {
     fn drop(&mut self) {
-        unsafe { libc::shmdt(self.at.cast()) };
+        if !self.at.is_null() {
+            unsafe { libc::shmdt(self.at.cast()) };
+        }
     }
 }
 

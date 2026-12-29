@@ -2,6 +2,7 @@
 //! SYNC: signals and counters that apps share with us and with each other.
 //! Graphics drivers use the signals to know when a picture isn't needed any more.
 use crate::server::*;
+use bw_abi::keep;
 use bwos::gpu::SharedFence;
 use std::time::{Duration, Instant};
 use x11rb_protocol::protocol::sync::*;
@@ -21,6 +22,13 @@ pub enum Fence {
     Own(bool),
     Shared(SharedFence),
 }
+
+keep!(
+    enum Fence {
+        Own(given),
+        Shared(fence),
+    }
+);
 
 impl Fence {
     pub fn is_given(&self) -> bool {
@@ -46,6 +54,8 @@ pub struct Test {
     value: i64,
 }
 
+keep!(struct Test { counter, kind as u32, value });
+
 impl Test {
     /// Some kinds look at the way that it got there.
     fn passes(&self, old: i64, new: i64) -> bool {
@@ -70,12 +80,21 @@ pub struct Alarm {
     active: bool,
 }
 
+keep!(struct Alarm { test, relative, delta, events, active });
+
 /// What an app waits for before its next request is handled.
 pub enum Condition {
     /// Each with how far the counter must be past it to send an event.
     Counters(Vec<(Test, i64)>),
     Fences(Vec<u32>),
 }
+
+keep!(
+    enum Condition {
+        Counters(tests),
+        Fences(fences),
+    }
+);
 
 fn number(v: Int64) -> i64 {
     (v.hi as i64) << 32 | v.lo as i64

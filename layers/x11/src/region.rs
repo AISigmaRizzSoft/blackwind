@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Areas made of rectangles.
+use bw_abi::{keep, In, Keep, Out, State};
 
 /// Left and top are inside, right and bottom are not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -9,6 +10,8 @@ pub struct Rect {
     pub x1: i32,
     pub y1: i32,
 }
+
+keep!(struct Rect { x0, y0, x1, y1 });
 
 impl Rect {
     pub fn new(x: i32, y: i32, w: i32, h: i32) -> Rect {
@@ -44,6 +47,15 @@ impl Rect {
 /// Rectangles that don't overlap, in no particular order.
 #[derive(Clone, Debug, Default)]
 pub struct Region(Vec<Rect>);
+
+impl Keep for Region {
+    fn write(&self, out: &mut Out) -> State {
+        self.0.write(out)
+    }
+    fn read(state: &State, from: &mut In) -> Result<Self, String> {
+        Keep::read(state, from).map(Region)
+    }
+}
 
 impl From<Rect> for Region {
     fn from(r: Rect) -> Region {

@@ -40,6 +40,7 @@ name = "bw-abi"
 version = "0.1.0"
 dependencies = [
  "bwos",
+ "libc",
  "stabby",
 ]
 
@@ -227,6 +228,7 @@ dependencies = [
 name = "bw-x11"
 version = "0.1.0"
 dependencies = [
+ "bw-abi",
  "bw-app",
  "bw-native",
  "bwbus",

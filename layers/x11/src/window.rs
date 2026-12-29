@@ -10,6 +10,7 @@ use crate::manage::Top;
 use crate::region::{Rect, Region};
 use crate::server::*;
 use crate::surface::{fill, Mode, Paint, Shared};
+use bw_abi::keep;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use x11rb_protocol::protocol::xproto::{Property as Change, *};
@@ -26,11 +27,22 @@ pub enum Background {
     Pixmap(Shared),
 }
 
+keep!(
+    enum Background {
+        None,
+        Parent,
+        Color(color),
+        Pixmap(pixmap),
+    }
+);
+
 pub struct Property {
     pub kind: u32,
     pub format: u8,
     pub data: Vec<u8>,
 }
+
+keep!(struct Property { kind, format, data });
 
 #[derive(Default)]
 pub struct Window {
@@ -70,6 +82,14 @@ pub struct Window {
     /// For those right below the root, while they are mapped.
     pub top: Option<Top>,
 }
+
+keep!(
+    struct Window {
+        parent, children, x, y, w, h, border, depth, visual, input_only, mapped, free, background, border_color,
+        bit_gravity, win_gravity, colormap, masks, input_masks, cursor, dont_propagate, properties, shape,
+        clip_shape, input_shape, shape_watchers, top
+    }
+);
 
 impl Window {
     pub fn outer(&self) -> Rect {

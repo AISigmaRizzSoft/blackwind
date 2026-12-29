@@ -7,6 +7,7 @@
 //! draw with, as in the old days, isn't possible. X.org doesn't allow it either
 //! unless told to.
 use crate::server::*;
+use bw_abi::keep;
 
 const BAD_CONTEXT: u8 = GLX.error;
 const BAD_GLX_PIXMAP: u8 = GLX.error + 3;
@@ -42,6 +43,8 @@ pub enum Glx {
     Window { window: u32, config: u32 },
     Pixmap { pixmap: u32, config: u32 },
 }
+
+keep!(enum Glx { Context { config, share, kind }, Window { window, config }, Pixmap { pixmap, config } });
 
 /// A kind of drawing surface. All have eight bits for each color and for alpha,
 /// even where alpha isn't shown: apps that need it to draw shouldn't have to take

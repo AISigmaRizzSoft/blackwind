@@ -8,6 +8,7 @@
 use crate::keymap::Table;
 use crate::server::*;
 use crate::xinput::KEYBOARD;
+use bw_abi::keep;
 use x11rb_protocol::protocol::xkb::*;
 use x11rb_protocol::protocol::xproto::{KeyButMask, ModMask};
 use x11rb_protocol::protocol::Request as R;
@@ -35,6 +36,8 @@ pub struct Reader {
     wants: u16,
     told: State,
 }
+
+keep!(struct Reader { on, detectable, wants, told });
 
 /// Part of a list as a request asks for it: all, or so many from the first.
 fn part<T: Clone>(list: &[T], all: bool, first: u8, count: u8) -> (u8, Vec<T>) {

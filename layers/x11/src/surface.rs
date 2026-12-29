@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Pixels, and the drawing of the core protocol.
 use crate::region::{Rect, Region};
+use bw_abi::keep;
 use std::cell::RefCell;
 use std::rc::Rc;
 use x11rb_protocol::protocol::xproto::{ArcMode, FillRule, GX};
@@ -20,6 +21,8 @@ pub struct Surface {
     /// last looked at.
     pub touched: std::ops::Range<i32>,
 }
+
+keep!(struct Surface { w, h, depth, pixels, buffer } new { inlay: None, touched: 0..0 });
 
 /// What a freed pixmap may still be used for, such as a window's background,
 /// keeps it alive.
@@ -92,6 +95,8 @@ pub struct Mode {
     pub function: GX,
     pub planes: u32,
 }
+
+keep!(struct Mode { function as u32, planes });
 
 impl Mode {
     pub const COPY: Mode = Mode { function: GX::COPY, planes: u32::MAX };

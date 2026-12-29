@@ -1,0 +1,14 @@
+# As direct-x11.yaml, but the X11 layer goes on as its installed version while the compositor has graphics memory of its
+# app. The app still gets it back, and goes on.
+session: ../sessions/update-direct.yaml
+steps:
+  - wait-focus: Checked X11
+  - expect-screen: direct
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - expect-screen: direct
+  - move: [0, 0]
+  - wait-program: {name: screen, state: exited, code: 0}
+  - expect-screen: copied
+  - key: 1
+  - wait-program: {name: x11-app, state: exited, code: 0}

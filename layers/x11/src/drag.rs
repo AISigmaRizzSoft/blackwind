@@ -7,6 +7,7 @@
 //! layer, a window of ours takes its place and passes everything on. And when
 //! something of another layer comes here, that window plays the source.
 use crate::server::*;
+use bw_abi::keep;
 use bw_native::Kind;
 use bwwm::{COPY, MOVE_HERE};
 use x11rb_protocol::protocol::xproto::*;
@@ -24,6 +25,8 @@ pub struct Drag {
     loose: bool,
 }
 
+keep!(struct Drag { out, over, offer, loose });
+
 /// An app here is where the drag began.
 struct Out {
     client: u32,
@@ -39,6 +42,8 @@ struct Out {
     done: Option<u32>,
 }
 
+keep!(struct Out { client, window, offered, entered, action, dropped, done });
+
 /// The app here that something is dragged over.
 struct Over {
     window: u32,
@@ -48,6 +53,8 @@ struct Over {
     again: Option<(i32, i32)>,
     action: u32,
 }
+
+keep!(struct Over { window, version, waiting, again, action });
 
 impl Server {
     fn drag_event(&mut self, to: u32, name: &str, data: [u32; 5]) {

@@ -8,6 +8,7 @@
 //!
 //! What we ask for arrives as properties of a window that nobody else can read.
 use crate::server::*;
+use bw_abi::{keep, In, Keep, Out, State};
 use bw_native::{Incoming, Kind, Outgoing, Paste};
 use bwos::Handle;
 use std::collections::HashMap;
@@ -33,6 +34,8 @@ pub struct Selection {
     pub since: u32,
 }
 
+keep!(struct Selection { client, window, since });
+
 /// A format that others know, and what to ask an app for to get it.
 struct Format {
     name: String,
@@ -41,11 +44,15 @@ struct Format {
     latin: bool,
 }
 
+keep!(struct Format { name, target, latin });
+
 /// Something of an app here that is offered to everybody.
 struct Given {
     source: u32,
     formats: Vec<Format>,
 }
+
+keep!(struct Given { source, formats });
 
 enum Purpose {
     /// To learn the formats of something that will be offered.
@@ -53,6 +60,8 @@ enum Purpose {
     /// For somebody else.
     Give { to: Handle, latin: bool },
 }
+
+keep!(enum Purpose { Offer(kind), Give { to, latin } });
 
 /// Something we have asked an app for.
 struct Request {
@@ -68,6 +77,8 @@ struct Request {
     tries: u32,
 }
 
+keep!(struct Request { client, selection, target, property, purpose, data, parts, since, tries });
+
 impl Request {
     fn again_at(&self) -> Option<Instant> {
         let waits = matches!(self.purpose, Purpose::Offer(_)) && !self.parts && self.tries < MAX_TRIES;
@@ -82,6 +93,21 @@ struct Arrival {
     data: Incoming,
     kind: u32,
     latin: bool,
+}
+
+impl Keep for Arrival {
+    fn write(&self, out: &mut Out) -> State {
+        let q = &self.question;
+        let question = [q.requestor, q.selection, q.target, q.property, q.time].write(out);
+        let rest = [self.client.write(out), self.data.write(out), self.kind.write(out), self.latin.write(out)];
+        State::List([question].into_iter().chain(rest).collect())
+    }
+    fn read(state: &State, from: &mut In) -> Result<Self, String> {
+        let (question, client, data, kind, latin) = Keep::read(state, from)?;
+        let [requestor, selection, target, property, time] = question;
+        let question = ConvertSelectionRequest { requestor, selection, target, property, time };
+        Ok(Arrival { client, question, data, kind, latin })
+    }
 }
 
 #[derive(Default)]
@@ -102,6 +128,12 @@ pub struct Selections {
     /// When it closed its window while that was in use.
     pub left: Option<Instant>,
 }
+
+keep!(
+    struct Selections {
+        owners, watchers, given, last_source, requests, last_property, offered, arrivals, outgoing, used, left
+    }
+);
 
 impl Selections {
     pub fn owner(&self, selection: u32) -> u32 {

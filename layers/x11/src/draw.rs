@@ -4,6 +4,7 @@ use crate::font;
 use crate::region::{Rect, Region};
 use crate::server::*;
 use crate::surface::*;
+use bw_abi::keep;
 use std::cell::RefCell;
 use std::rc::Rc;
 use x11rb_protocol::protocol::xproto::*;
@@ -31,6 +32,13 @@ pub struct Gc {
     dashes: Vec<u8>,
     arc: ArcMode,
 }
+
+keep!(
+    struct Gc {
+        mode, foreground, background, line_width, line_style as u32, cap as u32, join as u32, fill as u32,
+        rule as u32, tile, stipple, pattern, inferiors, exposures, clip_at, clip, dash_offset, dashes, arc as u32
+    }
+);
 
 impl Gc {
     pub fn set_clip(&mut self, clip: Option<Region>, at: (i32, i32)) {

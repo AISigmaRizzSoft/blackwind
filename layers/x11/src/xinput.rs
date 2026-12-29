@@ -7,6 +7,7 @@
 //! masters, which is what everybody asks for.
 use crate::input::Grab;
 use crate::server::*;
+use bw_abi::keep;
 use x11rb_protocol::protocol::xinput::*;
 use x11rb_protocol::protocol::xproto::{GrabStatus, KeyPressEvent as CoreEvent, NotifyMode as CoreMode};
 use x11rb_protocol::protocol::xproto::{NotifyDetail as Detail, Str, GE_GENERIC_EVENT};
@@ -66,6 +67,8 @@ pub struct Wheel {
     pub total: (i32, i32),
     pub moved: (bool, bool),
 }
+
+keep!(struct Wheel { total, moved });
 
 impl Server {
     /// Send an event that may be longer than others.

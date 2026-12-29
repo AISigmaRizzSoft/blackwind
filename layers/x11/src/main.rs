@@ -36,7 +36,7 @@ mod xinput1;
 mod xkb;
 
 use bw_native::{Display, Event};
-use bwbus::{until_session_ends, Bus};
+use bwbus::{until_session_ends, Bus, Call, HAND_OVER, SYSTEMB};
 use bwos::gpu::RenderDevice;
 use bwos::unix::{peer, user, Watch};
 use bwos::{wait, Wait};
@@ -219,7 +219,27 @@ fn listen(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-fn run() -> Result<()> {
+/// All that the next version needs.
+struct Whole {
+    bus: Bus,
+    /// The one that asks for it
+    call: Call,
+    listener: Watch<UnixListener>,
+    server: Server,
+    /// Which windows have a title bar
+    framed: Vec<u32>,
+}
+bw_abi::keep!(struct Whole { bus, call, listener, server, framed });
+
+fn load_look() -> Result<Look> {
+    let fonts = match std::env::var_os("KNIGHT_FONTS") {
+        Some(folder) => Fonts::in_folder(Path::new(&folder)),
+        None => Fonts::installed(),
+    };
+    Ok(Look::new(fonts.ok_or_else(|| Error::other("no fonts found"))?))
+}
+
+fn begin() -> Result<(Bus, Watch<UnixListener>, Server)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (name, device) = match &args[..] {
         [name] => (name, None),
@@ -236,22 +256,34 @@ fn run() -> Result<()> {
             None => display.wait(&bus)?,
         }
     }
-    let fonts = match std::env::var_os("KNIGHT_FONTS") {
-        Some(folder) => Fonts::in_folder(Path::new(&folder)),
-        None => Fonts::installed(),
-    };
-    let look = Look::new(fonts.ok_or_else(|| Error::other("no fonts found"))?);
+    let look = load_look()?;
     let device = device.map_or_else(RenderDevice::find, RenderDevice::at);
     match &device {
         Ok(d) => eprintln!("x11: apps draw with {}", d.path().display()),
         Err(e) => eprintln!("x11: apps draw without the graphics card: {e}"),
     }
-    let mut server = Server::new(display, monitors, Input::new()?, look, device.ok());
+    let server = Server::new(display, monitors, Input::new()?, look, device.ok());
     let listener = Watch(listen(&socket_path(name)?)?);
     bus.ready()?;
+    Ok((bus, listener, server))
+}
 
+fn run(earlier: Option<Whole>) -> Result<()> {
+    let (mut bus, mut listener, mut server) = match earlier {
+        Some(mut w) => {
+            w.server.resume(&w.framed);
+            w.bus.took_over(&w.call)?;
+            (w.bus, w.listener, w.server)
+        }
+        None => begin()?,
+    };
     loop {
+        let mut hands_over = None;
         while let Some(call) = bus.next_call()? {
+            if call.member == HAND_OVER && call.from == SYSTEMB {
+                hands_over = Some(call);
+                continue;
+            }
             bus.reply(&call, Err("no methods here".into()))?;
         }
         while let Some(event) = server.display.next_event()? {
@@ -259,6 +291,14 @@ fn run() -> Result<()> {
         }
         while let Some(p) = server.display.next_paste() {
             server.paste(p);
+        }
+        // Now nothing more waits in the display.
+        if let Some(call) = hands_over {
+            let framed = server.prepare();
+            let all = Whole { bus, call, listener, server, framed };
+            all.bus.hand_over(&all.call, &all)?;
+            // It didn't work.
+            (bus, listener, server) = (all.bus, all.listener, all.server);
         }
         server.move_data();
         server.ask_again();
@@ -318,7 +358,8 @@ fn run() -> Result<()> {
 }
 
 fn main() {
-    if let Err(e) = until_session_ends(run()) {
+    let earlier = bw_abi::take_over::<Whole>();
+    if let Err(e) = until_session_ends(run(earlier)) {
         eprintln!("x11: {e}");
         std::process::exit(1);
     }

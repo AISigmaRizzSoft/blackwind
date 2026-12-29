@@ -1,0 +1,23 @@
+# For update-direct.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  screen:
+    run: bw-test-scenes
+    args: [target/update-direct, leave]
+    after: [compositor]
+    grants: [screen, debug]
+  x11:
+    run: bw-x11
+    args: [":72", /dev/null]
+    after: [screen]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  x11-app:
+    run: bw-test-gpu-x11
+    args: [direct]
+    after: [x11]
+    env: {DISPLAY: ":72"}
