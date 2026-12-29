@@ -338,13 +338,16 @@ impl Layer {
             self.windows.insert(key, w);
         }
         let w = self.windows.get_mut(&key).unwrap();
+        let at = |r: &Rect| (r.left, r.top);
+        let before = at(&w.fit(&view).visible);
         let old = std::mem::replace(&mut w.state, state);
         w.dirty = true;
         let (small, was_small) = (state.style & style::MINIMIZE != 0, old.style & style::MINIMIZE != 0);
         if !small {
             if w.is_news() {
-                let at = |r: &Rect| (r.left, r.top);
-                w.placing |= at(&state.window) != at(&w.known) && w.drag.is_none();
+                // Without its borders, what is seen starts elsewhere in the same window.
+                let moved = at(&state.window) != at(&w.known) || at(&w.fit(&view).visible) != before;
+                w.placing |= moved && w.drag.is_none();
                 w.known = state.window;
             }
             if state.style & style::MAXIMIZE == 0 && !w.is_full(&view) {
