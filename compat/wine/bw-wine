@@ -41,15 +41,22 @@ unset TMPDIR
 # that the same programs still run on other desktops.
 prefix=${WINEPREFIX:-$HOME/.wine}
 chosen=$(sed -n '/^\[Software\\\\Wine\\\\Drivers\]/,/^$/s/^"Graphics"="\(.*\)"$/\1/p' "$prefix/user.reg" 2>/dev/null)
+# Sets a value in the registry. Without a desktop: one made now would have no
+# driver at all, and programs that start right after would join it.
+set_value() {
+    env -u DISPLAY -u WAYLAND_DISPLAY WINEDLLOVERRIDES="explorer.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}" \
+        "$wine" reg add "$@" /f >/dev/null
+}
 case $chosen in
 bw | bw,*) ;;
-*)
-    # Without a desktop: one made now would have no driver at all, and programs
-    # that start right after would join it.
-    env -u DISPLAY -u WAYLAND_DISPLAY WINEDLLOVERRIDES="explorer.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}" \
-        "$wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d "bw,${chosen:-x11,wayland}" /f >/dev/null
-    ;;
+*) set_value 'HKCU\Software\Wine\Drivers' /v Graphics /d "bw,${chosen:-x11,wayland}" ;;
 esac
+# Windows Presentation Foundation, which many .NET programs use, takes the
+# Direct3D that Wine seems to have, and shows nothing with it: this driver has no
+# 3D. It draws by itself if told to. Whoever set this already keeps it.
+if ! grep -q '^"DisableHWAcceleration"=' "$prefix/user.reg" 2>/dev/null; then
+    set_value 'HKCU\Software\Microsoft\Avalon.Graphics' /v DisableHWAcceleration /t REG_DWORD /d 1
+fi
 # Wine only finds the driver if the prefix has a file of that name. It gets one
 # by itself only if the driver was there when the prefix was made or updated.
 windows=$prefix/drive_c/windows

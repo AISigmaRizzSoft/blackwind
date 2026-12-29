@@ -25,6 +25,10 @@ WIN32_DISPLAY=win32-0 compat/wine/bw-wine notepad
 Wine prefix, before X11 and Wayland, so the same prefix still works on other desktops. It also copies `winebw.drv`
 into the prefix's `system32`, without which Wine doesn't find it in a prefix that was made without the driver.
 
+The driver has no 3D, so it also tells Windows Presentation Foundation to draw without it, with `DisableHWAcceleration`
+under `HKCU\Software\Microsoft\Avalon.Graphics`. Such programs then do the same in that prefix on other desktops, unless
+you set the value to 0.
+
 The launcher does it with `bin/wine`, the same script, in front of the real Wine in `PATH`. It leaves other versions than
 9.0 and 11.23 alone.
 
