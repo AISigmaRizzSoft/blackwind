@@ -81,13 +81,21 @@ pub struct Window {
     pub shape_watchers: Vec<u32>,
     /// For those right below the root, while they are mapped.
     pub top: Option<Top>,
+    /// The pixels, border included, of others that don't use those of the window
+    /// around them.
+    pub offscreen: Option<Shared>,
+    /// Apps that want that for this window or for all right in it, and whether
+    /// they show the pixels by themselves.
+    pub redirects: Vec<(u32, bool)>,
+    pub redirects_inside: Vec<(u32, bool)>,
 }
 
 keep!(
     struct Window {
         parent, children, x, y, w, h, border, depth, visual, input_only, mapped, free, background, border_color,
         bit_gravity, win_gravity, colormap, masks, input_masks, cursor, dont_propagate, properties, shape,
-        clip_shape, input_shape, shape_watchers, top
+        clip_shape, input_shape, shape_watchers, top, offscreen = None, redirects = vec![],
+        redirects_inside = vec![]
     }
 );
 
@@ -141,9 +149,10 @@ impl Server {
         self.line(id).iter().all(|w| self.windows[w].mapped)
     }
 
-    /// Where the inside of a window starts, in the pixels of its top.
+    /// Where the inside of a window starts, in the pixels that it is drawn on.
+    /// Those are nearly always the ones of its top.
     pub fn origin(&self, id: u32) -> (i32, i32) {
-        let line = self.line(id);
+        let line = self.canvas_line(id);
         let (top, rest) = line.split_last().unwrap();
         let start = self.windows[top].border;
         rest.iter().map(|w| &self.windows[w]).fold((start, start), |a, w| (a.0 + w.x + w.border, a.1 + w.y + w.border))
@@ -162,14 +171,38 @@ impl Server {
         w.shape.as_ref().map_or(all.into(), |s| s.moved(x, y).within(&all))
     }
 
-    /// What can be seen of a window, in the pixels of its top. With `inferiors`
-    /// that includes its children, and with `border` its border.
+    /// What can be seen of a window, in the pixels that it is drawn on. With
+    /// `inferiors` that includes its children, and with `border` its border.
     fn compute_visible(&self, id: u32, inferiors: bool, border: bool) -> Region {
+        self.visible_from(&self.canvas_line(id), self.origin(id), inferiors, border)
+    }
+
+    /// Where the inside of a window is in the pixels of the one around it, and
+    /// what can be seen of it there, even if it has its own ones.
+    pub fn place_outside(&self, id: u32) -> (i32, i32) {
+        let w = &self.windows[&id];
+        let (x, y) = self.origin(w.parent);
+        (x + w.x + w.border, y + w.y + w.border)
+    }
+
+    pub fn visible_outside(&self, id: u32) -> Region {
+        let line = [vec![id], self.canvas_line(self.windows[&id].parent)].concat();
+        self.visible_from(&line, self.place_outside(id), true, true)
+    }
+
+    /// All that there is to draw on for a window and its border, counted from its
+    /// inside.
+    pub fn border_clip(&self, id: u32) -> Region {
+        let (x, y) = self.origin(id);
+        self.compute_visible(id, true, true).moved(-x, -y)
+    }
+
+    /// The same for the first in a line of windows, each in the next one.
+    fn visible_from(&self, line: &[u32], mut at: (i32, i32), inferiors: bool, border: bool) -> Region {
+        let id = line[0];
         if !self.is_visible(id) || self.windows[&id].input_only {
             return Region::default();
         }
-        let line = self.line(id);
-        let mut at = self.origin(id);
         let w = &self.windows[&id];
         let inside = Rect::new(at.0, at.1, w.w, w.h);
         let mut left = self.body(w, at);
@@ -180,7 +213,9 @@ impl Server {
             }
         }
         let cover = |left: Region, children: &[u32], (x, y): (i32, i32)| {
-            children.iter().map(|c| &self.windows[c]).filter(|c| c.mapped && !c.input_only).fold(left, |left, c| {
+            // What an app shows by itself is only there where it says so.
+            let there = children.iter().filter(|c| self.redirected(**c) != Some(true)).map(|c| &self.windows[c]);
+            there.filter(|c| c.mapped && !c.input_only).fold(left, |left, c| {
                 let to = (x + c.x + c.border, y + c.y + c.border);
                 if left.bounds().meet(&c.outer().moved(x, y)).is_empty() {
                     left
@@ -221,10 +256,18 @@ impl Server {
             self.below(top, &mut all);
         }
         all.retain(|w| self.windows[w].depth != 32 && !self.windows[w].input_only && self.is_visible(*w));
-        all.into_iter().map(|w| self.visible(w, false)).collect()
+        let on_top = |w: u32| match self.canvas_root(w) == top {
+            true => Some(self.visible(w, false)),
+            // Those that we put there.
+            false if self.redirected(w) == Some(false) && self.canvas_root(self.windows[&w].parent) == top => {
+                Some(Rc::new(self.visible_outside(w)))
+            }
+            false => None,
+        };
+        all.into_iter().filter_map(on_top).collect()
     }
 
-    fn below(&self, id: u32, out: &mut Vec<u32>) {
+    pub fn below(&self, id: u32, out: &mut Vec<u32>) {
         out.push(id);
         self.windows[&id].children.iter().for_each(|c| self.below(*c, out));
     }
@@ -249,6 +292,7 @@ impl Server {
         let before = self.seen(top);
         change(self);
         self.visible.borrow_mut().clear();
+        self.update_offscreen(top);
         let after = self.seen(top);
         // Parents first, so that a border drawn for a child stays.
         let mut order: Vec<u32> = after.keys().copied().collect();
@@ -271,7 +315,7 @@ impl Server {
         self.pointer_maybe_moved();
     }
 
-    /// Clear a part of a window, given in the pixels of its top.
+    /// Clear a part of a window, given in the pixels that it is drawn on.
     pub fn expose(&mut self, id: u32, part: &Region, tell: bool) {
         if part.is_empty() {
             return;
@@ -305,8 +349,11 @@ impl Server {
                 return;
             }
         }
-        let (Some(top), (x, y)) = (self.top_of(id), self.origin(owner)) else { return };
-        let Some(canvas) = self.windows[&top].top.as_ref().map(|t| t.canvas.clone()) else { return };
+        // These may be drawn on other pixels.
+        let ([a, b], at) = ([owner, id].map(|w| self.screen_origin(w)), self.origin(id));
+        let (x, y) = (at.0 + a.0 - b.0, at.1 + a.1 - b.1);
+        let root = self.canvas_root(id);
+        let Some(canvas) = self.canvas(root) else { return };
         canvas.borrow_mut().settle();
         match &self.windows[&owner].background {
             Background::Color(c) => {
@@ -315,9 +362,11 @@ impl Server {
             Background::Pixmap(p) => {
                 fill(&mut canvas.borrow_mut(), part, &[part.bounds()], &Paint::Tile(&p.borrow(), x, y), Mode::COPY)
             }
-            _ => {}
+            _ => return,
         }
-        self.mark_drawn(top);
+        canvas.borrow().push();
+        self.mark_drawn(root);
+        self.hurt(Some(root), None, part);
     }
 
     fn draw_border(&mut self, id: u32) {
@@ -328,12 +377,14 @@ impl Server {
         let (x, y) = self.origin(id);
         let mut ring = self.compute_visible(id, true, true);
         ring.remove(&Rect::new(x, y, w.w, w.h));
-        let Some(top) = self.top_of(id) else { return };
-        if let Some(t) = &self.windows[&top].top {
-            t.canvas.borrow_mut().settle();
-            fill(&mut t.canvas.borrow_mut(), &ring, &[ring.bounds()], &Paint::Color(w.border_color), Mode::COPY);
+        let root = self.canvas_root(id);
+        if let Some(canvas) = self.canvas(root) {
+            canvas.borrow_mut().settle();
+            fill(&mut canvas.borrow_mut(), &ring, &[ring.bounds()], &Paint::Color(w.border_color), Mode::COPY);
+            canvas.borrow().push();
         }
-        self.mark_drawn(top);
+        self.mark_drawn(root);
+        self.hurt(Some(root), None, &ring);
     }
 
     // Requests.

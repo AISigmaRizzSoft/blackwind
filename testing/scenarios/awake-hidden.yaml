@@ -1,0 +1,18 @@
+# An app can only keep the screen from locking while the user can see it.
+session: ../sessions/awake-hidden.yaml
+steps:
+  - wait-focus: Film
+  - call:
+      program: compositor
+      member: habits
+      hover: false
+      hover-delay: 0
+      hover-margin: 0
+      lock-after: 2
+      lock-asleep: false
+      swap-escape: false
+      tiling: false
+  - pause: 2500
+  - wait-focus: Film
+  - call: {program: compositor, member: show-workspace, monitor: 0, workspace: 2}
+  - wait-focus: Lock screen

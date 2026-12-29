@@ -1,0 +1,7 @@
+# X11 extensions for the pixels of windows, what was drawn, input in place of the
+# user, and when the user was last there. The program checks all of it.
+session: ../sessions/extras-x11.yaml
+steps:
+  - pause: 3000
+  - wait-program: {name: screen, state: exited, code: 0}
+  - wait-program: {name: x11, state: ready}

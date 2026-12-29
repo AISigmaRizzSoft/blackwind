@@ -124,6 +124,10 @@ fn offers() {
     }
     assert!(c.shift_pointer(5, -6, 7).unwrap());
     assert!(matches!(s.next_request().unwrap(), Some(Request::ShiftPointer { window: 5, by: (-6, 7) })));
+    assert!(c.stay_awake(5, true).unwrap());
+    assert!(matches!(s.next_request().unwrap(), Some(Request::StayAwake { window: 5, on: true })));
+    assert!(c.watch_use(true).unwrap());
+    assert!(matches!(s.next_request().unwrap(), Some(Request::WatchUse { on: true })));
 }
 
 #[test]

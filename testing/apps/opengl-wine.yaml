@@ -1,0 +1,6 @@
+# A Windows program with OpenGL in a window inside of its own, by the X11 layer with an unchanged Wine.
+session: ../sessions/opengl-wine.yaml
+steps:
+  - wait-focus: Glass inside
+  - pause: 1500
+  - expect-screen: windows

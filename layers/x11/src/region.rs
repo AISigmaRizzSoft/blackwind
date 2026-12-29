@@ -26,6 +26,11 @@ impl Rect {
         self.y1 - self.y0
     }
 
+    /// The smallest one that has both in it.
+    pub fn around(&self, o: &Rect) -> Rect {
+        Rect { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.x0 >= self.x1 || self.y0 >= self.y1
     }
@@ -83,13 +88,7 @@ impl Region {
     }
 
     pub fn bounds(&self) -> Rect {
-        let Some(first) = self.0.first() else { return Rect::default() };
-        self.0.iter().fold(*first, |a, r| Rect {
-            x0: a.x0.min(r.x0),
-            y0: a.y0.min(r.y0),
-            x1: a.x1.max(r.x1),
-            y1: a.y1.max(r.y1),
-        })
+        self.0.iter().copied().reduce(|a, r| a.around(&r)).unwrap_or_default()
     }
 
     pub fn moved(&self, dx: i32, dy: i32) -> Region {

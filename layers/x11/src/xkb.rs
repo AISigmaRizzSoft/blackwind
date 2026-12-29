@@ -457,7 +457,7 @@ impl Server {
             | R::XkbSetNamedIndicator(_)
             | R::XkbSetNames(_)
             | R::XkbSetDeviceInfo(_) => {}
-            _ => return Err(Fail(BAD_REQUEST, 0)),
+            other => return self.damage_request(c, other),
         }
         Ok(())
     }

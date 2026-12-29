@@ -94,6 +94,10 @@ macro_rules! client_functions {
         fn hold[&](window: usize, hold: Option<$crate::Hold>, area: $crate::Area) -> std::io::Result<bool>;
         /// See [`Request::ShiftPointer`](crate::Request::ShiftPointer).
         fn shift_pointer[&](window: usize, x: i32, y: i32) -> std::io::Result<bool>;
+        /// See [`Request::StayAwake`](crate::Request::StayAwake). False as before, and also for the next.
+        fn stay_awake[&](window: usize, on: bool) -> std::io::Result<bool>;
+        /// See [`Request::WatchUse`](crate::Request::WatchUse).
+        fn watch_use[&](on: bool) -> std::io::Result<bool>;
         /// Somebody who wants what this layer has offered. Look after each round of
         /// events.
         fn next_paste[&mut]() -> Option<$crate::Paste>;
@@ -129,7 +133,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bwwm";
-    const MAJOR: u32 = 11;
+    const MAJOR: u32 = 12;
 }
 
 pub const SERVER_HANDLES: usize = 3;

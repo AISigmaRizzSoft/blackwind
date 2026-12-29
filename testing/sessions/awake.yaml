@@ -1,0 +1,31 @@
+# For awake.yaml. The password is "bird", see testing/pam.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  lock:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_RUNTIME_DIR/pam"
+        ln -sf "$PWD/target/debug/libbw_test_pam.so" "$XDG_RUNTIME_DIR/pam/libpam.so.0"
+        export LD_LIBRARY_PATH="$XDG_RUNTIME_DIR/pam"
+        exec bw-lock --clock "Thursday, 24 December  09:41"
+    after: [compositor]
+    grants: [layer, lock]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  x11:
+    run: bw-x11
+    args: [":73", /dev/null]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  film:
+    run: bw-test-extras-x11
+    args: [film, "4"]
+    after: [x11, lock]
+    env: {DISPLAY: ":73"}

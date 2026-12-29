@@ -2,13 +2,16 @@
 //! The state of the server, and which code answers which request.
 use crate::client::Client;
 use crate::cursor::{Cursor, Pointer};
+use crate::damage::Damage;
 use crate::drag::Drag;
+use crate::fake::Pressed;
 use crate::font::{self, Glyphs};
 use crate::glx::Glx;
 use crate::gpu::Presenting;
 use crate::input::Input;
 use crate::region::Region;
 use crate::render::{GlyphSet, Picture};
+use crate::saver::Use;
 use crate::selection::Selections;
 use crate::surface::{Shared, Surface};
 use crate::sync::{Alarm, Fence};
@@ -25,7 +28,9 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
 use std::time::Instant;
-use x11rb_protocol::protocol::{bigreq, ge, res, sync, xc_misc, xinput, xkb, xproto::*, Request};
+use x11rb_protocol::protocol::{
+    bigreq, composite, damage, dpms, ge, res, screensaver, sync, xc_misc, xinput, xkb, xproto::*, xtest, Request,
+};
 use x11rb_protocol::x11_utils::{ExtInfoProvider, ExtensionInformation, RequestHeader, Serialize, TryParse};
 
 pub const ROOT: u32 = 0x100;
@@ -46,7 +51,7 @@ pub const ID_BITS: u32 = 21;
 /// In units of four bytes. The largest image of a window has to fit.
 pub const MAX_REQUEST: u32 = 64 << 20 >> 2;
 /// Memory for the pixmaps of one app, in pixels.
-const MAX_PIXELS: usize = 256 << 20;
+pub const MAX_PIXELS: usize = 256 << 20;
 
 /// An error that goes back to the app: its number, and what was wrong.
 #[derive(Debug)]
@@ -94,10 +99,11 @@ const RES: Extension = extension(res::X11_EXTENSION_NAME, 139, 0, 0);
 pub const SYNC: Extension = extension("SYNC", 140, 112, 172);
 pub const DRI3: Extension = extension("DRI3", 141, 0, 0);
 pub const PRESENT: Extension = extension("Present", 142, 0, 0);
+pub const DAMAGE: Extension = extension(damage::X11_EXTENSION_NAME, 146, 114, 184);
 pub const VIDMODE: Extension = extension("XFree86-VidModeExtension", 143, 0, 176);
 const XINERAMA: Extension = extension("XINERAMA", 144, 0, 0);
 const GET_GEOMETRY: u8 = 19;
-const EXTENSIONS: [Extension; 17] = [
+const EXTENSIONS: [Extension; 22] = [
     extension(bigreq::X11_EXTENSION_NAME, 128, 0, 0),
     extension(xc_misc::X11_EXTENSION_NAME, 129, 0, 0),
     SHM,
@@ -115,6 +121,11 @@ const EXTENSIONS: [Extension; 17] = [
     PRESENT,
     VIDMODE,
     XINERAMA,
+    extension(composite::X11_EXTENSION_NAME, 145, 0, 0),
+    DAMAGE,
+    extension(xtest::X11_EXTENSION_NAME, 147, 0, 0),
+    extension(screensaver::X11_EXTENSION_NAME, 148, 115, 0),
+    extension(dpms::X11_EXTENSION_NAME, 149, 0, 0),
 ];
 
 struct Extensions;
@@ -148,10 +159,11 @@ pub enum Thing {
     Fence(Fence),
     Counter(i64),
     Alarm(Box<Alarm>),
+    Damage(Box<Damage>),
 }
 
 keep!(enum Thing { Pixmap(p), Gc(gc), Font { cursors }, Cursor(c), Colormap, Picture(p), GlyphSet(s), Region(r), Memory(m), Glx(g),
-    Fence(f), Counter(n), Alarm(a) });
+    Fence(f), Counter(n), Alarm(a), Damage(d) });
 
 pub struct Server {
     pub clients: BTreeMap<u32, Client>,
@@ -188,12 +200,19 @@ pub struct Server {
     /// The graphics card for apps.
     pub device: Option<RenderDevice>,
     pub presenting: Presenting,
+    /// All things of that kind.
+    pub damages: Vec<u32>,
+    /// Windows with pixels of their own that we put into others.
+    pub composed: Vec<u32>,
+    pub pressed: Pressed,
+    pub used: Use,
 }
 
 keep!(
     struct Server {
         clients, things, windows, atoms, atom_names, selections, drag, pointer, screen_watchers, display, said,
-        input, screen, monitors, coming, started, slots, leaving, device, presenting
+        input, screen, monitors, coming, started, slots, leaving, device, presenting, damages = vec![],
+        composed = vec![], pressed = vec![], used = Use::default()
     } new { glyphs: Glyphs::load(), look: crate::load_look().map_err(|e| e.to_string())?, visible: Default::default(), lost: None }
 );
 
@@ -275,6 +294,10 @@ impl Server {
             leaving: vec![],
             device,
             presenting: Presenting::default(),
+            damages: vec![],
+            composed: vec![],
+            pressed: vec![],
+            used: Use::default(),
         };
         // The first ones have fixed numbers, counting from one.
         for name in PREDEFINED.split(' ') {
@@ -359,14 +382,20 @@ impl Server {
         self.new_pixmap(c, r.pid, r.width, r.height, r.depth)
     }
 
+    /// How many an app has, besides those of its windows on the desktop.
+    pub fn used_pixels(&self, c: u32) -> usize {
+        let mine = self.things.iter().filter(|(id, _)| Self::owner(**id) == c);
+        let used: usize = mine.map(|(_, t)| if let Thing::Pixmap(p) = t { p.borrow().pixels.len() } else { 0 }).sum();
+        let windows = self.windows.iter().filter(|(id, _)| Self::owner(**id) == c);
+        used + windows.filter_map(|(_, w)| Some(w.offscreen.as_ref()?.borrow().pixels.len())).sum::<usize>()
+    }
+
     pub fn new_pixmap(&mut self, c: u32, id: u32, width: u16, height: u16, depth: u8) -> Res {
         if width == 0 || height == 0 || ![1, 4, 8, 16, 24, 32].contains(&depth) {
             return Err(Fail(BAD_VALUE, depth as u32));
         }
         let size = width as usize * height as usize;
-        let mine = self.things.iter().filter(|(id, _)| Self::owner(**id) == c);
-        let used: usize = mine.map(|(_, t)| if let Thing::Pixmap(p) = t { p.borrow().pixels.len() } else { 0 }).sum();
-        if used + size > MAX_PIXELS {
+        if self.used_pixels(c) + size > MAX_PIXELS {
             return Err(Fail(BAD_ALLOC, 0));
         }
         let surface = Surface::new(width as i32, height as i32, depth);
@@ -385,9 +414,12 @@ impl Server {
 
     /// An app is gone, and all that it made.
     pub fn remove_client(&mut self, c: u32) {
-        if self.clients.remove(&c).is_none() {
+        if !self.clients.contains_key(&c) {
             return;
         }
+        self.release_fakes(c);
+        self.clients.remove(&c);
+        self.forget_holder(c);
         self.drop_grabs(c);
         self.forget_transfers(c);
         self.forget_drag(c);
@@ -407,7 +439,9 @@ impl Server {
                 self.destroy(w);
             }
         }
+        self.forget_redirects(c);
         self.things.retain(|id, _| Self::owner(*id) != c);
+        self.damages.retain(|id| Self::owner(*id) != c);
     }
 
     // Sending.
@@ -524,6 +558,8 @@ impl Server {
             R::ShapeCombine(r) => r.destination_window,
             R::ShapeOffset(r) => r.destination_window,
             R::XfixesSetWindowShapeRegion(r) => r.dest,
+            R::CompositeRedirectWindow(r) => r.window,
+            R::CompositeRedirectSubwindows(r) => r.window,
             _ => return None,
         };
         self.windows.contains_key(&id).then_some(id)
@@ -562,6 +598,8 @@ impl Server {
             },
             None => Err(Fail(BAD_LENGTH, 0)),
         };
+        // Whatever comes next may look at it.
+        self.compose();
         self.finish(c, &header, result);
     }
 

@@ -494,9 +494,14 @@ impl Server {
         }
     }
 
+    /// None if we don't keep track of it.
+    pub fn is_button_down(&self, button: u8) -> Option<bool> {
+        (button <= 5).then(|| self.input.buttons & 0x80 << button != 0)
+    }
+
     // Keys.
 
-    fn is_down(&self, code: u8) -> bool {
+    pub fn is_down(&self, code: u8) -> bool {
         self.input.down[code as usize / 8] >> (code % 8) & 1 != 0
     }
 

@@ -125,6 +125,8 @@ pub mod wire {
     pub const WATCH_MOTION: u32 = 20;
     pub const HOLD: u32 = 21;
     pub const SHIFT_POINTER: u32 = 22;
+    pub const STAY_AWAKE: u32 = 23;
+    pub const WATCH_USE: u32 = 24;
 
     /// Where the memory with the events says which of these the compositor knows. Older ones have 0 there, and would drop
     /// a layer for such a request.
@@ -133,6 +135,7 @@ pub mod wire {
     /// Each knows all before it.
     pub const KNOWS_CLIPBOARD_TOOLS: u32 = 2;
     pub const KNOWS_HOLDING: u32 = 3;
+    pub const KNOWS_USE: u32 = 4;
 
     pub fn words(bytes: &[u8]) -> Vec<u32> {
         bytes.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
@@ -458,6 +461,11 @@ pub enum Event {
         x: i32,
         y: i32,
     },
+    /// This many milliseconds ago the user did something, with any app. Comes about once a second while the user does,
+    /// and only to layers that [asked](Request::WatchUse).
+    Used {
+        ago: u32,
+    },
     /// Button 1 is left, 2 middle, 3 right.
     Button {
         window: u32,
@@ -664,6 +672,7 @@ impl Event {
             Event::Motion { window, by } => [35, window, by.x as u32, by.y as u32, by.raw_x as u32, by.raw_y as u32],
             Event::Holding { window, on } => [36, window, on as u32, 0, 0, 0],
             Event::PointerShifted { window, x, y } => [37, window, x as u32, y as u32, 0, 0],
+            Event::Used { ago } => [38, 0, ago, 0, 0, 0],
             Event::Monitor { number, count, id, area: a } => [30, number << 16 | count, a.x, a.y, a.w << 16 | a.h, id],
         }
     }
@@ -714,6 +723,7 @@ impl Event {
             }
             36 => Event::Holding { window, on: a != 0 },
             37 => Event::PointerShifted { window, x: a as i32, y: b as i32 },
+            38 => Event::Used { ago: a },
             _ => return None,
         })
     }
@@ -955,6 +965,15 @@ pub enum Request {
         window: u32,
         by: (i32, i32),
     },
+    /// Whether the screen shouldn't lock by itself as long as this window can be seen, such as for a film.
+    StayAwake {
+        window: u32,
+        on: bool,
+    },
+    /// Whether the layer wants each [`Event::Used`]. One comes right away.
+    WatchUse {
+        on: bool,
+    },
 }
 
 /// Somebody wants what this layer has offered.
@@ -1010,6 +1029,8 @@ impl Request {
                 let [y] = words(text)[..].try_into().map_err(|_| bad())?;
                 Request::ShiftPointer { window: id, by: (arg as i32, y as i32) }
             }
+            (STAY_AWAKE, None) => Request::StayAwake { window: id, on: arg != 0 },
+            (WATCH_USE, None) => Request::WatchUse { on: arg != 0 },
             _ => return Err(bad()),
         })
     }

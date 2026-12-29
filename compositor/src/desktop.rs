@@ -79,6 +79,8 @@ const STRAYS: u32 = 2;
 const LEFT_TIME: Duration = Duration::from_secs(3);
 /// Apps on workspaces that nobody sees go on this slowly.
 const UNSEEN: Duration = Duration::from_secs(1);
+/// Layers hear this often that the user does something.
+const USE_EVERY: Duration = Duration::from_millis(900);
 
 mod key {
     pub const ESCAPE: u32 = 1;
@@ -130,6 +132,10 @@ struct Layer {
     motion: bool,
     /// See [`Request::Hold`].
     holder: Option<holding::Holder>,
+    /// See [`Request::StayAwake`].
+    awake: BTreeSet<u32>,
+    /// See [`Request::WatchUse`]. The last use that it was told of.
+    uses: Option<Option<Instant>>,
 }
 
 /// What an app has for one of its windows. A square, premultiplied.
@@ -322,6 +328,8 @@ pub struct Desktop {
     locked: bool,
     /// The last time that the user did something, or was watching something.
     active: Option<Instant>,
+    /// When something was last shown that keeps the screen from locking.
+    awake: Option<Instant>,
     /// See [`Event::Direct`].
     direct: bool,
     /// See [`Event::Locks`].
@@ -580,6 +588,8 @@ impl Desktop {
             watches: false,
             motion: false,
             holder: None,
+            awake: BTreeSet::new(),
+            uses: None,
         };
         self.layers.insert(self.next_layer, layer);
         self.changed |= shell;
@@ -670,19 +680,37 @@ impl Desktop {
     /// When the screen gets locked if nothing happens until then.
     pub fn locks_at(&self) -> Option<Instant> {
         let after = self.habits.lock_after.filter(|_| !self.locked)?;
-        Some(self.active.unwrap_or_else(Instant::now) + after)
+        Some(self.active.max(self.awake).unwrap_or_else(Instant::now) + after)
     }
 
     /// Whether nobody was there for long enough.
     pub fn watch_idle(&mut self) {
+        let asks = |w: &Window| self.layers.get(&w.key.0).is_some_and(|l| l.awake.contains(&w.key.1));
         // Somebody is probably watching a film.
-        let full = |w: &Window| w.state & FULLSCREEN != 0 && !self.is_away(w);
-        if self.active.is_none() || !self.locked && self.windows.iter().any(full) {
-            self.active = Some(Instant::now());
+        let film = |w: &Window| (w.state & FULLSCREEN != 0 || asks(w)) && !self.is_away(w);
+        if !self.locked && self.windows.iter().any(film) {
+            self.awake = Some(Instant::now());
         }
+        self.active.get_or_insert_with(Instant::now);
         if self.locks_at().is_some_and(|at| at <= Instant::now()) {
             self.lock_by_itself();
         }
+    }
+
+    /// Tell the layers that want to know when the user did something.
+    pub fn tell_used(&mut self) {
+        // Nobody needs to know that somebody types a password.
+        let Some(at) = self.active.filter(|_| !self.locked) else { return };
+        let mut due = vec![];
+        for (id, l) in &mut self.layers {
+            let news = |last: &Option<Instant>| last.is_none_or(|last| at > last + USE_EVERY);
+            if l.uses.as_ref().is_some_and(news) {
+                l.uses = Some(Some(at));
+                due.push(*id);
+            }
+        }
+        let ago = at.elapsed().as_millis().try_into().unwrap_or(u32::MAX);
+        due.into_iter().for_each(|id| self.send((id, 0), Event::Used { ago }));
     }
 
     fn find(&self, key: Key) -> Option<&Window> {
@@ -804,6 +832,9 @@ impl Desktop {
             Request::WatchMotion { on } => layer.motion = on,
             Request::Hold { window, hold } => self.set_holder(id, window, hold),
             Request::ShiftPointer { window, by } => self.shift_pointer((id, window), by),
+            Request::StayAwake { window, on: true } => drop(layer.awake.insert(window)),
+            Request::StayAwake { window, .. } => drop(layer.awake.remove(&window)),
+            Request::WatchUse { on } => layer.uses = on.then_some(None),
             Request::Paste { offer, format, to } => {
                 let kind = Kind::ALL.into_iter().find(|k| self.sees(id, *k, offer));
                 let from = kind.and_then(|k| Some((k, self.offers[k as usize].as_ref()?)));
@@ -1661,6 +1692,7 @@ impl Desktop {
         for (id, l) in &mut self.layers {
             // Another window may get the same number.
             l.holder.take_if(|h| !exists(&(*id, h.window)));
+            l.awake.retain(|w| exists(&(*id, *w)));
         }
         if let Some(c) = &mut self.carry {
             c.over = c.over.filter(exists);

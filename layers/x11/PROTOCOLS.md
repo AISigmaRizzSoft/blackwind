@@ -29,6 +29,11 @@ compatibility requires it.
 | `Present` | 1.2 | Partial | Pixmap presentation and completion notifications. |
 | `XFree86-VidModeExtension` | 2.2 | Partial | Compatibility queries against BlackWind's fixed monitor modes; mode changes are not supported. |
 | `XINERAMA` | 1.1 | Partial | Reports BlackWind monitors as X screens. |
+| `Composite` | 0.4 | Partial | Names for the pixels of windows, and windows with pixels of their own inside of others. No overlay window. See [`src/offscreen.rs`](src/offscreen.rs). |
+| `DAMAGE` | 1.1 | Complete | For an app's own windows and pixmaps, with all four report levels. |
+| `XTEST` | 2.2 | Partial | Keys, buttons, and motion, only for the app's own windows. |
+| `MIT-SCREEN-SAVER` | 1.1 | Partial | How long the user has been away, and keeping the screen from locking. |
+| `DPMS` | 1.2 | Queries | Says that monitors can't be turned off, which is so. |
 
 The server also implements core X11 requests, window management hints and events, selections,
 clipboard transfer, drag-and-drop, cursors, fonts, and drawing. See the source map below for the
@@ -44,6 +49,37 @@ into another app's windows.
 - Raw motion of XI2 has the values with acceleration, and as raw ones those without. Moving the pointer makes none. The axes
   are relative ones, like those of any mouse.
 - Pointer barriers of XFIXES do nothing.
+
+### Pixels of windows, and what was drawn
+
+- Windows on the desktop always have pixels of their own, which only BlackWind's compositor puts together. So redirecting
+  them automatically changes nothing, and doing it manually, or for all windows of the screen, is refused with `BadAccess`,
+  as on a server where a compositing manager runs. `GetOverlayWindow` is refused, too.
+- Windows inside of an app's window can be redirected both ways. This is what Wine does with those that the graphics card
+  draws on.
+- `NameWindowPixmap` works for every window of the app that has its own pixels and can be seen. The pixmap keeps the old
+  pixels when the window gets another size.
+- An app may ask what is drawn only on its own windows. It can ask about the root, but never hears anything.
+
+### Input in place of the user
+
+`XTEST` gets to the app's own windows while the user is in one of them, and never to the compositor or other apps. So
+tools such as `xdotool` can't type into other apps. Steam Input wasn't tried yet. What an app holds down goes up when the
+user leaves the app or the app ends.
+
+### When nobody is there
+
+- `ScreenSaverSuspend` keeps the screen from locking for as long as one of the app's windows can be seen: not when it is
+  minimized or on a workspace that isn't shown.
+- `ScreenSaverQueryInfo` counts what the user does in all apps, also those that aren't X11 ones. It can be a second off.
+  An app's very first question may be answered before the X11 layer has heard from the compositor. Input from `XTEST`
+  doesn't count. Notifications about the screen saver never come, and `SetAttributes` is refused.
+- The older core requests `SetScreenSaver` and `ForceScreenSaver` have no effect.
+
+### Left out on purpose
+
+- `RECORD` tells an app about the input and requests of others. With what apps may know here, there would be nothing left
+  that they don't get already. Without the extension they can say that it doesn't work.
 
 ## TODO
 
@@ -67,13 +103,13 @@ into another app's windows.
 These common extensions are not currently advertised. Prioritize them against application needs;
 this is not an exhaustive list of every X extension.
 
-- [ ] `Composite` — named pixmaps and redirected-window composition.
-- [ ] `Damage` — drawable damage notifications.
-- [ ] `RECORD` — observing selected client protocol activity.
-- [ ] `XTEST` — synthetic input injection (requires a design compatible with app isolation).
+- [x] `Composite` — named pixmaps and redirected-window composition.
+- [x] `Damage` — drawable damage notifications.
+- [x] `RECORD` — left out on purpose, see above.
+- [x] `XTEST` — synthetic input injection, within an app.
 - [ ] `XRes` resource accounting beyond the limited `X-Resource` queries currently advertised.
-- [ ] `DPMS` — display power management, if supported by BlackWind's monitor control.
-- [ ] `MIT-SCREEN-SAVER` — screen-saver state and control.
+- [x] `DPMS` — queries. Turning monitors off needs support in BlackWind's monitor control first.
+- [x] `MIT-SCREEN-SAVER` — idle time and suspending.
 - [ ] `XC-MISC` is advertised as `XCMisc`; continue expanding only if clients need additional requests.
 
 ## Quick source map
@@ -92,6 +128,10 @@ this is not an exhaustive list of every X extension.
 | [`src/sync.rs`](src/sync.rs) | SYNC counters, alarms, and fences |
 | [`src/gpu.rs`](src/gpu.rs) | DRI3 and Present |
 | [`src/glx.rs`](src/glx.rs) | GLX |
+| [`src/offscreen.rs`](src/offscreen.rs) | Composite |
+| [`src/damage.rs`](src/damage.rs) | DAMAGE |
+| [`src/fake.rs`](src/fake.rs) | XTEST |
+| [`src/saver.rs`](src/saver.rs) | MIT-SCREEN-SAVER and DPMS |
 | [`src/selection.rs`](src/selection.rs) | Selections and clipboard |
 | [`src/drag.rs`](src/drag.rs) | Drag-and-drop |
 | [`src/input.rs`](src/input.rs) | Core keyboard and pointer input |

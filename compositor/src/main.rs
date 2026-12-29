@@ -399,6 +399,7 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
         desktop.watch_panels();
         desktop.go_on_unseen();
         desktop.watch_idle();
+        desktop.tell_used();
         // Before drawing, so that nothing shows where it doesn't stay.
         desktop.arrange();
         desktop.watch_holding();

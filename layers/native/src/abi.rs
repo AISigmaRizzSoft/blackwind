@@ -66,6 +66,9 @@ macro_rules! display_functions {
         fn watch_motion[&](on: bool) -> std::io::Result<bool>;
         fn hold[&](window: u32, hold: Option<bwwm::Hold>, area: bwwm::Area) -> std::io::Result<bool>;
         fn shift_pointer[&](window: u32, x: i32, y: i32) -> std::io::Result<bool>;
+        /// For films, and for apps that say when nobody is there. See [`bwwm::Client`].
+        fn stay_awake[&](window: u32, on: bool) -> std::io::Result<bool>;
+        fn watch_use[&](on: bool) -> std::io::Result<bool>;
         }
     };
 }
@@ -127,7 +130,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_native";
-    const MAJOR: u32 = 6;
+    const MAJOR: u32 = 7;
 }
 
 pub(crate) fn functions() -> &'static Functions {

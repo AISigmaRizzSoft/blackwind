@@ -1,0 +1,18 @@
+# The screen locks by itself, but not while an app that shows a film asks it not to.
+session: ../sessions/awake.yaml
+steps:
+  - wait-focus: Film
+  - call:
+      program: compositor
+      member: habits
+      hover: false
+      hover-delay: 0
+      hover-margin: 0
+      lock-after: 2
+      lock-asleep: false
+      swap-escape: false
+      tiling: false
+  - pause: 3000
+  - wait-focus: Film
+  # The film ends.
+  - wait-focus: Lock screen

@@ -377,6 +377,7 @@ impl Server {
     /// A pixmap's graphics memory. If it has none yet, it gets some.
     fn buffer_of(&mut self, id: u32) -> Res<(Shared, Rc<GraphicsMemory>)> {
         let surface = self.pixmap(id)?;
+        surface.borrow_mut().settle();
         let (w, h, depth) = (surface.borrow().w, surface.borrow().h, surface.borrow().depth);
         if ![24, 32].contains(&depth) {
             return Err(Fail(BAD_MATCH, id));
@@ -546,6 +547,10 @@ impl Server {
                 return false;
             }
         };
+        if canvas.borrow().buffer.is_some() {
+            // Somebody reads all of the window there.
+            return false;
+        }
         let mut c = canvas.borrow_mut();
         let alpha = c.depth == 32 && from.depth == 32;
         let same = c.inlay.as_ref().is_some_and(|i| (i.at, i.alpha) == (at, alpha));
@@ -561,6 +566,7 @@ impl Server {
         c.inlay = Some(Inlay { memory: memory.clone(), buffer, at, alpha, used });
         drop(c);
         self.mark_inlay(top, same);
+        self.hurt(Some(top), None, &at.into());
         true
     }
 
@@ -621,7 +627,7 @@ impl Server {
         }
         let Some(b) = &from.buffer else {
             crate::surface::copy(&mut t.surface.borrow_mut(), &clip, &from, x, y, crate::surface::Mode::COPY);
-            return self.shown(&t);
+            return self.shown(&t, &clip);
         };
         // Straight to where it is needed, since this happens for each picture.
         let (mut to, mut failed) = (t.surface.borrow_mut(), None);
@@ -642,13 +648,16 @@ impl Server {
         if let Some(e) = failed {
             self.say(client, format!("showed something that we can't read: {e}"));
         }
-        self.shown(&t);
+        self.shown(&t, &clip);
     }
 
-    fn shown(&mut self, t: &Target) {
-        if let Some(top) = t.top.filter(|_| !t.clip.is_empty()) {
+    fn shown(&mut self, t: &Target, area: &Region) {
+        if let Some(top) = t.top.filter(|_| !area.is_empty()) {
             self.mark_drawn(top);
         }
+        // Few pixels here belong to the graphics card as well.
+        t.surface.borrow().push();
+        self.hurt(t.top, None, area);
     }
 
     /// Tell who wants to know, and give the memory back.
@@ -773,6 +782,10 @@ impl Server {
 
 /// A pixmap made from nothing but graphics memory needs its pixels sometimes.
 pub fn pulled(s: &Rc<RefCell<Surface>>) {
+    // Those of windows can have names, too.
+    if s.borrow().inlay.is_some() {
+        s.borrow_mut().settle();
+    }
     if s.borrow().buffer.is_some() {
         s.borrow_mut().pull();
     }

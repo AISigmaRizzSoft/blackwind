@@ -55,7 +55,7 @@ pub struct Target {
     pub clip: Region,
     /// The drawable's own, which may be another one than that of the window around it.
     pub depth: u8,
-    /// The window that shows it.
+    /// The window whose pixels these are.
     pub top: Option<u32>,
 }
 
@@ -269,12 +269,12 @@ impl Server {
         Ok(())
     }
 
-    /// The top of a window that can be seen, what to draw on, and which part of
-    /// that and where the window is.
+    /// For a window that can be seen, the one whose pixels it is drawn on, those,
+    /// and which part of them and where the window is.
     pub fn canvas_of(&self, id: u32) -> Option<(u32, Shared, Region, (i32, i32))> {
-        let top = self.top_of(id).filter(|_| id != ROOT && self.is_visible(id))?;
-        let canvas = self.windows[&top].top.as_ref()?.canvas.clone();
-        Some((top, canvas, (*self.visible(id, false)).clone(), self.origin(id)))
+        let root = (id != ROOT && self.is_visible(id)).then(|| self.canvas_root(id))?;
+        let canvas = self.canvas(root)?;
+        Some((root, canvas, (*self.visible(id, false)).clone(), self.origin(id)))
     }
 
     /// Where to draw for a window or pixmap.
@@ -309,12 +309,15 @@ impl Server {
         Ok((t, g))
     }
 
-    fn done(&mut self, t: &Target) -> Res {
+    /// Something was drawn in this area of the pixels.
+    pub fn drew(&mut self, t: &Target, area: &Rect) {
         if let Some(top) = t.top.filter(|_| !t.clip.is_empty()) {
             self.mark_drawn(top);
         }
         t.surface.borrow().push();
-        Ok(())
+        if !self.damages.is_empty() {
+            self.hurt(t.top, Some(&t.surface), &t.clip.within(area));
+        }
     }
 
     /// Fill areas given in the drawable's own coordinates.
@@ -338,7 +341,9 @@ impl Server {
             _ => Paint::Color(color),
         };
         fill(&mut t.surface.borrow_mut(), &t.clip, &rects, &paint, g.mode);
-        self.done(t)
+        let all = rects.iter().filter(|r| !r.is_empty()).copied().reduce(|a, b| a.around(&b));
+        self.drew(t, &all.unwrap_or_default());
+        Ok(())
     }
 
     pub fn clear_area(&mut self, r: ClearAreaRequest) -> Res {
@@ -422,7 +427,8 @@ impl Server {
                 self.event(c, e);
             }
         }
-        self.done(&t)
+        self.drew(&t, &Rect::new(x, y, r.width as i32, r.height as i32));
+        Ok(())
     }
 
     pub fn copy_area(&mut self, c: u32, r: CopyAreaRequest) -> Res {
@@ -645,7 +651,8 @@ impl Server {
             return Err(Fail(BAD_MATCH, drawable));
         }
         copy(&mut t.surface.borrow_mut(), &t.clip, &image, t.x + x, t.y + y, g.mode);
-        self.done(&t)
+        self.drew(&t, &image.bounds().moved(t.x + x, t.y + y));
+        Ok(())
     }
 
     pub fn put_image(&mut self, r: PutImageRequest) -> Res {

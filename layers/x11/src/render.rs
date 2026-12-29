@@ -686,13 +686,6 @@ impl Server {
         Ok((t, p.format))
     }
 
-    fn drawn(&mut self, t: &Target) {
-        if let Some(top) = t.top.filter(|_| !t.clip.is_empty()) {
-            self.mark_drawn(top);
-        }
-        t.surface.borrow().push();
-    }
-
     fn check_op(op: PictOp) -> Res {
         parts(op).map(drop).ok_or(Fail(BAD_OP, u8::from(op) as u32))
     }
@@ -710,7 +703,8 @@ impl Server {
             area: Rect::new(t.x + r.dst_x as i32, t.y + r.dst_y as i32, r.width as i32, r.height as i32),
         };
         composite(&mut t.surface.borrow_mut(), format, &t.clip, &job)?;
-        self.drawn(&t);
+        let area = job.area;
+        self.drew(&t, &area);
         Ok(())
     }
 
@@ -722,7 +716,7 @@ impl Server {
             let job = Job { op: r.op, source: (&source, 0, 0), mask: None, by_component: false, area };
             composite(&mut t.surface.borrow_mut(), format, &t.clip, &job)?;
         }
-        self.drawn(&t);
+        self.drew(&t, &t.clip.bounds());
         Ok(())
     }
 
@@ -784,7 +778,7 @@ impl Server {
             };
             composite(&mut t.surface.borrow_mut(), format, &t.clip, &job)?;
         }
-        self.drawn(&t);
+        self.drew(&t, &t.clip.bounds());
         Ok(())
     }
 
@@ -911,7 +905,7 @@ impl Server {
                 draw(mask_reader(mask, ARGB), by_component, area, (0, 0))?;
             }
         }
-        self.drawn(&t);
+        self.drew(&t, &t.clip.bounds());
         Ok(())
     }
 

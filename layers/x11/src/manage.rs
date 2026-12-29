@@ -112,6 +112,11 @@ fn premultiply(p: u32) -> u32 {
 }
 
 impl Top {
+    /// Its slot, once the compositor has a picture there.
+    pub fn shown_in(&self) -> Option<u32> {
+        self.slot.filter(|_| self.shown)
+    }
+
     /// What we add around the app's part: left, top, and in total each way.
     fn added(&self) -> (i32, i32, i32, i32) {
         let title = self.frame.as_ref().filter(|_| self.state & FULLSCREEN == 0).map_or(0, |f| f.height);
@@ -617,7 +622,8 @@ impl Server {
                 let all = new.bounds().into();
                 top.canvas.borrow_mut().settle();
                 copy(&mut new, &all, &top.canvas.borrow(), 0, 0, Mode::COPY);
-                *top.canvas.borrow_mut() = new;
+                // The old one may have a name.
+                top.canvas = Rc::new(RefCell::new(new));
             });
         }
         self.mark(id);
@@ -883,6 +889,7 @@ impl Server {
 
     /// Send windows that changed to the compositor.
     pub fn draw_tops(&mut self) {
+        self.compose();
         let due = |w: &&u32| {
             self.windows[w].top.as_ref().is_some_and(|t| (t.dirty || t.drawn || t.new_inlay) && t.slot.is_some())
         };

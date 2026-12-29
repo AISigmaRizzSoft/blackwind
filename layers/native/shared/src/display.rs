@@ -303,6 +303,15 @@ impl Display {
         self.client.shift_pointer(window as usize, x, y)
     }
 
+    /// The screen doesn't lock by itself while this window can be seen.
+    pub fn stay_awake(&self, window: u32, on: bool) -> Result<bool> {
+        self.client.stay_awake(window as usize, on)
+    }
+
+    pub fn watch_use(&self, on: bool) -> Result<bool> {
+        self.client.watch_use(on)
+    }
+
     /// Wakes when there may be events.
     pub fn source(&self) -> &dyn Source {
         self.client.source()

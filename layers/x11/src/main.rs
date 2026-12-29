@@ -15,17 +15,21 @@
 mod client;
 mod color;
 mod cursor;
+mod damage;
 mod drag;
 mod draw;
 mod ext;
+mod fake;
 mod font;
 mod glx;
 mod gpu;
 mod input;
 mod keymap;
 mod manage;
+mod offscreen;
 mod region;
 mod render;
+mod saver;
 mod selection;
 mod server;
 mod surface;
@@ -84,6 +88,7 @@ impl Server {
             | Event::Screenshot
             | Event::Launcher
             | Event::Holding { .. } => return,
+            Event::Used { ago } => return self.was_used(ago),
             Event::Motion { by, .. } => return self.mouse_moved(by),
             Event::PointerShifted { .. } => return self.input.asked.done(),
             Event::Presented { .. } | Event::Removed { .. } | Event::Settled { .. } => return,
@@ -121,6 +126,9 @@ impl Server {
             }
             return;
         };
+        if matches!(event, Event::PointerMove { .. } | Event::Button { .. } | Event::Key { .. }) {
+            self.hears_input();
+        }
         if matches!(event, Event::PointerMove { .. } | Event::Button { .. }) {
             self.end_cancelled();
         }
@@ -317,6 +325,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         }
         server.draw_tops();
         server.update_hold();
+        server.update_awake();
         server.give_back();
         server.show_pointer();
         if let Some(e) = server.lost.take() {

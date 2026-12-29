@@ -157,5 +157,6 @@ impl Server {
     /// The window in this slot is gone, and another one may come there.
     pub fn slot_gone(&mut self, slot: u32) {
         self.input.asked.hold.take_if(|h| h.0 == slot);
+        self.slot_sleeps(slot);
     }
 }

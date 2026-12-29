@@ -8,11 +8,14 @@ use std::error::Error;
 use std::io::IoSlice;
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
+use x11rb::protocol::damage::{ConnectionExt as _, ReportLevel};
 use x11rb::protocol::render::{self, ConnectionExt as _};
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
+use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::{ReplyError, RustConnection};
 use x11rb::wrapper::ConnectionExt as _;
@@ -113,6 +116,17 @@ fn spy(seconds: u64) -> Res {
     if screen.data.iter().any(|b| *b != 0) {
         return Err("the screen can be read".into());
     }
+    // Not with extensions either.
+    c.composite_query_version(0, 4)?.reply()?;
+    c.damage_query_version(1, 1)?.reply()?;
+    denied(c.composite_name_window_pixmap(other, c.generate_id()?)?.check(), "a name for the pixels")?;
+    for how in [Redirect::AUTOMATIC, Redirect::MANUAL] {
+        denied(c.composite_redirect_window(other, how)?.check(), "taking the pixels")?;
+        denied(c.composite_redirect_subwindows(other, how)?.check(), "taking the pixels inside")?;
+    }
+    denied(c.damage_create(c.generate_id()?, other, ReportLevel::RAW_RECTANGLES)?.check(), "watching it draw")?;
+    // May be asked for, but brings nothing.
+    c.damage_create(c.generate_id()?, root, ReportLevel::RAW_RECTANGLES)?.check()?;
     // Nor can it touch them.
     denied(c.unmap_window(other)?.check(), "hiding")?;
     denied(c.destroy_window(other)?.check(), "closing")?;
@@ -178,6 +192,9 @@ fn spy(seconds: u64) -> Res {
         c.send_event(true, other, mask, e)?.check()?;
     }
     c.set_input_focus(InputFocus::PARENT, other, 0u32)?;
+    for (kind, detail) in [(KEY_PRESS_EVENT, 38), (KEY_RELEASE_EVENT, 38), (BUTTON_PRESS_EVENT, 1), (6, 0)] {
+        c.xtest_fake_input(kind, detail, 0, root, 100, 100, 0)?.check()?;
+    }
     // Its watching starts now, and so does the test.
     bus.ready()?;
     let start = Instant::now();
@@ -272,6 +289,7 @@ fn nonsense(r: &mut Random, base: u32) -> Vec<u8> {
         6 => (128 + r.below(10) as u8, r.below(62) as u8),
         7 if r.below(8) == 0 => (139, r.below(7) as u8),
         7 if r.below(4) == 0 => (140 + r.below(4) as u8, r.below(22) as u8),
+        7 if r.below(3) == 0 => (145 + r.below(5) as u8, r.below(11) as u8),
         7 => (138, r.below(37) as u8),
         _ => (131, r.below(37) as u8),
     };
@@ -342,7 +360,37 @@ fn nearly(r: &mut Random, base: u32) -> Vec<u8> {
     // Things for SYNC, which no request above makes.
     let new = |r: &mut Random| base + 32 + r.below(6);
     let time = |r: &mut Random| [r.below(2).wrapping_neg(), [0, 5, 90, r.next()][r.below(4) as usize]];
-    let (major, minor, body) = match r.below(50) {
+    let (major, minor, body) = match r.below(54) {
+        50 | 51 => {
+            let (name, by_hand) = (new(r), r.below(3));
+            match r.below(6) {
+                0 => (145, 1 + r.below(2), vec![window, by_hand]),
+                1 => (145, 3 + r.below(2), vec![window, by_hand]),
+                2 => (145, 5, vec![region, window]),
+                3 => (145, 6, vec![window, name]),
+                // Drawing on what may be such a name.
+                4 => (70, 0, [vec![name, gc], pairs(r, n * 2)].concat()),
+                _ => (54, 0, vec![name]),
+            }
+        }
+        52 => {
+            let it = new(r);
+            let part = [0, region][r.below(2) as usize];
+            match r.below(6) {
+                0..3 => (146, 1, vec![it, [drawable, window][r.below(2) as usize], r.below(5)]),
+                3 => (146, 2, vec![it]),
+                4 => (146, 3, vec![it, part, [0, region][r.below(2) as usize]]),
+                _ => (146, 4, vec![drawable, region]),
+            }
+        }
+        53 => match r.below(5) {
+            0 => (148, 1 + r.below(5), vec![window, r.next(), pair(r)]),
+            1 => (149, r.below(8), vec![r.below(5); r.below(3) as usize]),
+            _ => {
+                let what = (2 + r.below(6)) | (r.below(120) << 8);
+                (147, 2, vec![what, r.below(20), root, 0, 0, pair(r), 0, r.below(3) << 24])
+            }
+        },
         0 => (2, 0, vec![window, 1 << 1, r.next() & 0xffffff]),
         1 => (12, 0, vec![window, 1 << r.below(5), odd(r)]),
         2 => (12, 0, vec![window, 1 << 6, r.below(5)]),

@@ -52,7 +52,7 @@ impl Server {
             m.store(0, MAGIC);
             m.store(1, VERSION);
         }
-        events.store(KNOWS_AT, KNOWS_HOLDING);
+        events.store(KNOWS_AT, KNOWS_USE);
         events.restrict_writes()?;
         let (channel, theirs) = Channel::pair()?;
         let handles = vec![records.handle()?, events.handle()?, theirs.into_handle()];
@@ -80,7 +80,7 @@ impl Server {
         old.copy_out(0, &mut words);
         let events = SharedMemory::create(words.len() * 4)?;
         events.copy_in(0, &words);
-        events.store(KNOWS_AT, KNOWS_HOLDING);
+        events.store(KNOWS_AT, KNOWS_USE);
         events.restrict_writes()?;
         let channel = Channel::from_handle(channel);
         Ok(Server { records, events, channel, head: head as u32, unsent_wake: true, moved: true })
@@ -459,6 +459,16 @@ impl Client {
     /// See the interface.
     pub fn shift_pointer(&self, window: usize, x: i32, y: i32) -> Result<bool> {
         self.ask_newer(KNOWS_HOLDING, [SHIFT_POINTER, window as u32, x as u32], &[y as u32])
+    }
+
+    /// See the interface.
+    pub fn stay_awake(&self, window: usize, on: bool) -> Result<bool> {
+        self.ask_newer(KNOWS_USE, [STAY_AWAKE, window as u32, on as u32], &[])
+    }
+
+    /// See the interface.
+    pub fn watch_use(&self, on: bool) -> Result<bool> {
+        self.ask_newer(KNOWS_USE, [WATCH_USE, 0, on as u32], &[])
     }
 
     /// Somebody who wants what this layer has offered. Look after each round of

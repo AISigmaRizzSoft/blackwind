@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! SYNC: signals and counters that apps share with us and with each other.
 //! Graphics drivers use the signals to know when a picture isn't needed any more.
+use crate::fake::Fake;
 use crate::server::*;
 use bw_abi::keep;
 use bwos::gpu::SharedFence;
@@ -11,8 +12,8 @@ use x11rb_protocol::protocol::Request as R;
 const BAD_COUNTER: u8 = SYNC.error;
 const BAD_ALARM: u8 = SYNC.error + 1;
 const BAD_FENCE: u8 = SYNC.error + 2;
-/// The only counter of ours: the time in milliseconds. How long the user has
-/// been away would be another, but that is not for every app to know.
+/// The only counter of ours: the time in milliseconds. For how long the user has
+/// been away, there is the other extension.
 const TIME: u32 = 0x120;
 /// Nobody tells us when an app gives a shared signal, so look this often. Most
 /// of them wait by themselves.
@@ -87,12 +88,15 @@ pub enum Condition {
     /// Each with how far the counter must be past it to send an event.
     Counters(Vec<(Test, i64)>),
     Fences(Vec<u32>),
+    /// Until some time, to do this then.
+    Fake(u32, Fake),
 }
 
 keep!(
     enum Condition {
         Counters(tests),
         Fences(fences),
+        Fake(until, fake),
     }
 );
 
@@ -336,8 +340,10 @@ impl Server {
     }
 
     fn end_wait(&mut self, c: u32) {
-        if let Some(Condition::Counters(all)) = self.clients.get_mut(&c).and_then(|c| c.waits_for.take()) {
-            self.tell_counters(c, &all);
+        match self.clients.get_mut(&c).and_then(|c| c.waits_for.take()) {
+            Some(Condition::Counters(all)) => self.tell_counters(c, &all),
+            Some(Condition::Fake(_, fake)) => self.do_fake(c, fake),
+            _ => {}
         }
     }
 
@@ -438,6 +444,7 @@ impl Server {
                     Some(Thing::Fence(f)) => f.is_given(),
                     _ => true,
                 }),
+                Some(Condition::Fake(until, _)) => self.time() >= *until,
             };
             if ends {
                 done.push(*id);
@@ -467,6 +474,7 @@ impl Server {
                     let times = all.iter().filter(|t| t.0.counter == TIME).map(|t| t.0.value);
                     next = next.into_iter().chain(times).min();
                 }
+                Some(Condition::Fake(until, _)) => next = next.into_iter().chain([*until as i64]).min(),
                 None => {}
             }
         }
