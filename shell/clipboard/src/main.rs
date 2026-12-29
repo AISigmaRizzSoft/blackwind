@@ -6,6 +6,7 @@
 //! It is always there, and has a window only while the user looks at the history. The compositor says when, which needs
 //! the `history` grant. Choosing a text or picture puts it on the clipboard again. They are kept only until the program
 //! ends. What a password manager marks as secret shows as dots. Delete takes one out of the history.
+//! Secrets are gone once the clipboard is cleared, and after half a minute in any case.
 mod history;
 mod popup;
 mod thumbnail;
@@ -48,6 +49,8 @@ struct Tool {
     /// What was chosen, its number, and whether it is secret.
     chosen: (u32, Rc<Vec<u8>>, bool),
     outgoing: Outgoing,
+    /// Something was dropped from the history.
+    dirty: bool,
 }
 
 impl Tool {
@@ -74,6 +77,8 @@ impl Tool {
             let data = coming.data.take();
             match coming.is_picture {
                 true if data.len() <= MOST_PICTURE => self.history.add_picture(data.to_vec()),
+                // Some clear the clipboard by copying nothing.
+                false if data.is_empty() => self.cleared(),
                 false if data.len() <= MOST_TEXT => self.history.add_text(&data, coming.secret),
                 _ => {}
             }
@@ -81,6 +86,30 @@ impl Tool {
         } else if coming.until <= Instant::now() {
             self.coming = None;
         }
+    }
+
+    /// A password manager does this once its password shouldn't be around any more.
+    fn cleared(&mut self) {
+        self.dirty |= self.history.forget_secrets(None);
+    }
+
+    /// Forget what is due. What we put on the clipboard ourselves, nobody else can take off it.
+    fn expire(&mut self) -> Result<()> {
+        if self.history.forget_secrets(Some(Instant::now())) {
+            self.dirty = true;
+            if self.chosen.2 && !self.chosen.1.is_empty() {
+                self.display.offer(Kind::Copied, self.chosen.0, &[])?;
+                self.chosen.1 = Rc::default();
+            }
+        }
+        // The list on the screen has to follow.
+        if std::mem::take(&mut self.dirty) {
+            if let Some(place) = self.popup.as_ref().map(|p| p.place) {
+                self.close()?;
+                self.open(place, 0)?;
+            }
+        }
+        Ok(())
     }
 
     fn close(&mut self) -> Result<()> {
@@ -93,10 +122,10 @@ impl Tool {
     /// Put this one on the clipboard, while our window still is there.
     fn choose(&mut self, at: usize) -> Result<()> {
         let Some(entry) = self.history.entries().get(at).cloned() else { return Ok(()) };
-        self.chosen = (self.chosen.0.wrapping_add(1).max(1), entry.data.clone(), entry.secret);
+        self.chosen = (self.chosen.0.wrapping_add(1).max(1), entry.data.clone(), entry.secret.is_some());
         let mut formats =
             if entry.picture.is_some() { vec![PICTURE.to_string()] } else { TEXT.map(String::from).to_vec() };
-        if entry.secret {
+        if entry.secret.is_some() {
             formats.push(SECRET.to_string());
         }
         self.display.offer(Kind::Copied, self.chosen.0, &formats)?;
@@ -128,7 +157,11 @@ impl Tool {
             Event::History { .. } if self.popup.is_some() => self.close()?,
             Event::History { x, y } => self.open((x, y), 0)?,
             // Ours don't count: choosing one has moved it up already.
-            Event::Offer { kind: Kind::Copied, offer, source: 0 } if offer != 0 => self.copied(offer)?,
+            Event::Offer { kind: Kind::Copied, offer: 0, .. } => {
+                self.coming = None;
+                self.cleared();
+            }
+            Event::Offer { kind: Kind::Copied, offer, source: 0 } => self.copied(offer)?,
             Event::Cancelled { kind: Kind::Copied, source } if source == self.chosen.0 => self.chosen.1 = Rc::default(),
             event => {
                 let Some(popup) = &mut self.popup else { return Ok(()) };
@@ -166,10 +199,12 @@ impl Tool {
                 self.bus.reply(&call, Err("no such method".into()))?;
             }
             self.receive();
+            self.expire()?;
             if let Some(popup) = &mut self.popup {
                 popup.draw(&mut self.display)?;
             }
-            let time = self.coming.as_ref().map(|c| c.until.saturating_duration_since(Instant::now()));
+            let next = self.coming.as_ref().map(|c| c.until).into_iter().chain(self.history.due()).min();
+            let time = next.map(|at| at.saturating_duration_since(Instant::now()));
             let coming = self.coming.as_ref().map(|c| c.data.wait());
             self.display.wait_with(&self.bus, self.outgoing.waits().chain(coming).collect(), time)?;
         }
@@ -188,6 +223,7 @@ fn start() -> Result<()> {
         coming: None,
         chosen: (0, Rc::default(), false),
         outgoing: Outgoing::default(),
+        dirty: false,
     };
     tool.run()
 }

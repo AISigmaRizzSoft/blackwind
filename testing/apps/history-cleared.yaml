@@ -1,0 +1,16 @@
+# A password leaves the history when the app that copied it clears the clipboard. It needs Tk.
+session: ../sessions/history-cleared.yaml
+steps:
+  - wait-window: Passwords
+  - pause: 500
+  - key: 30
+  - pause: 500
+  - key: 30
+  - wait-program: {name: program, state: exited, code: 0}
+  - pause: 500
+  - move: [200, 150]
+  - key-down: 125
+  - key: 46
+  - key-up: 125
+  - wait-window: Clipboard
+  - expect-screen: left

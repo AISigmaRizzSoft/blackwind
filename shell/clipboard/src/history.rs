@@ -2,6 +2,7 @@
 //! What was copied, newest first. It is never written anywhere.
 use crate::thumbnail::Thumbnail;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// How many are kept.
 const KEEP: usize = 50;
@@ -9,21 +10,24 @@ const KEEP: usize = 50;
 const ROOM: usize = 64 << 20;
 /// How much of a text shows in the list, in characters.
 const SHOWN: usize = 60;
+/// How long a secret stays at most. A password manager that clears the clipboard does so only while its password still
+/// is on it, so that nothing says when one goes that something else was copied over.
+pub const SECRET_FOR: Duration = Duration::from_secs(30);
 
 /// A text, or a PNG with a small version of it.
 #[derive(Clone)]
 pub struct Entry {
     pub data: Rc<Vec<u8>>,
     pub picture: Option<Rc<Thumbnail>>,
-    /// A password manager's text, which doesn't show.
-    pub secret: bool,
+    /// Set for a password manager's text, which doesn't show and is gone at this time.
+    pub secret: Option<Instant>,
 }
 
 impl Entry {
     /// What shows of a text.
     pub fn preview(&self) -> String {
         // Always as many, so that the length doesn't show either.
-        if self.secret {
+        if self.secret.is_some() {
             return "••••••••".to_string();
         }
         preview(&String::from_utf8_lossy(&self.data))
@@ -37,6 +41,7 @@ pub struct History {
 
 impl History {
     pub fn add_text(&mut self, text: &[u8], secret: bool) {
+        let secret = secret.then(|| Instant::now() + SECRET_FOR);
         if !String::from_utf8_lossy(text).trim().is_empty() {
             self.add(Entry { data: Rc::new(text.to_vec()), picture: None, secret });
         }
@@ -45,7 +50,7 @@ impl History {
     /// Ignored if it can't be read, since it couldn't be shown.
     pub fn add_picture(&mut self, png: Vec<u8>) {
         if let Some(picture) = Thumbnail::of(&png) {
-            self.add(Entry { data: Rc::new(png), picture: Some(Rc::new(picture)), secret: false });
+            self.add(Entry { data: Rc::new(png), picture: Some(Rc::new(picture)), secret: None });
         }
     }
 
@@ -53,7 +58,9 @@ impl History {
     pub fn add(&mut self, mut entry: Entry) {
         self.entries.retain(|e| {
             let same = e.data == entry.data && e.picture.is_some() == entry.picture.is_some();
-            entry.secret |= same && e.secret;
+            if same {
+                entry.secret = entry.secret.or(e.secret);
+            }
             !same
         });
         self.entries.insert(0, entry);
@@ -71,6 +78,18 @@ impl History {
         if at < self.entries.len() {
             self.entries.remove(at);
         }
+    }
+
+    /// Drop the secrets that are due by then, or all of them. Whether there was one.
+    pub fn forget_secrets(&mut self, by: Option<Instant>) -> bool {
+        let had = self.entries.len();
+        self.entries.retain(|e| !e.secret.is_some_and(|until| by.is_none_or(|by| until <= by)));
+        self.entries.len() != had
+    }
+
+    /// When the next one is due.
+    pub fn due(&self) -> Option<Instant> {
+        self.entries.iter().filter_map(|e| e.secret).min()
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -123,6 +142,19 @@ mod tests {
         assert_eq!(texts(&h), ["••••••••", "other"]);
         h.remove(0);
         h.remove(5);
+        assert_eq!(texts(&h), ["other"]);
+    }
+
+    #[test]
+    fn secrets_go() {
+        let mut h = History::default();
+        h.add_text(b"hunter2", true);
+        h.add_text(b"other", false);
+        assert!(!h.forget_secrets(Some(Instant::now())));
+        assert!(h.forget_secrets(h.due()));
+        assert_eq!((texts(&h), h.due()), (vec!["other".to_string()], None));
+        h.add_text(b"hunter2", true);
+        assert!(h.forget_secrets(None));
         assert_eq!(texts(&h), ["other"]);
     }
 

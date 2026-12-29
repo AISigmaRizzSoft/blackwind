@@ -1,0 +1,43 @@
+# For testing/apps/history-cleared.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x500"]
+    essential: true
+  clipboard:
+    run: bw-clipboard
+    after: [compositor]
+    grants: [layer, history]
+    env: {KNIGHT_FONTS: testing/fonts}
+  x11:
+    run: bw-x11
+    args: [":66"]
+    after: [compositor]
+    grants: [layer]
+  # Copies a text on the first key, then a password on the second, and clears the clipboard a moment later.
+  program:
+    run: python3
+    args:
+      - -c
+      - |
+        import tkinter
+        tk = tkinter.Tk()
+        tk.title("Passwords")
+        presses = []
+        def clear():
+            tk.selection_clear(selection="CLIPBOARD")
+            tk.after(1000, tk.destroy)
+        def key(event):
+            presses.append(event)
+            tk.clipboard_clear()
+            if len(presses) == 1:
+                tk.clipboard_append("Stays", type="UTF8_STRING")
+            else:
+                tk.clipboard_append("hunter2", type="UTF8_STRING")
+                tk.clipboard_append("secret", type="x-kde-passwordManagerHint")
+                tk.after(1000, clear)
+        tk.bind("<Key>", key)
+        tk.mainloop()
+    after: [x11, clipboard]
+    env: {DISPLAY: ":66"}

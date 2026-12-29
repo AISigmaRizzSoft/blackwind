@@ -5,7 +5,6 @@ steps:
   - wait-window: Passwords
   - pause: 500
   - key: 30
-  - wait-program: {name: program, state: exited, code: 0}
   - pause: 500
   - move: [200, 150]
   - key-down: 125

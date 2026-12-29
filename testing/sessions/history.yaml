@@ -20,7 +20,7 @@ programs:
     args: [":66"]
     after: [compositor]
     grants: [layer]
-  # Copies three texts and a picture, as tools for the clipboard do, then a password on a key press, as a password manager does.
+  # Copies three texts and a picture, as tools for the clipboard do, then a password on a key press, as a password manager does, and stays open.
   program:
     run: sh
     args:
@@ -37,7 +37,6 @@ programs:
             tk.clipboard_clear()
             tk.clipboard_append("hunter2", type="UTF8_STRING")
             tk.clipboard_append("secret", type="x-kde-passwordManagerHint")
-            tk.after(1000, tk.destroy)
         tk.bind("<Key>", copy)
         tk.mainloop()'
     after: [wayland, x11, clipboard]

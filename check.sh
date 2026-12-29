@@ -40,6 +40,7 @@ need update foot xterm
 need clipboard xterm xclip wl-copy
 need data-control waycopy waypaste
 need history waycopy python3
+need history-cleared python3
 need mousepad-copy mousepad
 need mousepad-settings mousepad gsettings
 need flameshot flameshot wl-paste

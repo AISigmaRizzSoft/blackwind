@@ -451,9 +451,8 @@ impl Dispatch<WlDataDevice, ()> for State {
             _ => return,
         };
         let Some(source) = source else {
-            if allowed {
-                state.take_back(kind, client);
-            }
+            // An app may always clear what it has put there, also while it isn't in use: password managers do.
+            state.take_back(kind, client);
             return;
         };
         let Some(types) = source.data::<Mutex<Types>>() else { return };
@@ -605,8 +604,7 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for State {
                 let names = s.data::<Mutex<Types>>().map(|t| t.lock().unwrap().names.clone()).unwrap_or_default();
                 state.publish(Kind::Selected, Source::Primary(s), &names);
             }
-            None if allowed => state.take_back(Kind::Selected, client),
-            None => {}
+            None => state.take_back(Kind::Selected, client),
         }
     }
 }
