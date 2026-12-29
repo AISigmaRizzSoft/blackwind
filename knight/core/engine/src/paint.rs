@@ -627,7 +627,7 @@ impl Ui {
     /// Whether [`Ui::paint`] would draw something different from last time.
     /// Call [`Ui::layout`] first.
     pub fn needs_paint(&self) -> bool {
-        self.redraw
+        self.redraw || self.is_behind()
     }
 
     /// Draw the window into `width` pixels per row, 0xAARRGGBB with colors

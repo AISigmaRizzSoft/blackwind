@@ -301,6 +301,7 @@ impl Ui {
 
     /// Work out where everything goes in a window of this size.
     pub fn layout(&mut self, width: f32, height: f32) {
+        self.sync();
         self.update_styles();
         if !std::mem::take(&mut self.relayout) && self.size == (width, height) {
             return;

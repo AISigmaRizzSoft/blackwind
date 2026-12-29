@@ -36,6 +36,11 @@ macro_rules! ui_functions {
         /// Shows its child, and scrolls when that is too tall.
         fn scroll[&mut]() -> Id;
         fn add[&mut](parent: Id, child: Id) -> ();
+        /// Let a widget that isn't a control have the focus. It uses no keys.
+        fn set_focusable[&mut](id: Id, on: bool) -> ();
+        /// Make a widget one with all others of this name, in any window of the program: they share their text, value
+        /// or state, classes and focus.
+        fn unify[&mut](id: Id, name: str) -> ();
         /// Like `add`, but before the widget that is at this place now.
         fn add_at[&mut](parent: Id, child: Id, at: usize) -> ();
         /// Remove a widget and everything in it.

@@ -26,7 +26,7 @@ struct Screen {
     date: Id,
 }
 
-/// Where the password goes, on the main monitor.
+/// Where the password goes. There is one on every monitor, unified, so what is set on this one shows on all.
 struct Field {
     window: u32,
     edge: Id,
@@ -70,19 +70,24 @@ impl Lock {
                 ui.set_align(text, Align::Center, Align::Center);
                 ui.add(card, text);
             }
+            let (edge, dots, status) = (ui.row(0.0), ui.text(""), ui.text(""));
+            ui.set_class(edge, "password", true);
+            ui.set_class(dots, "dots", true);
+            ui.set_class(status, "status", true);
+            ui.set_align(status, Align::Center, Align::Center);
+            ui.set_label(edge, "Password");
+            ui.set_focusable(edge, true);
+            ui.add(edge, dots);
+            ui.add(card, edge);
+            ui.add(card, status);
+            ui.add(ui.root(), card);
+            for (id, name) in [(edge, "lock.password"), (dots, "lock.dots"), (status, "lock.status")] {
+                ui.unify(id, name);
+            }
             if i == 0 {
-                let (edge, dots, status) = (ui.row(0.0), ui.text(""), ui.text(""));
-                ui.set_class(edge, "password", true);
-                ui.set_class(dots, "dots", true);
-                ui.set_class(status, "status", true);
-                ui.set_align(status, Align::Center, Align::Center);
-                ui.set_label(edge, "Password");
-                ui.add(edge, dots);
-                ui.add(card, edge);
-                ui.add(card, status);
+                ui.focus(Some(edge));
                 self.field = Some(Field { window, edge, dots, status });
             }
-            ui.add(ui.root(), card);
             self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: i == 0, hides: 0, held: false })?;
             self.screens.push(Screen { window, size, time, date });
         }

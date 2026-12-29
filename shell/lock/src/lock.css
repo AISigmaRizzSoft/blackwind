@@ -12,5 +12,6 @@ window.wallpaper { background: black }
     padding: 9px 12px; margin: 14px 0 0; min-width: 240px; min-height: 22px;
 }
 .password.empty { border-color: @line }
+.password:focus { border-color: @accent; box-shadow: 0 0 0 1px @accent }
 .empty .dots { opacity: 0.5 }
 .status { min-height: 20px }

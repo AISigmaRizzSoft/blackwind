@@ -87,6 +87,8 @@ pub(crate) struct Node {
     pub states: States,
     pub visible: bool,
     pub draggable: bool,
+    /// Takes the focus without being something to use.
+    pub focusable: bool,
     pub expand: (bool, bool),
     pub align: (Align, Align),
     /// Name for assistive technology, if the content doesn't provide one.
@@ -163,6 +165,10 @@ pub struct Ui {
     age: u32,
     pub(crate) relayout: bool,
     pub(crate) redraw: bool,
+    /// Widgets that are one with others, see the module `unity`.
+    pub(crate) unified: Vec<crate::unity::Member>,
+    /// Taking up what others did, which isn't to be told to them again.
+    pub(crate) syncing: bool,
 }
 
 /// Names of the parts of each kind, outermost first.
@@ -199,6 +205,8 @@ impl Ui {
             age: 1,
             relayout: true,
             redraw: true,
+            unified: vec![],
+            syncing: false,
         };
         let problems = ui.set_css(Origin::Base, crate::BASE_THEME);
         debug_assert!(problems.is_empty(), "{problems:?}");
@@ -224,6 +232,7 @@ impl Ui {
             states: States::default(),
             visible: true,
             draggable: false,
+            focusable: false,
             expand: (false, false),
             align: Default::default(),
             label: None,
@@ -401,6 +410,7 @@ impl Ui {
     }
 
     pub fn set_class(&mut self, id: Id, class: &str, on: bool) {
+        self.sync();
         let classes = &mut self.node_mut(id).classes;
         if classes.iter().any(|c| c == class) != on {
             classes.retain(|c| c != class);
@@ -408,6 +418,7 @@ impl Ui {
                 classes.push(class.into());
             }
             self.mark(id);
+            self.publish(id);
         }
     }
 
@@ -450,8 +461,19 @@ impl Ui {
         self.node_mut(id).draggable = on;
     }
 
+    /// Let a widget that isn't a control have the focus, for one that shows what the program does with the keys. It uses
+    /// none itself.
+    pub fn set_focusable(&mut self, id: Id, on: bool) {
+        self.node_mut(id).focusable = on;
+        if !on && self.focused() == Some(id) {
+            self.focus(None);
+        }
+    }
+
     pub fn set_enabled(&mut self, id: Id, on: bool) {
+        self.sync();
         self.set_state(id, States::DISABLED, !on);
+        self.publish(id);
         if !on {
             self.forget_hidden();
         }
@@ -473,6 +495,7 @@ impl Ui {
     }
 
     pub fn set_text(&mut self, id: Id, new: &str) {
+        self.sync();
         let node = self.node_mut(id);
         match &mut node.kind {
             Kind::Label { text, .. } => *text = new.into(),
@@ -490,6 +513,7 @@ impl Ui {
             _ => panic!("widget has no text"),
         }
         self.text_changed(id);
+        self.publish(id);
     }
 
     pub(crate) fn text_changed(&mut self, id: Id) {
@@ -513,6 +537,7 @@ impl Ui {
 
     /// Turn a switch or toggle on or off.
     pub fn set_on(&mut self, id: Id, new: bool) {
+        self.sync();
         let node = self.node_mut(id);
         let mut radio = false;
         match &mut node.kind {
@@ -524,6 +549,7 @@ impl Ui {
             _ => panic!("widget can't be on or off"),
         }
         self.set_state(id, States::CHECKED, new);
+        self.publish(id);
         if radio && new {
             for other in self.radio_group(id).into_iter().filter(|o| *o != id && self.is_on(*o)).collect::<Vec<_>>() {
                 self.set_on(other, false);
@@ -547,12 +573,16 @@ impl Ui {
 
     /// Set a slider to the nearest step. Returns whether that changed it.
     pub fn set_value(&mut self, id: Id, to: f64) -> bool {
+        self.sync();
         let Kind::Slider { min, max, step, value } = &mut self.node_mut(id).kind else { return false };
         let to = if to.is_finite() { to } else { *min };
         let to = (*min + ((to - *min) / *step).round() * *step).clamp(*min, *max);
         let changed = to != *value;
         *value = to;
         self.redraw |= changed;
+        if changed {
+            self.publish(id);
+        }
         changed
     }
 

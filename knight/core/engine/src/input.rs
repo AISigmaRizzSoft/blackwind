@@ -96,6 +96,7 @@ pub(crate) fn cursor_x(lines: &Buffer, at: usize) -> f32 {
 impl Ui {
     /// Handle an event. For keys, returns whether it was used.
     pub fn event(&mut self, event: Event) -> bool {
+        self.sync();
         match event {
             Event::PointerMove { x, y } => self.pointer_at(Some((x, y))),
             Event::PointerLeave => {
@@ -162,7 +163,9 @@ impl Ui {
     }
 
     fn is_control(&self, id: Id) -> bool {
-        matches!(self.node(id).kind, Kind::Button { .. } | Kind::Switch { .. } | Kind::Slider { .. } | Kind::Entry(_))
+        let node = self.node(id);
+        node.focusable
+            || matches!(node.kind, Kind::Button { .. } | Kind::Switch { .. } | Kind::Slider { .. } | Kind::Entry(_))
     }
 
     // Pointer.
@@ -362,8 +365,10 @@ impl Ui {
 
     /// Give a control the keyboard.
     pub fn focus(&mut self, to: Option<Id>) {
+        self.sync();
         let to = to.filter(|id| self.is_control(*id) && self.can_use(*id));
-        if let Some(old) = self.focus {
+        let old = self.focus;
+        if let Some(old) = old {
             for s in [States::FOCUS, States::FOCUS_VISIBLE] {
                 self.set_state(old, s, false);
             }
@@ -378,6 +383,12 @@ impl Ui {
             self.set_state(new, States::FOCUS, true);
             self.set_state(new, States::FOCUS_VISIBLE, self.show_focus);
             self.ancestors(new).into_iter().for_each(|a| self.set_state(a, States::FOCUS_WITHIN, true));
+        }
+        if let Some(old) = old.filter(|old| Some(*old) != to && self.exists(*old)) {
+            self.publish_focus(old, false);
+        }
+        if let Some(new) = to {
+            self.publish_focus(new, true);
         }
     }
 
@@ -460,7 +471,7 @@ impl Ui {
                 self.slide(id, to);
                 true
             }
-            _ => match key {
+            Kind::Button { .. } | Kind::Switch { .. } => match key {
                 Key::Enter | Key::Space => {
                     if !repeat {
                         self.activate(id);
@@ -472,6 +483,8 @@ impl Ui {
                 }
                 _ => false,
             },
+            // Only focusable: the keys are for the program.
+            _ => false,
         };
         used || self.page(id, key)
     }
@@ -536,6 +549,7 @@ impl Ui {
         self.node_mut(id).lines = None;
         self.redraw = true;
         self.show_cursor();
+        self.publish(id);
     }
 
     pub(crate) fn lay_out_entry(&mut self, id: Id) {
@@ -606,6 +620,7 @@ impl Ui {
         }
         if before != (f.cursor, f.anchor) {
             self.redraw = true;
+            self.publish(id);
         }
         self.show_cursor();
     }
