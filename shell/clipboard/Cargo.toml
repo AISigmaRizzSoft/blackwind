@@ -1,0 +1,13 @@
+[package]
+name = "bw-clipboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bwbus.workspace = true
+bw-app.workspace = true
+bw-native.workspace = true
+knight.workspace = true
+png.workspace = true

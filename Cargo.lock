@@ -73,6 +73,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bw-clipboard"
+version = "0.1.0"
+dependencies = [
+ "bw-app",
+ "bw-native",
+ "bwbus",
+ "knight",
+ "png",
+]
+
+[[package]]
 name = "bw-compositor"
 version = "0.1.0"
 dependencies = [

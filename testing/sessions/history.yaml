@@ -1,0 +1,28 @@
+# For testing/scenarios/history.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x500"]
+    essential: true
+  clipboard:
+    run: bw-clipboard
+    after: [compositor]
+    grants: [layer, history]
+    env: {KNIGHT_FONTS: testing/fonts}
+  wayland:
+    run: bw-wayland
+    args: [history-test]
+    after: [compositor]
+    grants: [layer]
+  # Copies three texts and a picture, as tools for the clipboard do, then waits for the one that gets chosen.
+  program:
+    run: sh
+    args:
+      - -c
+      - |
+        for text in 'The first one' 'A second one
+        with two lines' 'The third'; do printf '%s' "$text" | waycopy; sleep 0.4; done
+        waycopy -t image/png < testing/scenarios/screenshot-larger.png; sleep 0.4
+    after: [wayland, clipboard]
+    env: {WAYLAND_DISPLAY: history-test}

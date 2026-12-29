@@ -155,6 +155,7 @@ impl State {
             | Event::Terminal
             | Event::Used { .. }
             | Event::Screenshot
+            | Event::History { .. }
             | Event::Launcher
             | Event::Dragging { .. } => return,
             Event::Minimized { .. } | Event::Settled { .. } | Event::Screen { .. } => return,

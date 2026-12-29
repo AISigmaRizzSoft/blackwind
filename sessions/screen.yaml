@@ -41,6 +41,12 @@ programs:
     after: [compositor]
     grants: [layer, screenshot]
     restart: true
+  # Super+C. It remembers what was copied, until the session ends.
+  clipboard:
+    run: bw-clipboard
+    after: [compositor]
+    grants: [layer, history]
+    restart: true
   settings:
     run: bw-settings
     launcher: Settings

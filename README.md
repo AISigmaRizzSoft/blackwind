@@ -134,6 +134,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications, tray |
 | `shell/settings` | The settings window |
 | `shell/lock` | `bw-lock`, which asks for the password while the screen is locked |
+| `shell/clipboard` | `bw-clipboard`, which remembers what was copied and shows it on Super+C |
 | `shell/screenshot` | `bw-screenshot`, which takes pictures of the screen when you press Print Screen |
 | `shell/files` | `bw-files`, which has the user choose files and folders, for the settings and other programs |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus. Starts services that apps call. `messages` in it is `libbw_dbus.so`, which reads and writes D-Bus messages |
@@ -163,6 +164,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | Super+G | Let one window float above the tiles, or not |
 | Super+L | Lock the screen |
 | Print Screen | Take a [screenshot](#screenshots) |
+| Super+C | [What was copied before](#clipboard-history) |
 | Super+left drag, Super+right drag | Move, resize |
 
 Games may keep the pointer to themselves while they have the keyboard. Super and Alt+Tab get you out.
@@ -350,6 +352,15 @@ apps ask through the desktop portal (`org.freedesktop.portal.FileChooser`), whic
   `GDK_DEBUG=portals`.
 - Flatpak apps can ask, but can only open what their sandbox lets them see. That needs another portal, which isn't
   there yet.
+
+## Clipboard history
+
+![What was copied before](testing/apps/history-down.png)
+
+Press Super+C for the texts and pictures that were copied before, newest first, at the pointer. Click one, or pick it with the arrows
+and Enter, to put it on the clipboard again, then paste it as usual. Esc or a click elsewhere closes the list. It keeps
+50 of them, in memory only, so they are gone after logging out. Pictures show small, and are kept if they are PNGs.
+What a password manager marks as secret isn't kept.
 
 ## Screenshots
 

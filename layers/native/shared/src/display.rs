@@ -264,6 +264,10 @@ impl Display {
         self.client.next_paste()
     }
 
+    pub fn watch_clipboard(&self) -> Result<bool> {
+        self.client.watch_clipboard()
+    }
+
     pub fn accept(&self, offer: u32, action: u32) -> Result<()> {
         self.client.accept(offer, action)
     }

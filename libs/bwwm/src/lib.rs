@@ -547,6 +547,11 @@ pub enum Event {
     Terminal,
     /// For the screenshot tool: the user wants a picture of the screen.
     Screenshot,
+    /// For the clipboard history: the user wants to see it, with the pointer here on the screen.
+    History {
+        x: i32,
+        y: i32,
+    },
     /// What can be pasted now, or is being dragged over a window. See
     /// [`Client::formats`]. Zero for nothing. `source` is the layer's own number
     /// for it if it comes from here, and zero otherwise.
@@ -667,6 +672,7 @@ impl Event {
             Event::Direct { direct } => [29, 0, direct as u32, 0, 0, 0],
             Event::Terminal => [32, 0, 0, 0, 0, 0],
             Event::Screenshot => [34, 0, 0, 0, 0, 0],
+            Event::History { x, y } => [39, 0, x as u32, y as u32, 0, 0],
             Event::Locked { locked } => [31, 0, locked as u32, 0, 0, 0],
             Event::Locks { on } => [33, 0, on, 0, 0, 0],
             Event::Motion { window, by } => [35, window, by.x as u32, by.y as u32, by.raw_x as u32, by.raw_y as u32],
@@ -724,6 +730,7 @@ impl Event {
             36 => Event::Holding { window, on: a != 0 },
             37 => Event::PointerShifted { window, x: a as i32, y: b as i32 },
             38 => Event::Used { ago: a },
+            39 => Event::History { x: a as i32, y: b as i32 },
             _ => return None,
         })
     }

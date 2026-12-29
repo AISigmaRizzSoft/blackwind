@@ -55,6 +55,8 @@ macro_rules! display_functions {
         fn paste[&](offer: u32, format: str, to: bw_abi::Borrowed) -> std::io::Result<()>;
         /// Look after [`Display::next_event`] has returned None.
         fn next_paste[&mut]() -> Option<bwwm::Paste>;
+        /// See [`bwwm::Client::watch_clipboard`].
+        fn watch_clipboard[&]() -> std::io::Result<bool>;
         fn accept[&](offer: u32, action: u32) -> std::io::Result<()>;
         fn finish[&](offer: u32, action: u32) -> std::io::Result<()>;
         fn pointer[&](shape: bwwm::Shape) -> std::io::Result<()>;

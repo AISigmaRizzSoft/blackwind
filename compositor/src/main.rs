@@ -77,6 +77,9 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             if call.granted("screenshot") {
                 desktop.takes_screenshots(&call.from);
             }
+            if call.granted("history") {
+                desktop.keeps_history(&call.from);
+            }
             handles.map_err(|e| e.to_string())?
         }));
     }

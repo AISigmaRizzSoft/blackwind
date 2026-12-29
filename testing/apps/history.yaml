@@ -1,0 +1,33 @@
+# Super+C shows what was copied, newest first, at the pointer. It needs waycopy.
+session: ../sessions/history.yaml
+steps:
+  - wait-program: {name: program, state: exited, code: 0}
+  - pause: 500
+  - move: [200, 150]
+  - key-down: 125
+  - key: 46
+  - key-up: 125
+  - wait-window: Clipboard
+  - expect-screen: list
+  - key: 108
+  - expect-screen: down
+  - key: 1
+  - pause: 500
+  # Near a corner it stays on the screen. A click chooses.
+  - move: [790, 490]
+  - key-down: 125
+  - key: 46
+  - key-up: 125
+  - wait-window: Clipboard
+  - expect-screen: corner
+  - move: [600, 462]
+  - click: left
+  - pause: 500
+  - expect-screen: gone
+  # What was chosen is the newest now.
+  - move: [200, 150]
+  - key-down: 125
+  - key: 46
+  - key-up: 125
+  - wait-window: Clipboard
+  - expect-screen: chosen
