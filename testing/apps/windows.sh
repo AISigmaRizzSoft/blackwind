@@ -17,6 +17,8 @@ if [ "$1" = --prepare ]; then
     ! command -v x86_64-w64-mingw32-gcc >/dev/null || x86_64-w64-mingw32-gcc -O2 -Wall -Werror -mwindows \
         -o target/windows/fullscreen.exe testing/apps/fullscreen.c -lgdi32
     unset WIN32_DISPLAY
+    # Made without the driver, as the prefix that somebody has already is.
+    [ -f "$WINEPREFIX/system.reg" ] || { wineboot --init && wineserver --wait; }
     $wine cmd /c exit
     wineserver --kill
     exit

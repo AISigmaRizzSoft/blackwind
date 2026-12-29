@@ -43,7 +43,26 @@ prefix=${WINEPREFIX:-$HOME/.wine}
 chosen=$(sed -n '/^\[Software\\\\Wine\\\\Drivers\]/,/^$/s/^"Graphics"="\(.*\)"$/\1/p' "$prefix/user.reg" 2>/dev/null)
 case $chosen in
 bw | bw,*) ;;
-*) env -u DISPLAY -u WAYLAND_DISPLAY "$wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics \
-    /d "bw,${chosen:-x11,wayland}" /f >/dev/null ;;
+*)
+    # Without a desktop: one made now would have no driver at all, and programs
+    # that start right after would join it.
+    env -u DISPLAY -u WAYLAND_DISPLAY WINEDLLOVERRIDES="explorer.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}" \
+        "$wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d "bw,${chosen:-x11,wayland}" /f >/dev/null
+    ;;
 esac
+# Wine only finds the driver if the prefix has a file of that name. It gets one
+# by itself only if the driver was there when the prefix was made or updated.
+windows=$prefix/drive_c/windows
+place() {
+    [ -f "$driver/$1-windows/winebw.drv" ] && [ -d "$windows/$2" ] || return 0
+    cmp -s "$driver/$1-windows/winebw.drv" "$windows/$2/winebw.drv" ||
+        cp "$driver/$1-windows/winebw.drv" "$windows/$2/winebw.drv"
+}
+if [ -d "$windows/syswow64" ]; then
+    place x86_64 system32
+    place i386 syswow64
+elif [ -f "$windows/system32/winex11.drv" ]; then
+    # A prefix for 32-bit programs only.
+    place i386 system32
+fi
 exec "$wine" "$@"

@@ -22,7 +22,8 @@ WIN32_DISPLAY=win32-0 compat/wine/bw-wine notepad
 
 `win32-0` is the name that the session file gives to `bw-win32`, as in
 [`windows.yaml`](../../testing/sessions/windows.yaml). `bw-wine` enters the driver in the settings of the
-Wine prefix, before X11 and Wayland, so the same prefix still works on other desktops.
+Wine prefix, before X11 and Wayland, so the same prefix still works on other desktops. It also copies `winebw.drv`
+into the prefix's `system32`, without which Wine doesn't find it in a prefix that was made without the driver.
 
 The launcher does it with `bin/wine`, the same script, in front of the real Wine in `PATH`. It leaves other versions than
 9.0 and 11.23 alone.
