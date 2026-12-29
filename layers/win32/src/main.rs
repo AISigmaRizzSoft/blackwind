@@ -348,6 +348,7 @@ impl Layer {
             }
             Event::Offer { kind, offer, source } => self.offered(kind, offer, source),
             Event::Cancelled { kind, source } => self.cancelled(kind, source),
+            Event::Locks { on } => self.input.keyboard.set_locks(on),
             Event::PointerMove { window, x, y } => self.pointer_moved(window, x, y),
             Event::PointerLeave { window } => self.pointer_left(window),
             Event::Button { window, button, pressed, x, y } => self.button(window, button, pressed, (x, y)),

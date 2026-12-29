@@ -15,8 +15,8 @@ use bwos::gpu::GraphicsMemory;
 use bwos::{wait, Elsewhere, Handle, Source, Wait};
 pub use bwwm::monitors;
 pub use bwwm::{
-    Area, Event, Inlay, Kind, Level, Order, Paste, Place, Popup, Record, Shape, Shell, BOTTOM, LEFT, MAXIMIZED,
-    MAX_SIZE, RIGHT, TOP,
+    Area, Event, Inlay, Kind, Level, Order, Paste, Place, Popup, Record, Shape, Shell, BOTTOM, CAPS_LOCK, LEFT,
+    MAXIMIZED, MAX_SIZE, NUM_LOCK, RIGHT, SCROLL_LOCK, TOP,
 };
 use std::any::Any;
 use std::io::Result;

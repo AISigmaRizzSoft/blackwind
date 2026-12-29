@@ -104,6 +104,7 @@ impl State {
             | Event::Dragging { .. } => return,
             Event::Minimized { .. } | Event::Settled { .. } | Event::Screen { .. } => return,
             Event::Direct { direct } => return self.set_direct(direct),
+            Event::Locks { on } => return self.set_locks(on),
             Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),
             Event::Cancelled { source, .. } => return self.offer_cancelled(source),
             Event::Accepted { source, action } => return self.drag_accepted(source, action),

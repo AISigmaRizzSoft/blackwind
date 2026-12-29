@@ -83,6 +83,7 @@ impl Server {
             | Event::Launcher => return,
             Event::Presented { .. } | Event::Removed { .. } | Event::Settled { .. } => return,
             Event::Direct { direct } => return self.set_direct(direct),
+            Event::Locks { on } => return self.set_locks(on),
             Event::Workspace { .. } => {
                 self.coming.hear(&event);
                 return self.show_workspace();

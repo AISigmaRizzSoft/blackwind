@@ -265,6 +265,16 @@ def test(m):
     until(lambda: active() == "tty7" and m.shows_desktop(small), "Ctrl+Alt+F7 shows the desktop again")
     typed("two", "typing after that")
 
+    # EVIOCGLED: the lights of all keyboards. Caps Lock is the second.
+    code = ("import fcntl, glob; print(any(fcntl.ioctl(open(e, 'rb'), 0x80084519, bytes(8))[0] & 2 "
+            "for e in glob.glob('/dev/input/event*')))")
+    light = lambda: m.root(f'python3 -c "{code}"').strip()
+    assert light() == "False", "Caps Lock's light is on"
+    m.key("caps_lock")
+    until(lambda: light() == "True", "Caps Lock turns its light on")
+    m.key("caps_lock")
+    until(lambda: light() == "False", "and off again")
+
     # With the real PAM, and me as the password.
     m.key("meta_l", "l")
     until(lambda: not m.shows_desktop(small), "Super+L locks the screen")

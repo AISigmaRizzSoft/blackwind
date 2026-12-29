@@ -31,6 +31,10 @@ macro_rules! keyboard_functions {
         fn update[&mut](code: u32, pressed: bool) -> ();
         /// Someone else keeps track of modifiers: held, latched, locked, and the layout.
         fn set[&mut](held: u32, latched: u32, locked: u32, layout: u32) -> ();
+        /// Which locks are on, as in [`bw_native::Event::Locks`].
+        fn set_locks[&mut](on: u32) -> ();
+        /// The key of one of these locks, or zero.
+        fn lock_key[&](lock: u32) -> u32;
         /// Modifiers as X11 has them: shift 1, caps lock 2, ctrl 4, alt 8, super 64.
         fn mask[&]() -> u32;
         /// Whether holding this key repeats it.

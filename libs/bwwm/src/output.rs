@@ -28,6 +28,10 @@ pub fn possible(width: u32, height: u32) -> (u32, u32) {
 /// What the compositor says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Show {
+    /// See [`crate::Event::Locks`]. The keyboard may have lights for them.
+    Locks {
+        on: u32,
+    },
     /// The screen has this size now. The new memory comes along, and is known by
     /// this number. Frames of the old one still have to be given back.
     Memory {
@@ -102,7 +106,7 @@ pub struct Picture {
 bw_abi::keep!(struct Picture { buffer, version, x, y, width, height, window, changed, alpha, inlay });
 
 /// Goes up when messages change. A program of another version can't go on with this connection.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The color of a screen without windows.
 pub const BACKGROUND: u32 = 0x1b1828;
@@ -201,6 +205,7 @@ impl Pack for Show {
             Show::Pointer { width, height, hot } => [8, width, height, hot.0, hot.1, 0, 0, 0, 0, 0, 0, 0],
             Show::Scene { number, pictures } => [5, number, pictures, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             Show::Lent { number, layout: [a, b, c, d] } => [6, number, a, b, c, d, 0, 0, 0, 0, 0, 0],
+            Show::Locks { on } => [9, on, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             Show::Read { number } => [7, number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         }
     }
@@ -214,6 +219,7 @@ impl Pack for Show {
             5 => Show::Scene { number: a, pictures: b },
             6 => Show::Lent { number: a, layout: [b, c, d, e] },
             7 => Show::Read { number: a },
+            9 => Show::Locks { on: a },
             8 => Show::Pointer { width: a, height: b, hot: (c, d) },
             _ => return None,
         })

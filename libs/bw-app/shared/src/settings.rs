@@ -25,6 +25,9 @@ fn parse(text: &str) -> Settings {
     read_look(&mut s, y);
     s.kana = y["kana"].as_bool().unwrap_or(s.kana);
     s.swap_escape = y["swap-escape"].as_bool().unwrap_or(s.swap_escape);
+    s.caps_lock = y["caps-lock"].as_bool().unwrap_or(s.caps_lock);
+    s.num_lock = y["num-lock"].as_bool().unwrap_or(s.num_lock);
+    s.scroll_lock = y["scroll-lock"].as_bool().unwrap_or(s.scroll_lock);
     s.hover = y["hover"].as_bool().unwrap_or(s.hover);
     s.hover_delay = y["hover-delay"].as_i64().filter(|t| HOVER_DELAYS.contains(t)).unwrap_or(s.hover_delay);
     s.hover_margin = y["hover-margin"].as_i64().filter(|m| HOVER_MARGINS.contains(m)).unwrap_or(s.hover_margin);
@@ -69,6 +72,9 @@ fn write(s: &Settings) -> String {
     let Settings { dark, accent, text_size, kana, front_ends, wallpaper, desktop, panels, theme, .. } = s;
     let Settings {
         swap_escape,
+        caps_lock,
+        num_lock,
+        scroll_lock,
         hover,
         hover_delay,
         hover_margin,
@@ -82,7 +88,8 @@ fn write(s: &Settings) -> String {
     let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
     format!(
         "version: {VERSION}\ndark: {dark}\naccent: {}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
-         swap-escape: {swap_escape}\nhover: {hover}\nhover-delay: {hover_delay}\nhover-margin: {hover_margin}\n\
+         swap-escape: {swap_escape}\ncaps-lock: {caps_lock}\nnum-lock: {num_lock}\nscroll-lock: {scroll_lock}\n\
+         hover: {hover}\nhover-delay: {hover_delay}\nhover-margin: {hover_margin}\n\
          lock-after: {lock_after}\nlock-asleep: {lock_asleep}\ntiling: {tiling}\nreopen: {reopen}\nterminal: {}\n\
          wallpaper: {}\ndesktop: [{}]\ntheme: {}\n{}",
         quote(accent),
@@ -163,6 +170,9 @@ mod tests {
             kana: true,
             front_ends: true,
             swap_escape: true,
+            caps_lock: true,
+            num_lock: true,
+            scroll_lock: true,
             hover: true,
             hover_delay: 0,
             hover_margin: 60,

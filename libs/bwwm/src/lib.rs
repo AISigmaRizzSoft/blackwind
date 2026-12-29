@@ -366,6 +366,11 @@ impl Record {
     }
 }
 
+/// See [`Event::Locks`].
+pub const CAPS_LOCK: u32 = 1;
+pub const NUM_LOCK: u32 = 2;
+pub const SCROLL_LOCK: u32 = 4;
+
 /// Positions in pointer events count from the corner of the window's pixels.
 /// `window` is the record's index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -537,6 +542,11 @@ pub enum Event {
     Direct {
         direct: bool,
     },
+    /// Which locks are on: [`CAPS_LOCK`], [`NUM_LOCK`] and [`SCROLL_LOCK`]. The compositor
+    /// keeps track of them for all layers. Sent at first and when it changes, after the key.
+    Locks {
+        on: u32,
+    },
     /// For the program that unlocks the screen: it is locked, or isn't any more. Only
     /// windows of that program show while it is, and only then.
     Locked {
@@ -579,6 +589,7 @@ impl Event {
             Event::Direct { direct } => [29, 0, direct as u32, 0, 0, 0],
             Event::Terminal => [32, 0, 0, 0, 0, 0],
             Event::Locked { locked } => [31, 0, locked as u32, 0, 0, 0],
+            Event::Locks { on } => [33, 0, on, 0, 0, 0],
             Event::Monitor { number, count, id, area: a } => [30, number << 16 | count, a.x, a.y, a.w << 16 | a.h, id],
         }
     }
@@ -620,6 +631,7 @@ impl Event {
                 Event::Monitor { number: window >> 16, count: window & 0xffff, id: d, area }
             }
             31 => Event::Locked { locked: a != 0 },
+            33 => Event::Locks { on: a },
             32 => Event::Terminal,
             _ => return None,
         })

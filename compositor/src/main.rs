@@ -24,7 +24,7 @@
 //! - `session`, `restore {session}` (need `shell` or `debug`): how all windows are, and have those that open from now on
 //!   go where windows of the same apps were, on the same workspaces. The latter works once and says whether that was
 //!   the `first` time. What the session is like is only for the compositor to understand.
-//! - `habits {swap-escape, hover, hover-delay, hover-margin, lock-after, lock-asleep, tiling}` (needs `shell` or `debug`):
+//! - `habits {swap-escape, caps-key, num-key, scroll-key, locks, hover, hover-delay, hover-margin, lock-after, lock-asleep, tiling}` (needs `shell` or `debug`):
 //!   how the user likes to work. Whether Caps Lock and Escape change places, whether the pointer selects windows
 //!   without a click, after how many ms, and how many pixels around edges don't count. After how many seconds
 //!   without input the screen locks, or 0, and whether it does when the computer wakes up. And whether
@@ -221,7 +221,13 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             let delay = Duration::from_millis(unsigned("hover-delay")?.min(10_000) as u64);
             let hover = Hover { delay, margin: int("hover-margin")?.clamp(0, 1000) };
             let after = Some(unsigned("lock-after")?).filter(|s| *s > 0).map(|s| Duration::from_secs(s as u64));
+            let key = |name: &str| call.body.get(name).and_then(Value::int).and_then(|k| u32::try_from(k).ok());
+            let lock_keys = key("caps-key").zip(key("num-key")).zip(key("scroll-key")).map(|((c, n), s)| (c, n, s));
+            if let Some(on) = key("locks") {
+                desktop.begin_locks(on & (bwwm::CAPS_LOCK | bwwm::NUM_LOCK | bwwm::SCROLL_LOCK));
+            }
             desktop.habits = Habits {
+                lock_keys,
                 swap_escape: on("swap-escape")?,
                 hover: on("hover")?.then_some(hover),
                 lock_after: after,
@@ -385,7 +391,9 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
         if let Some(o) = &mut output {
             o.go_on(&mut desktop);
         }
-        if let Some(Err(e)) = output.as_mut().map(|o| o.tell_pointer(&desktop, &mut screen)) {
+        if let Some(Err(e)) =
+            output.as_mut().map(|o| o.tell_pointer(&desktop, &mut screen).and_then(|_| o.tell_locks(desktop.locks())))
+        {
             lose(&mut output, &mut desktop, e);
         }
         if is_due(&desktop, &output) && Instant::now() >= shown + pace(&output) {

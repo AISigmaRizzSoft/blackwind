@@ -76,7 +76,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 12;
+    const MAJOR: u32 = 13;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -123,6 +123,9 @@ pub struct Chosen {
     dark: bool,
     kana: bool,
     swap_escape: bool,
+    caps_lock: bool,
+    num_lock: bool,
+    scroll_lock: bool,
     hover: bool,
     front_ends: bool,
     lock_asleep: bool,
@@ -182,6 +185,9 @@ impl Wired for Settings {
             dark: v.dark,
             kana: v.kana,
             swap_escape: v.swap_escape,
+            caps_lock: v.caps_lock,
+            num_lock: v.num_lock,
+            scroll_lock: v.scroll_lock,
             hover: v.hover,
             hover_delay: v.hover_delay,
             hover_margin: v.hover_margin,
@@ -199,6 +205,9 @@ impl Wired for Settings {
             text_size: w.text_size,
             kana: w.kana,
             swap_escape: w.swap_escape,
+            caps_lock: w.caps_lock,
+            num_lock: w.num_lock,
+            scroll_lock: w.scroll_lock,
             hover: w.hover,
             hover_delay: w.hover_delay,
             hover_margin: w.hover_margin,

@@ -177,10 +177,12 @@ there, and `panels`.
 three folders deep, and in `backgrounds` where the system keeps data (`XDG_DATA_DIRS`). Each monitor shows as much of
 the picture as fits its shape. Color profiles are ignored, so photos in a wide gamut look a little pale.
 
-Two of them change how all apps are used, whatever they are made with:
+Some of them change how all apps are used, whatever they are made with:
 
 - `swap-escape`: Caps Lock and Escape change places. Shortcuts of the program that drives the screen, such as
   Ctrl+Alt+F3, aren't affected.
+- `caps-lock`, `num-lock` and `scroll-lock`: whether these are on after logging in. All apps share them, and the
+  lights of the keyboard show them.
 - `hover`: the window under the pointer gets the keyboard, without coming to the front. The pointer has to stay for
   `hover-delay` (ms), and places within `hover-margin` (pixels) of an edge don't count, on either side of it. Nothing
   is selected while a menu, the launcher or Alt+Tab is open or a button is held.

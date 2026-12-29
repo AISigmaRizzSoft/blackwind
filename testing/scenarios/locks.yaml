@@ -1,0 +1,20 @@
+# The settings for how Caps Lock and the like are after logging in.
+session: ../sessions/settings.yaml
+steps:
+  - wait-focus: Settings
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 57
+  # Past the other switches, to the one for Num Lock.
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 57
+  - pause: 300
+  - expect-screen: num

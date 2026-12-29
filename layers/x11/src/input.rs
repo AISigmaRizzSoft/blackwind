@@ -545,6 +545,11 @@ impl Server {
         }
     }
 
+    pub fn set_locks(&mut self, on: u32) {
+        self.input.keymap.set_locks(on);
+        self.tell_state();
+    }
+
     pub fn key_held(&mut self, code: u32) {
         if let Ok(code @ 8..) = u8::try_from(code.saturating_add(8)) {
             self.set_down(code, true);

@@ -83,6 +83,21 @@ impl Seat {
         self.xkb.update_key((code + 8).into(), direction);
     }
 
+    /// The compositor knows them, since other windows may have had the keyboard.
+    fn set_locks(&mut self, on: u32) {
+        let keymap = self.xkb.get_keymap();
+        let bit = |name: &str| 1u32.checked_shl(keymap.mod_get_index(name)).unwrap_or(0);
+        let (caps, num) = (bit(xkb::MOD_NAME_CAPS), bit(xkb::MOD_NAME_NUM));
+        let get = |part| self.xkb.serialize_mods(part);
+        let mut locked = get(xkb::STATE_MODS_LOCKED) & !(caps | num);
+        locked |= if on & bwwm::CAPS_LOCK != 0 { caps } else { 0 };
+        locked |= if on & bwwm::NUM_LOCK != 0 { num } else { 0 };
+        let (held, latched) = (get(xkb::STATE_MODS_DEPRESSED), get(xkb::STATE_MODS_LATCHED));
+        let [a, b, c] = [xkb::STATE_LAYOUT_DEPRESSED, xkb::STATE_LAYOUT_LATCHED, xkb::STATE_LAYOUT_LOCKED]
+            .map(|part| self.xkb.serialize_layout(part));
+        self.xkb.update_mask(held, latched, locked, a, b, c);
+    }
+
     fn modifiers(&self) -> [u32; 4] {
         let mods = |kind| self.xkb.serialize_mods(kind);
         [
@@ -182,6 +197,14 @@ impl State {
         }
         let before = self.seat.modifiers();
         self.seat.turn(code, pressed);
+        if self.seat.modifiers() != before {
+            self.send_modifiers();
+        }
+    }
+
+    pub fn set_locks(&mut self, on: u32) {
+        let before = self.seat.modifiers();
+        self.seat.set_locks(on);
         if self.seat.modifiers() != before {
             self.send_modifiers();
         }

@@ -13,7 +13,7 @@ use drm::{Device as _, DriverCapability};
 use input::event::keyboard::{KeyState, KeyboardEventTrait};
 use input::event::pointer::{Axis, ButtonState, PointerScrollEvent};
 use input::event::{DeviceEvent, EventTrait, KeyboardEvent, PointerEvent};
-use input::{Libinput, LibinputInterface};
+use input::{Device, DeviceCapability, Led, Libinput, LibinputInterface};
 use libseat::{Seat, SeatEvent};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -468,6 +468,9 @@ pub struct Console {
     /// Whether it is our turn.
     here: bool,
     input: Libinput,
+    /// Devices with keys, whose lights show this.
+    keyboards: Vec<Device>,
+    lights: Led,
     changes: udev::MonitorSocket,
     card: Option<Card>,
     /// Those that show something.
@@ -509,6 +512,8 @@ impl Console {
             turns,
             here: true,
             input,
+            keyboards: vec![],
+            lights: Led::empty(),
             changes,
             card: None,
             monitors: vec![],
@@ -710,9 +715,29 @@ impl Console {
         }
         self.input.dispatch()?;
         for e in &mut self.input {
+            match &e {
+                input::Event::Device(DeviceEvent::Added(new)) => {
+                    let mut device = new.device();
+                    if device.has_capability(DeviceCapability::Keyboard) {
+                        device.led_update(self.lights);
+                        self.keyboards.push(device);
+                    }
+                }
+                input::Event::Device(DeviceEvent::Removed(old)) => self.keyboards.retain(|k| *k != old.device()),
+                _ => {}
+            }
             translate(e, &mut events);
         }
         Ok(events)
+    }
+
+    /// Turn the lights of keyboards on or off, those that come later too.
+    pub fn set_lights(&mut self, caps: bool, num: bool, scroll: bool) {
+        self.lights = Led::empty();
+        self.lights.set(Led::CAPSLOCK, caps);
+        self.lights.set(Led::NUMLOCK, num);
+        self.lights.set(Led::SCROLLLOCK, scroll);
+        self.keyboards.iter_mut().for_each(|k| k.led_update(self.lights));
     }
 
     fn is_wanted(&self, found: &[(Found, connector::Info, Mode)]) -> Vec<bool> {

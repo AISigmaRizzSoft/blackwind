@@ -18,6 +18,10 @@ pub struct Settings {
     pub kana: bool,
     /// Caps Lock and Escape change places, in all apps.
     pub swap_escape: bool,
+    /// Whether these are on after logging in.
+    pub caps_lock: bool,
+    pub num_lock: bool,
+    pub scroll_lock: bool,
     /// The pointer selects windows without a click.
     pub hover: bool,
     /// After this many ms, one of [`HOVER_DELAYS`].
@@ -72,6 +76,9 @@ impl Default for Settings {
             text_size: 15,
             kana: false,
             swap_escape: false,
+            caps_lock: false,
+            num_lock: false,
+            scroll_lock: false,
             hover: false,
             hover_delay: 200,
             hover_margin: 12,

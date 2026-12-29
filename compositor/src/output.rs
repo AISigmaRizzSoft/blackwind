@@ -24,6 +24,8 @@ const UNSEEN: Duration = Duration::from_secs(1);
 const READING: Duration = Duration::from_millis(200);
 
 pub struct Output {
+    /// What it knows of [`bwwm::Event::Locks`].
+    locks: Option<u32>,
     pub channel: Channel,
     memory: SharedMemory,
     number: u32,
@@ -80,7 +82,7 @@ impl Waiting {
 }
 
 bw_abi::keep!(struct Output {
-    channel, memory, number, size, coming, monitors, free, pointer, largest, told, theirs, drawn, scenes
+    channel, locks, memory, number, size, coming, monitors, free, pointer, largest, told, theirs, drawn, scenes
 } new { old: true });
 bw_abi::keep!(struct Scenes { last, buffers, last_buffer, sent, waiting, pointer, pictures, is_same });
 bw_abi::keep!(struct Waiting { drawn, scene, on, since });
@@ -137,6 +139,7 @@ impl Output {
             channel,
             memory: memory(screen)?,
             number: 0,
+            locks: None,
             size: (screen.w, screen.h),
             coming: Default::default(),
             monitors: monitors.clone(),
@@ -323,6 +326,15 @@ impl Output {
             self.send(Show::Pointer { width: 0, height: 0, hot: (0, 0) }, &[])?;
         }
         self.told = Some(look);
+        Ok(())
+    }
+
+    /// For the lights of the keyboard.
+    pub fn tell_locks(&mut self, on: u32) -> Result<()> {
+        if self.locks != Some(on) {
+            self.send(Show::Locks { on }, &[])?;
+            self.locks = Some(on);
+        }
         Ok(())
     }
 

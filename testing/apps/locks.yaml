@@ -1,0 +1,25 @@
+# Caps Lock and Num Lock are the same for all apps, and begin as the user wants. Needs xterm and foot.
+session: ../sessions/locks.yaml
+steps:
+  - wait-window: X terminal
+  - wait-focus: W terminal
+  - pause: 300
+  # "a5" on the number block
+  - key: 30
+  - key: 76
+  - key: 28
+  - wait-window: W typed A5
+  # The launcher has the keyboard when Caps Lock goes off.
+  - key: 125
+  - wait-focus: Launcher
+  - key: 58
+  - key: 125
+  - wait-no-window: Launcher
+  - key-down: 56
+  - key: 15
+  - key-up: 56
+  - wait-focus: X terminal
+  - key: 30
+  - key: 76
+  - key: 28
+  - wait-window: X typed a5

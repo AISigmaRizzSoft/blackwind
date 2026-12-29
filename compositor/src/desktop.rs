@@ -39,7 +39,10 @@ use bwwm::{
     Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_LENT, MAX_SIZE, MAX_WINDOWS,
 };
 use bwwm::{Kind, Order, Shape, MAX_CURSOR};
-use bwwm::{Level, BOTTOM, FULLSCREEN, LEFT, MAXIMIZED, MINIMIZED, RESIZING, RIGHT, TILED, TOP};
+use bwwm::{
+    Level, BOTTOM, CAPS_LOCK, FULLSCREEN, LEFT, MAXIMIZED, MINIMIZED, NUM_LOCK, RESIZING, RIGHT, SCROLL_LOCK, TILED,
+    TOP,
+};
 use earlier::Earlier;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -75,6 +78,8 @@ mod key {
     pub const TAB: u32 = 15;
     pub const ENTER: u32 = 28;
     pub const CAPS_LOCK: u32 = 58;
+    /// Caps, Num and Scroll Lock
+    pub const LOCKS: (u32, u32, u32) = (CAPS_LOCK, 69, 70);
     pub const H: u32 = 35;
     pub const D: u32 = 32;
     pub const L: u32 = 38;
@@ -259,6 +264,8 @@ pub struct Workspace {
 pub struct Habits {
     /// Caps Lock and Escape change places.
     pub swap_escape: bool,
+    /// The keys for Caps, Num and Scroll Lock, if not the usual ones. Zero for none.
+    pub lock_keys: Option<(u32, u32, u32)>,
     pub hover: Option<Hover>,
     /// Lock the screen after so long without input.
     pub lock_after: Option<Duration>,
@@ -286,6 +293,12 @@ pub struct Desktop {
     active: Option<Instant>,
     /// See [`Event::Direct`].
     direct: bool,
+    /// See [`Event::Locks`].
+    locks: u32,
+    /// Go off when their keys go up.
+    unlocks: u32,
+    /// Whether they are as the user wants them at first.
+    locks_begun: bool,
     layers: BTreeMap<u32, Layer>,
     next_layer: u32,
     /// Back to front. Popups are always above their parent.
@@ -489,6 +502,7 @@ impl Desktop {
             let _ = server.push(workspace(i, self.work(i)));
         }
         let _ = server.push(Event::Direct { direct: self.direct });
+        let _ = server.push(Event::Locks { on: self.locks });
         if locker {
             let _ = server.push(Event::Locked { locked: self.locked });
         }
@@ -2672,6 +2686,42 @@ impl Desktop {
         }
         if let Some(k) = self.focus {
             self.send(k, Event::Key { window: k.1, code, pressed });
+        }
+        self.turn_lock(code, pressed);
+    }
+
+    /// Which locks are on, see [`Event::Locks`].
+    pub fn locks(&self) -> u32 {
+        self.locks
+    }
+
+    fn set_locks(&mut self, on: u32) {
+        if std::mem::replace(&mut self.locks, on) != on {
+            self.layers.keys().copied().collect::<Vec<_>>().into_iter().for_each(|l| {
+                self.send((l, 0), Event::Locks { on });
+            });
+        }
+    }
+
+    /// How the user wants them after logging in. Only the first time counts.
+    pub fn begin_locks(&mut self, on: u32) {
+        if !std::mem::replace(&mut self.locks_begun, true) {
+            self.set_locks(on);
+        }
+    }
+
+    /// They go on when the key goes down, and off when it goes up again, as with xkbcommon.
+    fn turn_lock(&mut self, code: u32, pressed: bool) {
+        let (caps, num, scroll) = self.habits.lock_keys.unwrap_or(key::LOCKS);
+        let all = [(caps, CAPS_LOCK), (num, NUM_LOCK), (scroll, SCROLL_LOCK)];
+        let Some((_, lock)) = all.into_iter().find(|(c, _)| *c == code) else { return };
+        if pressed {
+            self.unlocks = self.unlocks & !lock | self.locks & lock;
+            self.set_locks(self.locks | lock);
+        } else {
+            let off = self.unlocks & lock;
+            self.unlocks &= !lock;
+            self.set_locks(self.locks & !off);
         }
     }
 

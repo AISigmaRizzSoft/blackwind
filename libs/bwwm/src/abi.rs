@@ -114,7 +114,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bwwm";
-    const MAJOR: u32 = 7;
+    const MAJOR: u32 = 8;
 }
 
 pub const SERVER_HANDLES: usize = 3;

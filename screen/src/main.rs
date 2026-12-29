@@ -326,6 +326,10 @@ fn run() -> Result<()> {
                     }
                 }
                 // From before it knew that the card draws.
+                Show::Locks { on } => {
+                    let is_on = |lock| on & lock != 0;
+                    console.set_lights(is_on(bwwm::CAPS_LOCK), is_on(bwwm::NUM_LOCK), is_on(bwwm::SCROLL_LOCK));
+                }
                 Show::Frame { memory, frame } if card.is_some() => send(Input::Done { memory, frame })?,
                 Show::Frame { memory, frame } => waiting.push((memory, frame)),
                 Show::Scene { number, .. } => card.iter_mut().for_each(|c| c.set_scene(number, &pictures)),

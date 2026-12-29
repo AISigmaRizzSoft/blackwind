@@ -55,6 +55,32 @@ impl Keyboard {
         self.state.update_mask(held, latched, locked, 0, 0, layout);
     }
 
+    /// The compositor knows them, since other windows may have had the keyboard.
+    pub fn set_locks(&mut self, on: u32) {
+        let bit = |name: &str| 1u32.checked_shl(self.keymap.mod_get_index(name)).unwrap_or(0);
+        let (caps, num) = (bit(xkb::MOD_NAME_CAPS), bit(xkb::MOD_NAME_NUM));
+        let get = |part| self.state.serialize_mods(part);
+        let mut locked = get(xkb::STATE_MODS_LOCKED) & !(caps | num);
+        locked |= if on & bw_native::CAPS_LOCK != 0 { caps } else { 0 };
+        locked |= if on & bw_native::NUM_LOCK != 0 { num } else { 0 };
+        let (held, latched) = (get(xkb::STATE_MODS_DEPRESSED), get(xkb::STATE_MODS_LATCHED));
+        let [a, b, c] = [xkb::STATE_LAYOUT_DEPRESSED, xkb::STATE_LAYOUT_LATCHED, xkb::STATE_LAYOUT_LOCKED]
+            .map(|part| self.state.serialize_layout(part));
+        self.state.update_mask(held, latched, locked, a, b, c);
+    }
+
+    pub fn lock_key(&self, lock: u32) -> u32 {
+        let symbol = match lock {
+            bw_native::CAPS_LOCK => sym::KEY_Caps_Lock,
+            bw_native::NUM_LOCK => sym::KEY_Num_Lock,
+            _ => sym::KEY_Scroll_Lock,
+        };
+        let has = |code: &u32| {
+            self.keymap.key_get_syms_by_level((code + 8).into(), 0, 0).first().is_some_and(|s| s.raw() == symbol)
+        };
+        (1..=247).find(has).unwrap_or(0)
+    }
+
     /// Modifiers as X11 has them: shift 1, caps lock 2, ctrl 4, alt 8, super 64.
     pub fn mask(&self) -> u32 {
         self.state.serialize_mods(xkb::STATE_MODS_EFFECTIVE) & 0xff
@@ -171,6 +197,20 @@ mod tests {
         k.reset();
         assert_eq!(k.stroke(28).key, Some(Key::Enter));
         assert!(k.repeats(30) && !k.repeats(SHIFT));
+    }
+
+    #[test]
+    fn locks() {
+        let mut k = keyboard("us");
+        let keys = [bw_native::CAPS_LOCK, bw_native::NUM_LOCK, bw_native::SCROLL_LOCK].map(|l| k.lock_key(l));
+        assert_eq!(keys, [58, 69, 70]);
+        k.set_locks(bw_native::CAPS_LOCK | bw_native::NUM_LOCK);
+        k.update(SHIFT, true);
+        assert_eq!(k.stroke(30).text, "a");
+        k.update(SHIFT, false);
+        assert_eq!((k.stroke(30).text, k.stroke(76).text), ("A".into(), "5".into()));
+        k.set_locks(0);
+        assert_eq!((k.stroke(30).text, k.stroke(76).text), ("a".into(), "".into()));
     }
 
     #[test]

@@ -1,0 +1,40 @@
+# For locks.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  settings:
+    run: sh
+    args: [-c, 'mkdir -p "$XDG_CONFIG_HOME/blackwind" && printf "caps-lock: true\nnum-lock: true\n" >"$XDG_CONFIG_HOME/blackwind/settings.yaml"']
+  shell:
+    run: sh
+    args: [-c, 'until [ -s "$XDG_CONFIG_HOME/blackwind/settings.yaml" ]; do sleep 0.05; done; exec bw-shell --clock x']
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  x11:
+    run: bw-x11
+    args: [":61"]
+    after: [shell]
+    grants: [layer]
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [shell]
+    grants: [layer]
+  xterm:
+    run: xterm
+    args: [-T, X terminal, -e, sh, -c, 'touch "$XDG_RUNTIME_DIR/up"; read a; printf "\033]2;X typed %s\007" "$a"; read b']
+    after: [x11]
+    env: {DISPLAY: ":61", LC_ALL: C.UTF-8}
+  foot:
+    # Always the second one.
+    run: sh
+    args:
+      - -c
+      - 'until [ -e "$XDG_RUNTIME_DIR/up" ]; do sleep 0.1; done; sleep 0.5; exec foot -T "W terminal" sh -c "$0"'
+      - 'read a; printf "\033]2;W typed %s\007" "$a"; read b'
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0, LC_ALL: C.UTF-8}

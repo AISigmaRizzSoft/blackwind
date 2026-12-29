@@ -180,6 +180,20 @@ impl Keyboard {
         changed
     }
 
+    /// The compositor knows them, since other windows may have had the keyboard.
+    pub fn set_locks(&mut self, on: u32) {
+        let bit = |name: &str| 1u32.checked_shl(self.keymap.mod_get_index(name)).unwrap_or(0);
+        let (caps, num) = (bit(xkb::MOD_NAME_CAPS), bit(xkb::MOD_NAME_NUM));
+        let get = |part| self.state.serialize_mods(part);
+        let mut locked = get(xkb::STATE_MODS_LOCKED) & !(caps | num);
+        locked |= if on & bwwm::CAPS_LOCK != 0 { caps } else { 0 };
+        locked |= if on & bwwm::NUM_LOCK != 0 { num } else { 0 };
+        let (held, latched) = (get(xkb::STATE_MODS_DEPRESSED), get(xkb::STATE_MODS_LATCHED));
+        let [a, b, c] = [xkb::STATE_LAYOUT_DEPRESSED, xkb::STATE_LAYOUT_LATCHED, xkb::STATE_LAYOUT_LOCKED]
+            .map(|part| self.state.serialize_layout(part));
+        self.state.update_mask(held, latched, locked, a, b, c);
+    }
+
     /// All keys are up. What is locked stays.
     pub fn release(&mut self) {
         let locked = self.state.serialize_mods(xkb::STATE_MODS_LOCKED);

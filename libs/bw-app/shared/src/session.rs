@@ -47,6 +47,8 @@ pub struct Session {
     /// The window with the keyboard.
     focus: Option<u32>,
     keyboard: Keyboard,
+    /// See [`Input::Locks`].
+    locks: u32,
     /// The input method, if it is on.
     kana: Option<Kana>,
     /// What was copied here, and its number.
@@ -86,6 +88,7 @@ impl Session {
             windows: BTreeMap::new(),
             focus: None,
             keyboard: Keyboard::new()?,
+            locks: 0,
             copied: (0, Rc::default()),
             outgoing: Outgoing::default(),
             offered: None,
@@ -335,6 +338,11 @@ impl Session {
             | Input::Dropped { .. }
             | Input::Dragging { .. }
             | Input::Finished { .. } => return Ok(()),
+            Input::Locks { on } => {
+                self.locks = on;
+                self.keyboard.set_locks(on);
+                return Ok(());
+            }
             Input::Presented { .. } | Input::Moved { .. } | Input::Removed { .. } => return Ok(()),
             other => {
                 self.news.push_back(News::System(other));
@@ -383,6 +391,7 @@ impl Session {
                 self.held = None;
                 self.finish_typing()?;
                 self.keyboard.reset();
+                self.keyboard.set_locks(self.locks);
                 self.focus = focused.then_some(window);
                 self.send(window, Event::WindowFocus(focused))?;
                 self.news.push_back(News::Focus(window, focused));

@@ -134,6 +134,10 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
 - Add an XDG file chooser portal and a reusable file chooser popup for BlackWind settings and apps.
 - Expand `org.freedesktop.appearance` support, currently partial.
 - Add remaining portals, including screen sharing and file selection, with permission prompts.
+- Build a native screenshot tool, part of the shell and reached by a shortcut. It opens on the monitor
+  with the pointer and in front of everything, full-screen windows and panels too, which apps such as
+  Flameshot can't do reliably on Wayland. It needs neither portals nor D-Bus. The design comes first,
+  and building starts once it is there. The portal's question should use the same interface.
 - Add D-Bus services that can start on demand; this is needed by cases such as starting Flameshot
   for a portal request.
 - Build the remaining daily-use controls and integrations: notification history and controls,

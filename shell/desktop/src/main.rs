@@ -45,6 +45,7 @@ mod update;
 use bw_app::panels::Part;
 use bw_app::{
     map, Action, Align, Call, Id, Image, Key, Level, Monitors, News, Session, Settings, Shell, SystemEvent, Ui, Value,
+    CAPS_LOCK, NUM_LOCK, SCROLL_LOCK,
 };
 use editor::Editor;
 use icons::Icons;
@@ -209,6 +210,8 @@ struct Background {
 }
 
 struct Desktop {
+    /// Says where the keys of a layout are.
+    keyboard: Option<bw_app::keyboard::Keyboard>,
     s: Session,
     monitors: Monitors,
     /// The main one, which has the icons and what comes by itself.
@@ -343,6 +346,7 @@ impl Desktop {
     fn new(s: Session, monitors: Monitors, fixed_clock: Option<String>, memory: Memory) -> Result<Desktop> {
         let screen = Area::from(monitors.main().place());
         let mut d = Desktop {
+            keyboard: bw_app::keyboard::Keyboard::new().ok(),
             s,
             monitors,
             screen,
@@ -1066,8 +1070,16 @@ impl Desktop {
     /// What the compositor does itself, but the user chooses.
     fn tell_habits(&mut self) -> Result<()> {
         let s = self.s.settings();
+        // Layouts can have them elsewhere, or have something else there.
+        let key = |lock| Value::from(self.keyboard.as_ref().map_or(0, |k| k.lock_key(lock)) as i64);
+        let all = [(s.caps_lock, CAPS_LOCK), (s.num_lock, NUM_LOCK), (s.scroll_lock, SCROLL_LOCK)];
+        let locks = all.iter().filter(|(on, _)| *on).fold(0, |all, (_, lock)| all | lock);
         let body = map([
             ("swap-escape", s.swap_escape.into()),
+            ("caps-key", key(CAPS_LOCK)),
+            ("num-key", key(NUM_LOCK)),
+            ("scroll-key", key(SCROLL_LOCK)),
+            ("locks", (locks as i64).into()),
             ("hover", s.hover.into()),
             ("hover-delay", s.hover_delay.into()),
             ("hover-margin", s.hover_margin.into()),

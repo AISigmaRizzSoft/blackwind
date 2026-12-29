@@ -138,6 +138,9 @@ struct Window {
     size: Slider,
     kana: Id,
     swap_escape: Id,
+    caps_lock: Id,
+    num_lock: Id,
+    scroll_lock: Id,
     hover: Id,
     delay: Slider,
     margin: Slider,
@@ -294,6 +297,13 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
     let swap_escape = ui.switch(false);
     line(ui, typing, "Swap Caps Lock and Escape", "In all apps", swap_escape);
 
+    let locks = card(ui, input, "After logging in");
+    let [caps_lock, num_lock, scroll_lock] = ["Caps Lock", "Num Lock", "Scroll Lock"].map(|name| {
+        let on = ui.switch(false);
+        line(ui, locks, name, "", on);
+        on
+    });
+
     let window_page = page(ui, scroll, "Windows", false);
     let windows = card(ui, window_page, "Window behavior");
     let hover = ui.switch(false);
@@ -390,6 +400,9 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>) -> Window {
         size,
         kana,
         swap_escape,
+        caps_lock,
+        num_lock,
+        scroll_lock,
         hover,
         delay,
         margin,
@@ -433,6 +446,9 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     ui.set_on(w.front_ends, s.front_ends);
     w.size.show(ui, s.text_size, "px");
     ui.set_on(w.swap_escape, s.swap_escape);
+    ui.set_on(w.caps_lock, s.caps_lock);
+    ui.set_on(w.num_lock, s.num_lock);
+    ui.set_on(w.scroll_lock, s.scroll_lock);
     ui.set_on(w.hover, s.hover);
     w.delay.show(ui, s.hover_delay, "ms");
     w.margin.show(ui, s.hover_margin, "px");
@@ -546,6 +562,9 @@ fn run() -> std::io::Result<()> {
             Action::Toggled(id, on) if id == w.dark => s.dark = on,
             Action::Toggled(id, on) if id == w.kana => s.kana = on,
             Action::Toggled(id, on) if id == w.swap_escape => s.swap_escape = on,
+            Action::Toggled(id, on) if id == w.caps_lock => s.caps_lock = on,
+            Action::Toggled(id, on) if id == w.num_lock => s.num_lock = on,
+            Action::Toggled(id, on) if id == w.scroll_lock => s.scroll_lock = on,
             Action::Toggled(id, on) if id == w.hover => s.hover = on,
             Action::Toggled(id, on) if id == w.lock_asleep => s.lock_asleep = on,
             Action::Toggled(id, on) if id == w.tiling => s.tiling = on,

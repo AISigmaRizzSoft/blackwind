@@ -21,7 +21,7 @@ pub mod titlebar;
 
 pub use bw_native::monitors;
 pub use bw_native::monitors::Monitors;
-pub use bw_native::{Event as SystemEvent, Level, Shell};
+pub use bw_native::{Event as SystemEvent, Level, Shell, CAPS_LOCK, NUM_LOCK, SCROLL_LOCK};
 pub use bwbus::{map, Call, Value};
 pub use knight::{Action, Align, Id, Image, Key, Origin, Press, Ui};
 pub use settings::Settings;
