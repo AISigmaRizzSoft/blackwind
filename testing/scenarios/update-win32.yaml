@@ -1,0 +1,55 @@
+# The win32 layer goes on as its installed version, and its programs don't notice.
+session: ../sessions/update-win32.yaml
+steps:
+  - wait-focus: Hello
+  # While the user drags the window, with Shift held.
+  - key: 30
+  - key-down: 42
+  - move: [200, 90]
+  - press: left
+  - wait-drag: Hello
+  - move: [150, 60]
+  - pause: 300
+  - expect-screen: before
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - expect-screen: before
+  - move: [100, 40]
+  - release: left
+  # Shift still counts, and only until it goes up.
+  - key: 48
+  - key-up: 42
+  - key: 48
+  - expect-screen: dragged
+  # With a menu open. It closes with a click elsewhere.
+  - move: [150, 130]
+  - click: right
+  - expect-screen: menu
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - expect-screen: menu
+  - move: [500, 300]
+  - click: left
+  - expect-screen: menu-closed
+  # With a dialog, and with a small screen.
+  - key: 32
+  - wait-focus: Dialog
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - key: 1
+  - wait-focus: Hello
+  - key: 33
+  - wait-focus: Game
+  - move: [320, 200]
+  - expect-screen: game
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - expect-screen: game
+  - click: left
+  - expect-screen: game-clicked
+  - key: 1
+  - wait-focus: Hello
+  # The title bar works too.
+  - expect-screen: menu-closed
+  - close: Hello
+  - wait-no-window: Hello

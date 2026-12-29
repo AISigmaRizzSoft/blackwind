@@ -30,7 +30,7 @@ pub mod output;
 #[cfg(target_os = "linux")]
 pub mod scene;
 
-use bw_abi::{In, Keep, Keepsake, Out, State};
+use bw_abi::{In, Keep, Keepsake, Kept, Out, State};
 use bwos::gpu::{GraphicsMemory, Layout};
 use bwos::{Elsewhere, Handle, Source};
 use std::any::Any;
@@ -979,6 +979,8 @@ impl Keep for Shape {
     }
 }
 
+bw_abi::keep!(struct Place { x, y, count });
+
 /// A layer's end.
 pub struct Client {
     raw: *mut (),
@@ -988,6 +990,18 @@ pub struct Client {
 impl Drop for Client {
     fn drop(&mut self) {
         (abi::functions().drop_client)(self.raw)
+    }
+}
+
+/// The next version of the layer goes on with the same windows. No event or paste may be waiting in here. Nor can there
+/// be graphics memory yet, see [`Client::lend`] and [`Client::keep`].
+impl Keep for Client {
+    fn write(&self, out: &mut Out) -> State {
+        (abi::functions().keep_client)(self.raw).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let new = (abi::functions().resume_client)(Kept::read(state, from)?).result().map_err(|e| e.to_string())?;
+        Ok(Client { raw: new.raw, source: Elsewhere::new(new.source) })
     }
 }
 

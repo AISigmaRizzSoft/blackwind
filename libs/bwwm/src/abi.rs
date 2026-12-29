@@ -5,7 +5,7 @@ use crate::output::{Pack, Picture, Show, Words};
 use crate::scene::CardFunctions;
 use crate::wire::RECORD;
 use crate::{Area, Client, Event, Inlay, Kind, Order, Paste, Record, Server, Shape, Shell, Slot};
-use bw_abi::{Outcome, Wired};
+use bw_abi::{Kept, Outcome, Wired};
 use bwos::paint::Place;
 use bwos::Handle;
 use stabby::{string::String as SString, vec::Vec as SVec};
@@ -103,6 +103,9 @@ pub struct Functions {
     /// The handles belong to the library afterwards.
     pub new_client: extern "C" fn(SVec<i64>) -> Outcome<New>,
     pub drop_client: extern "C" fn(*mut ()),
+    pub keep_client: extern "C" fn(*mut ()) -> Kept,
+    /// The same again in another process
+    pub resume_client: extern "C" fn(Kept) -> Outcome<New>,
     /// The device's path in the system's own form, or none to draw with the processor. Then whether it is for a monitor
     pub new_card: extern "C" fn(SVec<u8>, bool) -> Outcome<*mut ()>,
     pub drop_card: extern "C" fn(*mut ()),
@@ -114,7 +117,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bwwm";
-    const MAJOR: u32 = 8;
+    const MAJOR: u32 = 9;
 }
 
 pub const SERVER_HANDLES: usize = 3;

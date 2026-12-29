@@ -211,6 +211,7 @@ dependencies = [
 name = "bw-win32"
 version = "0.1.0"
 dependencies = [
+ "bw-abi",
  "bw-app",
  "bw-native",
  "bw32",

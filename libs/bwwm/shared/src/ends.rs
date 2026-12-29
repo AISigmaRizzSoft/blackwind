@@ -208,7 +208,19 @@ pub struct Client {
     kept: BTreeMap<u32, Kept>,
 }
 
+bw_abi::keep!(
+    struct Client { records, events, channel, tail, last_lent }
+    new { pastes: VecDeque::new(), lent: vec![], kept: BTreeMap::new() }
+);
+
 impl Client {
+    pub fn resume(kept: bw_abi::Kept) -> Result<Client> {
+        let client: Client = kept.open()?;
+        check_version(&client.records)?;
+        check_version(&client.events)?;
+        Ok(client)
+    }
+
     pub fn new(handles: Vec<Handle>) -> Result<Client> {
         let [records, events, channel]: [Handle; 3] =
             handles.try_into().map_err(|_| invalid("expected three handles"))?;

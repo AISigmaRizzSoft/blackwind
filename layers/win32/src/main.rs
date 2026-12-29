@@ -16,9 +16,10 @@ mod view;
 mod window;
 
 use bw32::{socket_path, Notice, Pointer, Request, VERSION};
+use bw_abi::{In, Keep, Out, State};
 use bw_app::titlebar::Look;
 use bw_native::{Display, Event};
-use bwbus::{until_session_ends, Bus};
+use bwbus::{until_session_ends, Bus, Call, HAND_OVER, SYSTEMB};
 use bwos::unix::Listener;
 use bwos::{wait, Channel, Handle, Received, Wait};
 use bwwm::monitors::Monitors;
@@ -61,7 +62,8 @@ struct Session {
 
 struct Layer {
     display: Display,
-    look: Look,
+    /// None only while it isn't known whether this version takes over.
+    look: Option<Look>,
     monitors: Monitors,
     programs: BTreeMap<Id, Program>,
     sessions: BTreeMap<Id, Session>,
@@ -75,6 +77,40 @@ struct Layer {
     transfers: clipboard::Transfers,
     /// Set when the compositor can't be reached any more.
     lost: Option<Error>,
+}
+
+bw_abi::keep!(struct Program { channel, session, name, waiting, pointer });
+bw_abi::keep!(struct Session { secret, view, mode_by, clipboard });
+bw_abi::keep!(
+    struct Layer {
+        display, monitors, programs, sessions, last_id, windows, stacked, slots, input, transfers
+    } new { look: None, lost: None }
+);
+bw_abi::keep!(struct Whole { speaks, bus, call, listener, layer });
+
+/// All that the next version needs.
+struct Whole {
+    speaks: Speaks,
+    bus: Bus,
+    /// The one that asks for it
+    call: Call,
+    listener: Listener,
+    layer: Layer,
+}
+
+/// The version of the protocol that programs use, which don't start again.
+struct Speaks;
+
+impl Keep for Speaks {
+    fn write(&self, out: &mut Out) -> State {
+        VERSION.write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        match u32::read(state, from)? {
+            VERSION => Ok(Speaks),
+            other => Err(format!("programs speak version {other}, not {VERSION}")),
+        }
+    }
 }
 
 impl Layer {
@@ -127,7 +163,7 @@ impl Layer {
     }
 
     /// Send what is waiting. False if the program has stopped listening.
-    fn write(&mut self, id: Id) -> bool {
+    fn send_waiting(&mut self, id: Id) -> bool {
         let Some(p) = self.programs.get_mut(&id) else { return true };
         while let Some((notice, handle)) = p.waiting.front() {
             let handles: Vec<&Handle> = handle.iter().collect();
@@ -368,7 +404,15 @@ impl Layer {
     }
 }
 
-fn run() -> Result<()> {
+fn load_look() -> Result<Look> {
+    let fonts = match std::env::var_os("KNIGHT_FONTS") {
+        Some(folder) => Fonts::in_folder(Path::new(&folder)),
+        None => Fonts::installed(),
+    };
+    Ok(Look::new(fonts.ok_or_else(|| Error::other("no fonts found"))?))
+}
+
+fn begin() -> Result<(Bus, Listener, Layer)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [name] = &args[..] else { return Err(Error::other("usage: bw-win32 NAME")) };
     let path = socket_path(name)?;
@@ -382,14 +426,9 @@ fn run() -> Result<()> {
             None => display.wait(&bus)?,
         }
     }
-    let fonts = match std::env::var_os("KNIGHT_FONTS") {
-        Some(folder) => Fonts::in_folder(Path::new(&folder)),
-        None => Fonts::installed(),
-    };
-    let look = Look::new(fonts.ok_or_else(|| Error::other("no fonts found"))?);
-    let mut layer = Layer {
+    let layer = Layer {
         display,
-        look,
+        look: Some(load_look()?),
         monitors,
         programs: BTreeMap::new(),
         sessions: BTreeMap::new(),
@@ -403,9 +442,27 @@ fn run() -> Result<()> {
     };
     let listener = Listener::bind(&path).map_err(|e| Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     bus.ready()?;
+    Ok((bus, listener, layer))
+}
 
+fn run(earlier: Option<Whole>) -> Result<()> {
+    let (mut bus, mut listener, mut layer) = match earlier {
+        Some(mut w) => {
+            w.layer.look = Some(load_look()?);
+            // For their title bars.
+            w.layer.windows.values_mut().for_each(|w| w.dirty = true);
+            w.bus.took_over(&w.call)?;
+            (w.bus, w.listener, w.layer)
+        }
+        None => begin()?,
+    };
     loop {
+        let mut hands_over = None;
         while let Some(call) = bus.next_call()? {
+            if call.member == HAND_OVER && call.from == SYSTEMB {
+                hands_over = Some(call);
+                continue;
+            }
             bus.reply(&call, Err("no methods here".into()))?;
         }
         while let Some(event) = layer.display.next_event()? {
@@ -413,6 +470,13 @@ fn run() -> Result<()> {
         }
         while let Some(p) = layer.display.next_paste() {
             layer.wanted(p);
+        }
+        // Now nothing more waits in the display.
+        if let Some(call) = hands_over {
+            let all = Whole { speaks: Speaks, bus, call, listener, layer };
+            all.bus.hand_over(&all.call, &all)?;
+            // It didn't work.
+            (bus, listener, layer) = (all.bus, all.listener, all.layer);
         }
         layer.transfers.go_on();
         layer.settle_focus();
@@ -424,7 +488,7 @@ fn run() -> Result<()> {
             return Err(e);
         }
         for id in layer.programs.keys().copied().collect::<Vec<_>>() {
-            if !layer.write(id) {
+            if !layer.send_waiting(id) {
                 layer.end(id, None);
             }
         }
@@ -455,7 +519,8 @@ fn run() -> Result<()> {
 }
 
 fn main() {
-    if let Err(e) = until_session_ends(run()) {
+    let earlier = bw_abi::take_over::<Whole>();
+    if let Err(e) = until_session_ends(run(earlier)) {
         eprintln!("win32: {e}");
         std::process::exit(1);
     }

@@ -9,7 +9,7 @@
 #![recursion_limit = "512"]
 pub mod abi;
 
-use bw_abi::{Keepsake, Wired};
+use bw_abi::{In, Keep, Keepsake, Kept, Out, State, Wired};
 use bwbus::{map, Bus};
 use bwos::gpu::GraphicsMemory;
 use bwos::{wait, Elsewhere, Handle, Source, Wait};
@@ -34,6 +34,26 @@ impl Drop for Display {
     fn drop(&mut self) {
         (abi::functions().drop_display)(self.raw)
     }
+}
+
+/// The next version of the program goes on with the same windows. [`Display::next_event`] and [`Display::next_paste`] must
+/// have nothing more, and graphics memory can't be kept yet.
+impl Keep for Display {
+    fn write(&self, out: &mut Out) -> State {
+        (abi::functions().keep_display)(self.raw).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let new = resume(abi::functions().resume_display, state, from)?;
+        Ok(Display { raw: new.raw, source: Elsewhere::new(new.source) })
+    }
+}
+
+fn resume(
+    with: extern "C" fn(Kept) -> bw_abi::Outcome<abi::New>,
+    state: &State,
+    from: &mut In,
+) -> std::result::Result<abi::New, String> {
+    with(Kept::read(state, from)?).result().map_err(|e| e.to_string())
 }
 
 impl Display {
@@ -154,6 +174,17 @@ impl Drop for Outgoing {
     }
 }
 
+impl Keep for Outgoing {
+    fn write(&self, out: &mut Out) -> State {
+        (abi::functions().keep_outgoing)(self.raw).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let mut new = Outgoing { raw: resume(abi::functions().resume_outgoing, state, from)?.raw, full: vec![] };
+        new.look();
+        Ok(new)
+    }
+}
+
 impl Outgoing {
     pub fn send(&mut self, to: Handle, data: Rc<Vec<u8>>) {
         self.send_kept(to, &data, Keepsake::strong(data.clone()));
@@ -184,6 +215,16 @@ pub struct Incoming {
 impl Drop for Incoming {
     fn drop(&mut self) {
         (abi::functions().drop_incoming)(self.raw)
+    }
+}
+
+impl Keep for Incoming {
+    fn write(&self, out: &mut Out) -> State {
+        (abi::functions().keep_incoming)(self.raw).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let new = resume(abi::functions().resume_incoming, state, from)?;
+        Ok(Incoming { raw: new.raw, source: Elsewhere::new(new.source) })
     }
 }
 

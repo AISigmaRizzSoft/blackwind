@@ -2,6 +2,8 @@
 //! Keys as win32 knows them: a scan code, which says where a key is, and a
 //! virtual key, which says what it is for.
 use bw32::keyboard::{KeyInfo, Keys, DEAD};
+use bw_abi::{In, Keep, Out, State};
+use std::collections::BTreeSet;
 use std::io::{Error, Result};
 use xkbcommon::xkb;
 
@@ -146,6 +148,27 @@ pub struct Keyboard {
     state: xkb::State,
     layout: u32,
     pub keys: Keys,
+    /// The keys that are down
+    down: BTreeSet<u32>,
+}
+
+/// The modifiers and layouts that are held, latched and locked. The layouts themselves are loaded again.
+const MODS: [xkb::StateComponent; 3] = [xkb::STATE_MODS_DEPRESSED, xkb::STATE_MODS_LATCHED, xkb::STATE_MODS_LOCKED];
+const LAYOUTS: [xkb::StateComponent; 3] =
+    [xkb::STATE_LAYOUT_DEPRESSED, xkb::STATE_LAYOUT_LATCHED, xkb::STATE_LAYOUT_LOCKED];
+
+impl Keep for Keyboard {
+    fn write(&self, out: &mut Out) -> State {
+        let mods = MODS.map(|part| self.state.serialize_mods(part));
+        let layouts = LAYOUTS.map(|part| self.state.serialize_layout(part));
+        (self.down.clone(), mods, layouts).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let (down, mods, layouts): (BTreeSet<u32>, [u32; 3], [u32; 3]) = Keep::read(state, from)?;
+        let mut k = Keyboard::new().map_err(|e| e.to_string())?;
+        k.resume(down, mods, layouts);
+        Ok(k)
+    }
 }
 
 fn code(kernel: u32) -> xkb::Keycode {
@@ -163,15 +186,36 @@ impl Keyboard {
         let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
         let keymap = xkb::Keymap::new_from_names(&context, "", "", layout, "", None, flags)
             .ok_or_else(|| Error::other("can't load the keyboard layout"))?;
-        let mut k = Keyboard { state: xkb::State::new(&keymap), keymap, layout: 0, keys: Keys::default() };
+        let mut k = Keyboard {
+            state: xkb::State::new(&keymap),
+            keymap,
+            layout: 0,
+            keys: Keys::default(),
+            down: BTreeSet::new(),
+        };
         k.keys = k.make_keys();
         Ok(k)
+    }
+
+    fn resume(&mut self, down: BTreeSet<u32>, mods: [u32; 3], layouts: [u32; 3]) {
+        // It has to know which keys hold what, for when they go up.
+        down.iter().for_each(|k| _ = self.state.update_key(code(*k), xkb::KeyDirection::Down));
+        let ([held, latched, locked], [a, b, c]) = (mods, layouts);
+        self.state.update_mask(held, latched, locked, a, b, c);
+        self.down = down;
+        self.layout = self.state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+        self.keys = self.make_keys();
     }
 
     /// Returns whether the layout is another one now.
     pub fn update(&mut self, kernel: u32, pressed: bool) -> bool {
         let direction = if pressed { xkb::KeyDirection::Down } else { xkb::KeyDirection::Up };
         self.state.update_key(code(kernel), direction);
+        if pressed {
+            self.down.insert(kernel);
+        } else {
+            self.down.remove(&kernel);
+        }
         let layout = self.state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
         let changed = std::mem::replace(&mut self.layout, layout) != layout;
         if changed {
@@ -189,8 +233,7 @@ impl Keyboard {
         locked |= if on & bwwm::CAPS_LOCK != 0 { caps } else { 0 };
         locked |= if on & bwwm::NUM_LOCK != 0 { num } else { 0 };
         let (held, latched) = (get(xkb::STATE_MODS_DEPRESSED), get(xkb::STATE_MODS_LATCHED));
-        let [a, b, c] = [xkb::STATE_LAYOUT_DEPRESSED, xkb::STATE_LAYOUT_LATCHED, xkb::STATE_LAYOUT_LOCKED]
-            .map(|part| self.state.serialize_layout(part));
+        let [a, b, c] = LAYOUTS.map(|part| self.state.serialize_layout(part));
         self.state.update_mask(held, latched, locked, a, b, c);
     }
 
@@ -199,6 +242,7 @@ impl Keyboard {
         let locked = self.state.serialize_mods(xkb::STATE_MODS_LOCKED);
         let layout = self.state.serialize_layout(xkb::STATE_LAYOUT_LOCKED);
         self.state = xkb::State::new(&self.keymap);
+        self.down.clear();
         self.state.update_mask(0, 0, locked, 0, 0, layout);
     }
 
@@ -330,6 +374,22 @@ mod tests {
             keys.sort();
             assert!(keys[0] != 0 && keys.windows(2).all(|w| w[0] != w[1]), "{keys:x?}");
         }
+    }
+
+    #[test]
+    fn goes_on() {
+        let mut k = Keyboard::with_layout("us").unwrap();
+        // Caps Lock, and Shift is held.
+        [(58, true), (58, false), (42, true)].iter().for_each(|(key, pressed)| _ = k.update(*key, *pressed));
+        let mut next = Keyboard::with_layout("us").unwrap();
+        let mods = MODS.map(|part| k.state.serialize_mods(part));
+        next.resume(k.down.clone(), mods, LAYOUTS.map(|part| k.state.serialize_layout(part)));
+        assert_eq!(MODS.map(|part| next.state.serialize_mods(part)), mods);
+        next.update(42, false);
+        k.update(42, false);
+        let mods = MODS.map(|part| k.state.serialize_mods(part));
+        assert!(mods[0] == 0 && mods[2] != 0);
+        assert_eq!(MODS.map(|part| next.state.serialize_mods(part)), mods);
     }
 
     #[test]

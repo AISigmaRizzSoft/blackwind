@@ -30,6 +30,9 @@ struct Window {
     old: Vec<u32>,
 }
 
+bw_abi::keep!(struct Display { client, windows, closing, next_buffer });
+bw_abi::keep!(struct Window { record, buffers, front, presented, drawn, behind, old });
+
 impl Display {
     pub fn new(handles: Vec<Handle>) -> Result<Display> {
         Ok(Display { client: Client::new(handles)?, windows: vec![], closing: BTreeSet::new(), next_buffer: 0 })

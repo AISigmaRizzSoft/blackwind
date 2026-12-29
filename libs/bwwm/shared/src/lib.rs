@@ -6,7 +6,7 @@ mod changes;
 mod ends;
 mod scene;
 
-use bw_abi::{Outcome, Wired};
+use bw_abi::{Kept, Outcome, Wired};
 use bwos::gpu::RenderDevice;
 use bwos::{number_of, Handle};
 use ends::{Client, Server};
@@ -26,6 +26,8 @@ bw_abi::export!(
         resume_server,
         new_client,
         drop_client,
+        keep_client,
+        resume_client,
         new_card,
         drop_card,
         server: interface::server_functions!([bw_abi::serve] Server),
@@ -70,6 +72,15 @@ extern "C" fn new_client(handles: SVec<i64>) -> Outcome<New> {
 
 extern "C" fn drop_client(raw: *mut ()) {
     drop(unsafe { Box::<Client>::from_raw(raw.cast()) })
+}
+
+extern "C" fn keep_client(raw: *mut ()) -> Kept {
+    Kept::new(unsafe { &*raw.cast::<Client>() })
+}
+
+extern "C" fn resume_client(kept: Kept) -> Outcome<New> {
+    let new = Client::resume(kept);
+    new.map(|c| New { source: number_of(c.source()), raw: boxed(c), given: SVec::new() }).into()
 }
 
 extern "C" fn new_card(path: SVec<u8>, for_monitor: bool) -> Outcome<*mut ()> {

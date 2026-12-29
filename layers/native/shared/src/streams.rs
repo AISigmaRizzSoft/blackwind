@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Sending and receiving what is pasted, without waiting for the other app.
-use bw_abi::Keepsake;
+use bw_abi::{In, Keep, Keepsake, Out, State};
 use bwos::{number_of, Handle, Pipe};
 use std::io::Result;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Someone who takes longer than this between two reads has forgotten about it.
@@ -21,10 +22,42 @@ struct Sending {
     since: Instant,
 }
 
+/// # Safety
+/// The data has to stay for as long as the result is used.
+unsafe fn forever(data: &[u8]) -> &'static [u8] {
+    unsafe { std::mem::transmute(data) }
+}
+
+bw_abi::keep!(struct Incoming { from, data, limit });
+
+impl Keep for Outgoing {
+    fn write(&self, out: &mut Out) -> State {
+        self.0.write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        Keep::read(state, from).map(Outgoing)
+    }
+}
+
+/// Only what is left of the data.
+impl Keep for Sending {
+    fn write(&self, out: &mut Out) -> State {
+        let left = u8::write_all(&mut self.data[self.at..].iter(), out);
+        State::List(vec![Keep::write(&self.to, out), left, self.since.write(out)])
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        let (to, data, since): (_, Vec<u8>, _) = Keep::read(state, from)?;
+        let owner = Rc::new(data);
+        // SAFETY: the owner stays with it.
+        let data = unsafe { forever(&owner) };
+        Ok(Sending { to, data, _data: Keepsake::strong(owner), at: 0, since })
+    }
+}
+
 impl Outgoing {
     pub fn send_kept(&mut self, to: Handle, data: &[u8], keep: Keepsake) {
         // SAFETY: the interface crate gives us the owner of this, so that it stays until we drop that.
-        let data = unsafe { std::mem::transmute::<&[u8], &'static [u8]>(data) };
+        let data = unsafe { forever(data) };
         if let Ok(to) = Pipe::from_handle(to) {
             if self.0.len() == MAX_OUTGOING {
                 self.0.remove(0);

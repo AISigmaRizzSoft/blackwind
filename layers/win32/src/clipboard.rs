@@ -41,6 +41,10 @@ pub struct Transfers {
     offered: Option<(u32, u32, Vec<String>)>,
 }
 
+bw_abi::keep!(struct Clipboard { keeper, copied });
+bw_abi::keep!(struct Transfer { from, to, format, media, inward });
+bw_abi::keep!(struct Transfers { under_way, outgoing, last_source, offered });
+
 impl Transfers {
     /// Returns the end to write to.
     fn begin(&mut self, to: Handle, format: &str, media: &str, inward: bool) -> Option<Handle> {

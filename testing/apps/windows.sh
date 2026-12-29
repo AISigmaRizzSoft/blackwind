@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Runs a program in Wine with our driver, for windows.yaml and windows-clipboard.yaml.
+# Runs a program in Wine with our driver, for windows.yaml, windows-clipboard.yaml and
+# update-wine.yaml.
 # With --prepare, only build all that and make the folder that Wine needs.
 export WINEPREFIX="$PWD/target/wine-bw" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG="${WINEDEBUG:--all}"
 unset TMPDIR DISPLAY WAYLAND_DISPLAY

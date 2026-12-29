@@ -605,6 +605,23 @@ impl Notice {
     }
 }
 
+// For the layer, when it goes on as its next version.
+
+bw_abi::keep!(struct Rect { left, top, right, bottom });
+bw_abi::keep!(struct Monitor { area, work });
+bw_abi::keep!(struct State { owner, style, ex_style, window, client, frame_top, frame_side, seen });
+bw_abi::keep!(struct Layered { alpha, key, pixels });
+
+/// As it is sent, since the version of that has to be the same anyway.
+impl bw_abi::Keep for Notice {
+    fn write(&self, out: &mut bw_abi::Out) -> bw_abi::State {
+        self.pack().write(out)
+    }
+    fn read(state: &bw_abi::State, from: &mut bw_abi::In) -> std::result::Result<Self, String> {
+        Notice::unpack(&Vec::read(state, from)?).ok_or("not a notice".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

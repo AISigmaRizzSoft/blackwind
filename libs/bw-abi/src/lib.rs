@@ -6,7 +6,7 @@
 //! the interface crate, which calls [`load`].
 pub mod keep;
 mod wire;
-pub use keep::{field, hand_over, take_over, In, Keep, Out, State};
+pub use keep::{field, hand_over, take_over, In, Keep, Kept, Out, State};
 pub use wire::{Borrowed, Bytes, Flat, Given, Keepsake, Lent, Pixels, Wired};
 
 use std::ffi::c_void;

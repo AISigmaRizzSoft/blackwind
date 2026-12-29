@@ -21,6 +21,8 @@ pub enum Look {
     Image { pixels: Vec<u32>, size: (u32, u32), hot: (u32, u32) },
 }
 
+bw_abi::keep!(enum Look { Shape(shape), Image { pixels, size, hot } });
+
 impl Default for Look {
     fn default() -> Self {
         Look::Shape(Shape::Arrow)
@@ -87,6 +89,11 @@ pub struct Input {
     /// A menu that has to close, unless its program is what was clicked.
     cancel: Option<Key>,
 }
+
+bw_abi::keep!(struct Input {
+    keyboard, focused, told, told_program, check, down, repeat, on, shown, at, buttons, pressed_on, dragged_by, release,
+    cancel
+});
 
 impl Input {
     pub fn new() -> Result<Input> {

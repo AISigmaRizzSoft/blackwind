@@ -1,0 +1,19 @@
+# For update-win32.yaml. systemb doesn't see the program itself, as with apps, so it isn't asked to go on as its next
+# version.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  win32:
+    run: bw-win32
+    args: [win32-update]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  window:
+    run: sh
+    args: [-c, bw-test-win32 Hello &]
+    after: [win32]
+    env: {WIN32_DISPLAY: win32-update}

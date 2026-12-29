@@ -64,6 +64,18 @@ pub unsafe fn from_fd(fd: RawFd) -> Option<Handle> {
 /// Where programs of the same user connect to get a [`Channel`].
 pub struct Listener(OwnedFd);
 
+impl From<OwnedFd> for Listener {
+    fn from(fd: OwnedFd) -> Listener {
+        Listener(fd)
+    }
+}
+
+impl std::os::fd::AsRawFd for Listener {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
 impl Source for Listener {
     fn raw(&self) -> RawFd {
         self.0.as_raw_fd()

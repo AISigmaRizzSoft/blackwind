@@ -1,0 +1,43 @@
+# Notepad and Wine's clipboard don't notice when the win32 layer goes on as its installed version. Needs wl-clipboard
+# and `testing/apps/windows.sh --prepare` first.
+session: ../sessions/windows-clipboard.yaml
+steps:
+  - wait-focus: Untitled - Notepad
+  - pause: 700
+  # What was copied before can still be pasted.
+  - call: {program: systemb, member: update}
+  - pause: 1500
+  # Paste, x, X with each Shift and with Caps Lock, everything, copy.
+  - key-down: 29
+  - key: 47
+  - key-up: 29
+  - pause: 500
+  - key: 45
+  - key-down: 42
+  - key: 45
+  - key-up: 42
+  - key-down: 54
+  - key: 45
+  - key-up: 54
+  - key: 58
+  - key: 45
+  - key: 58
+  - key-down: 29
+  - key: 30
+  - key: 46
+  - key-up: 29
+  - pause: 300
+  - expect-screen: typed
+  # The program isn't on the bus, so systemb has waited 10 seconds for it.
+  - pause: 8000
+  - call: {program: systemb, member: update}
+  - pause: 1500
+  - expect-screen: typed
+  # Close it: Alt+F4, and No to saving.
+  - key-down: 56
+  - key: 62
+  - key-up: 56
+  - wait-focus: Notepad
+  - pause: 300
+  - key: 49
+  - wait-program: {name: program, state: exited, code: 0}

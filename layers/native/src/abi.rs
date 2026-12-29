@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What crosses between programs and `libbw_native.so`. Programs use the rest of this crate instead.
 use crate::{Display, Incoming, Outgoing};
-use bw_abi::Outcome;
+use bw_abi::{Kept, Outcome};
 use stabby::vec::Vec as SVec;
 use std::sync::OnceLock;
 
@@ -102,11 +102,18 @@ pub struct Functions {
     /// The handles belong to the library afterwards.
     pub new_display: extern "C" fn(SVec<i64>) -> Outcome<New>,
     pub drop_display: extern "C" fn(*mut ()),
+    /// These are for the next version of the program. The others are the same again there.
+    pub keep_display: extern "C" fn(*mut ()) -> Kept,
+    pub resume_display: extern "C" fn(Kept) -> Outcome<New>,
     pub new_outgoing: extern "C" fn() -> *mut (),
     pub drop_outgoing: extern "C" fn(*mut ()),
+    pub keep_outgoing: extern "C" fn(*mut ()) -> Kept,
+    pub resume_outgoing: extern "C" fn(Kept) -> Outcome<New>,
     /// With the most bytes it takes
     pub new_incoming: extern "C" fn(usize) -> Outcome<New>,
     pub drop_incoming: extern "C" fn(*mut ()),
+    pub keep_incoming: extern "C" fn(*mut ()) -> Kept,
+    pub resume_incoming: extern "C" fn(Kept) -> Outcome<New>,
     pub display: DisplayFunctions,
     pub outgoing: OutgoingFunctions,
     pub incoming: IncomingFunctions,
@@ -114,7 +121,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_native";
-    const MAJOR: u32 = 3;
+    const MAJOR: u32 = 4;
 }
 
 pub(crate) fn functions() -> &'static Functions {

@@ -23,6 +23,8 @@ pub struct View {
     pub real: (i32, i32),
 }
 
+bw_abi::keep!(struct View { mode, size, monitors, scale, corner, origin, real });
+
 impl View {
     pub fn new(monitors: &Monitors, mode: Option<(i32, i32)>) -> View {
         let (left, top, width, height) = monitors.main().place();

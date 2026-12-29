@@ -81,6 +81,14 @@ pub struct Window {
     pub drag: Option<u32>,
 }
 
+bw_abi::keep!(
+    struct Window {
+        program, state, title, shape, layered, memory, pixels, size, odd, has_drawn, waits, dirty, slot, parent, committed,
+        wants_focus, activate, passive, count, known, normal, place, placing, level, asked, minimized, drag
+    // The title bar comes with the next picture.
+    } new { frame: None, buttons: vec![] }
+);
+
 /// Which parts of a window are what, on its session's screen.
 pub struct Fit {
     /// What the user sees as the window.
@@ -685,11 +693,12 @@ impl Layer {
             buttons.extend(kinds.iter().filter(|(bit, _)| w.has(*bit)).map(|(_, b)| *b));
             buttons.push(Button::Close);
         }
+        let look = self.look.as_ref()?;
         let w = self.windows.get_mut(&key).unwrap();
         if fit.bar.is_empty() {
             w.frame = None;
         } else if w.frame.as_ref().is_none_or(|f| f.height != fit.bar.height()) || w.buttons != buttons {
-            let mut frame = TitleBar::new(&self.look, &w.title, &buttons, Some(fit.bar.height()));
+            let mut frame = TitleBar::new(look, &w.title, &buttons, Some(fit.bar.height()));
             frame.set_maximized(w.level != 0);
             (w.frame, w.buttons) = (Some(frame), buttons);
         }

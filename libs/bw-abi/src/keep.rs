@@ -156,6 +156,59 @@ pub trait Keep: Sized {
     fn write(&self, out: &mut Out) -> State;
     /// If it doesn't work, that says why.
     fn read(state: &State, from: &mut In) -> Result<Self, String>;
+
+    /// Many of them. Bytes and pixels have a shorter way.
+    #[doc(hidden)]
+    fn write_all(all: &mut dyn Iterator<Item = &Self>, out: &mut Out) -> State {
+        State::List(all.map(|v| v.write(out)).collect())
+    }
+    #[doc(hidden)]
+    fn read_all(state: &State, from: &mut In) -> Result<Vec<Self>, String> {
+        state.list()?.iter().map(|s| Self::read(s, from)).collect()
+    }
+}
+
+/// Something inside of a shared library, for the program that hands it over with everything else. The library makes it
+/// with [`Kept::new`], and its next version uses [`Kept::open`].
+#[stabby::stabby]
+pub struct Kept {
+    state: stabby::vec::Vec<u8>,
+    /// They stay open until the next version has them.
+    handles: stabby::vec::Vec<i64>,
+}
+
+impl Kept {
+    pub fn new(thing: &impl Keep) -> Kept {
+        let mut out = Out::default();
+        let state = thing.write(&mut out);
+        assert!(out.own.is_empty(), "a library can't make handles for this");
+        let mut bytes = vec![];
+        State::List(vec![State::List(out.shared), state]).write(&mut bytes);
+        Kept { state: bytes.as_slice().into(), handles: out.handles.into_iter().collect() }
+    }
+
+    pub fn open<T: Keep>(self) -> std::io::Result<T> {
+        let read = || {
+            let state = State::read(&mut &self.state[..], 0).ok_or("the state is damaged")?;
+            let [State::List(shared), state] = state.list()? else { return Err("the state is incomplete".into()) };
+            // SAFETY: they are ours since [`Kept::read`], or since the other version of the library.
+            let handles = unsafe { Inherited::new(self.handles.iter().copied()) }.map_err(|e| e.to_string())?;
+            T::read(state, &mut In { handles, shared: shared.clone(), made: BTreeMap::new() })
+        };
+        read().map_err(std::io::Error::other)
+    }
+}
+
+impl Keep for Kept {
+    fn write(&self, out: &mut Out) -> State {
+        let handles = self.handles.iter().map(|n| out.handle(*n)).collect();
+        State::List(vec![State::Bytes(self.state.to_vec()), State::List(handles)])
+    }
+    fn read(state: &State, from: &mut In) -> Result<Self, String> {
+        let [state, handles] = state.list()? else { return Err("not what a library has kept".into()) };
+        let handles = handles.list()?.iter().map(|h| from.handle(h).map(Handle::into_number));
+        Ok(Kept { state: state.bytes()?.into(), handles: handles.collect::<Result<_, _>>()? })
+    }
 }
 
 /// Become this program, which gets the state with [`take_over`]. Returns why not, if that isn't possible.
@@ -257,8 +310,27 @@ pub fn field<T: Keep>(state: Option<&State>, name: &str, from: &mut In) -> Resul
 }
 
 macro_rules! numbers {
-    ($($t:ty)*) => {
-        $(impl Keep for $t {
+    ($($t:ty)*) => { numbers!(@ {} $($t)*); };
+    ($($t:ty)*: in one piece) => {
+        $(numbers!(@ {
+            fn write_all(all: &mut dyn Iterator<Item = &Self>, _: &mut Out) -> State {
+                State::Bytes(all.flat_map(|n| n.to_le_bytes()).collect())
+            }
+            fn read_all(state: &State, from: &mut In) -> Result<Vec<Self>, String> {
+                match state {
+                    State::Bytes(b) => match b.as_chunks() {
+                        (all, []) => Ok(all.iter().map(|b| <$t>::from_le_bytes(*b)).collect()),
+                        _ => Err("a number is cut off".into()),
+                    },
+                    // From older versions.
+                    _ => state.list()?.iter().map(|s| Self::read(s, from)).collect(),
+                }
+            }
+        } $t);)*
+    };
+    (@ $more:tt $($t:ty)*) => { $(numbers!(@@ $more $t);)* };
+    (@@ {$($more:tt)*} $t:ty) => {
+        impl Keep for $t {
             fn write(&self, _: &mut Out) -> State {
                 State::Number(*self as i64)
             }
@@ -267,10 +339,12 @@ macro_rules! numbers {
                 // Through the sign, as large ones were written that way.
                 if (n as $t) as i64 == n { Ok(n as $t) } else { Err(format!("{n} is out of range")) }
             }
-        })*
+            $($more)*
+        }
     };
 }
-numbers!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
+numbers!(u16 u64 usize i8 i16 i32 i64 isize);
+numbers!(u8 u32: in one piece);
 
 impl Keep for bool {
     fn write(&self, _: &mut Out) -> State {
@@ -362,10 +436,10 @@ macro_rules! lists {
     ($($t:ty $(: $also:ident)?);*) => {
         $(impl<T: Keep $(+ $also)?> Keep for $t {
             fn write(&self, out: &mut Out) -> State {
-                State::List(self.iter().map(|v| v.write(out)).collect())
+                T::write_all(&mut self.iter(), out)
             }
             fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
-                state.list()?.iter().map(|s| T::read(s, from)).collect()
+                T::read_all(state, from).map(|all| all.into_iter().collect())
             }
         })*
     };
@@ -374,7 +448,7 @@ lists!(Vec<T>; VecDeque<T>; BTreeSet<T>: Ord);
 
 impl<T: Keep, const N: usize> Keep for [T; N] {
     fn write(&self, out: &mut Out) -> State {
-        State::List(self.iter().map(|v| v.write(out)).collect())
+        T::write_all(&mut self.iter(), out)
     }
     fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
         Vec::read(state, from)?.try_into().map_err(|v: Vec<T>| format!("{} instead of {N}", v.len()))
@@ -472,6 +546,15 @@ impl Keep for Channel {
     }
 }
 
+impl Keep for bwos::Pipe {
+    fn write(&self, out: &mut Out) -> State {
+        out.handle(bwos::number_of(self))
+    }
+    fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
+        bwos::Pipe::from_handle(from.handle(state)?).map_err(|e| e.to_string())
+    }
+}
+
 /// What programs for apps of other systems have open, which they know by its number too.
 #[cfg(unix)]
 mod unix {
@@ -493,7 +576,7 @@ mod unix {
             }
         )*};
     }
-    descriptors!(OwnedFd, UnixStream, UnixListener);
+    descriptors!(OwnedFd, UnixStream, UnixListener, bwos::unix::Listener);
 
     impl<T: Keep + AsFd> Keep for bwos::unix::Watch<T> {
         fn write(&self, out: &mut Out) -> State {
@@ -591,6 +674,31 @@ mod tests {
         let is: Picture = read(&state, &out).unwrap();
         assert_eq!((&is.shapes, &is.names, &is.title, is.drawn), (&was.shapes, &was.names, &was.title, false));
         assert!(Rc::ptr_eq(&is.shapes[0], &is.shapes[2]) && !Rc::ptr_eq(&is.shapes[0], &is.shapes[1]));
+    }
+
+    #[test]
+    fn many_numbers() {
+        let mut out = Out::default();
+        let pixels = vec![1u32, u32::MAX, 3];
+        let state = pixels.write(&mut out);
+        assert_eq!(state.bytes().unwrap().len(), 12);
+        assert_eq!(read(&state, &out), Ok(pixels.clone()));
+        assert_eq!(read(&state, &out), Ok([1u32, u32::MAX, 3]));
+        assert!(read::<Vec<u32>>(&State::Bytes(vec![1, 2, 3]), &out).is_err());
+        // As they were written before.
+        let old = State::List(pixels.iter().map(|p| State::Number(*p as i64)).collect());
+        assert_eq!(read(&old, &out), Ok(pixels));
+    }
+
+    #[test]
+    fn inside_of_a_library() {
+        let shared = Rc::new(Shape::Circle { radius: 2.0 });
+        let kept = Kept::new(&(vec![shared.clone(), shared], "a".to_string()));
+        let mut out = Out::default();
+        let state = kept.write(&mut out);
+        let (shapes, text): (Vec<Rc<Shape>>, String) = read::<Kept>(&state, &out).unwrap().open().unwrap();
+        assert!(Rc::ptr_eq(&shapes[0], &shapes[1]) && text == "a");
+        assert!(read::<Kept>(&state, &out).unwrap().open::<Vec<String>>().is_err());
     }
 
     #[test]
