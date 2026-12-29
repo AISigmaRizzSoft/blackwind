@@ -9,6 +9,7 @@ steps:
   - expect-screen: all
   - close: Settings
   - wait-no-window: Settings
+  - pause: 300
   - move: [640, 200]
   - press: left
   - move: [500, 200]

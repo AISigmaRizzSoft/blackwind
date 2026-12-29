@@ -28,6 +28,10 @@ struct App {
     name: String,
     icon: String,
     command: Vec<String>,
+    /// The kinds of links that it opens, such as `steam`.
+    links: Vec<String>,
+    /// The id of the app that this only opens a link in.
+    opens_in: String,
 }
 
 /// The main section of a desktop file.
@@ -121,7 +125,40 @@ fn parse(id: &str, text: &str, terminal: &[String], languages: &[String]) -> Opt
         }
         command = [terminal, &command].concat();
     }
-    Some(App { id: id.into(), name, icon: e.get("Icon").copied().unwrap_or_default().into(), command })
+    let types = e.get("MimeType").copied().unwrap_or_default().split(';');
+    let links = types.filter_map(|t| Some(t.trim().strip_prefix("x-scheme-handler/")?.to_string())).collect();
+    Some(App {
+        id: id.into(),
+        name,
+        icon: e.get("Icon").copied().unwrap_or_default().into(),
+        command,
+        links,
+        opens_in: String::new(),
+    })
+}
+
+/// The kind of a link, such as `steam` for `steam://rungameid/1`.
+fn kind_of_link(word: &str) -> Option<&str> {
+    let (kind, _) = word.split_once(':')?;
+    let is_plain = kind.len() > 1 && kind.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    (is_plain && kind.starts_with(|c: char| c.is_ascii_alphabetic())).then_some(kind)
+}
+
+/// Shortcuts to Steam's games only give Steam a link. If it doesn't run yet, their process becomes Steam, and stays
+/// that when the game is closed.
+fn opens_in<'a>(app: &App, all: &'a [App]) -> Option<&'a str> {
+    let args = app.command.iter().skip(1);
+    let (place, kind) = args.enumerate().find_map(|(i, w)| Some((i + 1, kind_of_link(w)?)))?;
+    let has_link = |a: &App| a.command.iter().skip(1).any(|w| kind_of_link(w).is_some());
+    let can = |a: &&App| a.id != app.id && !has_link(a) && a.links.iter().any(|l| l.eq_ignore_ascii_case(kind));
+    let program = |a: &App| Path::new(&a.command[0]).file_name().map(OsStr::to_owned);
+    let is_same = |a: &&App| program(a) == program(app) && app.command[1..place].starts_with(&a.command[1..]);
+    if let Some(same) = all.iter().filter(can).find(is_same) {
+        return Some(&same.id);
+    }
+    // Many programs get the address of a web page without being a browser.
+    let mut others = all.iter().filter(can).filter(|_| !["http", "https", "file"].contains(&kind));
+    others.next().filter(|_| others.next().is_none()).map(|a| a.id.as_str())
 }
 
 /// The PNG file for an icon. Vector icons aren't supported yet.
@@ -178,10 +215,14 @@ fn find(terminal: &[String]) -> Vec<App> {
             apps.entry(id).or_insert(path);
         }
     }
-    apps.iter()
+    let mut apps: Vec<App> = apps
+        .iter()
         .filter_map(|(id, path)| parse(id, &std::fs::read_to_string(path).ok()?, terminal, &languages))
         .map(|a| App { icon: find_icon(&a.icon, &data), ..a })
-        .collect()
+        .collect();
+    let others: Vec<_> = apps.iter().map(|a| opens_in(a, &apps).unwrap_or_default().to_string()).collect();
+    apps.iter_mut().zip(others).for_each(|(a, other)| a.opens_in = other);
+    apps
 }
 
 /// The folder with the front ends, seen from the one that this program is in.
@@ -246,6 +287,7 @@ fn run() -> std::io::Result<()> {
                 ("name", a.name.as_str().into()),
                 ("icon", a.icon.as_str().into()),
                 ("command", Value::List(command)),
+                ("opens-in", a.opens_in.as_str().into()),
             ])
         });
         bus.call("systemb", "offer-apps", map([("apps", Value::List(list.collect())), ("more", more.into())]), &[])
@@ -281,6 +323,33 @@ mod tests {
         assert_eq!(c(r#""/a b/c" "x\\"y" %c 100%%"#), Some("/a b/c|x\"y|My App|100%".into()));
         assert_eq!(c(r#"sh -c "echo \\$HOME""#), Some("sh|-c|echo $HOME".into()));
         assert_eq!((c("\"open"), c(""), c("%")), (None, None, None));
+    }
+
+    #[test]
+    fn links_for_other_apps() {
+        let app = |id: &str, exec: &str, types: &str| {
+            let text =
+                format!("[Desktop Entry]\nType=Application\nName=x\nTryExec=sh\nExec={exec}\nMimeType={types}\n");
+            parse(id, &text, &[], &[]).unwrap()
+        };
+        let mut all = vec![
+            app("steam", "/usr/bin/steam %U", "x-scheme-handler/steam;x-scheme-handler/steamlink;"),
+            app("game", "steam steam://rungameid/1", ""),
+            app("fox", "fox %u", "text/html;x-scheme-handler/http;x-scheme-handler/https;"),
+            app("page", "fox --new-window https://example.org", ""),
+            app("player", "player https://example.org", ""),
+            app("other", "other C:/x steam:", ""),
+            app("unknown", "steam nobody://x", ""),
+            app("mail", "mail %u", "x-scheme-handler/mailto"),
+        ];
+        let found = |all: &[App], id: &str| {
+            opens_in(all.iter().find(|a| a.id == id).unwrap(), all).unwrap_or_default().to_string()
+        };
+        let list: Vec<_> = all.iter().map(|a| found(&all, &a.id)).collect();
+        assert_eq!(list, ["", "steam", "", "fox", "", "steam", "", ""]);
+        // Steam twice: only the one with the same program is certain.
+        all.push(app("com.steam", "flatpak run com.steam %U", "x-scheme-handler/steam;"));
+        assert_eq!((found(&all, "game"), found(&all, "other")), ("steam".into(), "".into()));
     }
 
     #[test]

@@ -36,7 +36,7 @@
 //! - `start-app {id}`
 //! - `run-command {command}`
 //! - `running-apps`: the ids of those that were started and still run, the oldest first. One
-//!   that was started twice is there twice.
+//!   that was started twice is there twice. One that only opens something in another app is there as that one.
 //! - `update`: have everything go on as the version that is installed now, without ending the session. When that is over,
 //!   systemb calls `updated {kept, failed}` of the shell. The programs in `kept` didn't change, and with `failed`, that
 //!   is why it stopped. See `update.rs`.
@@ -92,6 +92,8 @@ struct App {
     name: String,
     icon: String,
     command: Vec<String>,
+    /// The id of the app that this only opens something in. May be empty.
+    opens_in: String,
 }
 
 /// What a program had started in the background.
@@ -395,12 +397,13 @@ impl Broker {
             let text = |k| a.get(k).and_then(Value::str).unwrap_or_default().to_string();
             let words = a.get("command").and_then(Value::list).unwrap_or_default();
             let command: Vec<String> = words.iter().filter_map(|w| Some(w.str()?.to_string())).collect();
-            let app = App { id: text("id"), name: text("name"), icon: text("icon"), command };
+            let app =
+                App { id: text("id"), name: text("name"), icon: text("icon"), command, opens_in: text("opens-in") };
             if app.id.is_empty() || app.name.is_empty() || app.command.is_empty() {
                 return Err("an app needs an id, a name and a command".into());
             }
             // So that a page of them always fits in a message.
-            if app.id.len() + app.name.len() + app.icon.len() > 500 {
+            if app.id.len() + app.name.len() + app.icon.len() + app.opens_in.len() > 500 {
                 return Err(format!("{}: texts are too long", app.id));
             }
             new.push(app);
@@ -414,6 +417,12 @@ impl Broker {
         }
         list.extend(new);
         Ok(map([]))
+    }
+
+    /// What an app that was started runs as: whatever was opened in another one may be closed long before that.
+    fn stays_as<'a>(&'a self, id: &'a str) -> &'a str {
+        let app = self.offers.values().flatten().find(|a| a.id == id);
+        app.map(|a| a.opens_in.as_str()).filter(|other| !other.is_empty()).unwrap_or(id)
     }
 
     fn start_app(&mut self, id: &str) -> std::result::Result<Value, String> {
@@ -572,7 +581,7 @@ impl Broker {
                     room = room.saturating_sub(id.len() + 16);
                     room > 0
                 };
-                let all = own.chain(self.running.iter().map(|(id, _)| id.as_str()));
+                let all = own.chain(self.running.iter().map(|(id, _)| self.stays_as(id)));
                 Ok(Value::List(all.take_while(fits).map(Value::from).collect()))
             }
             "update" | "is-outdated" => self.serve_update(member),

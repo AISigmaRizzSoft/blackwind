@@ -1,0 +1,21 @@
+# A game was started from the menu, and Steam with it. Only Steam opens in the next session.
+session: ../sessions/again-links.yaml
+steps:
+  - wait-program: {name: linux-apps, state: exited, code: 0}
+  - key: 125
+  - wait-focus: Launcher
+  - key: 28
+  - wait-program: {name: check, state: exited, code: 0}
+  - move: [774, 580]
+  - click: left
+  - wait-window: Menu
+  - key: 108
+  - key: 108
+  - key: 108
+  - key: 108
+  - key: 28
+  - pause: 300
+  - key: 108
+  - key: 28
+  - log-in-again: 0
+  - wait-program: {name: check, state: exited, code: 0}

@@ -1,0 +1,46 @@
+# For again-links.yaml. Steam's games are shortcuts that give it a link.
+version: 1
+programs:
+  compositor: {run: bw-compositor, args: ["800x600"], essential: true}
+  shell:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_CONFIG_HOME"
+        exec bw-shell --remember test --clock "Thu 24 Dec  09:41"
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  linux-apps:
+    run: sh
+    args:
+      - -c
+      - |
+        cd "$XDG_CONFIG_HOME" && mkdir -p share/applications && cd share
+        printf '#!/bin/sh\necho "steam $*" >>"$XDG_CONFIG_HOME/started"\nexec sleep 1000\n' >steam
+        chmod +x steam
+        entry() { printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s\nMimeType=%s\n' "$2" "$3" "$4" >"applications/$1.desktop"; }
+        entry steam Steam "$PWD/steam %U" "x-scheme-handler/steam;"
+        entry "A Game" "A Game" "$PWD/steam steam://rungameid/1"
+        export XDG_DATA_DIRS="$PWD"
+        exec bw-linux-apps
+    after: [shell]
+    grants: [apps]
+    env: {XDG_DATA_HOME: /nonexistent}
+  # What was started, in both sessions.
+  check:
+    run: sh
+    args:
+      - -c
+      - |
+        cd "$XDG_CONFIG_HOME" || exit
+        started() { [ "$(cat started 2>/dev/null)" = "$1" ]; }
+        game="steam steam://rungameid/1"
+        first="$game"
+        [ -e started ] && first="$(printf '%s\nsteam ' "$game")"
+        until started "$first"; do sleep 0.1; done
+        # Not more than that.
+        sleep 1
+        started "$first"
+    after: [shell]
