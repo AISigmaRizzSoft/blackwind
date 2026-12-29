@@ -1,0 +1,46 @@
+# For services.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x480"]
+    essential: true
+  # As if these were installed.
+  files:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_RUNTIME_DIR/dbus-1/services" && cd "$XDG_RUNTIME_DIR/dbus-1/services" || exit
+        printf '[D-BUS Service]\nName=test.Good\nExec=bw-test-portal bus --serve "test.Good"\n' >good.service
+        printf '[D-BUS Service]\nName=test.Broken\nExec=/bin/false\n' >test.Broken.service
+        printf '[D-BUS Service]\nName=test.Gone\nExec=/no/such/program\n' >test.Gone.service
+  dbus:
+    run: bw-dbus
+    args: [bus]
+    grants: [apps]
+    env: {WAYLAND_DISPLAY: from-the-session}
+  # It may not have them.
+  careful:
+    run: bw-dbus
+    args: [careful]
+  # The same service answers, and doesn't start twice.
+  app:
+    run: bw-test-portal
+    args:
+      - bus
+      - wait
+      - "service:test.Good=from-the-session:1 from-the-session:2"
+      - "service:test.Good=from-the-session:3 from-the-session:4"
+      - "service:test.Broken=ChildExited ChildExited"
+      - "service:test.Gone=ServiceUnknown ServiceUnknown"
+      - "service:test.None=ServiceUnknown ServiceUnknown"
+      # BlackWind restarts meanwhile.
+      - wait
+      - wait
+      - "service:test.Good=from-the-session:5 from-the-session:6"
+    after: [dbus]
+  refused:
+    run: bw-test-portal
+    args: [careful, wait, "service:test.Good=ServiceUnknown ServiceUnknown"]
+    after: [careful]

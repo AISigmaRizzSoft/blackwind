@@ -51,15 +51,18 @@ programs:
   dbus:
     run: bw-dbus
     args: [bus]
-    restart: true
-  linux-apps:
-    run: bw-linux-apps
-    after: [wayland, x11, dbus, shell]
+    # Starts services that Linux apps need, such as the one that saves their settings.
     grants: [apps]
-    # For the apps it offers.
-    env:
+    restart: true
+    env: &linux
       WAYLAND_DISPLAY: blackwind-0
       DISPLAY: ":58"
       WIN32_DISPLAY: win32-0
       XDG_SESSION_TYPE: wayland
       XDG_CURRENT_DESKTOP: BlackWind
+  linux-apps:
+    run: bw-linux-apps
+    after: [wayland, x11, dbus, shell]
+    grants: [apps]
+    # For the apps it offers.
+    env: *linux

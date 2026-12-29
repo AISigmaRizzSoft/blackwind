@@ -122,8 +122,6 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
 - Make initial tiling handle Steam's requested minimum size consistently.
 - Resolve windows reported as maximized while still using normal position and size.
 - Update the audio popup's label when its slider changes.
-- Fix Mousepad toolbar checkboxes that cannot be selected; buttons and radio buttons currently
-  respond.
 - Improve the wallpaper Browse picker, which currently has a bespoke and awkward interaction.
 
 ### Desktop and Linux integration
@@ -139,8 +137,8 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
   with the pointer and in front of everything, full-screen windows and panels too, which apps such as
   Flameshot can't do reliably on Wayland. It needs neither portals nor D-Bus. The design comes first,
   and building starts once it is there. The portal's question should use the same interface.
-- Add D-Bus services that can start on demand; this is needed by cases such as starting Flameshot
-  for a portal request.
+- D-Bus services start on demand: `bw-dbus` finds them, systemb starts them. Apps need that to save
+  their settings (dconf).
 - Build the remaining daily-use controls and integrations: notification history and controls,
   screen/keyboard configuration, idle and power handling, and panel controls for sound, network,
   Bluetooth, and battery.

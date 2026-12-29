@@ -17,6 +17,9 @@
 //!   path of a PNG file. Such apps aren't on the bus. They get the environment
 //!   that the session file gives the caller.
 //!
+//! - `start-service {id, command}`: start something in the background, with the same environment. It isn't one of the
+//!   apps that the user has open, and ends after them. Then follows `service-ended {id, code}`.
+//!
 //! Methods for any program:
 //!
 //! - `ready`: programs that start after the caller can start now.
@@ -61,6 +64,8 @@ const RESTART_LIMIT: usize = 5;
 const RESTART_WINDOW: Duration = Duration::from_secs(10);
 /// How long apps have to save what they want.
 const APP_TIME: Duration = Duration::from_secs(4);
+/// The same for services.
+const SERVICE_TIME: Duration = Duration::from_secs(1);
 const SHUTDOWN_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -89,6 +94,14 @@ struct App {
     command: Vec<String>,
 }
 
+/// What a program had started in the background.
+struct Service {
+    /// Who that was, until it leaves.
+    from: Option<String>,
+    id: String,
+    process: Process,
+}
+
 struct Broker {
     programs: BTreeMap<String, Program>,
     runtime: BTreeMap<String, Runtime>,
@@ -97,6 +110,7 @@ struct Broker {
     offers: BTreeMap<String, Vec<App>>,
     /// Those that were started, with their ids.
     running: Vec<(String, Process)>,
+    services: Vec<Service>,
     /// Unanswered calls: caller, serial, callee.
     pending: Vec<(String, u32, String)>,
     /// Who left, or will leave, and who wants to know.
@@ -170,6 +184,7 @@ impl Broker {
             watched: BTreeSet::new(),
             offers: BTreeMap::new(),
             running: vec![],
+            services: vec![],
             result: None,
             logs_out: false,
             serial: 0,
@@ -263,6 +278,7 @@ impl Broker {
             self.answer(&caller, serial, Err(format!("{callee} disconnected")));
         }
         self.watched.retain(|(_, watcher)| watcher != name);
+        self.services.iter_mut().filter(|s| s.from.as_deref() == Some(name)).for_each(|s| s.from = None);
         let (told, kept) = std::mem::take(&mut self.watched).into_iter().partition(|(left, _)| left == name);
         self.watched = kept;
         let told: BTreeSet<(String, String)> = told;
@@ -428,6 +444,35 @@ impl Broker {
         Ok(map([]))
     }
 
+    fn start_service(&mut self, from: &str, body: &Value) -> std::result::Result<Value, String> {
+        let id = body.get("id").and_then(Value::str).filter(|i| !i.is_empty() && i.len() <= 500);
+        let id = id.ok_or("a service needs an id")?;
+        let words = body.get("command").and_then(Value::list).unwrap_or_default();
+        let words: Vec<String> = words.iter().filter_map(|w| Some(w.str()?.to_string())).collect();
+        let (program, args) = words.split_first().ok_or("a service needs a command")?;
+        if self.services.len() >= MAX_APPS {
+            return Err("too many services are running".into());
+        }
+        let env = self.programs.get(from).map(|p| p.env.clone()).unwrap_or_default();
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let process = Process::spawn_app(program, args, &env).map_err(|e| format!("{program}: {e}"))?;
+        self.services.push(Service { from: Some(from.into()), id: id.into(), process });
+        log(format_args!("started service {id}"));
+        Ok(map([]))
+    }
+
+    /// Forget services that have exited, and say so.
+    fn end_services(&mut self) {
+        let is_over = |s: &mut Service| !matches!(s.process.exit_code(), Ok(None));
+        for mut s in self.services.extract_if(.., is_over).collect::<Vec<_>>() {
+            let code = s.process.exit_code().ok().flatten().unwrap_or(1);
+            let Some(from) = s.from else { continue };
+            let (peer, member) = (SYSTEMB.into(), "service-ended".into());
+            let body = map([("id", s.id.as_str().into()), ("code", (code as i64).into())]);
+            self.send(&from, Message { kind: Kind::Call, serial: 0, peer, member, grants: vec![], body }, vec![]);
+        }
+    }
+
     fn run_command(&mut self, command: &str) -> std::result::Result<Value, String> {
         let provider = self
             .offers
@@ -495,7 +540,8 @@ impl Broker {
             }
             "programs" | "kill" => Err("needs the debug grant".into()),
             "offer-apps" if self.has_grant(from, "apps") => self.offer_apps(from, body),
-            "offer-apps" => Err("needs the apps grant".into()),
+            "start-service" if self.has_grant(from, "apps") => self.start_service(from, body),
+            "offer-apps" | "start-service" => Err("needs the apps grant".into()),
             "update" | "is-outdated" if self.has_grant(from, "debug") => self.serve_update(member),
             "apps" | "start-app" | "run-command" | "running-apps" | "end-session" | "update" | "is-outdated"
                 if !self.has_grant(from, "shell") =>
@@ -548,6 +594,7 @@ impl Broker {
             .map(|n| (&self.peers[n]).into())
             .chain(running.iter().map(|n| Wait::read(self.runtime[n].process.as_ref().unwrap())))
             .chain(self.running.iter().map(|(_, a)| Wait::read(a)))
+            .chain(self.services.iter().map(|s| Wait::read(&s.process)))
             .collect();
         let due = self.update_due().map(|t| t.saturating_duration_since(Instant::now()));
         let ready = wait(&waits, time.into_iter().chain(due).min())?;
@@ -566,6 +613,7 @@ impl Broker {
         }
         // Forget apps that have exited.
         self.running.retain_mut(|(_, a)| matches!(a.exit_code(), Ok(None)));
+        self.end_services();
         self.go_on_updating();
         Ok(())
     }
@@ -579,6 +627,12 @@ impl Broker {
         }
         for (id, _) in &self.running {
             log(format_args!("not waiting for {id} any longer"));
+        }
+        // What apps have saved last may still be on its way.
+        self.services.iter().for_each(|s| s.process.ask_to_end());
+        let deadline = Instant::now() + SERVICE_TIME;
+        while !self.services.is_empty() && Instant::now() < deadline {
+            self.turn(Some(deadline.saturating_duration_since(Instant::now())))?;
         }
         Ok(())
     }
@@ -596,7 +650,8 @@ impl Broker {
             r.process = None; // kills it if still running
         }
         // Apps exit when the layer they were connected to is gone.
-        for (_, app) in std::mem::take(&mut self.running) {
+        let services = std::mem::take(&mut self.services).into_iter().map(|s| s.process);
+        for app in std::mem::take(&mut self.running).into_iter().map(|(_, app)| app).chain(services) {
             wait(&[Wait::read(&app)], Some(deadline.saturating_duration_since(Instant::now())))?;
         }
         Ok(())

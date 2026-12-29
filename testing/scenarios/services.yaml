@@ -1,0 +1,7 @@
+# D-Bus services start when an app calls them. The app checks what they say.
+session: ../sessions/services.yaml
+steps:
+  - wait-program: {name: refused, state: exited, code: 0}
+  - pause: 700
+  - call: {program: systemb, member: update}
+  - wait-program: {name: app, state: exited, code: 0}

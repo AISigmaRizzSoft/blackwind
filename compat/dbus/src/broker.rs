@@ -2,7 +2,7 @@
 //! Who is on the bus, what they are called, and who gets which message.
 //!
 //! Nothing here does input or output, so that it can be tested on its own.
-use crate::wire::{is_bus_name, Handles, Message, Writer, CALL, ERROR, NO_REPLY, REPLY, SIGNAL};
+use crate::wire::{is_bus_name, Handles, Message, Writer, CALL, ERROR, NO_AUTO_START, NO_REPLY, REPLY, SIGNAL};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const DRIVER: &str = "org.freedesktop.DBus";
@@ -12,11 +12,11 @@ const US: u32 = 0;
 /// For each app: matches, names, and calls that wait for an answer.
 const MAX_EACH: usize = 4096;
 
-const FAILED: &str = "org.freedesktop.DBus.Error.Failed";
+pub const FAILED: &str = "org.freedesktop.DBus.Error.Failed";
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 const INVALID: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 const NO_OWNER: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
-const NO_SERVICE: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
+pub const NO_SERVICE: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
 const NOT_SUPPORTED: &str = "org.freedesktop.DBus.Error.NotSupported";
 const LIMITS: &str = "org.freedesktop.DBus.Error.LimitsExceeded";
 
@@ -26,6 +26,7 @@ const INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.DBus">
 <method name="ReleaseName"><arg direction="in" type="s"/><arg direction="out" type="u"/></method>
 <method name="ListNames"><arg direction="out" type="as"/></method>
 <method name="ListActivatableNames"><arg direction="out" type="as"/></method>
+<method name="StartServiceByName"><arg direction="in" type="s"/><arg direction="in" type="u"/><arg direction="out" type="u"/></method>
 <method name="NameHasOwner"><arg direction="in" type="s"/><arg direction="out" type="b"/></method>
 <method name="GetNameOwner"><arg direction="in" type="s"/><arg direction="out" type="s"/></method>
 <method name="AddMatch"><arg direction="in" type="s"/></method>
@@ -129,7 +130,7 @@ bw_abi::keep!(struct Rule { kind, sender, interface, member, path, below, destin
 bw_abi::keep!(struct Peer { said_hello, user, process, handles, monitor = false, rules });
 bw_abi::keep!(struct Owner { peer, replaceable });
 bw_abi::keep!(struct Broker {
-    id, serial, peers, names, waiting, out, calls, answers, heard
+    id, serial, peers, names, waiting, out, calls, wanted = vec![], answers, heard
 } new { listen: &crate::tray::LISTEN });
 
 pub struct Broker {
@@ -144,6 +145,8 @@ pub struct Broker {
     pub out: Vec<(u32, Vec<u8>, Handles)>,
     /// Calls to the services we provide, with who made them.
     pub calls: Vec<(u32, Message)>,
+    /// Calls to names that nobody has, and questions about those. See `services`.
+    pub wanted: Vec<(u32, Message)>,
     /// What came back for our own calls, by their numbers.
     pub answers: Vec<(u32, Message)>,
     /// Signals with an interface from `listen`, and who sent them.
@@ -167,6 +170,7 @@ impl Broker {
             waiting: BTreeSet::new(),
             out: vec![],
             calls: vec![],
+            wanted: vec![],
             answers: vec![],
             heard: vec![],
             listen,
@@ -294,7 +298,7 @@ impl Broker {
         self.respond(to, call, Message { kind: REPLY, signature: signature.into(), body, ..Default::default() });
     }
 
-    fn refuse(&mut self, to: u32, call: &Message, error: &str, text: &str) {
+    pub fn refuse(&mut self, to: u32, call: &Message, error: &str, text: &str) {
         let body = Writer::default().string(text).done();
         self.respond(
             to,
@@ -440,27 +444,7 @@ impl Broker {
         }
         match m.kind {
             CALL if to_driver => self.driver(from, &m),
-            CALL => match self.find(&m.destination) {
-                Some(US) => self.calls.push((from, m)),
-                Some(to) => {
-                    if m.flags & NO_REPLY == 0 {
-                        let mine = self.waiting.iter().filter(|w| w.1 == from).count();
-                        if mine >= MAX_EACH {
-                            self.refuse(from, &m, LIMITS, "Too many calls are waiting for an answer");
-                            return true;
-                        }
-                        self.waiting.insert((to, from, m.serial));
-                    }
-                    if !self.send(to, &m) {
-                        self.waiting.remove(&(to, from, m.serial));
-                        self.refuse(from, &m, NOT_SUPPORTED, "The app can't get file descriptors");
-                    }
-                }
-                None => {
-                    let error = if m.destination.starts_with(':') { NO_OWNER } else { NO_SERVICE };
-                    self.refuse(from, &m, error, &format!("The name {} is not on the bus", m.destination));
-                }
-            },
+            CALL => self.pass_on(from, m),
             REPLY | ERROR => {
                 // Only to those who asked.
                 if let Some(to) = self.find(&m.destination) {
@@ -485,6 +469,61 @@ impl Broker {
             _ => {}
         }
         true
+    }
+
+    fn pass_on(&mut self, from: u32, m: Message) {
+        match self.find(&m.destination) {
+            Some(US) => self.calls.push((from, m)),
+            Some(to) => {
+                if m.flags & NO_REPLY == 0 {
+                    let mine = self.waiting.iter().filter(|w| w.1 == from).count();
+                    if mine >= MAX_EACH {
+                        return self.refuse(from, &m, LIMITS, "Too many calls are waiting for an answer");
+                    }
+                    self.waiting.insert((to, from, m.serial));
+                }
+                if !self.send(to, &m) {
+                    self.waiting.remove(&(to, from, m.serial));
+                    self.refuse(from, &m, NOT_SUPPORTED, "The app can't get file descriptors");
+                }
+            }
+            None if m.destination.starts_with(':') => {
+                self.refuse(from, &m, NO_OWNER, &format!("The name {} is not on the bus", m.destination));
+            }
+            None if m.flags & NO_AUTO_START != 0 => {
+                self.refuse(from, &m, NO_SERVICE, &format!("The name {} is not on the bus", m.destination));
+            }
+            None => self.wanted.push((from, m)),
+        }
+    }
+
+    pub fn is_for_driver(&self, m: &Message) -> bool {
+        m.destination == DRIVER || m.destination.is_empty()
+    }
+
+    /// Which service something in `wanted` is about.
+    pub fn wanted_name(&self, m: &Message) -> String {
+        if self.is_for_driver(m) {
+            return m.texts().first().copied().flatten().unwrap_or_default().into();
+        }
+        m.destination.clone()
+    }
+
+    /// The service for something from `wanted` is there.
+    pub fn deliver_late(&mut self, from: u32, m: Message) {
+        if !self.is_here(from) {
+            return;
+        }
+        match self.is_for_driver(&m) {
+            true => self.answer(from, &m, "u", crate::services::has_started()),
+            false => self.pass_on(from, m),
+        }
+    }
+
+    /// Answer which services could start.
+    pub fn list<'a>(&mut self, to: u32, call: &Message, names: impl Iterator<Item = &'a String>) {
+        let names: Vec<&str> = std::iter::once(DRIVER).chain(names.map(|n| &**n)).collect();
+        self.answer(to, call, "as", Writer::default().strings(names.into_iter()).done());
     }
 
     fn driver(&mut self, from: u32, m: &Message) {
@@ -554,7 +593,7 @@ impl Broker {
                     [DRIVER.into(), unique(US)].into_iter().chain(self.names.keys().cloned()).chain(peers).collect();
                 self.answer(from, m, "as", w().strings(list.iter().map(|s| &**s)).done());
             }
-            "ListActivatableNames" => self.answer(from, m, "as", w().strings([DRIVER].into_iter()).done()),
+            "ListActivatableNames" => self.wanted.push((from, m.clone())),
             "NameHasOwner" => {
                 let found = name == DRIVER || self.find(name).is_some();
                 self.answer(from, m, "b", w().u32(found as u32).done());
@@ -562,7 +601,7 @@ impl Broker {
             "StartServiceByName" if name == DRIVER || self.find(name).is_some() => {
                 self.answer(from, m, "u", w().u32(2).done());
             }
-            "StartServiceByName" => self.refuse(from, m, NO_SERVICE, &format!("There is no service {name}")),
+            "StartServiceByName" => self.wanted.push((from, m.clone())),
             "AddMatch" => {
                 let peer = self.peers.get_mut(&from).unwrap();
                 match Rule::parse(name) {
@@ -774,10 +813,32 @@ mod tests {
         b.leave(2);
         let got = sent(&mut b);
         assert_eq!((got[0].0, got[0].1.kind, got[0].1.reply_to), (1, ERROR, 8));
-        for (to, error) in [("no.Name", NO_SERVICE), (":1.2", NO_OWNER), (":1.02", NO_OWNER), (":x", NO_OWNER)] {
+        for (to, error) in [(":1.2", NO_OWNER), (":1.02", NO_OWNER), (":x", NO_OWNER)] {
             b.receive(1, call(to, "Do", 9, "", vec![]));
             assert_eq!(sent(&mut b)[0].1.error, error, "{to}");
         }
+    }
+
+    #[test]
+    fn calls_that_start_services() {
+        let mut b = with(3);
+        let polite = Message { flags: NO_AUTO_START, ..call("x.y", "Do", 9, "", vec![]) };
+        b.receive(1, polite);
+        assert_eq!((&*sent(&mut b)[0].1.error, b.wanted.len()), (NO_SERVICE, 0));
+        b.receive(1, call("x.y", "Do", 10, "", vec![]));
+        b.receive(3, call("x.y", "Do", 11, "", vec![]));
+        let body = Writer::default().string("x.y").u32(0).done();
+        b.receive(1, call(DRIVER, "StartServiceByName", 12, "su", body));
+        assert_eq!(sent(&mut b).len(), 0);
+        let wanted = std::mem::take(&mut b.wanted);
+        assert!(wanted.len() == 3 && wanted.iter().all(|(_, m)| b.wanted_name(m) == "x.y"));
+        assert_eq!(request(&mut b, 2, 0), 1);
+        // One has left without waiting.
+        b.leave(3);
+        sent(&mut b);
+        wanted.into_iter().for_each(|(from, m)| b.deliver_late(from, m));
+        let got: Vec<_> = sent(&mut b).into_iter().map(|(to, m)| (to, m.kind, m.serial.max(m.reply_to))).collect();
+        assert_eq!((got[0], got[1].0, got[1].1, got.len()), ((2, CALL, 10), 1, REPLY, 2));
     }
 
     #[test]

@@ -1,0 +1,49 @@
+# For mousepad-settings.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1000x700"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  dbus:
+    run: bw-dbus
+    args: [bus]
+    grants: [apps]
+  files:
+    run: sh
+    args:
+      - -c
+      - |
+        cd "$XDG_CONFIG_HOME" 2>/dev/null || { mkdir -p "$XDG_CONFIG_HOME" && cd "$XDG_CONFIG_HOME" || exit; }
+        [ ! -e file.txt ] || exit 0
+        echo "a file" >file.txt
+        mkdir -p share/applications
+        printf '[Desktop Entry]\nType=Application\nName=Mousepad\nExec=mousepad\n' >share/applications/a.desktop
+        gsettings set org.xfce.mousepad.preferences.file session-restore always
+        gsettings set org.xfce.mousepad.preferences.window path-in-title false
+        gsettings set org.xfce.mousepad.state.application session "['1;;+file://$PWD/file.txt']"
+        # Until it is written.
+        gsettings get org.xfce.mousepad.preferences.window path-in-title
+    after: [dbus]
+  linux-apps:
+    run: sh
+    args:
+      - -c
+      - |
+        export XDG_DATA_DIRS="$XDG_CONFIG_HOME/share"
+        until [ -e "$XDG_DATA_DIRS/applications/a.desktop" ]; do sleep 0.1; done
+        exec bw-linux-apps
+    after: [wayland, dbus, shell]
+    grants: [apps]
+    env: {WAYLAND_DISPLAY: blackwind-0, GDK_BACKEND: wayland, XDG_DATA_HOME: /nonexistent}

@@ -30,6 +30,7 @@ struct Step {
 keep!(struct Step { program, asked, until });
 
 keep!(struct Runtime { process, ready, exit, starts, file = (0, 0) });
+keep!(struct Service { from, id, process });
 keep!(struct App { id, name, icon, command });
 keep!(struct Peer { channel, queue, grants });
 
@@ -42,6 +43,7 @@ impl Keep for Broker {
             ("peers", self.peers.write(out)),
             ("offers", self.offers.write(out)),
             ("running", self.running.write(out)),
+            ("services", self.services.write(out)),
             ("pending", self.pending.write(out)),
             ("watched", self.watched.write(out)),
             ("serial", self.serial.write(out)),
@@ -59,6 +61,10 @@ impl Keep for Broker {
         b.peers = get(state, "peers", from)?;
         b.offers = get(state, "offers", from)?;
         b.running = get(state, "running", from)?;
+        // Older versions had none.
+        if state.get("services").is_some() {
+            b.services = get(state, "services", from)?;
+        }
         b.pending = get(state, "pending", from)?;
         b.watched = get(state, "watched", from)?;
         b.serial = get(state, "serial", from)?;

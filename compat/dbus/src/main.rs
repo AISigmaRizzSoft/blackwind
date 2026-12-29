@@ -10,12 +10,14 @@
 //! find it by themselves if NAME is `bus`. Otherwise, or if there is a
 //! `DBUS_SESSION_BUS_ADDRESS` from elsewhere, set that to `unix:path=...`.
 //!
-//! So far it provides notifications, the tray, and pictures of the screen. It doesn't start services when
-//! they are called.
+//! So far it provides notifications, the tray, and pictures of the screen. Installed services start when they
+//! are called. That needs the `apps` grant, and they get the environment that the session file sets for this
+//! program, so that is the place for `WAYLAND_DISPLAY`.
 mod appearance;
 mod broker;
 mod notifications;
 mod portal;
+mod services;
 mod tray;
 mod wire;
 
@@ -27,6 +29,7 @@ use bwos::unix::Watch;
 use bwos::{wait, Wait};
 use notifications::Notifications;
 use portal::Portal;
+use services::Services;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::OwnedFd;
@@ -184,7 +187,7 @@ impl App {
 }
 
 keep!(struct App { stream, open, known, takes_handles, input, handles, output, passed });
-keep!(struct Server { id, broker, apps, last, notifications, tray, portal });
+keep!(struct Server { id, broker, apps, last, notifications, tray, portal, services = Services::default() });
 
 /// All that the next version of this program has to know.
 struct Whole {
@@ -207,6 +210,7 @@ struct Server {
     notifications: Notifications,
     tray: Tray,
     portal: Portal,
+    services: Services,
 }
 
 impl Server {
@@ -254,7 +258,8 @@ impl Server {
             }
             self.tray.follow(&mut self.broker, bus)?;
             self.portal.follow(&mut self.broker, bus)?;
-            if self.broker.out.is_empty() {
+            self.services.follow(&mut self.broker, bus)?;
+            if self.broker.out.is_empty() && self.broker.calls.is_empty() {
                 return Ok(());
             }
             for (to, bytes, handles) in std::mem::take(&mut self.broker.out) {
@@ -306,6 +311,7 @@ fn begin() -> Result<(Bus, Watch<UnixListener>, Server)> {
         notifications: Notifications::default(),
         tray: Tray::default(),
         portal: Portal::default(),
+        services: Services::default(),
     };
     bus.ready()?;
     Ok((bus, listener, s))
@@ -331,6 +337,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
             s.notifications.told(&mut s.broker, &call);
             s.tray.told(&mut s.broker, &call);
             s.portal.told(&mut s.broker, &call);
+            s.services.told(&mut s.broker, &call);
         }
         s.deliver(&mut bus)?;
         if let Some(call) = hands_over {
@@ -349,7 +356,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         if s.apps.len() < MAX_APPS {
             sources.push(Wait::read(&listener));
         }
-        let ready = wait(&sources, (s.tray.waits() || s.portal.waits()).then_some(RETRY))?;
+        let ready = wait(&sources, (s.tray.waits() || s.portal.waits() || s.services.waits()).then_some(RETRY))?;
         for (id, _) in ids.iter().zip(&ready[1..]).filter(|(_, r)| **r) {
             let result = s.serve(*id).and_then(|here| {
                 if here {

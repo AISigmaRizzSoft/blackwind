@@ -25,7 +25,16 @@ fi
 
 outer=${XDG_RUNTIME_DIR:-/nonexistent}
 inner=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/blackwind-XXXXXX")
-trap 'rm -rf "$inner"' EXIT
+# Services of Linux apps mount things in there, such as shared folders. Those must never be emptied.
+clean() {
+    for mounted in gvfs doc; do
+        [ ! -e "$inner/$mounted" ] || fusermount3 -uqz "$inner/$mounted" 2>/dev/null || :
+    done
+    # Better a folder that stays than one that is still someone's.
+    ! grep -qF " $inner/" /proc/self/mountinfo || return 0
+    rm -rf "$inner"
+}
+trap clean EXIT
 trap 'exit 130' INT TERM HUP
 # The window is on the outer desktop, whose socket needs a full path now.
 case $WAYLAND_DISPLAY in

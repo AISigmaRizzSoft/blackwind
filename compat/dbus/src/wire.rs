@@ -20,6 +20,7 @@ pub const REPLY: u8 = 2;
 pub const ERROR: u8 = 3;
 pub const SIGNAL: u8 = 4;
 pub const NO_REPLY: u8 = 1;
+pub const NO_AUTO_START: u8 = 2;
 
 #[derive(Debug)]
 pub struct Invalid;

@@ -1,0 +1,39 @@
+# Mousepad's settings and files are there in the next session, even text that isn't saved. Without the service
+# that keeps its settings, its checkboxes jump back.
+session: ../sessions/mousepad-settings.yaml
+steps:
+  - wait-program: {name: linux-apps, state: exited, code: 0}
+  - wait-program: {name: files, state: exited, code: 0}
+  - key: 125
+  - wait-focus: Launcher
+  - key: 28
+  - wait-focus: file.txt - Mousepad
+  - pause: 1000
+  - key: 45
+  - pause: 300
+  - move: [350, 122]
+  - click: left
+  - pause: 1000
+  - move: [400, 204]
+  - click: left
+  - pause: 500
+  - move: [974, 680]
+  - click: left
+  - wait-window: Menu
+  - key: 108
+  - key: 108
+  - key: 108
+  - key: 108
+  - key: 28
+  - pause: 300
+  - key: 108
+  - key: 28
+  - log-in-again: 0
+  - wait-program: {name: linux-apps, state: exited, code: 0}
+  - key: 125
+  - wait-focus: Launcher
+  - key: 28
+  # As it was, with the line number, and not saved.
+  - wait-focus: "*file.txt - Mousepad"
+  - pause: 1000
+  - expect-screen: again

@@ -26,6 +26,7 @@ fn ungranted(bus: &mut Bus) -> Res {
         ("systemb", "apps"),
         ("systemb", "start-app"),
         ("systemb", "offer-apps"),
+        ("systemb", "start-service"),
         ("systemb", "end-session"),
     ] {
         match bus.call(to, member, map([]), &[]) {

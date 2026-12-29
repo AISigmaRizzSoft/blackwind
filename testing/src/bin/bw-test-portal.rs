@@ -10,7 +10,13 @@
 //! `wait` waits for a second. `notify` shows a notification instead. ANSWER is then the
 //! action that the user chooses, or else the number that says why it went away. `look`
 //! reads how apps should look, and `changed` waits for what is different:
-//! `KEY:NUMBER` or `KEY:COLOR`, with a space between several.
+//! `KEY:NUMBER` or `KEY:COLOR`, with a space between several. `service:NAME` calls a
+//! service twice, and ANSWER is what it says each time, or the end of the error's name.
+//!
+//!     bw-test-portal SOCKET --serve NAME
+//!
+//! Such a service. It takes a moment to begin, and says its `WAYLAND_DISPLAY` and how
+//! many calls there were.
 #[allow(dead_code)]
 #[path = "../../../compat/dbus/src/wire.rs"]
 mod wire;
@@ -138,6 +144,51 @@ impl App {
         }
     }
 
+    /// Call it again before it has answered, as it may not even run yet.
+    fn service(&mut self, name: &str) -> Result<String> {
+        for _ in 0..2 {
+            self.call(name, "/", (name, "Do"), ("", vec![]))?;
+        }
+        let mut all = vec![];
+        while all.len() < 2 {
+            let m = self.next()?;
+            match m.kind {
+                REPLY => all.push(m.texts()[0].unwrap_or_default().to_string()),
+                ERROR => all.push(m.error.rsplit('.').next().unwrap_or_default().to_string()),
+                _ => {}
+            }
+        }
+        Ok(all.join(" "))
+    }
+
+    fn serve(&mut self, name: &str) -> Result<()> {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let driver = "org.freedesktop.DBus";
+        let args = ("su", Writer::default().string(name).u32(0).done());
+        self.call(driver, "/org/freedesktop/DBus", (driver, "RequestName"), args)?;
+        for n in 1.. {
+            let call = loop {
+                let m = self.next()?;
+                if m.kind == CALL {
+                    break m;
+                }
+            };
+            let text = format!("{}:{n}", std::env::var("WAYLAND_DISPLAY").unwrap_or_default());
+            self.serial += 1;
+            let m = Message {
+                kind: REPLY,
+                serial: self.serial,
+                reply_to: call.serial,
+                destination: call.sender,
+                signature: "s".into(),
+                body: Writer::default().string(&text).done(),
+                ..Default::default()
+            };
+            self.stream.write_all(&m.encode())?;
+        }
+        Ok(())
+    }
+
     fn notify(&mut self) -> Result<String> {
         const NAME: &str = "org.freedesktop.Notifications";
         const PATH: &str = "/org/freedesktop/Notifications";
@@ -209,6 +260,11 @@ fn run() -> Result<()> {
     let driver = "org.freedesktop.DBus";
     app.call(driver, "/org/freedesktop/DBus", (driver, "Hello"), ("", vec![]))?;
     app.answer()?;
+    if let [_, serve, name] = &args[..] {
+        if serve == "--serve" {
+            return app.serve(name);
+        }
+    }
     Bus::connect()?.ready()?;
     // Apps ask for this first, to see what there is.
     let version = Writer::default().string("org.freedesktop.portal.Screenshot").string("version").done();
@@ -222,8 +278,10 @@ fn run() -> Result<()> {
             continue;
         }
         let (how, expected) = question.split_once('=').unwrap_or((question, ""));
-        if ["notify", "look", "changed"].contains(&how) {
+        let service = how.strip_prefix("service:");
+        if ["notify", "look", "changed"].contains(&how) || service.is_some() {
             let got = match how {
+                _ if service.is_some() => app.service(service.unwrap())?,
                 "notify" => app.notify()?,
                 "look" => app.look()?,
                 _ => app.changed()?,

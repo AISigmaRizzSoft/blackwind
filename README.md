@@ -133,7 +133,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications, tray |
 | `shell/settings` | The settings window |
 | `shell/lock` | `bw-lock`, which asks for the password while the screen is locked |
-| `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb, with notifications, tray icons and screenshots |
+| `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb, with notifications, tray icons and screenshots. Starts services that apps call |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps, and starts them with the front ends if the user wants that |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
 | `sessions` | The session to use, and the script that starts it |
