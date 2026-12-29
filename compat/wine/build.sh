@@ -35,7 +35,7 @@ build() {
     [ "$rust" = "$(rustc -vV | sed -n 's/^host: //p')" ] && target= dir=$kind || target="--target $rust" dir=$rust/$kind
     mkdir -p "$to/$arch-windows"
     flags="$* -std=gnu11 -O2 -g -Wall -Wno-unknown-pragmas -Werror -fshort-wchar -D_GNU_SOURCE -D__WINESRC__
-        -D_WIN32_WINNT=0x0a00 -Iinclude/$headers -I$windows_headers -I${windows_headers%/wine/windows}/wine
+        -D_WIN32_WINNT=0x0a00 -Iinclude/$headers -I$windows_headers -I/usr/include/wine
         -I$root/libs/bw32/include"
     libs=$wine/$arch-windows
     "$mingw" $flags -ffreestanding -shared -nostdlib -Wl,--entry,$entry -Wl,--kill-at \
