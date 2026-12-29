@@ -1,0 +1,27 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  x11:
+    run: bw-x11
+    args: [":60", /dev/null]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  one:
+    run: python3
+    args: [testing/apps/sdl.py, X11]
+    after: [x11]
+    env: {SDL_VIDEODRIVER: x11, DISPLAY: ":60", SDL_AUDIODRIVER: dummy}
+  two:
+    run: python3
+    args: [testing/apps/sdl.py, Wayland]
+    after: [wayland]
+    env: {SDL_VIDEODRIVER: wayland, WAYLAND_DISPLAY: blackwind-0, SDL_AUDIODRIVER: dummy}

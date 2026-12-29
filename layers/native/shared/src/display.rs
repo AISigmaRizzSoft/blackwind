@@ -290,6 +290,19 @@ impl Display {
         self.client.icon(window as usize, size, pixels)
     }
 
+    /// What mice do comes as events, too. See [`bwwm::Client`] for this and the next.
+    pub fn watch_motion(&self, on: bool) -> Result<bool> {
+        self.client.watch_motion(on)
+    }
+
+    pub fn hold(&self, window: u32, hold: Option<bwwm::Hold>, area: bwwm::Area) -> Result<bool> {
+        self.client.hold(window as usize, hold, area)
+    }
+
+    pub fn shift_pointer(&self, window: u32, x: i32, y: i32) -> Result<bool> {
+        self.client.shift_pointer(window as usize, x, y)
+    }
+
     /// Wakes when there may be events.
     pub fn source(&self) -> &dyn Source {
         self.client.source()

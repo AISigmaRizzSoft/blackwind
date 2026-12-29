@@ -14,7 +14,8 @@
 //! What the library has read or not sent yet would be lost. It always reads whole requests, since apps send
 //! them that way. If it has something to send that an app doesn't take, there is no update.
 use crate::{
-    activation, clipboard, cursor, decoration, gpu, icon, output, positioner, presentation, seat, shell, surface, view,
+    activation, clipboard, cursor, decoration, gpu, icon, output, pointer, positioner, presentation, seat, shell,
+    surface, view,
 };
 use crate::{App, Id, State};
 use bw_abi::{field, In, Keep, Out, State as Written};
@@ -42,6 +43,10 @@ use wayland_protocols::wp::linux_dmabuf::zv1::server::{
     zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
+use wayland_protocols::wp::pointer_constraints::zv1::server::{
+    zwp_confined_pointer_v1::ZwpConfinedPointerV1, zwp_locked_pointer_v1::ZwpLockedPointerV1,
+    zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
+};
 use wayland_protocols::wp::presentation_time::server::{
     wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
 };
@@ -50,6 +55,9 @@ use wayland_protocols::wp::primary_selection::zv1::server::{
     zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
     zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
     zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+};
+use wayland_protocols::wp::relative_pointer::zv1::server::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1::ZwpRelativePointerV1,
 };
 use wayland_protocols::wp::single_pixel_buffer::v1::server::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use wayland_protocols::wp::viewporter::server::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
@@ -87,7 +95,7 @@ type Res<T> = std::result::Result<T, String>;
 pub type Globals = &'static [(&'static str, fn(&DisplayHandle, usize) -> GlobalId)];
 
 /// Without monitors, which come and go.
-const FIXED: [Globals; 12] = [
+const FIXED: [Globals; 13] = [
     surface::GLOBALS,
     shell::GLOBALS,
     seat::GLOBALS,
@@ -100,6 +108,7 @@ const FIXED: [Globals; 12] = [
     activation::GLOBALS,
     presentation::GLOBALS,
     decoration::GLOBALS,
+    pointer::GLOBALS,
 ];
 
 pub struct Global {
@@ -310,6 +319,11 @@ kinds! {
     XdgActivationTokenV1: Mutex<bool>,
     ZxdgDecorationManagerV1: (),
     ZxdgToplevelDecorationV1: Id,
+    ZwpRelativePointerManagerV1: (),
+    ZwpRelativePointerV1: (),
+    ZwpPointerConstraintsV1: (),
+    ZwpLockedPointerV1: (),
+    ZwpConfinedPointerV1: (),
     WpPresentation: (),
     WpPresentationFeedback: (),
 }
@@ -561,6 +575,7 @@ fields!(
     started,
     last_app,
     tokens = vec![],
+    holding = Default::default(),
 );
 
 impl Keep for Session {

@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::io::{Error, Result};
 use std::os::fd::{AsFd, OwnedFd};
 use wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase;
+use wayland_server::backend::ObjectId;
 use wayland_server::protocol::{
     wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard},
     wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer},
@@ -50,7 +51,7 @@ pub struct Seat {
     /// The surface that gets keys: the focused one, or a menu on it.
     keyboard_on: Option<Id>,
     /// Surface under the pointer and position on it.
-    pointer_on: Option<(Id, i32, i32)>,
+    pub pointer_on: Option<(Id, i32, i32)>,
     buttons: BTreeSet<u32>,
     last_serial: u32,
     /// The window whose title bar the pointer is on, and where on that.
@@ -150,7 +151,7 @@ fn same_client(a: &impl Resource, b: &WlSurface) -> bool {
     a.id().same_client_as(&b.id())
 }
 
-fn frame(p: &WlPointer) {
+pub fn frame(p: &WlPointer) {
     if p.version() >= 5 {
         p.frame();
     }
@@ -310,8 +311,12 @@ impl State {
         self.seat.told.iter_mut().find(|t| t.base.is_alive() && same_client(&t.base, on))
     }
 
+    pub fn pointer_surface(&self) -> Option<ObjectId> {
+        self.seat.pointer_on.and_then(|on| self.surfaces.get(&on.0)).map(|s| s.resource.id())
+    }
+
     /// Whether an app keeps up with the pointer. Asks it from time to time.
-    fn may_tell(&mut self) -> bool {
+    pub fn may_tell(&mut self) -> bool {
         let serial = self.serial();
         let Some(t) = self.told() else { return true };
         t.moves += 1;
@@ -338,6 +343,7 @@ impl State {
     /// Tell the app where the pointer is, if it doesn't know.
     fn catch_up(&mut self) {
         if self.told().is_some_and(|t| t.behind) {
+            self.tell_motion();
             self.tell_position();
         }
     }
@@ -356,6 +362,7 @@ impl State {
 
     fn leave_pointer(&mut self) {
         let Some((id, ..)) = self.seat.pointer_on.take() else { return };
+        self.holding.owed = Default::default();
         self.cursor = None;
         let serial = self.serial();
         if let (Some(s), pointers) = self.pointers_on(id) {

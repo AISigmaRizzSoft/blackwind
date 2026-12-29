@@ -512,7 +512,7 @@ impl Server {
         self.display.set_state(slot, state)
     }
 
-    fn slot(&self, id: u32) -> Option<u32> {
+    pub fn slot(&self, id: u32) -> Option<u32> {
         self.windows.get(&id)?.top.as_ref()?.slot
     }
 
@@ -566,6 +566,7 @@ impl Server {
     fn close_slot(&mut self, slot: Option<u32>) {
         if let Some(slot) = slot {
             self.slots.remove(&slot);
+            self.slot_gone(slot);
             let r = self.display.destroy(slot);
             self.sent(r);
         }
@@ -1079,6 +1080,7 @@ impl Server {
     /// The pointer is at a point of one of our windows. Returns whether that is
     /// on a part that we added.
     pub fn point_at(&mut self, id: u32, x: i32, y: i32) -> bool {
+        let (x, y) = self.input.asked.ahead((x, y));
         // The app goes on with what it has begun, wherever that leads.
         let busy = self.input.buttons & 0x1f00 != 0;
         let w = self.windows.get_mut(&id).unwrap();

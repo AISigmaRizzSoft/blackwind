@@ -76,6 +76,12 @@ fn records(bus: &mut Bus) -> Res {
             if channel.send(&bytes(random(8), random(4)), &[]).is_err() {
                 break;
             }
+            // About holding the pointer, which takes four more numbers, or doesn't get them.
+            let mut hold = bytes(20 + random(3), [random(4), u32::MAX][random(2) as usize]);
+            hold.extend((0..random(6)).flat_map(|_| [random(4), 1 << 31, u32::MAX][random(3) as usize].to_le_bytes()));
+            if random(3) == 0 && channel.send(&hold, &[]).is_err() {
+                break;
+            }
             // Wait for the answer now and then; otherwise just race.
             if random(4) == 0 {
                 std::thread::yield_now();

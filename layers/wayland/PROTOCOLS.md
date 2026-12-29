@@ -28,6 +28,8 @@ implemented. Source links point to the implementation in this directory.
 | `zxdg_decoration_manager_v1` | 2 | Supported | Our title bars for apps that want them. Only with fonts installed. See [`src/decoration.rs`](src/decoration.rs). |
 | `xdg_activation_v1` | 1 | Partial | An app in use lets another Wayland app come to the front. See [`src/activation.rs`](src/activation.rs). |
 | `wp_presentation` | 2 | Partial | When pictures were seen, but not how often the monitor shows new ones. See [`src/presentation.rs`](src/presentation.rs). |
+| `zwp_relative_pointer_manager_v1` | 1 | Implemented | How the mouse moves, with and without acceleration. See [`src/pointer.rs`](src/pointer.rs). |
+| `zwp_pointer_constraints_v1` | 1 | Partial | A region counts as the rectangle around it. See [`src/pointer.rs`](src/pointer.rs). |
 
 ## Implemented behavior
 
@@ -78,6 +80,18 @@ implemented. Source links point to the implementation in this directory.
 - `wp_presentation` reports the time at which the layer hears that the picture is on screen, in `CLOCK_MONOTONIC`, and
   the monitor. The refresh interval and counter are 0 and no flags are set, since the layer doesn't know them. Pictures
   that were replaced before they were drawn, or that belong to a cursor or a hidden window, are discarded.
+
+### Holding the pointer
+
+- The compositor decides when a window holds the pointer: once it has the keyboard and the pointer is in it, or in the
+  region if there is one. It ends when another window gets the keyboard, so Super and Alt+Tab always get the user out,
+  and also with the lock screen and while a window is moved. A persistent constraint starts again by itself.
+- A new region counts from the next commit on, and takes the pointer along. Regions that aren't rectangles count as the
+  rectangle around them.
+- When an app gives up a lock, the pointer goes to its last cursor position hint, if that is on the surface.
+- Relative motion comes for every pointer of the app that the pointer is on, whether that is held or not. It counts in
+  1/256 of a pixel. In a nested session the outer one only says where the pointer is, so there relative motion is what
+  the pointer did, and ends at the edge of the outer window.
 
 ### Input and outputs
 
@@ -163,10 +177,10 @@ support is listed for reference; partial support remains tracked in the sections
 - [ ] `zwp_keyboard_shortcuts_inhibit_manager_v1` (`keyboard-shortcuts-inhibit`) — inhibit compositor shortcuts for a surface.
 - [x] `zwp_linux_dmabuf_v1` (`linux-dmabuf`) — tracked under Stable above; XML is also retained in the legacy directory.
 - [ ] `zwp_linux_explicit_synchronization_v1` (`linux-explicit-synchronization`) — explicit acquire and release synchronization.
-- [ ] `zwp_pointer_constraints_v1` (`pointer-constraints`) — lock or confine the pointer to a surface.
+- [x] `zwp_pointer_constraints_v1` (`pointer-constraints`) — lock or confine the pointer to a surface.
 - [ ] `zwp_pointer_gestures_v1` (`pointer-gestures`) — swipe and pinch gesture events.
 - [x] `zwp_primary_selection_device_manager_v1` (`primary-selection`) — implemented with the limitations described above.
-- [ ] `zwp_relative_pointer_manager_v1` (`relative-pointer`) — unaccelerated relative pointer motion.
+- [x] `zwp_relative_pointer_manager_v1` (`relative-pointer`) — how the mouse moves, with and without acceleration.
 - [ ] `zwp_tablet_manager_v2` (`tablet`) — tracked under Stable above; XML is also retained in the legacy directory.
 - [ ] `zwp_text_input_manager_v3` (`text-input`) — client text-input and IME interaction.
 - [x] `zxdg_decoration_manager_v1` (`xdg-decoration`) — client/server-side decoration negotiation.
@@ -185,8 +199,8 @@ support is listed for reference; partial support remains tracked in the sections
 - Let tokens of `xdg-activation` work across layers, and those that the shell makes for apps that it starts.
 - Tell the layer when and how often monitors show pictures, for `wp_presentation` and the modes of `wl_output`.
 - Add other window-management extensions as applications require them.
-- Add relative pointer, pointer constraints, gestures, tablet, and touch protocols when input
-  devices and applications need them.
+- Let nested sessions hold the pointer of the outer one.
+- Add gestures, tablet, and touch protocols when input devices and applications need them.
 - Add explicit synchronization and broader dma-buf support, including non-linear modifiers and
   multi-plane buffers.
 - Review unsupported or no-op requests within advertised protocol versions and implement or

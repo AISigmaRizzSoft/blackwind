@@ -3,7 +3,7 @@
 //! [`bwwm::output`]. Without one, the screen is only in memory.
 use crate::desktop::{Desktop, Drawn, Look, Part};
 use crate::memory::Memory;
-use crate::screen::Screen;
+use crate::screen::{Rect, Screen};
 use bwos::{Channel, Handle, SharedMemory};
 use bwwm::monitors::{are_possible, Monitors};
 use bwwm::output::{encode, encode_scene, next, possible, Input, Picture, Show, FRAMES, MAX_PICTURES};
@@ -41,6 +41,13 @@ pub struct Output {
     largest: u32,
     told: Option<Look>,
     theirs: bool,
+    /// See [`Input::MovesPointer`].
+    moves: bool,
+    /// Where it keeps the pointer.
+    room: Area,
+    /// The last [`Show::Keep`], and how far the pointer moves with each that it hasn't done yet.
+    last_keep: u32,
+    moving: Vec<(u32, (i32, i32))>,
     /// The pointer in the last frame.
     drawn: Option<((i32, i32), Look)>,
     /// The last frame isn't what is on the screen now.
@@ -82,7 +89,8 @@ impl Waiting {
 }
 
 bw_abi::keep!(struct Output {
-    channel, locks, memory, number, size, coming, monitors, free, pointer, largest, told, theirs, drawn, scenes
+    channel, locks, memory, number, size, coming, monitors, free, pointer, largest, told, theirs, drawn, scenes, moves = false,
+    room = Area::default(), last_keep = 0, moving = vec![]
 } new { old: true });
 bw_abi::keep!(struct Scenes { last, buffers, last_buffer, sent, waiting, pointer, pictures, is_same });
 bw_abi::keep!(struct Waiting { drawn, scene, on, since });
@@ -148,6 +156,10 @@ impl Output {
             largest: 0,
             told: None,
             theirs: false,
+            moves: false,
+            room: Area::default(),
+            last_keep: 0,
+            moving: vec![],
             drawn: None,
             old: true,
             scenes: None,
@@ -203,12 +215,22 @@ impl Output {
                 }
                 Input::Pointer { x, y } => {
                     self.pointer = true;
-                    desktop.move_pointer(x, y);
+                    if self.moves {
+                        // It said that before it did what we asked for.
+                        let still = self.moving.iter().map(|m| m.1).chain([desktop.shifted()]);
+                        let (dx, dy) = still.fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+                        desktop.move_pointer(x.saturating_add(dx), y.saturating_add(dy));
+                    } else {
+                        desktop.point_at(x, y, !self.theirs);
+                    }
                 }
                 Input::PointerAway => {
                     self.pointer = false;
-                    desktop.cancel_tap();
+                    desktop.pointer_away();
                 }
+                Input::MovesPointer => self.moves = true,
+                Input::Motion(by) => desktop.moved_mouse(by),
+                Input::Kept { number } => self.moving.retain(|(n, _)| !is_in(*n, number)),
                 Input::Button { button: button @ 1..=3, pressed } => desktop.press_button(button, pressed),
                 Input::Button { .. } => {}
                 Input::Scroll { x, y } => desktop.scroll(x, y),
@@ -330,6 +352,22 @@ impl Output {
     }
 
     /// For the lights of the keyboard.
+    /// Where the pointer has to stay, and how far windows have moved it.
+    pub fn tell_room(&mut self, desktop: &mut Desktop) -> Result<()> {
+        let by = desktop.take_shifted();
+        if !self.moves {
+            return Ok(());
+        }
+        let area = |r: Rect| Area { x: r.x as u32, y: r.y as u32, w: r.w as u32, h: r.h as u32 };
+        let room = desktop.room().map(area).unwrap_or_default();
+        if room != self.room || by != (0, 0) {
+            (self.room, self.last_keep) = (room, self.last_keep.wrapping_add(1));
+            self.send(Show::Keep { number: self.last_keep, area: room, by }, &[])?;
+            self.moving.push((self.last_keep, by));
+        }
+        Ok(())
+    }
+
     pub fn tell_locks(&mut self, on: u32) -> Result<()> {
         if self.locks != Some(on) {
             self.send(Show::Locks { on }, &[])?;

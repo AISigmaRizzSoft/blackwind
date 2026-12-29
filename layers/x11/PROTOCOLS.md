@@ -35,6 +35,16 @@ clipboard transfer, drag-and-drop, cursors, fonts, and drawing. See the source m
 main implementation modules. Windows are isolated by app: one app cannot inspect or inject input
 into another app's windows.
 
+### Moving and holding the pointer
+
+- `WarpPointer` and `XIWarpPointer` move the pointer for the app that the user is in, and only on the window that it is
+  on: a place outside of that becomes the nearest one inside. Whatever the mouse does meanwhile is added.
+- The `confine_to` window of a grab keeps the pointer in it, as far as it is on the app's window. That can be a window
+  that isn't shown itself, as Wine has. It ends for as long as the user is in another window.
+- Raw motion of XI2 has the values with acceleration, and as raw ones those without. Moving the pointer makes none. The axes
+  are relative ones, like those of any mouse.
+- Pointer barriers of XFIXES do nothing.
+
 ## TODO
 
 ### Core and advertised extensions
@@ -85,4 +95,5 @@ this is not an exhaustive list of every X extension.
 | [`src/selection.rs`](src/selection.rs) | Selections and clipboard |
 | [`src/drag.rs`](src/drag.rs) | Drag-and-drop |
 | [`src/input.rs`](src/input.rs) | Core keyboard and pointer input |
+| [`src/warp.rs`](src/warp.rs) | Moving the pointer and keeping it in a window |
 | [`src/cursor.rs`](src/cursor.rs) | Cursor resources and pointer state |

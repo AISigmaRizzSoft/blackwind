@@ -34,7 +34,7 @@ use bwos::{wait, Access, Channel, SharedMemory, Wait};
 use bwwm::monitors::{id_of, Monitors};
 use bwwm::output::{encode, next_whole, Input, Show, FRAMES};
 use bwwm::scene::Card;
-use bwwm::Area;
+use bwwm::{Area, Motion, FINE};
 use std::io::{Error, Result};
 use std::path::Path;
 
@@ -62,6 +62,13 @@ struct Devices {
     /// Less than a whole step of scrolling.
     rest: (f64, f64),
     monitors: Monitors,
+    /// The compositor wants to know what mice do, and says where the pointer has to stay.
+    holds: bool,
+    room: Option<Area>,
+    /// The last place that a device with places said.
+    place: Option<(f64, f64)>,
+    /// Another session has them.
+    away: bool,
 }
 
 /// What to do about an event.
@@ -107,7 +114,25 @@ impl Devices {
         let (nx, ny) = if near == whole { near } else { self.monitors.on(self.place(), whole) };
         let one = |wanted: f64, whole: i32, near: i32| if whole == near { wanted } else { near as f64 };
         self.at = (one(x, whole.0, nx), one(y, whole.1, ny));
+        if let Some(r) = self.room {
+            let within = |v: f64, from: u32, size: u32| v.clamp(from as f64, (from + size - 1) as f64);
+            self.at = (within(self.at.0, r.x, r.w), within(self.at.1, r.y, r.h));
+        }
         self.pointer()
+    }
+
+    /// Do what the compositor says with [`Show::Keep`].
+    fn keep(&mut self, area: Area, by: (i32, i32)) -> Option<Input> {
+        self.room = Some(area).filter(|a| a.w > 0 && a.h > 0);
+        let to = self.move_to((self.at.0 + by.0 as f64, self.at.1 + by.1 as f64));
+        // Nobody should see the pointer again before the mouse is back.
+        (!self.away).then_some(to)
+    }
+
+    fn motion(&self, (x, y): (f64, f64), raw: (f64, f64)) -> Option<Do> {
+        let fine = |v: f64| (v * FINE as f64).round() as i32;
+        let motion = Motion { x: fine(x), y: fine(y), raw_x: fine(raw.0), raw_y: fine(raw.1) };
+        (self.holds && motion != Motion::default()).then_some(Do::Send(Input::Motion(motion)))
     }
 
     fn event(&mut self, event: Event) -> Vec<Do> {
@@ -131,19 +156,24 @@ impl Devices {
                     false => send(Input::Key { code, pressed: false }),
                 }
             }
-            Event::Move { x, y } => {
+            Event::Move { x, y, raw } => {
                 self.moved = true;
+                let mut all: Vec<Do> = self.motion((x, y), raw).into_iter().collect();
                 let old = self.pointer();
                 let new = self.move_to((self.at.0 + x, self.at.1 + y));
-                if new == old {
-                    return vec![];
+                if new != old {
+                    all.push(Do::Send(new));
                 }
-                send(new)
+                all
             }
             Event::MoveTo { x, y } => {
                 self.moved = true;
-                let new = self.move_to(self.on_main(x, y));
-                send(new)
+                let to = self.on_main(x, y);
+                let by = self.place.replace(to).map(|from| (to.0 - from.0, to.1 - from.1));
+                let mut all: Vec<Do> = by.and_then(|by| self.motion(by, by)).into_iter().collect();
+                let new = self.move_to(to);
+                all.push(Do::Send(new));
+                all
             }
             Event::Button { button, pressed } => {
                 let held = self.buttons.iter().position(|b| *b == button);
@@ -163,6 +193,7 @@ impl Devices {
                 }
             }
             Event::Away => {
+                self.away = true;
                 self.keys.clear();
                 self.rest = (0.0, 0.0);
                 let up = std::mem::take(&mut self.buttons).into_iter();
@@ -170,7 +201,10 @@ impl Devices {
                 all.extend([Do::Send(Input::KeysAway), Do::Send(Input::PointerAway)]);
                 all
             }
-            Event::Back => send(self.pointer()),
+            Event::Back => {
+                self.away = false;
+                send(self.pointer())
+            }
             Event::Screen => vec![],
         }
     }
@@ -227,9 +261,14 @@ fn run() -> Result<()> {
     let send = |input: Input| channel.send(&encode(&input), &[]);
 
     let mut devices = Devices::default();
+    let answer_has = |key: &str| last.get(key).and_then(Value::bool) == Some(true);
     let last = |key: &str| last.get(key).and_then(Value::int);
     if let (Some(x), Some(y)) = (last("x"), last("y")) {
         devices.start_at(x as f64, y as f64);
+    }
+    if answer_has("holds") {
+        devices.holds = true;
+        send(Input::MovesPointer)?;
     }
     let mut memory: Option<Memory> = None;
     let mut own_pointer = !draw_pointer;
@@ -325,6 +364,12 @@ fn run() -> Result<()> {
                         offer(&console, own_pointer)?;
                     }
                 }
+                Show::Keep { number, area, by } => {
+                    let to = devices.keep(area, by);
+                    send(Input::Kept { number })?;
+                    to.map(send).transpose()?;
+                    is_moved = true;
+                }
                 // From before it knew that the card draws.
                 Show::Locks { on } => {
                     let is_on = |lock| on & lock != 0;
@@ -397,6 +442,9 @@ fn run() -> Result<()> {
                 bus.ready()?;
             }
             waiting.clear();
+        }
+        if is_moved {
+            continue;
         }
         let sources = console.sources()?;
         let mut waits = vec![Wait::read(bus.source()), Wait::read(&channel)];
@@ -472,11 +520,38 @@ mod tests {
     #[test]
     fn pointer_stays_on_the_screen() {
         let mut d = devices();
-        assert_eq!(d.event(Event::Move { x: 0.4, y: 0.0 }), []);
-        assert_eq!(d.event(Event::Move { x: 0.7, y: 0.0 }), [Do::Send(Input::Pointer { x: 401, y: 300 })]);
-        assert_eq!(d.event(Event::Move { x: 1e9, y: -1e9 }), [Do::Send(Input::Pointer { x: 800, y: 0 })]);
+        assert_eq!(d.event(Event::Move { x: 0.4, y: 0.0, raw: (0.0, 0.0) }), []);
+        assert_eq!(
+            d.event(Event::Move { x: 0.7, y: 0.0, raw: (0.0, 0.0) }),
+            [Do::Send(Input::Pointer { x: 401, y: 300 })]
+        );
+        assert_eq!(
+            d.event(Event::Move { x: 1e9, y: -1e9, raw: (0.0, 0.0) }),
+            [Do::Send(Input::Pointer { x: 800, y: 0 })]
+        );
         assert_eq!(d.event(Event::MoveTo { x: 0.5, y: 1.0 }), [Do::Send(Input::Pointer { x: 400, y: 600 })]);
         assert_eq!(d.arrange(Monitors::one(320, 200)), Input::Pointer { x: 319, y: 199 });
+    }
+
+    #[test]
+    fn stays_where_a_window_holds_it() {
+        let mut d = devices();
+        d.holds = true;
+        let motion = |x, y, raw_x, raw_y| Do::Send(Input::Motion(Motion { x, y, raw_x, raw_y }));
+        let at = |x, y| Input::Pointer { x, y };
+        let go = |x| Event::Move { x, y: 0.0, raw: (x / 2.0, 0.0) };
+        assert_eq!(d.event(go(2.0)), [motion(512, 0, 256, 0), Do::Send(at(402, 300))]);
+        // It doesn't move, but the mouse does.
+        assert_eq!(d.keep(Area { x: 402, y: 300, w: 1, h: 1 }, (0, 0)), Some(at(402, 300)));
+        assert_eq!(d.event(go(8.0)), [motion(2048, 0, 1024, 0)]);
+        assert_eq!(d.keep(Area { x: 390, y: 290, w: 20, h: 20 }, (-2, 0)), Some(at(400, 300)));
+        assert_eq!(d.event(go(100.0)), [motion(25600, 0, 12800, 0), Do::Send(at(409, 300))]);
+        assert_eq!(d.keep(Area::default(), (1, 1)), Some(at(410, 301)));
+        // From one place to another is a way, too.
+        assert_eq!(d.event(Event::MoveTo { x: 0.0, y: 0.0 }), [Do::Send(at(0, 0))]);
+        assert_eq!(d.event(Event::MoveTo { x: 0.01, y: 0.0 }), [motion(2048, 0, 2048, 0), Do::Send(at(8, 0))]);
+        d.event(Event::Away);
+        assert_eq!(d.keep(Area::default(), (1, 1)), None);
     }
 
     #[test]
@@ -485,9 +560,15 @@ mod tests {
         // The main one is on the right, and larger.
         let areas = [Area { x: 101, y: 0, w: 201, h: 201 }, Area { x: 0, y: 50, w: 101, h: 101 }];
         assert_eq!(d.arrange(Monitors::new(&areas)), Input::Pointer { x: 201, y: 100 });
-        assert_eq!(d.event(Event::Move { x: -150.5, y: 0.0 }), [Do::Send(Input::Pointer { x: 50, y: 100 })]);
+        assert_eq!(
+            d.event(Event::Move { x: -150.5, y: 0.0, raw: (0.0, 0.0) }),
+            [Do::Send(Input::Pointer { x: 50, y: 100 })]
+        );
         // Not where there is nothing, but on along the edge.
-        assert_eq!(d.event(Event::Move { x: 10.0, y: -99.0 }), [Do::Send(Input::Pointer { x: 60, y: 50 })]);
+        assert_eq!(
+            d.event(Event::Move { x: 10.0, y: -99.0, raw: (0.0, 0.0) }),
+            [Do::Send(Input::Pointer { x: 60, y: 50 })]
+        );
         assert_eq!(d.event(Event::MoveTo { x: 0.0, y: 1.0 }), [Do::Send(Input::Pointer { x: 101, y: 200 })]);
     }
 

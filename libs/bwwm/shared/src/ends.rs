@@ -5,7 +5,9 @@ use bwos::gpu::Layout;
 use bwos::{Access, Channel, Handle, Received, SharedMemory, Source};
 use interface::abi::Asked;
 use interface::wire::*;
-use interface::{Event, Kind, Order, Paste, Record, Shape, Slot, MAX_CURSOR, MAX_ICON, MAX_LENT, MAX_WINDOWS, VERSION};
+use interface::{
+    Area, Event, Hold, Kind, Order, Paste, Record, Shape, Slot, MAX_CURSOR, MAX_ICON, MAX_LENT, MAX_WINDOWS, VERSION,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind, Result};
 
@@ -50,7 +52,7 @@ impl Server {
             m.store(0, MAGIC);
             m.store(1, VERSION);
         }
-        events.store(KNOWS_AT, KNOWS_CLIPBOARD_TOOLS);
+        events.store(KNOWS_AT, KNOWS_HOLDING);
         events.restrict_writes()?;
         let (channel, theirs) = Channel::pair()?;
         let handles = vec![records.handle()?, events.handle()?, theirs.into_handle()];
@@ -78,7 +80,7 @@ impl Server {
         old.copy_out(0, &mut words);
         let events = SharedMemory::create(words.len() * 4)?;
         events.copy_in(0, &words);
-        events.store(KNOWS_AT, KNOWS_CLIPBOARD_TOOLS);
+        events.store(KNOWS_AT, KNOWS_HOLDING);
         events.restrict_writes()?;
         let channel = Channel::from_handle(channel);
         Ok(Server { records, events, channel, head: head as u32, unsent_wake: true, moved: true })
@@ -131,7 +133,10 @@ impl Server {
             return false;
         }
         if waiting >= EVENTS_BEHIND
-            && matches!(event, Event::PointerMove { .. } | Event::DragMove { .. } | Event::Dragging { .. })
+            && matches!(
+                event,
+                Event::PointerMove { .. } | Event::Motion { .. } | Event::DragMove { .. } | Event::Dragging { .. }
+            )
         {
             return true;
         }
@@ -427,10 +432,33 @@ impl Client {
 
     /// See the interface.
     pub fn watch_clipboard(&self) -> Result<bool> {
-        if self.events.load(KNOWS_AT) < KNOWS_CLIPBOARD_TOOLS {
+        self.ask_newer(KNOWS_CLIPBOARD_TOOLS, [WATCH_CLIPBOARD, 0, 0], &[])
+    }
+
+    /// Say something that only newer compositors know. False if this isn't one.
+    fn ask_newer(&self, knows: u32, [kind, id, arg]: [u32; 3], more: &[u32]) -> Result<bool> {
+        if self.events.load(KNOWS_AT) < knows {
             return Ok(false);
         }
-        self.channel.send(&request_bytes(WATCH_CLIPBOARD, 0, 0), &[]).map(|()| true)
+        let mut bytes = request_bytes(kind, id, arg);
+        bytes.extend(more.iter().flat_map(|w| w.to_le_bytes()));
+        self.channel.send(&bytes, &[]).map(|()| true)
+    }
+
+    /// See the interface.
+    pub fn watch_motion(&self, on: bool) -> Result<bool> {
+        self.ask_newer(KNOWS_HOLDING, [WATCH_MOTION, 0, on as u32], &[])
+    }
+
+    /// See the interface.
+    pub fn hold(&self, window: usize, hold: Option<Hold>, a: Area) -> Result<bool> {
+        let how = hold.map_or(0, |h| h as u32 + 1);
+        self.ask_newer(KNOWS_HOLDING, [HOLD, window as u32, how], &[a.x, a.y, a.w, a.h])
+    }
+
+    /// See the interface.
+    pub fn shift_pointer(&self, window: usize, x: i32, y: i32) -> Result<bool> {
+        self.ask_newer(KNOWS_HOLDING, [SHIFT_POINTER, window as u32, x as u32], &[y as u32])
     }
 
     /// Somebody who wants what this layer has offered. Look after each round of

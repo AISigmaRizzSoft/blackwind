@@ -26,6 +26,7 @@
 //! | Super+right drag | Resize by the nearest corner |
 mod debug;
 mod earlier;
+mod holding;
 mod keep;
 
 use crate::memory::Memory;
@@ -125,6 +126,10 @@ struct Layer {
     buffers: BTreeMap<u32, Rc<Memory>>,
     /// It has tools for the clipboard: see [`Request::WatchClipboard`].
     watches: bool,
+    /// See [`Request::WatchMotion`].
+    motion: bool,
+    /// See [`Request::Hold`].
+    holder: Option<holding::Holder>,
 }
 
 /// What an app has for one of its windows. A square, premultiplied.
@@ -367,6 +372,13 @@ pub struct Desktop {
     over: Option<Key>,
     selects: Option<(Key, Instant)>,
     pointer: (i32, i32),
+    /// The window that holds it.
+    holding: Option<Key>,
+    /// How far windows moved it since the last [`Desktop::take_shifted`].
+    shifted: (i32, i32),
+    /// For [`Desktop::point_at`]: where the device was, and how far the pointer is from there.
+    device: Option<(i32, i32)>,
+    ahead: (i32, i32),
     /// Where the pointer was when the button went down.
     pressed_at: (i32, i32),
     /// The window that believes the pointer is on it.
@@ -566,6 +578,8 @@ impl Desktop {
             gone: None,
             buffers: BTreeMap::new(),
             watches: false,
+            motion: false,
+            holder: None,
         };
         self.layers.insert(self.next_layer, layer);
         self.changed |= shell;
@@ -787,6 +801,9 @@ impl Desktop {
                     self.tell_offer(Kind::Selected, id);
                 }
             }
+            Request::WatchMotion { on } => layer.motion = on,
+            Request::Hold { window, hold } => self.set_holder(id, window, hold),
+            Request::ShiftPointer { window, by } => self.shift_pointer((id, window), by),
             Request::Paste { offer, format, to } => {
                 let kind = Kind::ALL.into_iter().find(|k| self.sees(id, *k, offer));
                 let from = kind.and_then(|k| Some((k, self.offers[k as usize].as_ref()?)));
@@ -1641,6 +1658,10 @@ impl Desktop {
         let exists = |k: &Key| self.windows.iter().any(|w| w.key == *k);
         self.grab = self.grab.filter(exists);
         self.hover = self.hover.filter(exists);
+        for (id, l) in &mut self.layers {
+            // Another window may get the same number.
+            l.holder.take_if(|h| !exists(&(*id, h.window)));
+        }
         if let Some(c) = &mut self.carry {
             c.over = c.over.filter(exists);
         }
@@ -2440,7 +2461,7 @@ impl Desktop {
     /// The window that gets to know about the pointer: the one that is holding on to
     /// it, or the one that it is on.
     fn target(&self) -> Option<Key> {
-        self.grab.or_else(|| self.under_pointer().filter(|(_, edges)| *edges == 0).map(|(k, _)| k))
+        self.grab.or(self.holding).or_else(|| self.under_pointer().filter(|(_, edges)| *edges == 0).map(|(k, _)| k))
     }
 
     /// The edges to resize a window by if the user presses a button now.
@@ -2539,6 +2560,7 @@ impl Desktop {
     pub fn move_pointer(&mut self, x: i32, y: i32) {
         self.active = Some(Instant::now());
         let from = self.pointer;
+        let (x, y) = self.reach((x, y));
         self.pointer = self.monitors.nearest(x, y);
         self.watch_shake((self.pointer.0 - from.0, self.pointer.1 - from.1));
         self.continue_drag();

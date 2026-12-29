@@ -1,0 +1,48 @@
+# A library that many games have, with the mouse. Needs Python and SDL 2.
+session: ../sessions/sdl.yaml
+steps:
+  - wait-window: X11
+  - wait-focus: Wayland
+  # Away from the title bar. It looks around, and the pointer stays where it is.
+  - move: [400, 300]
+  - pause: 200
+  - click: left
+  - wait-window: "Wayland looks: 0 0"
+  - pause: 200
+  - move: [410, 330]
+  - wait-window: "Wayland looks: 10 30"
+  - move: [790, 10]
+  - wait-window: "Wayland looks: 390 -290"
+  # Free again.
+  - click: left
+  - pause: 200
+  - move: [420, 320]
+  - wait-window: "Wayland free: 0 0, at 170 104"
+  # Stays in the window.
+  - click: left
+  - pause: 200
+  - move: [790, 590]
+  - wait-window: "Wayland stays: 129 95, at 299 199"
+  - close: "Wayland stays: 129 95, at 299 199"
+  - wait-focus: X11
+  # Away from the title bar. It looks around, and the pointer stays where it is.
+  - move: [400, 300]
+  - pause: 200
+  - click: left
+  - wait-window: "X11 looks: 0 0"
+  - pause: 200
+  - move: [410, 330]
+  - wait-window: "X11 looks: 10 30"
+  - move: [790, 10]
+  - wait-window: "X11 looks: 390 -290"
+  # Free again.
+  - click: left
+  - pause: 200
+  - move: [420, 320]
+  - wait-window: "X11 free: 0 0, at 170 87"
+  # Stays in the window.
+  - click: left
+  - pause: 200
+  - move: [790, 590]
+  - wait-window: "X11 stays: 129 112, at 299 199"
+  - close: "X11 stays: 129 112, at 299 199"

@@ -19,6 +19,7 @@ mod earlier;
 mod gpu;
 mod icon;
 mod output;
+mod pointer;
 mod positioner;
 mod presentation;
 mod seat;
@@ -80,6 +81,8 @@ struct State {
     outputs: output::Outputs,
     /// For apps to put windows of others in front.
     tokens: Vec<activation::Token>,
+    /// Apps that hold the pointer, or follow the mouse.
+    holding: pointer::Holding,
     /// For title bars, with their height.
     look: Option<(Look, i32)>,
     /// Frame callbacks of things that aren't in a window, such as cursors.
@@ -113,6 +116,7 @@ impl State {
             monitors,
             outputs: Default::default(),
             tokens: vec![],
+            holding: Default::default(),
             look: decoration::load(),
             later: vec![],
             started: Instant::now(),
@@ -167,6 +171,9 @@ impl State {
             Event::Presented { window, .. }
             | Event::PointerMove { window, .. }
             | Event::PointerLeave { window }
+            | Event::Motion { window, .. }
+            | Event::Holding { window, .. }
+            | Event::PointerShifted { window, .. }
             | Event::Button { window, .. }
             | Event::Scroll { window, .. }
             | Event::Key { window, .. }
@@ -190,6 +197,8 @@ impl State {
             Event::Presented { serial, .. } => self.presented(id, serial),
             Event::PointerMove { x, y, .. } => self.pointer_moved(id, x, y),
             Event::PointerLeave { .. } => self.pointer_left(),
+            Event::Motion { by, .. } => self.mouse_moved(by),
+            Event::Holding { on, .. } => self.now_holds(on),
             Event::Button { button, pressed, x, y, .. } => {
                 self.pointer_moved(id, x, y);
                 self.button(button, pressed);
@@ -336,6 +345,7 @@ fn run(name: &str, device: Option<&Path>, earlier: Option<Whole>) -> Result<()> 
     // Its apps include tools for the clipboard, which work without a window.
     // Said after an update too, since the version before may not have.
     session.state.compositor.watch_clipboard()?;
+    session.state.hold_again();
     // When the compositor surely shows nothing from before an update any more.
     let settled = Instant::now() + Duration::from_millis(100);
     loop {
@@ -380,6 +390,7 @@ fn turn(bus: &mut Bus, door: &Door, session: &mut Session, settled: Instant) -> 
     }
     display.dispatch_clients(state)?;
     state.draw_waiting();
+    state.update_holding();
     display.flush_clients()?;
     if let Some(e) = state.lost.take() {
         return Err(e);

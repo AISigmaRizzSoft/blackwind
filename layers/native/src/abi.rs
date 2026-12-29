@@ -62,6 +62,10 @@ macro_rules! display_functions {
         fn pointer_image[&mut](pixels: [u32], size: (u32, u32), hot: (u32, u32)) -> std::io::Result<()>;
         /// An icon for a window that was shown. See [`bwwm::Client::icon`].
         fn icon[&](window: u32, size: (u32, u32), pixels: [u32]) -> std::io::Result<bool>;
+        /// For games. See [`bwwm::Client`].
+        fn watch_motion[&](on: bool) -> std::io::Result<bool>;
+        fn hold[&](window: u32, hold: Option<bwwm::Hold>, area: bwwm::Area) -> std::io::Result<bool>;
+        fn shift_pointer[&](window: u32, x: i32, y: i32) -> std::io::Result<bool>;
         }
     };
 }
@@ -123,7 +127,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_native";
-    const MAJOR: u32 = 5;
+    const MAJOR: u32 = 6;
 }
 
 pub(crate) fn functions() -> &'static Functions {

@@ -36,10 +36,11 @@ pub enum Event {
         code: u32,
         pressed: bool,
     },
-    /// The mouse moved by this much.
+    /// The mouse moved by this much. Raw is without acceleration.
     Move {
         x: f64,
         y: f64,
+        raw: (f64, f64),
     },
     /// Something that points at places did, from 0 to 1 across a monitor.
     MoveTo {
@@ -865,7 +866,10 @@ fn translate(event: input::Event, to: &mut Vec<Event>) {
             to.push(Event::Key { code: e.key(), pressed: e.key_state() == KeyState::Pressed })
         }
         input::Event::Pointer(e) => match e {
-            PointerEvent::Motion(e) => to.push(Event::Move { x: e.dx(), y: e.dy() }),
+            PointerEvent::Motion(e) => {
+                let raw = (e.dx_unaccelerated(), e.dy_unaccelerated());
+                to.push(Event::Move { x: e.dx(), y: e.dy(), raw })
+            }
             PointerEvent::MotionAbsolute(e) => {
                 to.push(Event::MoveTo { x: e.absolute_x_transformed(1), y: e.absolute_y_transformed(1) })
             }

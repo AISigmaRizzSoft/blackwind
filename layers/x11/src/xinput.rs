@@ -8,6 +8,7 @@
 use crate::input::Grab;
 use crate::server::*;
 use bw_abi::keep;
+use bwwm::{Motion, FINE};
 use x11rb_protocol::protocol::xinput::*;
 use x11rb_protocol::protocol::xproto::{GrabStatus, KeyPressEvent as CoreEvent, NotifyMode as CoreMode};
 use x11rb_protocol::protocol::xproto::{NotifyDetail as Detail, Str, GE_GENERIC_EVENT};
@@ -44,6 +45,11 @@ fn fixed(v: i16) -> i32 {
 
 fn whole(v: i32) -> Fp3232 {
     Fp3232 { integral: v, frac: 0 }
+}
+
+/// From how the compositor counts what a mouse does.
+fn fine(v: i32) -> Fp3232 {
+    Fp3232 { integral: v.div_euclid(FINE), frac: (v.rem_euclid(FINE) as u32) * (u32::MAX / FINE as u32 + 1) }
 }
 
 /// The device that an event of this kind comes from. They have the same numbers
@@ -195,14 +201,14 @@ impl Server {
 
     /// The device itself did something, wherever the pointer is. That is for the
     /// app that the user is using, like everything else.
-    pub fn raw_input(&mut self, kind: u8, detail: u32, moved: (i32, i32)) {
+    pub fn raw_input(&mut self, kind: u8, detail: u32, moved: Motion) {
         let mut listeners = self.listeners(ROOT, kind + 11);
         listeners.retain(|c| self.is_used(*c));
         for c in listeners {
             let (deviceid, sourceid) = device(kind);
-            let (mask, values) = match kind {
-                6 => (vec![3], vec![whole(moved.0), whole(moved.1)]),
-                _ => (vec![0], vec![]),
+            let (mask, values, raw) = match kind {
+                6 => (vec![3], vec![fine(moved.x), fine(moved.y)], vec![fine(moved.raw_x), fine(moved.raw_y)]),
+                _ => (vec![0], vec![], vec![]),
             };
             let event = RawButtonPressEvent {
                 response_type: GE_GENERIC_EVENT,
@@ -216,8 +222,8 @@ impl Server {
                 sourceid,
                 flags: if self.input.emulated { EXTRA.into() } else { 0u32.into() },
                 valuator_mask: mask,
-                axisvalues: values.clone(),
-                axisvalues_raw: values,
+                axisvalues: values,
+                axisvalues_raw: raw,
             };
             self.long_event(c, event);
         }
@@ -252,22 +258,18 @@ impl Server {
             let labels = BUTTONS.map(|n| self.atom(n)).to_vec();
             let state = vec![(self.input.buttons as u32) >> 8 << 1];
             let mut all = vec![class(POINTER_SOURCE, DeviceClassData::Button(DeviceClassDataButton { state, labels }))];
-            let (at, wheel, screen) = (self.input.pointer, self.input.scrolled.total, self.screen);
-            let axes = [
-                ("Rel X", 0, screen.0 as i32, at.0),
-                ("Rel Y", 0, screen.1 as i32, at.1),
-                ("Rel Vert Scroll", -1, -1, wheel.1),
-                ("Rel Horiz Scroll", -1, -1, wheel.0),
-            ];
-            for (i, (label, min, max, value)) in axes.into_iter().enumerate() {
+            let (at, wheel) = (self.input.pointer, self.input.scrolled.total);
+            let axes = [("Rel X", at.0), ("Rel Y", at.1), ("Rel Vert Scroll", wheel.1), ("Rel Horiz Scroll", wheel.0)];
+            for (i, (label, value)) in axes.into_iter().enumerate() {
                 let valuator = DeviceClassDataValuator {
                     number: i as u16,
                     label: self.atom(label),
-                    min: whole(min),
-                    max: whole(max),
+                    min: whole(-1),
+                    max: whole(-1),
                     value: whole(value),
                     resolution: 1,
-                    mode: if i < 2 { ValuatorMode::ABSOLUTE } else { ValuatorMode::RELATIVE },
+                    // Like any mouse. Otherwise SDL takes raw motion for places.
+                    mode: ValuatorMode::RELATIVE,
                 };
                 all.push(class(POINTER_SOURCE, DeviceClassData::Valuator(valuator)));
             }
@@ -434,6 +436,7 @@ impl Server {
                     implicit: false,
                     xi: true,
                     cursor: r.cursor,
+                    confine: 0,
                 };
                 let keys = matches!(r.deviceid, KEYBOARD | KEYBOARD_SOURCE);
                 let status = self.start_grab(keys, grab);
@@ -459,6 +462,7 @@ impl Server {
                     implicit: false,
                     xi: true,
                     cursor: r.cursor,
+                    confine: 0,
                 };
                 let mut failed = vec![];
                 let keys = r.grab_type == GrabType::KEYCODE;
@@ -495,9 +499,13 @@ impl Server {
                 none[0] = 1;
                 self.reply_bytes(c, none);
             }
-            // Nothing is ever frozen, there is one pointer, and only the user
-            // moves it.
-            R::XinputXIAllowEvents(_) | R::XinputXISetClientPointer(_) | R::XinputXIWarpPointer(_) => {}
+            R::XinputXIWarpPointer(r) => {
+                Self::check_device(r.deviceid)?;
+                let from = (r.src_win, (r.src_x >> 16, r.src_y >> 16), (r.src_width.into(), r.src_height.into()));
+                return self.warp(c, from, r.dst_win, (r.dst_x >> 16, r.dst_y >> 16));
+            }
+            // Nothing is ever frozen, and there is one pointer.
+            R::XinputXIAllowEvents(_) | R::XinputXISetClientPointer(_) => {}
             // The devices aren't theirs to change.
             R::XinputXIChangeHierarchy(_) | R::XinputXIChangeProperty(_) | R::XinputXIDeleteProperty(_) => {
                 return Err(Fail(BAD_ACCESS, 0));

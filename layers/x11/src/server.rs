@@ -698,6 +698,7 @@ impl Server {
             }
             R::GrabKey(r) => self.grab_key(c, r),
             R::UngrabKey(r) => self.ungrab_key(c, r),
+            R::WarpPointer(r) => self.warp_pointer(c, r),
             R::QueryPointer(r) => self.query_pointer(c, r.window),
             R::GetMotionEvents(_) => {
                 self.reply(c, GetMotionEventsReply { sequence: 0, length: 0, events: vec![] });
@@ -979,7 +980,6 @@ impl Server {
             | R::AllowEvents(_)
             | R::GrabServer(_)
             | R::UngrabServer(_)
-            | R::WarpPointer(_)
             | R::SetFontPath(_)
             | R::InstallColormap(_)
             | R::UninstallColormap(_)

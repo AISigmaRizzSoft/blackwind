@@ -122,6 +122,9 @@ pub mod wire {
     /// With a handle, or without one to take the icon away.
     pub const ICON: u32 = 18;
     pub const WATCH_CLIPBOARD: u32 = 19;
+    pub const WATCH_MOTION: u32 = 20;
+    pub const HOLD: u32 = 21;
+    pub const SHIFT_POINTER: u32 = 22;
 
     /// Where the memory with the events says which of these the compositor knows. Older ones have 0 there, and would drop
     /// a layer for such a request.
@@ -129,6 +132,7 @@ pub mod wire {
     pub const KNOWS_ICONS: u32 = 1;
     /// Each knows all before it.
     pub const KNOWS_CLIPBOARD_TOOLS: u32 = 2;
+    pub const KNOWS_HOLDING: u32 = 3;
 
     pub fn words(bytes: &[u8]) -> Vec<u32> {
         bytes.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
@@ -266,6 +270,37 @@ impl Shape {
         }
     }
 }
+
+/// How a window [holds](Request::Hold) the pointer.
+#[stabby::stabby]
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// It stays in the area.
+    Inside,
+    /// It doesn't move at all, once it is in the area.
+    Still,
+}
+
+impl Hold {
+    #[doc(hidden)]
+    pub const ALL: [Hold; 2] = [Hold::Inside, Hold::Still];
+}
+
+/// How far a mouse has moved, in parts of a pixel of which there are [`FINE`].
+#[stabby::stabby]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Motion {
+    /// With acceleration, like the pointer.
+    pub x: i32,
+    pub y: i32,
+    /// Without, as the device said it.
+    pub raw_x: i32,
+    pub raw_y: i32,
+}
+
+/// A pixel has this many parts in a [`Motion`].
+pub const FINE: i32 = 256;
 
 /// Largest side of a picture for the pointer.
 pub const MAX_CURSOR: u32 = 128;
@@ -405,6 +440,23 @@ pub enum Event {
     },
     PointerLeave {
         window: u32,
+    },
+    /// A mouse was moved while the pointer is on this window, even if the pointer can't move. Comes before
+    /// [`Event::PointerMove`], and only to layers that [asked](Request::WatchMotion).
+    Motion {
+        window: u32,
+        by: Motion,
+    },
+    /// The window holds the pointer now, or doesn't any more. It may again later. See [`Request::Hold`].
+    Holding {
+        window: u32,
+        on: bool,
+    },
+    /// The answer to [`Request::ShiftPointer`]: how far the pointer went. What comes after this counts from there.
+    PointerShifted {
+        window: u32,
+        x: i32,
+        y: i32,
     },
     /// Button 1 is left, 2 middle, 3 right.
     Button {
@@ -609,6 +661,9 @@ impl Event {
             Event::Screenshot => [34, 0, 0, 0, 0, 0],
             Event::Locked { locked } => [31, 0, locked as u32, 0, 0, 0],
             Event::Locks { on } => [33, 0, on, 0, 0, 0],
+            Event::Motion { window, by } => [35, window, by.x as u32, by.y as u32, by.raw_x as u32, by.raw_y as u32],
+            Event::Holding { window, on } => [36, window, on as u32, 0, 0, 0],
+            Event::PointerShifted { window, x, y } => [37, window, x as u32, y as u32, 0, 0],
             Event::Monitor { number, count, id, area: a } => [30, number << 16 | count, a.x, a.y, a.w << 16 | a.h, id],
         }
     }
@@ -653,6 +708,12 @@ impl Event {
             33 => Event::Locks { on: a },
             32 => Event::Terminal,
             34 => Event::Screenshot,
+            35 => {
+                let [x, y, raw_x, raw_y] = [a, b, c, d].map(|v| v as i32);
+                Event::Motion { window, by: Motion { x, y, raw_x, raw_y } }
+            }
+            36 => Event::Holding { window, on: a != 0 },
+            37 => Event::PointerShifted { window, x: a as i32, y: b as i32 },
             _ => return None,
         })
     }
@@ -875,6 +936,25 @@ pub enum Request {
     /// and may paste, replace and clear that while other apps are in use. Not what is dragged, and nothing is pasted
     /// while the screen is locked.
     WatchClipboard,
+    /// Whether the layer wants each [`Event::Motion`].
+    WatchMotion {
+        on: bool,
+    },
+    /// Keep the pointer in this part of a window's pixels. That begins once the window has the keyboard and the pointer
+    /// is there, and [ends](Event::Holding) whenever something else gets the keyboard, so that the user can always get
+    /// out. Each layer can have one of these. None ends it.
+    Hold {
+        window: u32,
+        hold: Option<(Hold, Area)>,
+    },
+    /// Move the pointer this far, which has to be from and to a place on this window, and only while its app has the
+    /// keyboard. The answer is [`Event::PointerShifted`] in any case.
+    ///
+    /// This isn't about a place, since the user may have moved it meanwhile.
+    ShiftPointer {
+        window: u32,
+        by: (i32, i32),
+    },
 }
 
 /// Somebody wants what this layer has offered.
@@ -919,6 +999,17 @@ impl Request {
             (ORDER, None) => Request::Order { window: id, order: Order::unpack(arg) },
             (ICON, memory) => Request::Icon { window: id, icon: memory.map(|m| (arg, m)) },
             (WATCH_CLIPBOARD, None) => Request::WatchClipboard,
+            (WATCH_MOTION, None) => Request::WatchMotion { on: arg != 0 },
+            (HOLD, None) if arg == 0 => Request::Hold { window: id, hold: None },
+            (HOLD, None) => {
+                let hold = *Hold::ALL.get(arg as usize - 1).ok_or_else(bad)?;
+                let [x, y, w, h] = words(text)[..].try_into().map_err(|_| bad())?;
+                Request::Hold { window: id, hold: Some((hold, Area { x, y, w, h })) }
+            }
+            (SHIFT_POINTER, None) => {
+                let [y] = words(text)[..].try_into().map_err(|_| bad())?;
+                Request::ShiftPointer { window: id, by: (arg as i32, y as i32) }
+            }
             _ => return Err(bad()),
         })
     }
@@ -1000,6 +1091,15 @@ impl Keep for Record {
 }
 
 bw_abi::keep!(struct Area { x, y, w, h });
+
+impl Keep for Hold {
+    fn write(&self, out: &mut Out) -> State {
+        (*self as u32).write(out)
+    }
+    fn read(state: &State, from: &mut In) -> std::result::Result<Self, String> {
+        Hold::ALL.get(usize::read(state, from)?).copied().ok_or("not a way to hold the pointer".into())
+    }
+}
 
 impl Keep for Shape {
     fn write(&self, out: &mut Out) -> State {

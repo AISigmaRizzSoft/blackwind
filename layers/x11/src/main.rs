@@ -30,6 +30,7 @@ mod selection;
 mod server;
 mod surface;
 mod sync;
+mod warp;
 mod window;
 mod xinput;
 mod xinput1;
@@ -81,7 +82,10 @@ impl Server {
             | Event::Switch { .. }
             | Event::Terminal
             | Event::Screenshot
-            | Event::Launcher => return,
+            | Event::Launcher
+            | Event::Holding { .. } => return,
+            Event::Motion { by, .. } => return self.mouse_moved(by),
+            Event::PointerShifted { .. } => return self.input.asked.done(),
             Event::Presented { .. } | Event::Removed { .. } | Event::Settled { .. } => return,
             Event::Direct { direct } => return self.set_direct(direct),
             Event::Locks { on } => return self.set_locks(on),
@@ -273,6 +277,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
     let (mut bus, mut listener, mut server) = match earlier {
         Some(mut w) => {
             w.server.resume(&w.framed);
+            w.server.hold_again();
             w.bus.took_over(&w.call)?;
             (w.bus, w.listener, w.server)
         }
@@ -311,6 +316,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
             server.end(id, None);
         }
         server.draw_tops();
+        server.update_hold();
         server.give_back();
         server.show_pointer();
         if let Some(e) = server.lost.take() {

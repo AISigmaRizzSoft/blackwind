@@ -1,0 +1,17 @@
+# For holding-wayland.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x400"]
+    essential: true
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [compositor]
+    grants: [layer]
+  screen:
+    run: bw-test-holding-wayland
+    after: [wayland]
+    grants: [screen, debug]
+    env: {WAYLAND_DISPLAY: blackwind-0}

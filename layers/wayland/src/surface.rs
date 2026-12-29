@@ -93,7 +93,7 @@ fn outside(rect: Rect, cut: Rect) -> Vec<Rect> {
 /// Bounds of an ordered add/subtract region, clipped to the surface content.
 /// If a hostile region fragments into too many pieces, return a conservative
 /// positive-rectangle bound rather than spend unbounded time or memory.
-fn region_bounds(region: &Region, clip: Rect) -> Option<Rect> {
+pub fn region_bounds(region: &Region, clip: Rect) -> Option<Rect> {
     let mut effective = Vec::<Rect>::new();
     for (add, rect) in region {
         let Some(rect) = rect.overlap(&clip) else { continue };
@@ -604,6 +604,7 @@ impl State {
     }
 
     fn commit(&mut self, id: Id) {
+        self.constraints_committed(id);
         let Some(s) = self.surfaces.get_mut(&id) else { return };
         let mut changes = std::mem::take(&mut s.pending);
         let (scale, transform, view) = (s.next_scale, s.next_transform, s.next_view);
@@ -777,6 +778,7 @@ impl State {
             }
         }
         self.surface_gone(id);
+        self.constraints_gone(id);
     }
 }
 

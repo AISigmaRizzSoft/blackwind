@@ -113,6 +113,17 @@ fn offers() {
     assert!(matches!(s.next_request().unwrap(), Some(Request::Icon { window: 3, icon: None })));
     assert!(c.watch_clipboard().unwrap());
     assert!(matches!(s.next_request().unwrap(), Some(Request::WatchClipboard)));
+    assert!(c.watch_motion(true).unwrap());
+    assert!(matches!(s.next_request().unwrap(), Some(Request::WatchMotion { on: true })));
+    let area = Area { x: 1, y: 2, w: 3, h: 4 };
+    for hold in [None, Some(Hold::Inside), Some(Hold::Still)] {
+        assert!(c.hold(5, hold, area).unwrap());
+        assert!(
+            matches!(s.next_request().unwrap(), Some(Request::Hold { window: 5, hold: h }) if h == hold.map(|h| (h, area)))
+        );
+    }
+    assert!(c.shift_pointer(5, -6, 7).unwrap());
+    assert!(matches!(s.next_request().unwrap(), Some(Request::ShiftPointer { window: 5, by: (-6, 7) })));
 }
 
 #[test]

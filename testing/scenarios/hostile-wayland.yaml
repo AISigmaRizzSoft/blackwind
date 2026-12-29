@@ -1,6 +1,13 @@
 # Apps that send nonsense must not affect other apps.
 session: ../sessions/hostile-wayland.yaml
 steps:
+  # Some of them want to hold the pointer, or to know what the mouse does.
+  - move: [300, 200]
+  - move: [340, 180]
+  - move: [200, 120]
+  - move: [320, 210]
+  - move: [280, 190]
+  - move: [420, 260]
   - wait-program: {name: rogue-1, state: exited, code: 0}
   - wait-program: {name: rogue-2, state: exited, code: 0}
   - wait-program: {name: rogue-3, state: exited, code: 0}

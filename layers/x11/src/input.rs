@@ -6,8 +6,10 @@
 use crate::cursor::Cursor;
 use crate::keymap::Keymap;
 use crate::server::*;
+use crate::warp::Asked;
 use crate::xinput::Wheel;
 use bw_abi::{keep, In, Keep, Out, State};
+use bwwm::Motion;
 use std::io::Result;
 use std::time::{Duration, Instant};
 use x11rb_protocol::protocol::xproto::*;
@@ -63,12 +65,14 @@ pub struct Input {
     pub repeating: bool,
     /// The compositor wants popups to go.
     pub dismiss: bool,
+    pub asked: Asked,
 }
 
 keep!(
     struct Input {
         keymap, focus, active, pointer, over, inside, buttons, down, pointer_grab, keyboard_grab, button_grabs,
-        key_grabs, held, wheel, grab_cursor, scrolled, emulated, repeating, dismiss
+        key_grabs, held, wheel, grab_cursor, scrolled, emulated, repeating, dismiss,
+        asked = Asked::default()
     }
 );
 
@@ -87,9 +91,11 @@ pub struct Grab {
     pub xi: bool,
     /// What the pointer looks like meanwhile, if not zero.
     pub cursor: u32,
+    /// The window that the pointer should stay in, if not zero.
+    pub confine: u32,
 }
 
-keep!(struct Grab { client, window, owner_events, mask, until_up, implicit, xi, cursor });
+keep!(struct Grab { client, window, owner_events, mask, until_up, implicit, xi, cursor, confine = 0 });
 
 #[derive(Clone, Copy)]
 struct Waiting {
@@ -123,6 +129,7 @@ impl Input {
             emulated: false,
             repeating: false,
             dismiss: false,
+            asked: Asked::default(),
         })
     }
 
@@ -284,7 +291,7 @@ impl Server {
             false => w.masks.get(&client).copied().unwrap_or(0),
         };
         let owner_events = !xi && mask & u32::from(EventMask::OWNER_GRAB_BUTTON) != 0;
-        Grab { client, window, owner_events, mask, until_up: Some(0), implicit: true, xi, cursor: 0 }
+        Grab { client, window, owner_events, mask, until_up: Some(0), implicit: true, xi, cursor: 0, confine: 0 }
     }
 
     // The pointer.
@@ -378,7 +385,6 @@ impl Server {
 
     pub fn pointer_moved(&mut self, top: Option<u32>, x: i32, y: i32) {
         let same = self.input.pointer == (x, y) && self.input.over == top;
-        let moved = (x - self.input.pointer.0, y - self.input.pointer.1);
         self.input.over = top;
         if top.is_some() {
             self.input.pointer = (x, y);
@@ -393,7 +399,6 @@ impl Server {
             // without this the first turn would do nothing.
             self.tell_scrolled((true, true));
         }
-        self.raw_input(MOTION_NOTIFY_EVENT, 0, moved);
         let (state, source) = (self.input.state(), self.input.inside);
         let buttons = (state & 0x1f00) as u32;
         let mask = u32::from(EventMask::POINTER_MOTION)
@@ -414,7 +419,7 @@ impl Server {
             self.input.buttons |= bit;
             let e = self.input_event(BUTTON_PRESS_EVENT, button, source, source, time, state);
             let mask = u32::from(EventMask::BUTTON_PRESS);
-            self.raw_input(BUTTON_PRESS_EVENT, button as u32, (0, 0));
+            self.raw_input(BUTTON_PRESS_EVENT, button as u32, Motion::default());
             if self.input.pointer_grab.is_none() {
                 if let Some(g) = self.find_waiting(false, source, button, state) {
                     self.start_pointer_grab(Grab { until_up: Some(0), ..g });
@@ -427,7 +432,7 @@ impl Server {
             }
         } else {
             self.input.buttons &= !bit;
-            self.raw_input(BUTTON_RELEASE_EVENT, button as u32, (0, 0));
+            self.raw_input(BUTTON_RELEASE_EVENT, button as u32, Motion::default());
             let e = self.input_event(BUTTON_RELEASE_EVENT, button, source, source, time, state);
             let mask = u32::from(EventMask::BUTTON_RELEASE);
             match self.input.pointer_grab {
@@ -559,7 +564,7 @@ impl Server {
         }
         self.set_down(code, pressed);
         // Events have the modifiers from before.
-        self.raw_input(if pressed { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT }, code as u32, (0, 0));
+        self.raw_input(if pressed { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT }, code as u32, Motion::default());
         self.deliver_key(code, pressed);
         self.update_keymap(code, pressed);
         if pressed {
@@ -785,7 +790,13 @@ impl Server {
 
     pub fn grab_pointer(&mut self, c: u32, r: GrabPointerRequest) -> Res {
         self.window(r.grab_window)?;
-        let status = self.may_grab(c, r.grab_window, self.input.pointer_grab);
+        let mut status = self.may_grab(c, r.grab_window, self.input.pointer_grab);
+        if r.confine_to != 0 {
+            self.window(r.confine_to)?;
+            if status == GrabStatus::SUCCESS && !self.is_visible(r.confine_to) {
+                status = GrabStatus::NOT_VIEWABLE;
+            }
+        }
         if status == GrabStatus::SUCCESS {
             let (mask, owner_events) = (r.event_mask.into(), r.owner_events);
             let grab = Grab {
@@ -797,6 +808,7 @@ impl Server {
                 implicit: false,
                 xi: false,
                 cursor: r.cursor,
+                confine: r.confine_to,
             };
             self.start_pointer_grab(grab);
         }
@@ -833,6 +845,7 @@ impl Server {
                 implicit: false,
                 xi: false,
                 cursor: 0,
+                confine: 0,
             };
             self.start_keyboard_grab(grab);
         }
@@ -874,6 +887,9 @@ impl Server {
 
     pub fn grab_button(&mut self, client: u32, r: GrabButtonRequest) -> Res {
         self.window(r.grab_window)?;
+        if r.confine_to != 0 {
+            self.window(r.confine_to)?;
+        }
         let (mask, owner_events) = (r.event_mask.into(), r.owner_events);
         let grab = Grab {
             client,
@@ -884,6 +900,7 @@ impl Server {
             implicit: false,
             xi: false,
             cursor: r.cursor,
+            confine: r.confine_to,
         };
         self.add_waiting(false, Waiting { grab, detail: r.button.into(), modifiers: r.modifiers.into() })
     }
@@ -900,6 +917,7 @@ impl Server {
             implicit: false,
             xi: false,
             cursor: 0,
+            confine: 0,
         };
         self.add_waiting(true, Waiting { grab, detail: r.key, modifiers: r.modifiers.into() })
     }

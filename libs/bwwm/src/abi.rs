@@ -4,7 +4,7 @@ use crate::changes::{ChangeFunctions, Changes};
 use crate::output::{Pack, Picture, Show, Words};
 use crate::scene::CardFunctions;
 use crate::wire::RECORD;
-use crate::{Area, Client, Event, Inlay, Kind, Order, Paste, Record, Server, Shape, Shell, Slot};
+use crate::{Area, Client, Event, Hold, Inlay, Kind, Order, Paste, Record, Server, Shape, Shell, Slot};
 use bw_abi::{Kept, Outcome, Wired};
 use bwos::paint::Place;
 use bwos::Handle;
@@ -88,6 +88,12 @@ macro_rules! client_functions {
         /// See [`Request::WatchClipboard`](crate::Request::WatchClipboard). False if the compositor is an older one that
         /// doesn't know it.
         fn watch_clipboard[&]() -> std::io::Result<bool>;
+        /// See [`Request::WatchMotion`](crate::Request::WatchMotion). False as before, and here also for the next two.
+        fn watch_motion[&](on: bool) -> std::io::Result<bool>;
+        /// See [`Request::Hold`](crate::Request::Hold).
+        fn hold[&](window: usize, hold: Option<$crate::Hold>, area: $crate::Area) -> std::io::Result<bool>;
+        /// See [`Request::ShiftPointer`](crate::Request::ShiftPointer).
+        fn shift_pointer[&](window: usize, x: i32, y: i32) -> std::io::Result<bool>;
         /// Somebody who wants what this layer has offered. Look after each round of
         /// events.
         fn next_paste[&mut]() -> Option<$crate::Paste>;
@@ -123,7 +129,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bwwm";
-    const MAJOR: u32 = 10;
+    const MAJOR: u32 = 11;
 }
 
 pub const SERVER_HANDLES: usize = 3;
@@ -168,8 +174,8 @@ impl Asked {
     }
 }
 
-bw_abi::as_they_are!(Area Asked Inlay Kind Shape Shell);
-bw_abi::lent_as_copies!(Area Changes Event Inlay Kind Order Shape Shell Show);
+bw_abi::as_they_are!(Area Asked Hold Inlay Kind Shape Shell);
+bw_abi::lent_as_copies!(Area Changes Event Hold Inlay Kind Order Shape Shell Show);
 impl bw_abi::Flat for Area {}
 impl bw_abi::Flat for Picture {}
 

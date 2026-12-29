@@ -30,6 +30,11 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+    zwp_locked_pointer_v1::ZwpLockedPointerV1,
+    zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+};
 use wayland_protocols::wp::presentation_time::client::{
     wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
 };
@@ -38,6 +43,9 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
     zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
     zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1::ZwpRelativePointerV1,
 };
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
@@ -150,6 +158,8 @@ ignore!(ZwpPrimarySelectionOfferV1, ZwpPrimarySelectionSourceV1);
 ignore!(WpFractionalScaleManagerV1, WpFractionalScaleV1, WpPresentation, WpPresentationFeedback);
 ignore!(WpSinglePixelBufferManagerV1, WpViewport, WpViewporter, XdgActivationV1, XdgActivationTokenV1);
 ignore!(ZxdgDecorationManagerV1, ZxdgToplevelDecorationV1);
+ignore!(ZwpRelativePointerManagerV1, ZwpRelativePointerV1, ZwpPointerConstraintsV1, ZwpLockedPointerV1);
+ignore!(ZwpConfinedPointerV1);
 ignore!(XdgPopup, XdgPositioner, XdgToplevel, XdgWmBase);
 
 /// Returns how many requests it got through before it was thrown out.
@@ -171,6 +181,9 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let scales: WpFractionalScaleManagerV1 = globals.bind(&q, 1..=1, ())?;
     let presentation: WpPresentation = globals.bind(&q, 1..=2, ())?;
     let activation: XdgActivationV1 = globals.bind(&q, 1..=1, ())?;
+    let relative: ZwpRelativePointerManagerV1 = globals.bind(&q, 1..=1, ())?;
+    let constraints: ZwpPointerConstraintsV1 = globals.bind(&q, 1..=1, ())?;
+    let (mut locks, mut confined): (Vec<ZwpLockedPointerV1>, Vec<ZwpConfinedPointerV1>) = (vec![], vec![]);
     // Not there without fonts.
     let decorations: Option<ZxdgDecorationManagerV1> = globals.bind(&q, 1..=2, ()).ok();
     let mut decorated: Vec<ZxdgToplevelDecorationV1> = vec![];
@@ -195,7 +208,7 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let careless = [3, 40, 400, 4000][r.below(4)];
     for n in 0..3000 {
         let slip = r.below(careless) == 0;
-        match r.below(44) {
+        match r.below(47) {
             0 | 1 => surfaces.push(compositor.create_surface(&q, ())),
             2 | 3 => {
                 // The usual way to a window.
@@ -432,6 +445,39 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
                         d.destroy();
                         decorated.retain(|o| *o != d);
                     }
+                }
+            }
+            44 => {
+                let Some(s) = r.pick(&surfaces) else { continue };
+                if !slip {
+                    locks.drain(..).for_each(|l| l.destroy());
+                    confined.drain(..).for_each(|c| c.destroy());
+                }
+                let region = compositor.create_region(&q, ());
+                let mut n = || if slip { r.number() } else { r.below(300) as i32 };
+                region.add(n(), n(), n(), n());
+                let (region, lifetime) =
+                    ((r.below(2) > 0).then_some(&region), [Lifetime::Oneshot, Lifetime::Persistent][r.below(2)]);
+                match r.below(3) {
+                    0 => locks.push(constraints.lock_pointer(&s, &pointer, region, lifetime, &q, ())),
+                    1 => confined.push(constraints.confine_pointer(&s, &pointer, region, lifetime, &q, ())),
+                    _ => relative.get_relative_pointer(&pointer, &q, ()).destroy(),
+                }
+            }
+            45 | 46 => {
+                let mut n = || r.number();
+                let region = compositor.create_region(&q, ());
+                region.add(n(), n(), n(), n());
+                let hint = (n() as f64, n() as f64);
+                if let Some(l) = r.pick(&locks) {
+                    l.set_cursor_position_hint(hint.0, hint.1);
+                    l.set_region(Some(&region));
+                }
+                if let Some(c) = r.pick(&confined) {
+                    c.set_region((r.below(2) > 0).then_some(&region));
+                }
+                if let Some(s) = r.pick(&surfaces) {
+                    s.commit();
                 }
             }
             26 | 27 => drop(queue.roundtrip(&mut Quiet).map_err(|_| n)),

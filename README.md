@@ -165,6 +165,8 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | Print Screen | Take a [screenshot](#screenshots) |
 | Super+left drag, Super+right drag | Move, resize |
 
+Games may keep the pointer to themselves while they have the keyboard. Super and Alt+Tab get you out.
+
 A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop, `screenshot`
 to take pictures of the screen, `apps` to offer apps for the launcher, `screen` to show the screen and send input,
 `lock` to unlock the screen, `debug` to watch and control the session. A program with a `launcher`

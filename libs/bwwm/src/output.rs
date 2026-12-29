@@ -11,7 +11,7 @@
 //! which window's memory goes where. That memory belongs to other programs, which
 //! draw their next picture only after [`Input::Shown`], or [`Input::Seen`] for the
 //! monitor that shows most of their window.
-use crate::Area;
+use crate::{Area, Motion};
 use bwos::{Channel, Handle, Received};
 use std::io::{Error, ErrorKind, Result};
 
@@ -71,6 +71,13 @@ pub enum Show {
         height: u32,
         /// The point in it that points.
         hot: (u32, u32),
+    },
+    /// Only for programs that [move the pointer](Input::MovesPointer). From now on it stays in this area, if that has a
+    /// size. First of all it moves this far, from wherever the user has it by now. The answer is [`Input::Kept`].
+    Keep {
+        number: u32,
+        area: Area,
+        by: (i32, i32),
     },
     /// What to show now, with this many [`Picture`]s in the same message.
     Scene {
@@ -184,6 +191,16 @@ pub enum Input {
         count: u32,
         area: Area,
     },
+    /// The program decides itself where the pointer goes when a mouse moves, and says [`Input::Motion`] first. So it
+    /// can do what [`Show::Keep`] says. Others only know where the pointer is. Only for compositors that say in their
+    /// answer to `connect-screen` that they know this, with `holds`.
+    MovesPointer,
+    /// What a mouse did, even if the pointer didn't move.
+    Motion(Motion),
+    /// It did what [`Show::Keep`] with this number says, and places of the pointer from now on count from there.
+    Kept {
+        number: u32,
+    },
 }
 
 #[doc(hidden)]
@@ -206,11 +223,14 @@ impl Pack for Show {
             Show::Scene { number, pictures } => [5, number, pictures, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             Show::Lent { number, layout: [a, b, c, d] } => [6, number, a, b, c, d, 0, 0, 0, 0, 0, 0],
             Show::Locks { on } => [9, on, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            Show::Keep { number, area: a, by } => {
+                [10, number, a.x, a.y, a.w, a.h, by.0 as u32, by.1 as u32, 0, 0, 0, 0]
+            }
             Show::Read { number } => [7, number, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         }
     }
 
-    fn unpack([kind, a, b, c, d, e, ..]: Words) -> Option<Show> {
+    fn unpack([kind, a, b, c, d, e, f, g, ..]: Words) -> Option<Show> {
         Some(match kind {
             1 => Show::Memory { number: a, width: b, height: c },
             2 => Show::Frame { memory: a, frame: b },
@@ -220,6 +240,7 @@ impl Pack for Show {
             6 => Show::Lent { number: a, layout: [b, c, d, e] },
             7 => Show::Read { number: a },
             9 => Show::Locks { on: a },
+            10 => Show::Keep { number: a, area: Area { x: b, y: c, w: d, h: e }, by: (f as i32, g as i32) },
             8 => Show::Pointer { width: a, height: b, hot: (c, d) },
             _ => return None,
         })
@@ -245,6 +266,9 @@ impl Pack for Input {
         if let Input::Monitor { id, number, count, area } = *self {
             return [14, number, count, area.x, area.y, area.w, area.h, id, 0, 0, 0, 0];
         }
+        if let Input::Motion(m) = *self {
+            return [16, m.x as u32, m.y as u32, m.raw_x as u32, m.raw_y as u32, 0, 0, 0, 0, 0, 0, 0];
+        }
         let (kind, a, b) = match *self {
             Input::Done { memory, frame } => (1, memory, frame),
             Input::Size { width, height } => (2, width, height),
@@ -259,7 +283,9 @@ impl Pack for Input {
             Input::OwnPointer { largest } => (11, largest, 0),
             Input::Taken { scene } => (12, scene, 0),
             Input::Seen { monitor, scene } => (13, monitor, scene),
-            Input::Monitor { .. } => unreachable!("it was packed above"),
+            Input::MovesPointer => (15, 0, 0),
+            Input::Kept { number } => (17, number, 0),
+            Input::Monitor { .. } | Input::Motion(_) => unreachable!("it was packed above"),
         };
         [kind, a, b, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     }
@@ -280,6 +306,9 @@ impl Pack for Input {
             12 => Input::Taken { scene: a },
             13 => Input::Seen { monitor: a, scene: b },
             14 => Input::Monitor { id, number: a, count: b, area: Area { x, y, w, h } },
+            15 => Input::MovesPointer,
+            16 => Input::Motion(Motion { x: a as i32, y: b as i32, raw_x: x as i32, raw_y: y as i32 }),
+            17 => Input::Kept { number: a },
             _ => return None,
         })
     }
@@ -350,6 +379,9 @@ mod tests {
             Input::OwnPointer { largest: 64 },
             Input::Taken { scene: 5 },
             Input::Seen { monitor: 1, scene: 5 },
+            Input::MovesPointer,
+            Input::Motion(Motion { x: 1, y: -2, raw_x: 3, raw_y: -4 }),
+            Input::Kept { number: 6 },
             Input::Monitor { id: 9, number: 1, count: 2, area: Area { x: 3, y: 4, w: 5, h: 6 } },
         ];
         for i in input {
@@ -363,6 +395,7 @@ mod tests {
             Show::Forget { number: 4 },
             Show::Lent { number: 4, layout: [5, 6, 7, 8] },
             Show::Read { number: 9 },
+            Show::Keep { number: 1, area: Area { x: 2, y: 3, w: 4, h: 5 }, by: (-6, 7) },
             Show::Pointer { width: 5, height: 6, hot: (7, 8) },
         ];
         for s in show {

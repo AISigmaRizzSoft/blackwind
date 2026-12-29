@@ -342,6 +342,7 @@ impl State {
         if let Some((_, shows)) = self.slots.get_mut(&slot) {
             *shows = None;
         }
+        self.slot_gone(slot);
         let r = self.compositor.remove(slot as usize);
         self.sent(r);
         for n in old {

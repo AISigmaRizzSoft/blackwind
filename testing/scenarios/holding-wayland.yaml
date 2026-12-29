@@ -1,0 +1,5 @@
+# A Wayland app that keeps the pointer to itself. The program checks all of it.
+session: ../sessions/holding-wayland.yaml
+steps:
+  - wait-program: {name: screen, state: exited, code: 0}
+  - wait-program: {name: wayland, state: ready}

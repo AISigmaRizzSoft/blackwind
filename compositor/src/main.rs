@@ -12,7 +12,8 @@
 //! - `connect-layer` (needs `layer`): returns the handles for `bwwm::Client`. With
 //!   the `shell` grant too, the layer may place panels and hears about windows.
 //! - `connect-screen` (needs `screen`): returns a channel as in [`bwwm::output`], and where the pointer is, `x` and `y`,
-//!   if it was used before. One program at a time can have it.
+//!   if it was used before. `holds` says that it knows [`bwwm::output::Input::MovesPointer`]. One program at a time can
+//!   have it.
 //! - `windows`, `thumbnail {id, width, height}`, `icon {id}`, `control {id, action}` (need
 //!   `shell` or `debug`): list windows from back to front, look at one, and
 //!   `activate`, `minimize`, `maximize` or `close` it, or `float` a tile, or not. A window's `icon` in the list is
@@ -87,8 +88,8 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         let (new, handle) = Output::new(screen, desktop.monitors()).map_err(|e| e.to_string())?;
         *output = Some(new);
         let body = match desktop.last_pointer() {
-            Some((x, y)) => map([("x", i64::from(x).into()), ("y", i64::from(y).into())]),
-            None => map([]),
+            Some((x, y)) => map([("holds", true.into()), ("x", i64::from(x).into()), ("y", i64::from(y).into())]),
+            None => map([("holds", true.into())]),
         };
         return Ok((body, vec![handle]));
     }
@@ -254,7 +255,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
                 tiling: on("tiling")?,
             };
         }
-        "pointer" => desktop.move_pointer(int("x")?, int("y")?),
+        "pointer" => desktop.point_at(int("x")?, int("y")?, false),
         "button" => match unsigned("button")? {
             b @ 1..=3 => desktop.press_button(b, pressed()?),
             _ => return Err("button must be 1, 2 or 3".into()),
@@ -400,6 +401,7 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
         desktop.watch_idle();
         // Before drawing, so that nothing shows where it doesn't stay.
         desktop.arrange();
+        desktop.watch_holding();
         // Pace drawing like a real display would.
         let pace = |o: &Option<Output>| o.as_ref().map_or(FRAME, Output::pace);
         let is_due = |d: &Desktop, o: &Option<Output>| match o {
@@ -410,9 +412,11 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
         if let Some(o) = &mut output {
             o.go_on(&mut desktop);
         }
-        if let Some(Err(e)) =
-            output.as_mut().map(|o| o.tell_pointer(&desktop, &mut screen).and_then(|_| o.tell_locks(desktop.locks())))
-        {
+        if let Some(Err(e)) = output.as_mut().map(|o| {
+            o.tell_pointer(&desktop, &mut screen)?;
+            o.tell_room(&mut desktop)?;
+            o.tell_locks(desktop.locks())
+        }) {
             lose(&mut output, &mut desktop, e);
         }
         if is_due(&desktop, &output) && Instant::now() >= shown + pace(&output) {

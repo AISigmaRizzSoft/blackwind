@@ -72,6 +72,11 @@ if python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
 else
     echo "skipped testing/apps/drag.yaml: needs Python with GTK 3"
 fi
+if python3 -c 'import ctypes; ctypes.CDLL("libSDL2-2.0.so.0")' 2>/dev/null; then
+    need sdl python3
+else
+    echo "skipped testing/apps/sdl.yaml: needs Python and SDL 2"
+fi
 if command -v wine wl-paste >/dev/null && testing/apps/wine.sh --prepare >/dev/null 2>&1; then
     need wine wine
     wine=yes
