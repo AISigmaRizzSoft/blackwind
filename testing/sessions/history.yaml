@@ -15,7 +15,12 @@ programs:
     args: [history-test]
     after: [compositor]
     grants: [layer]
-  # Copies three texts and a picture, as tools for the clipboard do, then waits for the one that gets chosen.
+  x11:
+    run: bw-x11
+    args: [":66"]
+    after: [compositor]
+    grants: [layer]
+  # Copies three texts and a picture, as tools for the clipboard do, then a password on a key press, as a password manager does.
   program:
     run: sh
     args:
@@ -24,5 +29,16 @@ programs:
         for text in 'The first one' 'A second one
         with two lines' 'The third'; do printf '%s' "$text" | waycopy; sleep 0.4; done
         waycopy -t image/png < testing/scenarios/screenshot-larger.png; sleep 0.4
-    after: [wayland, clipboard]
+        DISPLAY=:66 python3 -c '
+        import tkinter
+        tk = tkinter.Tk()
+        tk.title("Passwords")
+        def copy(key):
+            tk.clipboard_clear()
+            tk.clipboard_append("hunter2", type="UTF8_STRING")
+            tk.clipboard_append("secret", type="x-kde-passwordManagerHint")
+            tk.after(1000, tk.destroy)
+        tk.bind("<Key>", copy)
+        tk.mainloop()'
+    after: [wayland, x11, clipboard]
     env: {WAYLAND_DISPLAY: history-test}

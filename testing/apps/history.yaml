@@ -1,6 +1,10 @@
-# Super+C shows what was copied, newest first, at the pointer. It needs waycopy.
+# Super+C shows what was copied, newest first, at the pointer. Delete takes
+# one out. It needs waycopy and Tk.
 session: ../sessions/history.yaml
 steps:
+  - wait-window: Passwords
+  - pause: 500
+  - key: 30
   - wait-program: {name: program, state: exited, code: 0}
   - pause: 500
   - move: [200, 150]
@@ -31,3 +35,5 @@ steps:
   - key-up: 125
   - wait-window: Clipboard
   - expect-screen: chosen
+  - key: 111
+  - expect-screen: removed

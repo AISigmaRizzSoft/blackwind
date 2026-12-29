@@ -375,7 +375,8 @@ apps ask through the desktop portal (`org.freedesktop.portal.FileChooser`), whic
 Press Super+C for the texts and pictures that were copied before, newest first, at the pointer. Click one, or pick it with the arrows
 and Enter, to put it on the clipboard again, then paste it as usual. Esc or a click elsewhere closes the list. It keeps
 50 of them, in memory only, so they are gone after logging out. Pictures show small, and are kept if they are PNGs.
-What a password manager marks as secret isn't kept.
+What a password manager marks as secret shows as dots, and keeps that mark when chosen. Delete takes the marked
+entry out of the history, which doesn't empty the clipboard.
 
 ## Screenshots
 

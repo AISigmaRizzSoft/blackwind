@@ -24,10 +24,14 @@ pub enum Then {
     Close,
     /// The one with this place in the history
     Choose(usize),
+    /// Take that one out of the history.
+    Remove(usize),
 }
 
 pub struct Popup {
     pub window: u32,
+    /// Where it was asked to be.
+    pub place: (i32, i32),
     ui: Ui,
     entries: Vec<Id>,
     size: (i32, i32),
@@ -90,6 +94,7 @@ impl Popup {
         history: &[Entry],
         (x, y): (i32, i32),
         (mx, my, mw, mh): (i32, i32, i32, i32),
+        marked: usize,
     ) -> Result<Popup> {
         let fonts = match std::env::var_os("KNIGHT_FONTS") {
             Some(folder) => Fonts::in_folder(Path::new(&folder)),
@@ -105,14 +110,18 @@ impl Popup {
         }
         let size = (WIDTH.min(mw), needed.clamp(1, HEIGHT.min(mh)));
         ui.layout(size.0 as f32, size.1 as f32);
-        // Enter takes the newest.
-        ui.focus(entries.first().copied());
+        // Enter takes the marked one, which is the newest at first.
+        if let Some(entry) = entries.get(marked.min(entries.len().saturating_sub(1))).copied() {
+            ui.focus(Some(entry));
+            ui.reveal(entry);
+        }
+        let place = (x, y);
 
         let window = display.create("Clipboard", size.0 as u32, size.1 as u32)?;
         display.set_transparent(window)?;
         let (x, y) = (x.clamp(mx, (mx + mw - size.0).max(mx)), y.clamp(my, (my + mh - size.1).max(my)));
         display.place(window, Shell { level: Level::Overlay, x, y, keyboard: true, hides: 0, held: false })?;
-        Ok(Popup { window, ui, entries, size, keyboard: Keyboard::new()?, stale: true })
+        Ok(Popup { window, place, ui, entries, size, keyboard: Keyboard::new()?, stale: true })
     }
 
     pub fn event(&mut self, event: Event) -> Then {
@@ -134,6 +143,7 @@ impl Popup {
                 match stroke.key {
                     _ if window != ours => return Then::Stay,
                     Some(Key::Escape) => return Then::Close,
+                    Some(Key::Delete) => return self.marked().map_or(Then::Stay, Then::Remove),
                     Some(key @ (Key::Up | Key::Down)) => {
                         self.step(key == Key::Down);
                         return Then::Stay;
@@ -163,9 +173,13 @@ impl Popup {
         Then::Stay
     }
 
+    fn marked(&self) -> Option<usize> {
+        self.ui.focused().and_then(|f| self.entries.iter().position(|e| *e == f))
+    }
+
     /// To the text above or below.
     fn step(&mut self, down: bool) {
-        let at = self.ui.focused().and_then(|f| self.entries.iter().position(|e| *e == f));
+        let at = self.marked();
         let last = self.entries.len().saturating_sub(1);
         let next = match (at, down) {
             (Some(at), true) => (at + 1).min(last),

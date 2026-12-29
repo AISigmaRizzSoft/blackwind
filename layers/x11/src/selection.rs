@@ -147,6 +147,8 @@ impl Selections {
 
 const UTF8: &str = "text/plain;charset=utf-8";
 const PLAIN: &str = "text/plain";
+/// How password managers mark what shouldn't be seen. Not named like a type, but has to get through.
+const SECRET: &str = "x-kde-passwordManagerHint";
 
 fn to_latin(text: &[u8]) -> Vec<u8> {
     String::from_utf8_lossy(text).chars().map(|c| u8::try_from(c as u32).unwrap_or(b'?')).collect()
@@ -584,7 +586,7 @@ impl Server {
         let mut formats: Vec<Format> = vec![];
         for t in targets.iter().take(1000).filter(|t| self.check_atom(**t).is_ok()) {
             if let Ok(name) = std::str::from_utf8(self.atom_name(*t)) {
-                if name.contains('/') {
+                if name.contains('/') || name == SECRET {
                     formats.push(Format { name: name.into(), target: *t, latin: false });
                 }
             }

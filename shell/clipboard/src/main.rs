@@ -5,7 +5,7 @@
 //!
 //! It is always there, and has a window only while the user looks at the history. The compositor says when, which needs
 //! the `history` grant. Choosing a text or picture puts it on the clipboard again. They are kept only until the program
-//! ends, and nothing that a password manager marks as secret.
+//! ends. What a password manager marks as secret shows as dots. Delete takes one out of the history.
 mod history;
 mod popup;
 mod thumbnail;
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 /// Names that text goes by.
 const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
 const PICTURE: &str = "image/png";
-/// Password managers say this about what shouldn't be remembered.
+/// Password managers say this about what shouldn't be seen.
 const SECRET: &str = "x-kde-passwordManagerHint";
 /// Longer texts and larger pictures are left out.
 const MOST_TEXT: usize = 256 << 10;
@@ -34,6 +34,7 @@ struct Coming {
     data: Incoming,
     until: Instant,
     is_picture: bool,
+    secret: bool,
 }
 
 struct Tool {
@@ -44,8 +45,8 @@ struct Tool {
     popup: Option<Popup>,
     /// What is on its way here, and when to give up.
     coming: Option<Coming>,
-    /// What was chosen, and its number.
-    chosen: (u32, Rc<Vec<u8>>),
+    /// What was chosen, its number, and whether it is secret.
+    chosen: (u32, Rc<Vec<u8>>, bool),
     outgoing: Outgoing,
 }
 
@@ -54,17 +55,16 @@ impl Tool {
     fn copied(&mut self, offer: u32) -> Result<()> {
         self.coming = None;
         let formats = self.display.formats(Kind::Copied, offer).unwrap_or_default();
-        if formats.iter().any(|f| f == SECRET) {
-            return Ok(());
-        }
+        let secret = formats.iter().any(|f| f == SECRET);
         // Text wins: what offers both, such as a table, is mostly meant as text.
         let text = TEXT.into_iter().find(|t| formats.iter().any(|f| f == t));
-        let picture = formats.iter().any(|f| f == PICTURE).then_some(PICTURE);
+        // Only text can be shown as secret.
+        let picture = (!secret && formats.iter().any(|f| f == PICTURE)).then_some(PICTURE);
         let Some(format) = text.or(picture) else { return Ok(()) };
         let is_picture = text.is_none();
         let (data, to) = Incoming::new(if is_picture { MOST_PICTURE } else { MOST_TEXT } + 1)?;
         self.display.paste(offer, format, &to)?;
-        self.coming = Some(Coming { data, until: Instant::now() + PATIENCE, is_picture });
+        self.coming = Some(Coming { data, until: Instant::now() + PATIENCE, is_picture, secret });
         Ok(())
     }
 
@@ -74,7 +74,7 @@ impl Tool {
             let data = coming.data.take();
             match coming.is_picture {
                 true if data.len() <= MOST_PICTURE => self.history.add_picture(data.to_vec()),
-                false if data.len() <= MOST_TEXT => self.history.add_text(&data),
+                false if data.len() <= MOST_TEXT => self.history.add_text(&data, coming.secret),
                 _ => {}
             }
             self.coming = None;
@@ -93,11 +93,30 @@ impl Tool {
     /// Put this one on the clipboard, while our window still is there.
     fn choose(&mut self, at: usize) -> Result<()> {
         let Some(entry) = self.history.entries().get(at).cloned() else { return Ok(()) };
-        self.chosen = (self.chosen.0.wrapping_add(1).max(1), entry.data.clone());
-        let formats = if entry.picture.is_some() { vec![PICTURE.to_string()] } else { TEXT.map(String::from).to_vec() };
+        self.chosen = (self.chosen.0.wrapping_add(1).max(1), entry.data.clone(), entry.secret);
+        let mut formats =
+            if entry.picture.is_some() { vec![PICTURE.to_string()] } else { TEXT.map(String::from).to_vec() };
+        if entry.secret {
+            formats.push(SECRET.to_string());
+        }
         self.display.offer(Kind::Copied, self.chosen.0, &formats)?;
         self.history.add(entry);
         self.close()
+    }
+
+    /// Show the list at this place, with this one of it marked.
+    fn open(&mut self, (x, y): (i32, i32), marked: usize) -> Result<()> {
+        let (mx, my, w, h) = self.monitors.all()[self.monitors.at(x, y)].place();
+        let history = self.history.entries();
+        self.popup = Some(Popup::open(&mut self.display, history, (x, y), (mx, my, w, h), marked)?);
+        Ok(())
+    }
+
+    fn remove(&mut self, at: usize) -> Result<()> {
+        let Some(place) = self.popup.as_ref().map(|p| p.place) else { return Ok(()) };
+        self.history.remove(at);
+        self.close()?;
+        self.open(place, at)
     }
 
     fn event(&mut self, event: Event) -> Result<()> {
@@ -107,10 +126,7 @@ impl Tool {
         match event {
             // The same keys close it again.
             Event::History { .. } if self.popup.is_some() => self.close()?,
-            Event::History { x, y } => {
-                let (mx, my, w, h) = self.monitors.all()[self.monitors.at(x, y)].place();
-                self.popup = Some(Popup::open(&mut self.display, self.history.entries(), (x, y), (mx, my, w, h))?);
-            }
+            Event::History { x, y } => self.open((x, y), 0)?,
             // Ours don't count: choosing one has moved it up already.
             Event::Offer { kind: Kind::Copied, offer, source: 0 } if offer != 0 => self.copied(offer)?,
             Event::Cancelled { kind: Kind::Copied, source } if source == self.chosen.0 => self.chosen.1 = Rc::default(),
@@ -120,6 +136,7 @@ impl Tool {
                     popup::Then::Stay => {}
                     popup::Then::Close => self.close()?,
                     popup::Then::Choose(at) => self.choose(at)?,
+                    popup::Then::Remove(at) => self.remove(at)?,
                 }
             }
         }
@@ -138,7 +155,11 @@ impl Tool {
             }
             while let Some(paste) = self.display.next_paste() {
                 if paste.source == self.chosen.0 {
-                    self.outgoing.send(paste.to, self.chosen.1.clone());
+                    let data = match self.chosen.2 && paste.format == SECRET {
+                        true => Rc::new(b"secret".to_vec()),
+                        false => self.chosen.1.clone(),
+                    };
+                    self.outgoing.send(paste.to, data);
                 }
             }
             while let Some(call) = self.bus.next_call()? {
@@ -165,7 +186,7 @@ fn start() -> Result<()> {
         history: History::default(),
         popup: None,
         coming: None,
-        chosen: (0, Rc::default()),
+        chosen: (0, Rc::default(), false),
         outgoing: Outgoing::default(),
     };
     tool.run()
