@@ -1,0 +1,79 @@
+# An X11 app that has grabbed the keyboard gets all keys, also those of our shortcuts, until the user takes them back or
+# it lets go. A menu doesn't get them. Its lines are numbered, so none is too much.
+session: ../sessions/keys-x11.yaml
+steps:
+  - wait-focus: Machine
+  - wait-line: {file: target/keys-x11, line: "1 grabbed"}
+  - pause: 600
+  - expect-screen: told
+  # Super alone would open the launcher, Super+Q close the window, and Alt+Tab switch.
+  - key: 125
+  - wait-line: {file: target/keys-x11, line: "2 key 125"}
+  - key-down: 125
+  - key: 16
+  - key-up: 125
+  - wait-line: {file: target/keys-x11, line: "3 key 125"}
+  - wait-line: {file: target/keys-x11, line: "4 key 16"}
+  - key-down: 56
+  - key: 15
+  - key-up: 56
+  - wait-line: {file: target/keys-x11, line: "5 key 56"}
+  - wait-line: {file: target/keys-x11, line: "6 key 15"}
+  - call: {program: systemb, member: update}
+  # The shell begins again.
+  - pause: 1500
+  - key-down: 125
+  - key: 35
+  - key-up: 125
+  - wait-line: {file: target/keys-x11, line: "7 key 125"}
+  - wait-line: {file: target/keys-x11, line: "8 key 35"}
+  # The user takes them back, and Super opens the launcher again.
+  - key-down: 125
+  - key: 1
+  - key-up: 125
+  - wait-line: {file: target/keys-x11, line: "9 key 125"}
+  - key: 125
+  - wait-line: {file: target/keys-x11, line: "10 key 125"}
+  - wait-line: {file: target/keys-x11, line: "11 away"}
+  - key: 1
+  - wait-line: {file: target/keys-x11, line: "12 back"}
+  # And they can be given again.
+  - key-down: 125
+  - key: 1
+  - key-up: 125
+  - wait-line: {file: target/keys-x11, line: "13 key 125"}
+  - key-down: 125
+  - key: 16
+  - key-up: 125
+  - wait-line: {file: target/keys-x11, line: "14 key 125"}
+  - wait-line: {file: target/keys-x11, line: "15 key 16"}
+  # The app lets go, and takes them again.
+  - key: 30
+  - wait-line: {file: target/keys-x11, line: "16 key 30"}
+  - wait-line: {file: target/keys-x11, line: "17 let go"}
+  - pause: 300
+  - key: 125
+  - wait-line: {file: target/keys-x11, line: "18 key 125"}
+  - wait-line: {file: target/keys-x11, line: "19 away"}
+  - key: 1
+  - wait-line: {file: target/keys-x11, line: "20 back"}
+  - key: 30
+  - wait-line: {file: target/keys-x11, line: "21 key 30"}
+  - wait-line: {file: target/keys-x11, line: "22 grabbed"}
+  - pause: 600
+  - key-down: 125
+  - key: 16
+  - key-up: 125
+  - wait-line: {file: target/keys-x11, line: "23 key 125"}
+  - wait-line: {file: target/keys-x11, line: "24 key 16"}
+  # A menu keeps no shortcut.
+  - key: 48
+  - wait-line: {file: target/keys-x11, line: "25 key 48"}
+  - wait-line: {file: target/keys-x11, line: "26 let go"}
+  - wait-line: {file: target/keys-x11, line: "27 grabbed"}
+  - pause: 600
+  - key-down: 125
+  - key: 16
+  - key-up: 125
+  - wait-line: {file: target/keys-x11, line: "28 key 125"}
+  - wait-line: {file: target/keys-x11, line: "29 closed"}

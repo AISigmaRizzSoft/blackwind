@@ -158,5 +158,6 @@ impl Server {
     pub fn slot_gone(&mut self, slot: u32) {
         self.input.asked.hold.take_if(|h| h.0 == slot);
         self.slot_sleeps(slot);
+        self.slot_without_keys(slot);
     }
 }

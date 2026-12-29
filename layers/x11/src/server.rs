@@ -9,6 +9,7 @@ use crate::font::{self, Glyphs};
 use crate::glx::Glx;
 use crate::gpu::Presenting;
 use crate::input::Input;
+use crate::keys::Keys;
 use crate::region::Region;
 use crate::render::{GlyphSet, Picture};
 use crate::saver::Use;
@@ -206,13 +207,14 @@ pub struct Server {
     pub composed: Vec<u32>,
     pub pressed: Pressed,
     pub used: Use,
+    pub keys: Keys,
 }
 
 keep!(
     struct Server {
         clients, things, windows, atoms, atom_names, selections, drag, pointer, screen_watchers, display, said,
         input, screen, monitors, coming, started, slots, leaving, device, presenting, damages = vec![],
-        composed = vec![], pressed = vec![], used = Use::default()
+        composed = vec![], pressed = vec![], used = Use::default(), keys = Keys::default()
     } new { glyphs: Glyphs::load(), look: crate::load_look().map_err(|e| e.to_string())?, visible: Default::default(), lost: None }
 );
 
@@ -298,6 +300,7 @@ impl Server {
             composed: vec![],
             pressed: vec![],
             used: Use::default(),
+            keys: Keys::default(),
         };
         // The first ones have fixed numbers, counting from one.
         for name in PREDEFINED.split(' ') {

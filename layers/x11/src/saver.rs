@@ -22,7 +22,7 @@ pub struct Use {
     /// The slots of the windows that do so for them.
     awake: BTreeSet<u32>,
     /// Whether the user lets them.
-    permits: Permits,
+    pub permits: Permits,
 }
 bw_abi::keep!(struct Use { at, asked, holders, awake, permits = Permits::default() });
 

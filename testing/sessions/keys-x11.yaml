@@ -1,0 +1,26 @@
+# For keys-x11.yaml
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x500"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  x11:
+    run: bw-x11
+    args: [":41", /dev/null]
+    after: [shell]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  machine:
+    # Not one that updates wait for.
+    run: sh
+    args: [-c, "rm -f target/keys-x11; bw-test-keys-x11 target/keys-x11 &"]
+    after: [x11]
+    env: {DISPLAY: ":41"}

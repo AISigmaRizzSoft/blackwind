@@ -49,7 +49,7 @@ pub struct Input {
     pub buttons: u16,
     down: [u8; 32],
     pub pointer_grab: Option<Grab>,
-    keyboard_grab: Option<Grab>,
+    pub keyboard_grab: Option<Grab>,
     button_grabs: Vec<Waiting>,
     key_grabs: Vec<Waiting>,
     /// The key being held, and when it repeats next.

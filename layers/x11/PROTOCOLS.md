@@ -50,6 +50,17 @@ into another app's windows.
   are relative ones, like those of any mouse.
 - Pointer barriers of XFIXES do nothing.
 
+### Holding the keyboard
+
+- An app that grabs the keyboard, in the core protocol or with XI2, gets the keys of BlackWind's shortcuts too while its
+  window has the keyboard, if the user lets it "have all keyboard shortcuts". Super+Escape takes them back. X11 has no
+  way to tell the app about that, so its grab stays and it goes on getting all other keys.
+- This begins when the grab has lasted for 0.3 seconds. It doesn't if the app has shown a window that places itself by
+  then, or grabbed for one: that is a menu, and those keep no shortcut from the user.
+- `GrabKey` and `XIPassiveGrabDevice` work while the user is in one of the app's own windows, also on the root window.
+  So shortcuts that an app wants to have everywhere don't come while the user is in another app. BlackWind's own ones
+  go first.
+
 ### Pixels of windows, and what was drawn
 
 - Windows on the desktop always have pixels of their own, which only BlackWind's compositor puts together. So redirecting
@@ -98,6 +109,9 @@ user leaves the app or the app ends.
 - Add focused protocol or application coverage when implementing new behavior, especially for
   request errors and event ordering.
 
+- Shortcuts that apps have everywhere, for `GrabKey` on the root window. They need the compositor and a decision of
+  the user, or an app could read what is typed elsewhere.
+
 ### Unadvertised X extensions
 
 These common extensions are not currently advertised. Prioritize them against application needs;
@@ -135,5 +149,6 @@ this is not an exhaustive list of every X extension.
 | [`src/selection.rs`](src/selection.rs) | Selections and clipboard |
 | [`src/drag.rs`](src/drag.rs) | Drag-and-drop |
 | [`src/input.rs`](src/input.rs) | Core keyboard and pointer input |
+| [`src/keys.rs`](src/keys.rs) | Keyboard grabs that also get the keys of shortcuts |
 | [`src/warp.rs`](src/warp.rs) | Moving the pointer and keeping it in a window |
 | [`src/cursor.rs`](src/cursor.rs) | Cursor resources and pointer state |

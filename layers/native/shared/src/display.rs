@@ -312,6 +312,10 @@ impl Display {
         self.client.stay_awake(window as usize, on)
     }
 
+    pub fn take_keys(&self, window: u32, on: bool) -> Result<bool> {
+        self.client.take_keys(window as usize, on)
+    }
+
     pub fn watch_use(&self, on: bool) -> Result<bool> {
         self.client.watch_use(on)
     }

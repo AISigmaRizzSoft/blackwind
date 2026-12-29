@@ -173,7 +173,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 Games may keep the pointer to themselves while they have the keyboard. Super and Alt+Tab get you out.
 
 Virtual machines, remote desktops and the like can ask for all keys, also those above, while their window has the
-keyboard. A notification says so the first time. So far this works for Wayland apps.
+keyboard. A notification says so the first time.
 
 X11 and Wayland apps that show a film can keep the screen from locking by itself, for as long as their window can be
 seen. Many ask over D-Bus instead, through `org.freedesktop.ScreenSaver` or the portal `org.freedesktop.portal.Inhibit`,

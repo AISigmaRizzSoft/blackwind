@@ -70,6 +70,9 @@ macro_rules! display_functions {
         fn shift_pointer[&](window: u32, x: i32, y: i32) -> std::io::Result<bool>;
         /// For films, and for apps that say when nobody is there. See [`bwwm::Client`].
         fn stay_awake[&](window: u32, on: bool) -> std::io::Result<bool>;
+        /// Whether this window wants all keys while it has the keyboard, also those of our shortcuts. False if the
+        /// compositor doesn't know this.
+        fn take_keys[&](window: u32, on: bool) -> std::io::Result<bool>;
         fn watch_use[&](on: bool) -> std::io::Result<bool>;
         }
     };
@@ -132,7 +135,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_native";
-    const MAJOR: u32 = 7;
+    const MAJOR: u32 = 8;
 }
 
 pub(crate) fn functions() -> &'static Functions {

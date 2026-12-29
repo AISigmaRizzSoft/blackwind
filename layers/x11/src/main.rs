@@ -25,6 +25,7 @@ mod glx;
 mod gpu;
 mod input;
 mod keymap;
+mod keys;
 mod manage;
 mod offscreen;
 mod region;
@@ -330,6 +331,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         server.draw_tops();
         server.update_hold();
         server.update_awake(&mut bus);
+        server.update_keys(&mut bus);
         server.give_back();
         server.show_pointer();
         if let Some(e) = server.lost.take() {
@@ -356,7 +358,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         sources.extend(memory.iter().map(|m| Wait::read(&**m)));
         let now = Instant::now();
         let next = server.input.repeat_at().into_iter().chain(server.ask_again_at());
-        let next = next.chain(server.wake_up_at()).chain(pictures_at).min();
+        let next = next.chain(server.wake_up_at()).chain(server.keys_at()).chain(pictures_at).min();
         let until = next.map(|at| at.saturating_duration_since(now));
         let until =
             if ids.iter().any(|i| i.1) || !server.leaving.is_empty() { Some(Default::default()) } else { until };
