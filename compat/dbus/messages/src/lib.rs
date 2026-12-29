@@ -180,6 +180,12 @@ impl Writer {
         self
     }
 
+    pub fn u64(mut self, v: u64) -> Self {
+        self.align(8);
+        self.bytes.extend(v.to_le_bytes());
+        self
+    }
+
     pub fn f64(mut self, v: f64) -> Self {
         self.align(8);
         self.bytes.extend(v.to_le_bytes());

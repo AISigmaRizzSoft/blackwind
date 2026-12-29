@@ -18,6 +18,7 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key: 57
   - expect-screen: opened
   # The second switch that can be used: no Linux apps in the launcher, at once.

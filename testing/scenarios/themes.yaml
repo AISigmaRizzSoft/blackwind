@@ -2,7 +2,7 @@
 session: ../sessions/themes.yaml
 steps:
   - wait-focus: Settings
-  - move: [549, 124]
+  - move: [210, 162]
   - click: left
   - move: [400, 300]
   - pause: 200

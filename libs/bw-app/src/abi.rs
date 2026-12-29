@@ -85,7 +85,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 16;
+    const MAJOR: u32 = 17;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -124,6 +124,8 @@ pub struct Chosen {
     theme: SString,
     terminal: SString,
     desktop: SVec<SString>,
+    /// What for, and which keys, in turn
+    shortcuts: SVec<SString>,
     panels: SVec<Bar>,
     text_size: i64,
     hover_delay: i64,
@@ -193,6 +195,7 @@ impl Wired for Settings {
             theme: str::give(&v.theme),
             terminal: str::give(&v.terminal),
             desktop: <[String]>::give(&v.desktop),
+            shortcuts: v.shortcuts.iter().flat_map(|(what, keys)| [str::give(what), str::give(keys)]).collect(),
             desktop_icons: DesktopIcons::ALL.iter().position(|(i, _)| *i == v.desktop_icons).expect("all are in there")
                 as u8,
             panels: v.panels.iter().map(Panel::give).collect(),
@@ -241,6 +244,7 @@ impl Wired for Settings {
             panels: Vec::<Panel>::keep(w.panels),
             theme: str::keep(w.theme),
             terminal: str::keep(w.terminal),
+            shortcuts: Vec::<String>::keep(w.shortcuts).chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(),
         }
     }
 }

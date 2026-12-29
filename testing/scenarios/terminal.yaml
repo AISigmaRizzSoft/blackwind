@@ -8,7 +8,7 @@ steps:
   - key-up: 125
   - wait-window: Notification
   - expect-screen: none
-  - move: [547, 124]
+  - move: [647, 124]
   - click: left
   - pause: 300
   - move: [645, 389]

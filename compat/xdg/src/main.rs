@@ -12,6 +12,7 @@ mod apps;
 mod awake;
 mod files;
 mod flatpak;
+mod hotkeys;
 mod notifications;
 mod overrides;
 mod portal;
@@ -96,7 +97,7 @@ impl Services {
             // Before the tray, which drops answers that aren't for it.
             flatpak.follow(apps, bus)?;
             tray.follow(apps, bus)?;
-            portal.follow(apps, bus)?;
+            portal.follow(apps, bus, permits)?;
             awake.follow(apps, bus)?;
             if apps.calls.is_empty() && apps.answers.is_empty() && apps.heard.is_empty() {
                 return apps.flush();

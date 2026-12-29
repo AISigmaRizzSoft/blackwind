@@ -157,7 +157,9 @@ impl Server {
     }
 
     pub fn permissions_told(&mut self, call: &Call) -> bool {
-        self.used.permits.told(call)
+        let known = self.used.permits.told(call);
+        self.hotkeys.changed |= known;
+        known
     }
 
     /// An app is gone.

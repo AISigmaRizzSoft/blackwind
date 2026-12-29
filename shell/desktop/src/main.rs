@@ -56,6 +56,7 @@ use bw_app::{
     map, Action, Align, Call, Id, Image, Key, Level, Monitors, News, Session, Settings, Shell, SystemEvent, Ui, Value,
     CAPS_LOCK, NUM_LOCK, SCROLL_LOCK,
 };
+use bwbus::shortcuts::{self, Chord, Wanted};
 use editor::Editor;
 use icons::{Icons, Picture};
 use memory::Memory;
@@ -1004,12 +1005,15 @@ impl Desktop {
         let Some(w) = self.windows.iter().find(|w| w.id == id) else { return Ok(()) };
         let app = self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(&w.app));
         let name = app.map(|a| a.name.clone()).unwrap_or_else(|| w.title.clone());
-        let (title, body) = match on {
-            true => (
+        let keys = self.keys_of("keys");
+        let (title, body) = match (on, keys) {
+            (true, Some(k)) => (
                 format!("{name} gets all keys"),
-                "Shortcuts such as Alt+Tab don't work in it. Press Super+Escape to have them back.".into(),
+                format!("Shortcuts such as Alt+Tab don't work in it. Press {k} to have them back."),
             ),
-            false => ("Shortcuts work again".into(), format!("Press Super+Escape to give all keys to {name}.")),
+            (true, None) => (format!("{name} gets all keys"), "Shortcuts such as Alt+Tab don't work in it.".into()),
+            (false, Some(k)) => ("Shortcuts work again".into(), format!("Press {k} to give all keys to {name}.")),
+            (false, None) => return Ok(()),
         };
         // The next one takes the place of this one.
         let key = Some(("compositor".into(), id.into()));
@@ -1173,8 +1177,39 @@ impl Desktop {
             ("lock-after", (s.lock_after * 60).into()),
             ("lock-asleep", s.lock_asleep.into()),
             ("tiling", s.tiling.into()),
+            ("shortcuts", Value::Map(s.shortcuts.iter().map(|(k, v)| (k.clone(), v.as_str().into())).collect())),
         ]);
-        soft(self.s.call("compositor", "habits", body)).map(drop)
+        soft(self.s.call("compositor", "habits", body))?;
+        // Those that start an app come to us.
+        let starts = self.starts().into_iter().zip(0..).map(|((app, keys), number)| Wanted {
+            number,
+            name: app,
+            about: String::new(),
+            keys: Some(keys),
+        });
+        let body = shortcuts::request(0, "", "", &starts.collect::<Vec<_>>());
+        soft(self.s.call("compositor", "want-shortcuts", body)).map(drop)
+    }
+
+    /// The apps that the user starts with a shortcut
+    fn starts(&self) -> Vec<(String, Chord)> {
+        let one = |(k, v): (&String, &String)| Some((k.strip_prefix(shortcuts::START)?.to_string(), Chord::parse(v)?));
+        self.s.settings().shortcuts.iter().filter_map(one).collect()
+    }
+
+    /// The user pressed one of those.
+    fn start_by_keys(&mut self, body: &Value) -> Result<()> {
+        let number = body.get("number").and_then(Value::int).and_then(|n| usize::try_from(n).ok());
+        match number.and_then(|n| self.starts().into_iter().nth(n)) {
+            Some((app, _)) if flag(body, "pressed") => self.start(&app),
+            _ => Ok(()),
+        }
+    }
+
+    /// The keys for something, as the user knows them
+    fn keys_of(&self, id: &str) -> Option<String> {
+        let keys = shortcuts::keys_of(&self.s.settings().shortcuts, id)?;
+        Some(self.keyboard.as_ref().map_or_else(|| keys.to_string(), |k| k.label(&keys)))
     }
 
     fn call(&mut self, call: Call) -> Result<()> {
@@ -1184,7 +1219,14 @@ impl Desktop {
             "notify" | "close-notification" | "settings-changed" | "tell-settings" | "apps-changed" => Ok(map([])),
             "tray-set" => tray::check(&call.body).map(|_| map([])),
             "updated" if call.from != "systemb" => Err("only systemb knows that".into()),
-            "updated" | "tray-remove" | "tray-menu" | "gone" | "ask-permission" | "permissions-changed" => Ok(map([])),
+            "shortcut" if call.from != "compositor" => Err("only the compositor knows that".into()),
+            "shortcut"
+            | "updated"
+            | "tray-remove"
+            | "tray-menu"
+            | "gone"
+            | "ask-permission"
+            | "permissions-changed" => Ok(map([])),
             "screenshot" if call.body.get("id").and_then(Value::int).is_none() => Err("id must be a number".into()),
             "screenshot" | "forget-screenshot" => Ok(map([])),
             m => Err(format!("shell has no method {m}")),
@@ -1233,6 +1275,7 @@ impl Desktop {
             }
             "permissions-changed" if call.from == "systemb" => self.check_question(),
             "forget-screenshot" => self.forget_shot(|s| key.as_ref() == Some(s)),
+            "shortcut" if good => self.start_by_keys(&call.body),
             "updated" if good => self.updated(&call.body),
             "settings-changed" => self.use_settings(Settings::load()),
             "tell-settings" => {

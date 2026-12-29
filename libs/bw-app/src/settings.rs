@@ -5,6 +5,7 @@
 //! `theme.css` next to it can change anything else about the look, on top of
 //! the theme that was chosen.
 use crate::panels::{self, Panel};
+use bwbus::shortcuts::Chosen;
 use std::io::Result;
 use std::path::PathBuf;
 
@@ -39,6 +40,8 @@ pub struct Settings {
     pub reopen: bool,
     /// The app that Super+Enter starts, by its id or name in the launcher. Empty for one that is there.
     pub terminal: String,
+    /// Which keys do something everywhere, where the user wants others than the usual ones. See [`bwbus::shortcuts`].
+    pub shortcuts: Chosen,
     /// Linux apps get the stand-ins for their toolkits that draw with libknight.
     pub front_ends: bool,
     /// Windows programs that run in Wine get our driver, if it fits.
@@ -108,6 +111,7 @@ impl Default for Settings {
             tiling: false,
             reopen: true,
             terminal: String::new(),
+            shortcuts: Chosen::new(),
             front_ends: false,
             wine_driver: false,
             xdg_apps: true,

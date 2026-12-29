@@ -33,7 +33,7 @@ steps:
   - key: 28
   - wait-focus: Settings
   - pause: 500
-  - move: [598, 124]
+  - move: [698, 124]
   - click: left
   - pause: 300
   - expect-screen: settings
@@ -60,7 +60,7 @@ steps:
   - scroll: [0, 6]
   - pause: 300
   - expect-screen: allowed
-  - move: [957, 465]
+  - move: [957, 506]
   - click: left
   - wait-program: {name: check, state: exited, code: 0}
   - move: [1005, 80]

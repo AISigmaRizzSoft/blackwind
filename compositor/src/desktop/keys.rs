@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Windows that want all keys, also those of our shortcuts: virtual machines, remote desktops, and sessions in a window.
-//! They get them while they have the keyboard. The user can always take them back with Super+Escape, and give them again.
+//! They get them while they have the keyboard. The user can always take them back, with Super+Escape unless that is
+//! another one, and give them again.
 use super::*;
 
 impl Desktop {
@@ -17,8 +18,8 @@ impl Desktop {
     }
 
     /// The one that always works, if there is something to change.
-    pub(super) fn shortcut_of_keys(&mut self, code: u32, sup: bool) -> bool {
-        if code != key::ESCAPE || !sup || self.cycle.is_some() || self.is_carrying() {
+    pub(super) fn shortcut_of_keys(&mut self, code: u32) -> bool {
+        if !self.is_own("keys", code) || self.cycle.is_some() || self.is_carrying() {
             return false;
         }
         let Some((k, id, on)) = self.wants_keys().map(|w| (w.key, w.id, w.keys_refused)) else { return false };

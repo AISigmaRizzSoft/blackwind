@@ -30,6 +30,7 @@ mod earlier;
 mod holding;
 mod keep;
 mod keys;
+pub mod shortcuts;
 
 use crate::memory::Memory;
 use crate::screen::{over_any, Rect};
@@ -86,31 +87,17 @@ const USE_EVERY: Duration = Duration::from_millis(900);
 
 mod key {
     pub const ESCAPE: u32 = 1;
-    pub const TAB: u32 = 15;
-    pub const ENTER: u32 = 28;
     pub const CAPS_LOCK: u32 = 58;
     /// Caps, Num and Scroll Lock
     pub const LOCKS: (u32, u32, u32) = (CAPS_LOCK, 69, 70);
-    pub const H: u32 = 35;
     pub const D: u32 = 32;
-    pub const L: u32 = 38;
     pub const SHIFT: [u32; 2] = [42, 54];
     pub const CTRL: [u32; 2] = [29, 97];
     pub const ONE: u32 = 2;
-    pub const ZERO: u32 = 11;
-    pub const BACK: [u32; 2] = [103, 105];
     pub const ON: [u32; 2] = [106, 108];
     pub const UP: u32 = 103;
-    pub const PRINT: u32 = 99;
-    pub const C: u32 = 46;
     pub const DOWN: u32 = 108;
     pub const LEFT: u32 = 105;
-    pub const RIGHT: u32 = 106;
-    pub const Y: u32 = 21;
-    pub const O: u32 = 24;
-    pub const G: u32 = 34;
-    pub const Q: u32 = 16;
-    pub const M: u32 = 50;
     pub const ALT: [u32; 2] = [56, 100];
     pub const SUPER: [u32; 2] = [125, 126];
     /// Keys that change what other keys mean while held.
@@ -432,6 +419,7 @@ pub struct Desktop {
     swallowed: BTreeSet<u32>,
     /// While Alt+Tab is held: the order it started with, and how far along.
     cycle: Option<(Vec<Key>, usize)>,
+    pub shortcuts: shortcuts::Shortcuts,
     dirty: bool,
     /// What can be pasted, by kind.
     offers: [Option<Offer>; 3],
@@ -2950,22 +2938,25 @@ impl Desktop {
 
     fn press_key(&mut self, code: u32, pressed: bool) {
         self.active = Some(Instant::now());
-        let held = |set: &BTreeSet<u32>, keys: [u32; 2]| keys.iter().any(|k| set.contains(k));
         if pressed {
             let free = self.keys.is_empty() && self.buttons == 0 && !self.locked && !self.gives_all_keys();
             self.tapped = key::SUPER.contains(&code) && free;
             self.keys.insert(code);
-            if self.shortcut(code, held(&self.keys, key::SUPER), held(&self.keys, key::ALT)) {
+            let records = self.record_key(code, true);
+            self.tapped &= !records;
+            if records || self.shortcut(code) {
                 self.swallowed.insert(code);
                 return;
             }
         } else {
             let was_down = self.keys.remove(&code);
-            if !held(&self.keys, key::ALT) {
+            self.record_key(code, false);
+            self.end_shortcut(code);
+            if self.is_cycle_over() {
                 self.end_cycle(true);
             }
             if std::mem::take(&mut self.tapped) {
-                self.tell_shell(Event::Launcher);
+                self.tapped_alone();
             }
             // Or it went down before the screen was locked or unlocked, which nobody needs
             // to know.
@@ -3134,121 +3125,10 @@ impl Desktop {
         self.told = false;
     }
 
-    fn shortcut(&mut self, code: u32, sup: bool, alt: bool) -> bool {
-        if self.locked || self.shortcut_of_keys(code, sup) {
-            return !self.locked;
-        }
-        if self.gives_all_keys() {
-            return false;
-        }
-        match code {
-            key::D if sup && alt && self.holds_any(key::CTRL) && self.holds_any(key::SHIFT) => {
-                self.debug_window = !self.debug_window;
-                self.dirty = true;
-            }
-            key::L if sup => {
-                if let Err(why) = self.lock() {
-                    eprintln!("compositor: can't lock: {why}");
-                }
-            }
-            // Without a shell nobody could start it.
-            key::ENTER if sup && self.has_shell() => {
-                self.tell_shell(Event::Terminal);
-            }
-            // Without the tool, apps get the key.
-            key::PRINT if self.layers.values().any(|l| l.screenshot && l.gone.is_none()) => {
-                let ids: Vec<u32> = self.layers.iter().filter(|(_, l)| l.screenshot).map(|(id, _)| *id).collect();
-                ids.into_iter().for_each(|id| self.send((id, 0), Event::Screenshot));
-            }
-            // The same for this one.
-            key::C if sup && self.layers.values().any(|l| l.history && l.gone.is_none()) => {
-                let ids: Vec<u32> = self.layers.iter().filter(|(_, l)| l.history).map(|(id, _)| *id).collect();
-                let (x, y) = self.pointer;
-                ids.into_iter().for_each(|id| self.send((id, 0), Event::History { x, y }));
-            }
-            key::TAB if alt => {
-                let back = key::SHIFT.iter().any(|k| self.keys.contains(k));
-                if self.cycle.is_none() {
-                    let here = self.windows.iter().rev().filter(|w| w.is_listed() && !self.is_elsewhere(w));
-                    let mut all: Vec<Key> = here.map(|w| w.key).collect();
-                    // The one in use comes first, even if it isn't in front.
-                    all.sort_by_key(|k| Some(*k) != self.focus);
-                    self.cycle = Some((all, 0));
-                }
-                let Some((order, at)) = &mut self.cycle else { return true };
-                // Some may have closed since.
-                let exists = |k: &Key| self.windows.iter().any(|w| w.key == *k);
-                *at = order.iter().take(*at).filter(|k| exists(k)).count();
-                order.retain(exists);
-                if !order.is_empty() {
-                    *at = (*at + if back { order.len() - 1 } else { 1 }) % order.len();
-                    let next = order[*at];
-                    let id = self.find(next).map_or(0, |w| w.id);
-                    if self.has_shell() {
-                        // It shows a menu, and the switch happens at the end.
-                        self.tell_shell(Event::Switch { id, done: false });
-                    } else {
-                        self.activate(next);
-                    }
-                }
-            }
-            key::ESCAPE if self.cycle.is_some() => self.end_cycle(false),
-            key::ESCAPE if self.is_carrying() => self.withdraw(Kind::Dragged),
-            key::Q if sup => {
-                if let Some(k) = self.focus {
-                    self.send(k, Event::Close { window: k.1 });
-                }
-            }
-            key::M if sup => {
-                if let Some(w) = self.focus.and_then(|k| self.find(k)) {
-                    self.set_state(w.key, if w.state == 0 { MAXIMIZED } else { 0 });
-                }
-            }
-            key::H if sup => {
-                if let Some(k) = self.focus {
-                    self.minimize(k);
-                }
-            }
-            key::ONE..=key::ZERO if sup => self.go(Some((code - key::ONE) as usize), true),
-            _ if sup && self.holds_any(key::CTRL) && key::BACK.contains(&code) => self.go(None, false),
-            _ if sup && self.holds_any(key::CTRL) && key::ON.contains(&code) => self.go(None, true),
-            key::Y if sup => {
-                let monitor = self.monitors.at(self.pointer.0, self.pointer.1);
-                self.set_tiled(monitor, !self.is_tiled(self.spaces.shown(monitor)));
-            }
-            key::G if sup => self.in_use().into_iter().for_each(|k| self.toggle_floating(k)),
-            key::O if sup => {
-                let Some(k) = self.in_use().filter(|k| self.has_tile(*k)) else { return true };
-                let space = self.space_of(k);
-                self.trees.get_mut(&space).into_iter().for_each(|t| t.turn(k));
-            }
-            key::UP | key::DOWN | key::LEFT | key::RIGHT if sup => {
-                let edge = match code {
-                    key::UP => TOP,
-                    key::DOWN => BOTTOM,
-                    key::LEFT => LEFT,
-                    _ => RIGHT,
-                };
-                if self.holds_any(key::SHIFT) {
-                    self.shift(edge);
-                } else {
-                    self.look(edge);
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    fn holds_any(&self, keys: [u32; 2]) -> bool {
-        keys.iter().any(|k| self.keys.contains(k))
-    }
-
     /// A shortcut for workspaces: the place of one, where the tenth means the last, or
-    /// else the next or previous one. With Shift the window comes along.
-    fn go(&mut self, to: Option<usize>, on: bool) {
+    /// else the next or previous one. The window may come along.
+    fn go(&mut self, to: Option<usize>, on: bool, takes: bool) {
         let ordinary = |k: &Key| self.find(*k).filter(|w| w.is_ordinary());
-        let takes = self.holds_any(key::SHIFT);
         let window = self.focus.map(|f| self.root(f)).as_ref().and_then(ordinary).map(|w| (w.id, w.rect));
         let monitor = match window.filter(|_| takes) {
             Some((_, r)) => self.monitor_of(r),

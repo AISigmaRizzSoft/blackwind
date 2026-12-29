@@ -23,6 +23,7 @@ mod fake;
 mod font;
 mod glx;
 mod gpu;
+mod hotkeys;
 mod input;
 mod keymap;
 mod keys;
@@ -302,7 +303,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
                 hands_over = Some(call);
                 continue;
             }
-            let known = server.permissions_told(&call);
+            let known = server.permissions_told(&call) || server.hotkey_told(&call);
             bus.reply(&call, known.then(|| (map([]), vec![])).ok_or("no methods here".into()))?;
         }
         while let Some(event) = server.display.next_event()? {
@@ -332,6 +333,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         server.update_hold();
         server.update_awake(&mut bus);
         server.update_keys(&mut bus);
+        server.update_hotkeys(&mut bus);
         server.give_back();
         server.show_pointer();
         if let Some(e) = server.lost.take() {

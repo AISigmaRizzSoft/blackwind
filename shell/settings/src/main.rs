@@ -6,12 +6,14 @@
 //! With `--add-ons`, exactly these count as installed. Both are for tests.
 mod monitors;
 mod permissions;
+mod shortcuts;
 mod wallpaper;
 
 use bw_app::settings::{
     add_on, custom_accent, DesktopIcons, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES,
 };
 use bw_app::{map, themes, Action, Align, App, Id, News, Origin, Press, Settings, SystemEvent, Ui};
+use bwbus::shortcuts::{keys_of, Chosen, START};
 use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
 
@@ -170,6 +172,7 @@ struct Window {
     /// Holds a button for each theme.
     list: Id,
     themes: Vec<(Id, String)>,
+    shortcuts: shortcuts::Card,
     name: Id,
     save: Id,
     front_ends: Optional,
@@ -231,7 +234,8 @@ fn card(ui: &mut Ui, page: Id, title: &str) -> Id {
     card
 }
 
-const PAGE_NAMES: [&str; 7] = ["Displays", "Input", "Windows", "Session", "Appearance", "Permissions", "Integration"];
+const PAGE_NAMES: [&str; 8] =
+    ["Displays", "Input", "Shortcuts", "Windows", "Session", "Appearance", "Permissions", "Integration"];
 
 /// Each scrolls on its own. The first is the one to be seen.
 fn page(ui: &mut Ui, pages: &mut Vec<Id>, title: &str) -> Id {
@@ -301,7 +305,7 @@ fn picker_css(ui: &mut Ui, w: &Window, settings: &Settings) {
     ui.set_css(Origin::App, &css);
 }
 
-fn build(ui: &mut Ui, custom_accents: Vec<String>, has: &dyn Fn(&str) -> bool) -> Window {
+fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn(&str) -> bool) -> Window {
     let header = ui.row(8.0);
     ui.set_class(header, "headerbar", true);
     let title = ui.text("Settings");
@@ -347,6 +351,11 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, has: &dyn Fn(&str) -> bool) -
         on
     });
 
+    let keys = page(ui, &mut pages, "Shortcuts");
+    let shortcuts = shortcuts::Card::new(ui, keys);
+    // Other pages say it too, as it was when this window opened.
+    let label = |id| keys_of(chosen, id).map(|k| shortcuts.label(&k));
+
     let window_page = page(ui, &mut pages, "Windows");
     let windows = card(ui, window_page, "Window behavior");
     let hover = ui.switch(false);
@@ -355,7 +364,8 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, has: &dyn Fn(&str) -> bool) -
     let about = "At the edges of windows";
     let margin = Slider::new(ui, windows, ("Safe zone", about), HOVER_MARGINS, 2.0);
     let tiling = ui.switch(false);
-    line(ui, windows, "Tile windows on new workspaces", "Super+Y changes it for the one you are on.", tiling);
+    let about = label("tile").map(|k| format!("{k} changes it for the one you are on.")).unwrap_or_default();
+    line(ui, windows, "Tile windows on new workspaces", &about, tiling);
 
     let lock = card(ui, window_page, "Lock screen");
     let about = "Without a key or the mouse. Not while something is full screen.";
@@ -369,7 +379,8 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, has: &dyn Fn(&str) -> bool) -
     line(ui, session, "Open apps again", "After logging in, where they were", reopen);
     let terminal = ui.entry("", "Any");
     ui.set_align(terminal, Align::Fill, Align::Center);
-    line(ui, session, "Terminal", "The app in the launcher that Super+Enter starts", terminal);
+    let keys = label("terminal").unwrap_or("the shortcut for it".into());
+    line(ui, session, "Terminal", &format!("The app in the launcher that {keys} starts"), terminal);
 
     let appearance = page(ui, &mut pages, "Appearance");
     let look = card(ui, appearance, "Style");
@@ -461,8 +472,8 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, has: &dyn Fn(&str) -> bool) -
 
     let sources = card(ui, integration, "App list");
     let xdg_apps = ui.switch(true);
-    let about = "Installed Linux apps. Super+Enter needs one of them.";
-    line(ui, sources, "XDG", about, xdg_apps);
+    let keys = label("terminal").unwrap_or("The shortcut for a terminal".into());
+    line(ui, sources, "XDG", &format!("Installed Linux apps. {keys} needs one of them."), xdg_apps);
     let bottles = ui.switch(false);
     let row = line(ui, sources, "Wine bottles", "Unimplemented", bottles);
     ui.set_enabled(row, false);
@@ -508,6 +519,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, has: &dyn Fn(&str) -> bool) -
         icons,
         list,
         themes: vec![],
+        shortcuts,
         name,
         save,
         front_ends,
@@ -608,7 +620,8 @@ fn run() -> std::io::Result<()> {
         None => add_on(name).is_some(),
     };
     let mut app = App::new("Settings", CSS, size.0, size.1)?;
-    let mut w = build(app.ui(), load_custom_accents(), &has);
+    let settings = app.session.settings().clone();
+    let mut w = build(app.ui(), load_custom_accents(), &settings.shortcuts, &has);
     list_themes(app.ui(), &mut w);
     // An older systemb has nothing to tell.
     if let Err(e) = app.session.call("systemb", "tell-permissions", map([])) {
@@ -617,14 +630,14 @@ fn run() -> std::io::Result<()> {
         }
     }
     w.permissions.refresh(&mut app)?;
-    let settings = app.session.settings().clone();
+    w.shortcuts.refresh(&mut app, &settings.shortcuts)?;
     show(app.ui(), &w, &settings);
     w.monitors.refresh(&mut app);
     w.wallpaper.show(app.ui(), &settings.wallpaper);
     picker_css(app.ui(), &w, &settings);
     w.wallpaper.list(&mut app, wallpaper::recent(&settings.wallpaper))?;
     loop {
-        let mut picture = None;
+        let (mut picture, mut recorded) = (None, None);
         let action = match app.next_news()? {
             News::Action(_, a) => a,
             News::Picture { path, image, .. } => {
@@ -636,10 +649,16 @@ fn run() -> std::io::Result<()> {
             News::Call(call) => {
                 let is_answer = call.from == wallpaper::FILES && call.member == "files-chosen";
                 let why = || "settings has no such method".to_string();
-                let known = is_answer || call.from == "systemb" && call.member == "permissions-changed";
+                let of_keys = call.from == "compositor" && call.member.starts_with("shortcut");
+                let known = is_answer || of_keys || call.from == "systemb" && call.member == "permissions-changed";
                 app.session.reply(&call, known.then(|| map([])).ok_or_else(why))?;
                 if call.from == "systemb" && call.member == "permissions-changed" {
                     w.permissions.refresh(&mut app)?;
+                }
+                if call.member == "shortcut-recorded" && of_keys {
+                    recorded = Some(call.body.clone());
+                } else if of_keys {
+                    w.shortcuts.refresh(&mut app, &Settings::load().shortcuts)?;
                 }
                 if is_answer {
                     match w.permissions.chosen(&mut app, &call.body)? {
@@ -647,7 +666,10 @@ fn run() -> std::io::Result<()> {
                         None => w.wallpaper.chosen(&mut app, &call.body)?,
                     }
                 }
-                continue;
+                if recorded.is_none() {
+                    continue;
+                }
+                Action::Clicked(app.ui().root())
             }
             News::Close(_) => break,
             // The last one when there are other monitors.
@@ -669,10 +691,20 @@ fn run() -> std::io::Result<()> {
             say(&mut app, w.status, result);
             continue;
         }
+        let recorded_any = recorded.is_some();
+        let mut of_keys = recorded_any;
+        if let Some(body) = recorded {
+            status = w.shortcuts.recorded(&body, &mut s.shortcuts);
+        } else if let Some(said) = w.shortcuts.action(&mut app, &action, &mut s.shortcuts)? {
+            // One without keys isn't there yet.
+            s.shortcuts.retain(|k, v| !k.starts_with(START) || !v.is_empty());
+            (of_keys, status) = (true, said);
+        }
         if picture.is_none() {
             picture = w.wallpaper.action(&mut app, &action)?;
         }
         match action {
+            _ if of_keys => {}
             _ if picture.is_some() => match picture.unwrap() {
                 Ok(path) => {
                     s.wallpaper = path;
@@ -703,8 +735,9 @@ fn run() -> std::io::Result<()> {
             }
             Action::Clicked(id) if id == w.close => break,
             Action::Clicked(id) if id == w.reset => {
-                let Settings { desktop, wallpaper, panels, .. } = s;
-                s = Settings { desktop, wallpaper, panels, ..Default::default() }
+                let Settings { desktop, wallpaper, panels, mut shortcuts, .. } = s;
+                shortcuts.retain(|what, _| what.starts_with(START));
+                s = Settings { desktop, wallpaper, panels, shortcuts, ..Default::default() }
             }
             Action::Toggled(id, on) if id == w.dark => s.dark = on,
             Action::Toggled(id, on) if id == w.kana => s.kana = on,
@@ -774,6 +807,9 @@ fn run() -> std::io::Result<()> {
                 }
             }
             _ => {}
+        }
+        if s.shortcuts != old.shortcuts || recorded_any {
+            w.shortcuts.show(&mut app, &s.shortcuts)?;
         }
         if s != old {
             match s.save() {

@@ -5,12 +5,13 @@ use bw_app::{map, Action, Align, App, Id, Press, Session, Ui, Value};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Result};
 
-const SYSTEMB: &str = "systemb";
+pub const SYSTEMB: &str = "systemb";
 /// What there is to allow, as the user knows it
-const ABOUT: [(&str, &str, &str); 7] = [
+const ABOUT: [(&str, &str, &str); 8] = [
     ("screenshot", "Take screenshots", ""),
     ("clipboard", "Read what you copy", "While you use other apps"),
     ("microphone", "Listen to the microphone", ""),
+    ("shortcuts", "Have shortcuts everywhere", "While you use other apps"),
     ("keys", "Have all keyboard shortcuts", "While you use the app"),
     ("awake", "Keep the screen on", "While you can see the app"),
     ("notifications", "Show notifications", ""),
@@ -85,7 +86,7 @@ pub struct Card {
     asks_for_folder: bool,
 }
 
-fn text(v: &Value, k: &str) -> String {
+pub fn text(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::str).unwrap_or_default().into()
 }
 
@@ -97,8 +98,8 @@ fn answers(v: Option<&Value>) -> BTreeMap<String, String> {
 }
 
 /// None if it was refused.
-fn ask(session: &mut Session, member: &str, body: Value) -> Result<std::result::Result<Value, String>> {
-    match session.call(SYSTEMB, member, body) {
+fn ask(session: &mut Session, to: &str, member: &str, body: Value) -> Result<std::result::Result<Value, String>> {
+    match session.call(to, member, body) {
         Ok((v, _)) => Ok(Ok(v)),
         Err(e) if e.kind() == ErrorKind::Other => Ok(Err(e.to_string())),
         Err(e) => Err(e),
@@ -106,10 +107,15 @@ fn ask(session: &mut Session, member: &str, body: Value) -> Result<std::result::
 }
 
 /// All pages of a list
-fn all(session: &mut Session, member: &str, list: &str) -> Result<std::result::Result<(Value, Vec<Value>), String>> {
+pub fn all(
+    session: &mut Session,
+    to: &str,
+    member: &str,
+    list: &str,
+) -> Result<std::result::Result<(Value, Vec<Value>), String>> {
     let mut whole = vec![];
     loop {
-        let v = match ask(session, member, map([("from", (whole.len() as i64).into())]))? {
+        let v = match ask(session, to, member, map([("from", (whole.len() as i64).into())]))? {
             Ok(v) => v,
             Err(why) => return Ok(Err(why)),
         };
@@ -225,7 +231,7 @@ impl Card {
 
     /// Ask what there is.
     pub fn refresh(&mut self, app: &mut App) -> Result<()> {
-        let known = all(&mut app.session, "permissions", "rules")?;
+        let known = all(&mut app.session, SYSTEMB, "permissions", "rules")?;
         app.ui().set_visible(self.section, known.is_ok());
         let Ok((v, rules)) = known else {
             // In a window on another desktop, for example.
@@ -310,7 +316,7 @@ impl Card {
     fn show_found(&mut self, app: &mut App) -> Result<()> {
         let typed = app.ui().text_of(self.entry).to_string();
         if self.apps.is_empty() && !typed.is_empty() {
-            let list = all(&mut app.session, "apps", "apps")?.map(|(_, l)| l).unwrap_or_default();
+            let list = all(&mut app.session, SYSTEMB, "apps", "apps")?.map(|(_, l)| l).unwrap_or_default();
             self.apps = list.iter().map(|a| (text(a, "id"), text(a, "name"))).collect();
         }
         let ui = app.ui();
@@ -337,7 +343,7 @@ impl Card {
     fn set(&mut self, app: &mut App, (kind, of): (&str, &str), more: &[(&'static str, Value)]) -> Result<Outcome> {
         let rule = [("kind", kind.into()), ("of", of.into())].into_iter().chain(more.iter().cloned());
         let body = Value::Map(rule.map(|(k, v)| (k.to_string(), v)).collect());
-        let done = ask(&mut app.session, "set-permission", body)?;
+        let done = ask(&mut app.session, SYSTEMB, "set-permission", body)?;
         self.refresh(app)?;
         Ok(done.map(drop))
     }

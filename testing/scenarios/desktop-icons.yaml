@@ -14,10 +14,12 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key: 57
   - key: 15
   - pause: 300
   - key-down: 42
+  - key: 15
   - key: 15
   - key: 15
   - key: 15

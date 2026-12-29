@@ -268,7 +268,7 @@ impl Server {
         None
     }
 
-    fn deliver_grabbed(&mut self, g: Grab, e: KeyPressEvent, mask: u32, source: u32, last: u32) {
+    pub fn deliver_grabbed(&mut self, g: Grab, e: KeyPressEvent, mask: u32, source: u32, last: u32) {
         if g.owner_events && self.deliver(e, mask, source, last, Some(g)).is_some() {
             return;
         }
@@ -754,6 +754,7 @@ impl Server {
         self.drop_grabs_if(|g| g.client == c);
         self.input.button_grabs.retain(|g| g.grab.client != c);
         self.input.key_grabs.retain(|g| g.grab.client != c);
+        self.hotkeys.changed = true;
     }
 
     /// Whether an app may take all input now. It has to be one the user is
@@ -887,6 +888,7 @@ impl Server {
             return Err(Fail(BAD_ALLOC, 0));
         }
         all.push(new);
+        self.hotkeys.changed |= keys;
         Ok(())
     }
 
@@ -908,6 +910,17 @@ impl Server {
             confine: r.confine_to,
         };
         self.add_waiting(false, Waiting { grab, detail: r.button.into(), modifiers: r.modifiers.into() })
+    }
+
+    /// Keys that an app grabs wherever the user is: the app, and the key with its modifiers.
+    pub fn global_grabs(&self) -> impl Iterator<Item = (u32, (u8, u16))> + '_ {
+        self.input.key_grabs.iter().filter(|w| w.grab.window == ROOT).map(|w| (w.grab.client, (w.detail, w.modifiers)))
+    }
+
+    pub fn global_grab(&self, client: u32, detail: u8, modifiers: u16) -> Option<Grab> {
+        let is =
+            |w: &&Waiting| (w.grab.client, w.grab.window, w.detail, w.modifiers) == (client, ROOT, detail, modifiers);
+        self.input.key_grabs.iter().find(is).map(|w| w.grab)
     }
 
     pub fn grab_key(&mut self, client: u32, r: GrabKeyRequest) -> Res {
@@ -935,6 +948,7 @@ impl Server {
                 || detail != 0 && w.detail != detail
                 || modifiers & 0x8000 == 0 && w.modifiers != modifiers
         });
+        self.hotkeys.changed |= keys;
         Ok(())
     }
 

@@ -8,6 +8,7 @@ use crate::fake::Pressed;
 use crate::font::{self, Glyphs};
 use crate::glx::Glx;
 use crate::gpu::Presenting;
+use crate::hotkeys::Hotkeys;
 use crate::input::Input;
 use crate::keys::Keys;
 use crate::region::Region;
@@ -208,13 +209,15 @@ pub struct Server {
     pub pressed: Pressed,
     pub used: Use,
     pub keys: Keys,
+    pub hotkeys: Hotkeys,
 }
 
 keep!(
     struct Server {
         clients, things, windows, atoms, atom_names, selections, drag, pointer, screen_watchers, display, said,
         input, screen, monitors, coming, started, slots, leaving, device, presenting, damages = vec![],
-        composed = vec![], pressed = vec![], used = Use::default(), keys = Keys::default()
+        composed = vec![], pressed = vec![], used = Use::default(), keys = Keys::default(),
+        hotkeys = Hotkeys::earlier()
     } new { glyphs: Glyphs::load(), look: crate::load_look().map_err(|e| e.to_string())?, visible: Default::default(), lost: None }
 );
 
@@ -301,6 +304,7 @@ impl Server {
             pressed: vec![],
             used: Use::default(),
             keys: Keys::default(),
+            hotkeys: Hotkeys::default(),
         };
         // The first ones have fixed numbers, counting from one.
         for name in PREDEFINED.split(' ') {
@@ -423,6 +427,8 @@ impl Server {
         self.release_fakes(c);
         self.clients.remove(&c);
         self.forget_holder(c);
+        // Its number will be for another one.
+        self.used.permits.forget(c);
         self.drop_grabs(c);
         self.forget_transfers(c);
         self.forget_drag(c);

@@ -18,6 +18,7 @@ const LIGHT: &str = "
 
 /// 1: before there was a tray. 2: before there were workspaces.
 pub const VERSION: i64 = 3;
+const MOST_SHORTCUTS: usize = 500;
 
 /// Unknown or wrong entries are ignored, so that old and new versions can
 /// share a file.
@@ -39,6 +40,9 @@ fn parse(text: &str) -> Settings {
     s.tiling = y["tiling"].as_bool().unwrap_or(s.tiling);
     s.reopen = y["reopen"].as_bool().unwrap_or(s.reopen);
     s.terminal = y["terminal"].as_str().unwrap_or_default().into();
+    let pairs = y["shortcuts"].as_hash().into_iter().flatten();
+    s.shortcuts =
+        pairs.filter_map(|(k, v)| Some((k.as_str()?.into(), v.as_str()?.into()))).take(MOST_SHORTCUTS).collect();
     s.front_ends = y["front-ends"].as_bool().unwrap_or(s.front_ends);
     s.wine_driver = y["wine-driver"].as_bool().unwrap_or(s.wine_driver);
     s.xdg_apps = y["xdg-apps"].as_bool().unwrap_or(s.xdg_apps);
@@ -90,12 +94,14 @@ fn write(s: &Settings) -> String {
         tiling,
         reopen,
         terminal,
+        shortcuts,
         desktop_icons,
         wine_driver,
         xdg_apps,
         ..
     } = s;
     let icons = DesktopIcons::ALL.iter().find(|(i, _)| i == desktop_icons).map_or("main", |(_, name)| *name);
+    let shortcuts: Vec<String> = shortcuts.iter().map(|(k, v)| format!("{}: {}", quote(k), quote(v))).collect();
     let desktop: Vec<String> = desktop.iter().map(|a| quote(a)).collect();
     format!(
         "version: {VERSION}\ndark: {dark}\naccent: {}\ntext-size: {text_size}\nkana: {kana}\nfront-ends: {front_ends}\n\
@@ -103,9 +109,11 @@ fn write(s: &Settings) -> String {
          swap-escape: {swap_escape}\ncaps-lock: {caps_lock}\nnum-lock: {num_lock}\nscroll-lock: {scroll_lock}\n\
          hover: {hover}\nhover-delay: {hover_delay}\nhover-margin: {hover_margin}\n\
          lock-after: {lock_after}\nlock-asleep: {lock_asleep}\ntiling: {tiling}\nreopen: {reopen}\nterminal: {}\n\
+         shortcuts: {{{}}}\n\
          wallpaper: {}\ndesktop: [{}]\ndesktop-icons: {icons}\ntheme: {}\n{}",
         quote(accent),
         quote(terminal),
+        shortcuts.join(", "),
         quote(wallpaper),
         desktop.join(", "),
         quote(theme),
@@ -195,6 +203,7 @@ mod tests {
             tiling: true,
             reopen: false,
             terminal: "foot: #1".into(),
+            shortcuts: [("close".into(), String::new()), ("app:a \"b\"/c: d".into(), "Super+W".into())].into(),
             desktop_icons: DesktopIcons::Nowhere,
             ..Default::default()
         };

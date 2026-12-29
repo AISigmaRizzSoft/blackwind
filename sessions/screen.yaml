@@ -84,8 +84,8 @@ programs:
   xdg:
     run: bw-xdg
     after: [dbus]
-    # Apps that show a film keep the screen from locking.
-    grants: [awake]
+    # Apps that show a film keep the screen from locking, and others have shortcuts everywhere.
+    grants: [awake, shortcuts]
     restart: true
   # Has PipeWire keep to who may use the microphone and play sound.
   pipewire:

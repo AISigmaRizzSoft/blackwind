@@ -92,7 +92,7 @@ steps:
   - wait-focus: Settings
   - expect-screen: settings
   # Light mode, for the shell as well.
-  - move: [646, 184]
+  - move: [307, 222]
   - click: left
   - move: [694, 370]
   - click: left

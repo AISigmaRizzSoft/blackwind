@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! From physical keys to what they mean and type.
 use crate::abi;
+use bwbus::shortcuts::{is_for_typing, Chord};
 use knight::{Key, Modifiers};
 use std::io::Result;
 
@@ -55,6 +56,21 @@ impl Drop for Keyboard {
 }
 
 impl Keyboard {
+    /// A combination of keys as the user knows it: by what is on the keys in this layout.
+    pub fn label(&self, chord: &Chord) -> String {
+        chord.text(|code| {
+            // Others have names that are the same everywhere, or letters that don't go with the names.
+            let symbol = is_for_typing(code).then(|| self.plain(code).symbol)?;
+            let c = char::from_u32(symbol).filter(|c| matches!(c, '!'..='~' | '¡'..='ÿ'))?;
+            Some(c.to_uppercase().to_string())
+        })
+    }
+
+    /// The key that has this symbol, by its X11 number.
+    pub fn key_with(&self, symbol: u32) -> Option<u32> {
+        (1..=247).find(|code| symbol != 0 && self.plain(*code).symbol == symbol)
+    }
+
     /// The layout comes from the `XKB_DEFAULT_*` variables, or else is US.
     pub fn new() -> Result<Keyboard> {
         Ok(Keyboard { raw: (abi::functions().new_keyboard)().result()? })

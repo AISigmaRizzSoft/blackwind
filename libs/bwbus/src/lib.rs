@@ -8,6 +8,7 @@
 //! This crate is only the interface. What it calls is in `libbwbus.so`, from the folder `shared`.
 pub mod abi;
 mod permits;
+pub mod shortcuts;
 mod value;
 pub use permits::{May, Permits};
 pub use value::{map, Value};

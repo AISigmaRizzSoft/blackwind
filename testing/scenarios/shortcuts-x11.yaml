@@ -1,0 +1,77 @@
+# An X11 app has shortcuts while the user is in another one, once that is allowed. Its lines are numbered, so none is too
+# much: it doesn't hear what is typed there, although it wants A.
+session: ../sessions/shortcuts-x11.yaml
+steps:
+  - wait-window: Music
+  - pause: 1000
+  - expect-screen: asked
+  - move: [672, 265]
+  - click: left
+  - pause: 300
+  # "ot". The app has the keyboard still.
+  - key: 125
+  - wait-line: {file: target/shortcuts-x11, line: "1 down 125 0 window"}
+  - wait-focus: Launcher
+  - key: 24
+  - key: 20
+  - key: 28
+  - wait-focus: Other
+  - key: 30
+  - key-down: 29
+  - key-down: 56
+  - key: 25
+  - key-up: 56
+  - key-up: 29
+  - wait-line: {file: target/shortcuts-x11, line: "2 down 25 12 root"}
+  - wait-line: {file: target/shortcuts-x11, line: "3 up 25 12"}
+  # The key to play needs no other, but may have some.
+  - key: 164
+  - wait-line: {file: target/shortcuts-x11, line: "4 down 164 0 root"}
+  - wait-line: {file: target/shortcuts-x11, line: "5 up 164 0"}
+  # Caps Lock makes no difference to the user, but the app hears of it.
+  - key: 58
+  - key-down: 29
+  - key-down: 56
+  - key: 25
+  - key-up: 56
+  - key-up: 29
+  - wait-line: {file: target/shortcuts-x11, line: "6 down 25 14 root"}
+  - wait-line: {file: target/shortcuts-x11, line: "7 up 25 14"}
+  - key: 58
+  # With one more, it is another one.
+  - key-down: 29
+  - key-down: 56
+  - key-down: 42
+  - key: 25
+  - key-up: 42
+  - key-up: 56
+  - key-up: 29
+  - call: {program: systemb, member: update}
+  - pause: 1500
+  - key: 164
+  - wait-line: {file: target/shortcuts-x11, line: "8 down 164 0 root"}
+  - wait-line: {file: target/shortcuts-x11, line: "9 up 164 0"}
+  # In the app itself, A works too.
+  - key-down: 56
+  - key: 15
+  - key-up: 56
+  - wait-focus: Music
+  - key: 30
+  - wait-line: {file: target/shortcuts-x11, line: "10 down 30 0 root"}
+  - wait-line: {file: target/shortcuts-x11, line: "11 up 30 0"}
+  - key: 16
+  - wait-line: {file: target/shortcuts-x11, line: "12 down 16 0 window"}
+  - wait-line: {file: target/shortcuts-x11, line: "13 let go"}
+  - key-down: 56
+  - wait-line: {file: target/shortcuts-x11, line: "14 down 56 0 window"}
+  - key: 15
+  - key-up: 56
+  - wait-focus: Other
+  - pause: 300
+  - key-down: 29
+  - key-down: 56
+  - key: 25
+  - key-up: 56
+  - key-up: 29
+  - key: 164
+  - wait-line: {file: target/shortcuts-x11, line: "15 down 164 0 root"}

@@ -1,0 +1,37 @@
+# For shortcuts.yaml
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1100x800"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  dbus:
+    run: bw-dbus
+    args: [bus]
+  xdg:
+    run: bw-xdg
+    after: [dbus]
+    grants: [shortcuts]
+  settings:
+    run: bw-settings
+    args: [--size, 960x640, --add-ons, none]
+    after: [shell]
+    grants: [layer, permissions]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}
+  term:
+    run: bw-test-window
+    launcher: Term
+    args: [A terminal, 27483a]
+    after: [shell]
+    grants: [layer]
+  chat:
+    run: bw-test-portal
+    # The second one has none that it can have.
+    args: [bus, wait, "keys:talk@CTRL+ALT+t,mute@m=talk:Ctrl+Alt+T mute:", "pressed=talk", "pressed=talk", "pressed=mute"]
+    after: [xdg, shell]

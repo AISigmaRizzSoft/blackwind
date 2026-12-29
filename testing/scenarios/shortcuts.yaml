@@ -1,0 +1,129 @@
+# The page of the settings for shortcuts, and an app that has some through the portal.
+session: ../sessions/shortcuts.yaml
+steps:
+  - wait-focus: Settings
+  # The app asks after a second.
+  - pause: 2000
+  - expect-screen: asked
+  - move: [822, 415]
+  - click: left
+  - pause: 300
+  - key-down: 29
+  - key-down: 56
+  - key: 20
+  - key-up: 56
+  - key-up: 29
+  - move: [290, 124]
+  - click: left
+  - pause: 300
+  - expect-screen: page
+  - move: [500, 600]
+  - scroll: [0, 200]
+  - pause: 300
+  - expect-screen: end
+  # Keys for what has none. Super+Q is to close windows, and doesn't do that now.
+  - move: [960, 600]
+  - click: left
+  - pause: 300
+  - expect-screen: records
+  - key-down: 125
+  - key: 16
+  - key-up: 125
+  - pause: 300
+  - expect-screen: in-use
+  - move: [960, 600]
+  - click: left
+  - pause: 300
+  - key-down: 125
+  - key: 17
+  - key-up: 125
+  - pause: 500
+  - expect-screen: changed
+  # The app hears of both. Then it is gone, and so are its shortcuts.
+  - key-down: 29
+  - key-down: 56
+  - key: 20
+  - key-up: 56
+  - key-up: 29
+  - key-down: 125
+  - key: 17
+  - key-up: 125
+  - wait-program: {name: chat, state: exited, code: 0}
+  - pause: 500
+  - expect-screen: gone
+  # One that starts an app: "te"
+  - move: [894, 500]
+  - click: left
+  - key: 20
+  - key: 18
+  - pause: 300
+  - expect-screen: found
+  - key: 15
+  - key: 57
+  - pause: 300
+  - expect-screen: records-start
+  - key-down: 125
+  - key: 20
+  - key-up: 125
+  - pause: 500
+  - expect-screen: starts
+  # Ours: another one for the launcher, none to lock, and one that has to stay.
+  - move: [500, 450]
+  - scroll: [0, -300]
+  - pause: 300
+  - move: [958, 306]
+  - click: left
+  - pause: 300
+  - key-down: 125
+  - key: 18
+  - key-up: 125
+  - pause: 300
+  - move: [947, 510]
+  - click: left
+  - pause: 300
+  - key: 14
+  - pause: 300
+  - move: [925, 566]
+  - click: left
+  - pause: 300
+  - key: 14
+  - pause: 300
+  - expect-screen: own
+  - key: 125
+  - key-down: 125
+  - key: 38
+  - key-up: 125
+  - pause: 500
+  - wait-focus: Settings
+  - key-down: 125
+  - key: 18
+  - key-up: 125
+  - wait-focus: Launcher
+  - key: 1
+  - wait-focus: Settings
+  # Letters alone are for typing. Escape leaves it.
+  - move: [933, 408]
+  - click: left
+  - pause: 300
+  - key-down: 42
+  - key: 30
+  - key-up: 42
+  - pause: 300
+  - expect-screen: letter
+  - click: left
+  - pause: 300
+  - key: 1
+  - pause: 300
+  - expect-screen: left
+  # All as before, but the user's own stays.
+  - move: [160, 676]
+  - click: left
+  - pause: 500
+  - expect-screen: reset
+  # The shell begins again, and knows it still.
+  - call: {program: systemb, member: update}
+  - pause: 2000
+  - key-down: 125
+  - key: 20
+  - key-up: 125
+  - wait-focus: A terminal

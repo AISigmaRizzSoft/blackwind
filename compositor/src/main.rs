@@ -109,6 +109,27 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         desktop.stay_awake(&call.from, seconds.clamp(0, 60) as u64);
         return Ok((map([]), vec![]));
     }
+    // The shell has those with which the user starts apps.
+    if call.member == "want-shortcuts" {
+        ["layer", "shortcuts"].iter().any(|g| call.granted(g)).then_some(()).ok_or("needs the shortcuts grant")?;
+        return Ok((desktop.shortcuts.want(&call.from, call.granted("shell"), &call.body)?, vec![]));
+    }
+    // For the settings.
+    if call.member == "app-shortcuts" {
+        need("layer")?;
+        let from = call.body.get("from").and_then(Value::int).unwrap_or(0).max(0);
+        return Ok((desktop.shortcuts.list(from as usize, &call.from), vec![]));
+    }
+    if call.member == "record-shortcut" {
+        need("layer")?;
+        desktop.record_shortcut(&call.from)?;
+        return Ok((map([]), vec![]));
+    }
+    if call.member == "gone" && call.from == SYSTEMB {
+        let program = call.body.get("program").and_then(Value::str).unwrap_or_default();
+        desktop.shortcuts.gone(program);
+        return Ok((map([]), vec![]));
+    }
     if call.member == "lock" && call.granted("lock") {
         desktop.lock()?;
         return Ok((map([]), vec![]));
@@ -257,6 +278,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             if let Some(on) = key("locks") {
                 desktop.begin_locks(on & (bwwm::CAPS_LOCK | bwwm::NUM_LOCK | bwwm::SCROLL_LOCK));
             }
+            desktop.shortcuts.choose(call.body.get("shortcuts"));
             desktop.habits = Habits {
                 lock_keys,
                 swap_escape: on("swap-escape")?,
@@ -399,6 +421,9 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
             let answer = serve(&call, &mut desktop, &mut screen, &mut output);
             bus.reply(&call, answer)?;
         }
+        for (to, member, body) in desktop.shortcuts.take_posts() {
+            bus.post(&to, member, body)?;
+        }
         if let Some(call) = hands_over {
             let all = Compositor { protocols: Protocols, desktop, output, bus, call };
             all.bus.hand_over(&all.call, &all)?;
@@ -447,6 +472,9 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
             shown = Instant::now();
         }
         desktop.flush();
+        for (to, member, body) in desktop.shortcuts.take_posts() {
+            bus.post(&to, member, body)?;
+        }
         let next = is_due(&desktop, &output).then(|| shown + pace(&output));
         let next = next.into_iter().chain(output.as_ref().and_then(Output::patience)).chain(desktop.selects_at());
         let next = next

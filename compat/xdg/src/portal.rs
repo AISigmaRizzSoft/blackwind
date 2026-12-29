@@ -2,7 +2,7 @@
 //! What apps can only have if the user agrees (`org.freedesktop.portal`): a picture
 //! of the screen, for which the shell asks, and files, for which `bw-files` does, see
 //! [`files`]. Apps can also read how they should look, see [`appearance`],
-//! and keep the screen from locking, see [`awake`].
+//! keep the screen from locking, see [`awake`], and have shortcuts, see [`hotkeys`].
 //!
 //! An app gets the path of an object at once, and later a signal from there with the
 //! answer.
@@ -10,16 +10,17 @@ use crate::appearance::{self, Look};
 use crate::apps::Apps;
 use crate::awake::{self, Awake};
 use crate::files::{self, Files};
-use bwbus::{map, Bus, Call, Value, SYSTEMB};
+use crate::hotkeys::{self, Hotkeys};
+use bwbus::{map, Bus, Call, Permits, Value, SYSTEMB};
 use dbus_messages::{Any, Message, Writer};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Result};
 
 pub const NAME: &str = "org.freedesktop.portal.Desktop";
-const PATH: &str = "/org/freedesktop/portal/desktop";
+pub const PATH: &str = "/org/freedesktop/portal/desktop";
 const SCREENSHOT: &str = "org.freedesktop.portal.Screenshot";
 const SETTINGS: &str = "org.freedesktop.portal.Settings";
-const REQUEST: &str = "org.freedesktop.portal.Request";
+pub const REQUEST: &str = "org.freedesktop.portal.Request";
 const SHELL: &str = "shell";
 const MAX_REQUESTS: usize = 32;
 
@@ -48,6 +49,17 @@ const INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.portal.Scr
 <method name="Inhibit"><arg direction="in" name="window" type="s"/><arg direction="in" name="flags" type="u"/>
 <arg direction="in" name="options" type="a{sv}"/><arg direction="out" name="handle" type="o"/></method>
 <property name="version" type="u" access="read"/>
+</interface><interface name="org.freedesktop.portal.GlobalShortcuts">
+<method name="CreateSession"><arg direction="in" name="options" type="a{sv}"/>
+<arg direction="out" name="handle" type="o"/></method>
+<method name="BindShortcuts"><arg direction="in" name="session_handle" type="o"/>
+<arg direction="in" name="shortcuts" type="a(sa{sv})"/><arg direction="in" name="parent_window" type="s"/>
+<arg direction="in" name="options" type="a{sv}"/><arg direction="out" name="request_handle" type="o"/></method>
+<method name="ListShortcuts"><arg direction="in" name="session_handle" type="o"/>
+<arg direction="in" name="options" type="a{sv}"/><arg direction="out" name="request_handle" type="o"/></method>
+<signal name="Activated"><arg type="o"/><arg type="s"/><arg type="t"/><arg type="a{sv}"/></signal>
+<signal name="Deactivated"><arg type="o"/><arg type="s"/><arg type="t"/><arg type="a{sv}"/></signal>
+<property name="version" type="u" access="read"/>
 </interface></node>"#;
 const REQUEST_INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.portal.Request">
 <method name="Close"/><signal name="Response"><arg type="u"/><arg type="a{sv}"/></signal>
@@ -61,7 +73,7 @@ struct Request {
 }
 
 bw_abi::keep!(struct Request { app, path, files = None });
-bw_abi::keep!(struct Portal { requests, last, look, listens });
+bw_abi::keep!(struct Portal { requests, last, look, listens, hotkeys = Hotkeys::default() });
 
 #[derive(Default)]
 pub struct Portal {
@@ -72,6 +84,7 @@ pub struct Portal {
     look: Option<Look>,
     /// The shell says when it may be different.
     listens: bool,
+    hotkeys: Hotkeys,
 }
 
 pub fn is_ours(path: &str) -> bool {
@@ -84,7 +97,7 @@ fn version(interface: &str) -> Option<u32> {
         SCREENSHOT | SETTINGS => Some(2),
         files::INTERFACE => Some(4),
         // Later ones also tell apps about the session.
-        awake::PORTAL => Some(1),
+        awake::PORTAL | hotkeys::INTERFACE | hotkeys::SESSION => Some(1),
         _ => None,
     }
 }
@@ -114,6 +127,9 @@ impl Portal {
         let w = Writer::default;
         let texts = m.texts();
         let text = |i: usize| texts.get(i).and_then(|t| t.as_deref()).unwrap_or_default();
+        if self.hotkeys.is_session(from, &m.path) {
+            return self.hotkeys.call_session(apps, bus, from, m);
+        }
         if m.path != PATH {
             let of = |(_, r): &(&i64, &Request)| r.app == from && r.path == m.path;
             let id = self.requests.iter().find(of).map(|(id, _)| *id);
@@ -123,6 +139,9 @@ impl Portal {
                     self.forget(bus, id.unwrap())?;
                 }
                 (REQUEST | "", "Close") if awake.close(from, &m.path) => apps.answer(from, m, "", vec![]),
+                (REQUEST | "", "Close") if self.hotkeys.close_request(from, &m.path) => {
+                    apps.answer(from, m, "", vec![])
+                }
                 (_, "Introspect") => apps.answer(from, m, "s", w().string(REQUEST_INTROSPECTION).done()),
                 _ => apps.unknown_method(from, m),
             }
@@ -167,6 +186,17 @@ impl Portal {
                     // It has begun, and lasts until the app closes this.
                     apps.emit_to(from, &path, (REQUEST, "Response"), "ua{sv}", w().u32(0).array('{', |w| w).done());
                 }
+            }
+            ("CreateSession", "a{sv}") | ("BindShortcuts", "oa(sa{sv})sa{sv}") | ("ListShortcuts", "oa{sv}")
+                if [hotkeys::INTERFACE, ""].contains(&&*m.interface) =>
+            {
+                let options = m.argument(match &*m.member {
+                    "CreateSession" => 0,
+                    "BindShortcuts" => 3,
+                    _ => 1,
+                });
+                let request = self.path_for(from, &options.unwrap_or(Any::Other));
+                self.hotkeys.call(apps, bus, from, m, &request)?;
             }
             // Apps look for other portals like this, and do without if there is an error.
             ("Get", "ss") => match version(text(0)).filter(|_| text(1) == "version") {
@@ -286,6 +316,7 @@ impl Portal {
 
     /// Something from systemb's bus.
     pub fn told(&mut self, apps: &mut Apps, call: &Call) {
+        self.hotkeys.told(apps, call);
         match (&*call.from, &*call.member) {
             // It has forgotten what it was asked.
             (SYSTEMB, "gone") => {
@@ -345,7 +376,8 @@ impl Portal {
     }
 
     /// Nobody waits for the questions of apps that have left.
-    pub fn follow(&mut self, apps: &mut Apps, bus: &mut Bus) -> Result<()> {
+    pub fn follow(&mut self, apps: &mut Apps, bus: &mut Bus, permits: &mut Permits) -> Result<()> {
+        self.hotkeys.follow(apps, bus, permits)?;
         if self.waits() {
             self.listen(apps, bus)?;
         }

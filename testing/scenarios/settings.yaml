@@ -12,6 +12,7 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key: 57
   # Light style, over the last tab.
   - key: 15
@@ -45,8 +46,10 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key-up: 42
   - key: 57
+  - key: 15
   - key: 15
   - key: 15
   - key: 15
@@ -145,7 +148,7 @@ steps:
   - scroll: [0, -20]
   - expect-screen: scrolled
   # The slider is on the page about the look.
-  - move: [158, 137]
+  - move: [262, 137]
   - click: left
   - pause: 200
   - move: [300, 250]
@@ -157,7 +160,7 @@ steps:
   - release: left
   - expect-screen: small
   # The last page: front ends for other apps, and the driver for Wine.
-  - move: [135, 127]
+  - move: [229, 127]
   - click: left
   - pause: 200
   - expect-screen: integration
@@ -167,7 +170,7 @@ steps:
   - click: left
   - expect-screen: integrated
   # Back where it was: each page scrolls on its own.
-  - move: [418, 89]
+  - move: [499, 89]
   - click: left
   - pause: 200
   - move: [300, 250]

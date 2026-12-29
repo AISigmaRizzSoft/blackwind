@@ -7,6 +7,7 @@ steps:
   - key: 15
   - key: 57
   - key: 15
+  - key: 15
   # Past the other switches, to the one for Num Lock.
   - key: 15
   - key: 15

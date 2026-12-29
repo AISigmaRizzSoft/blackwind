@@ -58,8 +58,12 @@ into another app's windows.
 - This begins when the grab has lasted for 0.3 seconds. It doesn't if the app has shown a window that places itself by
   then, or grabbed for one: that is a menu, and those keep no shortcut from the user.
 - `GrabKey` and `XIPassiveGrabDevice` work while the user is in one of the app's own windows, also on the root window.
-  So shortcuts that an app wants to have everywhere don't come while the user is in another app. BlackWind's own ones
-  go first.
+  BlackWind's own shortcuts go first.
+- On the root window, they work everywhere if the user lets the app "have shortcuts everywhere". This needs Super, Ctrl
+  or Alt, or a key that isn't for typing, such as F9 or the one to play. Others, and keys held for all combinations,
+  still only work in the app, or it could read what is typed elsewhere. The grab succeeds in any case, and also if
+  something that isn't an X11 app has these keys: the settings show that, and can choose others. The app hears of its own keys then.
+- Raw key events of XI2 don't come from other apps, so push to talk that relies on them doesn't work there.
 
 ### Pixels of windows, and what was drawn
 
@@ -109,9 +113,6 @@ user leaves the app or the app ends.
 - Add focused protocol or application coverage when implementing new behavior, especially for
   request errors and event ordering.
 
-- Shortcuts that apps have everywhere, for `GrabKey` on the root window. They need the compositor and a decision of
-  the user, or an app could read what is typed elsewhere.
-
 ### Unadvertised X extensions
 
 These common extensions are not currently advertised. Prioritize them against application needs;
@@ -150,5 +151,6 @@ this is not an exhaustive list of every X extension.
 | [`src/drag.rs`](src/drag.rs) | Drag-and-drop |
 | [`src/input.rs`](src/input.rs) | Core keyboard and pointer input |
 | [`src/keys.rs`](src/keys.rs) | Keyboard grabs that also get the keys of shortcuts |
+| [`src/hotkeys.rs`](src/hotkeys.rs) | Shortcuts that apps have everywhere |
 | [`src/warp.rs`](src/warp.rs) | Moving the pointer and keeping it in a window |
 | [`src/cursor.rs`](src/cursor.rs) | Cursor resources and pointer state |

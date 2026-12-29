@@ -139,7 +139,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/screenshot` | `bw-screenshot`, which takes pictures of the screen when you press Print Screen |
 | `shell/files` | `bw-files`, which has the user choose files and folders, for the settings and other programs |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus. Starts services that apps call. `messages` in it is `libbw_dbus.so`, which reads and writes D-Bus messages |
-| `compat/xdg` | `bw-xdg`, what Linux apps expect of a desktop: notifications, tray icons, files that the user chooses, screenshots, keeping the screen from locking, and how they should look |
+| `compat/xdg` | `bw-xdg`, what Linux apps expect of a desktop: notifications, tray icons, files that the user chooses, screenshots, keeping the screen from locking, shortcuts, and how they should look |
 | `compat/pipewire` | `bw-pipewire`, which has PipeWire keep to what apps may do. For as long as BlackWind has no sound service of its own |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps, and starts them with the front ends if the user wants that |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
@@ -172,19 +172,30 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 
 Games may keep the pointer to themselves while they have the keyboard. Super and Alt+Tab get you out.
 
+**Shortcuts** in the settings has other keys for all of these except those with the mouse, or none. It also starts apps with keys of your choice.
+
+![Shortcuts in the settings](testing/scenarios/shortcuts-own.png)
+
+Apps can have shortcuts that work while you use another one, such as to pause the music or mute a call, if you
+[allow it](#permissions): X11 apps by grabbing keys of the root window, and others through the portal
+`org.freedesktop.portal.GlobalShortcuts`. The settings list those of all open apps, and can change them too. If two want the
+same keys, BlackWind goes first, then the apps that you start with keys, and then whoever asked first. An app gets no keys that
+are for typing. Those that listen to the whole keyboard for push to talk, instead of saying which key they want, only hear it in their own window.
+Session files from before this need `grants: [awake, shortcuts]` for `bw-xdg`.
+
 Virtual machines, remote desktops and the like can ask for all keys, also those above, while their window has the
 keyboard. A notification says so the first time.
 
 X11 and Wayland apps that show a film can keep the screen from locking by itself, for as long as their window can be
 seen. Many ask over D-Bus instead, through `org.freedesktop.ScreenSaver` or the portal `org.freedesktop.portal.Inhibit`,
 which `bw-xdg` answers. These don't say which window it is for, so it lasts until the app takes it back or quits, even if
-its window is hidden. Session files from before this need `grants: [awake]` for `bw-xdg`.
+its window is hidden.
 
 Wayland apps can also hear when you are away and back, so `swayidle` works, for example.
 
 A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop, `screenshot`
 to take pictures of the screen, `apps` to offer apps for the launcher, `screen` to show the screen and send input,
-`awake` to keep the screen from locking, `permissions` to change what apps may do,
+`awake` to keep the screen from locking, `shortcuts` to have some for apps, `permissions` to change what apps may do,
 `lock` to unlock the screen, `debug` to watch and control the session. A program with a `launcher`
 name isn't started with the session but from the launcher. [`nested.yaml`](sessions/nested.yaml)
 is a complete session. systemb stamps every call with its sender and grants, so programs can't claim others.
@@ -219,6 +230,9 @@ Some of them change how all apps are used, whatever they are made with:
 
 `terminal` is the app that Super+Enter starts: its name in the launcher, or its id, such as `kitty` or `org.kde.konsole`.
 Without it, BlackWind takes the first one that it knows. Only apps in the launcher can be started.
+
+`shortcuts` has those that aren't as usual, such as `{close: Super+W, "start:kitty": Super+T}`. Empty text is for none, and the
+names of keys are those of a US keyboard.
 
 ## Other apps
 
@@ -423,7 +437,8 @@ What an app may do when it asks BlackWind for it. You choose for each whether th
 | Take screenshots | Ask | The desktop portal |
 | Read what you copy | Ask | Wayland tools without a window, such as clipboard managers. Not one that you start in the terminal that you are using |
 | Listen to the microphone | Ask | Apps that use PipeWire or PulseAudio |
-| Have all keyboard shortcuts | Allow | Wayland apps. Super+Escape still takes them back |
+| Have shortcuts everywhere | Ask | X11 and the desktop portal. Not keys that are for typing |
+| Have all keyboard shortcuts | Allow | X11 and Wayland apps. Super+Escape still takes them back |
 | Keep the screen on | Allow | Wayland, X11 and D-Bus |
 | Show notifications | Allow | D-Bus |
 | Play sound | Allow | Apps that use PipeWire or PulseAudio |

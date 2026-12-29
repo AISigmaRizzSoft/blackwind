@@ -13,9 +13,14 @@ pub const TOO_FAST: Duration = Duration::from_millis(400);
 const MOST: usize = 30;
 
 /// What an app wants, with what that means.
-const ABOUT: [(&str, &str, &str); 6] = [
+const ABOUT: [(&str, &str, &str); 7] = [
     ("clipboard", "read what you copy", "Also while you use other apps, and passwords too."),
     ("microphone", "listen to the microphone", "Also while you use other apps."),
+    (
+        "shortcuts",
+        "have shortcuts everywhere",
+        "They work while you use other apps. Settings shows which ones they are.",
+    ),
     ("keys", "have all keyboard shortcuts", "While you use it, Super and the others are for this app."),
     ("awake", "keep the screen on", "While you can see it, the screen doesn't lock by itself."),
     ("notifications", "show notifications", "They appear in a corner, whatever you are doing."),

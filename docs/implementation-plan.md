@@ -131,9 +131,11 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
 - `org.freedesktop.appearance` is complete. Its `contrast` and `reduced-motion` say "no preference"
   until BlackWind has such settings.
 - Add remaining portals, including screen sharing, with permission prompts.
+- Shortcuts. The compositor knows all of them (`libs/bwbus/src/shortcuts.rs`): BlackWind's own, those that start an app,
+  and those that apps want through X11 or the portal. Settings has a page to change them.
 - Permission manager. systemb knows which app a process belongs to (`who-is`) and what the user lets it do (`may`),
   the shell asks, and Settings has a page with rules. That covers screenshots, reading the clipboard without a window,
-  all keyboard shortcuts, keeping the screen on, notifications, the microphone and playing sound, and drives Flatpak's
+  shortcuts everywhere, all keyboard shortcuts, keeping the screen on, notifications, the microphone and playing sound, and drives Flatpak's
   permission store and its override for sound.
 - TODO, once there is a webcam to test with: permission for cameras. Through PipeWire it is like the microphone, but
   apps also open `/dev/video0` themselves. So apps that are denied a device need a fence, which would cover sound cards

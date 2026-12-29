@@ -15,6 +15,8 @@
 //! `KEY:NUMBER` or `KEY:COLOR`, with a space between several. `service:NAME` calls a
 //! service twice, and ANSWER is what it says each time, or the end of the error's name. `awake:HOW:SECONDS` keeps the
 //! screen from locking for this long, HOW being `saver`, `portal`, or `logout`, which isn't about the screen and stays. ANSWER is `no` if that must fail.
+//! `keys:NAME@TRIGGER,...` wants to have shortcuts, and ANSWER is `NAME:KEYS`, with a space between several, or `no`.
+//! `pressed` waits for one of them, and ANSWER is its name.
 //!
 //!     bw-test-portal SOCKET --serve NAME
 //!
@@ -239,6 +241,61 @@ impl App {
         Ok(())
     }
 
+    fn shortcuts(&mut self, all: &str, token: &str) -> Result<String> {
+        const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
+        let options = |w: Writer| {
+            let w = w.entry("handle_token", "s").string(token);
+            w.entry("session_handle_token", "s").string("mine")
+        };
+        let args = ("a{sv}", Writer::default().array('{', options).done());
+        self.call(PORTAL, PATH, (SHORTCUTS, "CreateSession"), args)?;
+        let path = self.answer()?.text(0);
+        let session = self.response(&path)?.argument(1).map(|r| r.get("session_handle").text().to_string());
+        let session = session.filter(|s| s.ends_with("/mine")).ok_or_else(|| Error::other("no session"))?;
+        let one = |w: Writer, k: &str| {
+            let (name, trigger) = k.split_once('@').unwrap_or((k, ""));
+            let about = |w: Writer| {
+                let w = w.entry("description", "s").string(&format!("Test: {name}"));
+                w.entry("preferred_trigger", "s").string(trigger)
+            };
+            w.structure().string(name).array('{', about)
+        };
+        let w = Writer::default().string(&session).array('(', |w| all.split(',').fold(w, one));
+        let w = w.string("").array('{', |w| w.entry("handle_token", "s").string("bind")).done();
+        self.call(PORTAL, PATH, (SHORTCUTS, "BindShortcuts"), ("oa(sa{sv})sa{sv}", w.clone()))?;
+        let path = self.answer()?.text(0);
+        let m = self.response(&path)?;
+        match m.argument(0).and_then(|n| n.number()) {
+            Some(0) => {}
+            Some(1) => return Ok("no".into()),
+            other => return Err(Error::other(format!("response {other:?}"))),
+        }
+        // Only once
+        self.call(PORTAL, PATH, (SHORTCUTS, "BindShortcuts"), ("oa(sa{sv})sa{sv}", w))?;
+        if self.answer().is_ok() {
+            return Err(Error::other("they could be bound twice"));
+        }
+        let results = m.argument(1).ok_or_else(|| Error::other("no results"))?;
+        let list = results.get("shortcuts").list().iter();
+        let texts = list.map(|k| {
+            let about = k.list().get(1).map(|a| a.get("trigger_description").text().to_string());
+            format!("{}:{}", k.list().first().map_or("", |n| n.text()), about.unwrap_or_default())
+        });
+        Ok(texts.collect::<Vec<_>>().join(" "))
+    }
+
+    fn pressed(&mut self) -> Result<String> {
+        let mut down = None;
+        loop {
+            let m = self.next()?;
+            match &*m.member {
+                "Activated" if m.kind == SIGNAL => down = Some(m.text(1)),
+                "Deactivated" if m.kind == SIGNAL && down == Some(m.text(1)) => return Ok(m.text(1)),
+                _ => {}
+            }
+        }
+    }
+
     fn changed(&mut self) -> Result<String> {
         loop {
             let m = self.next()?;
@@ -362,6 +419,16 @@ impl App {
             }
             if let Some(how) = how.strip_prefix("files:") {
                 let got = self.files(how, &format!("question{i}"))?;
+                if got != expected {
+                    return Err(Error::other(format!("question {i} led to {got}, not {expected}")));
+                }
+                continue;
+            }
+            if how == "pressed" || how.starts_with("keys:") {
+                let got = match how.strip_prefix("keys:") {
+                    Some(all) => self.shortcuts(all, &format!("question{i}"))?,
+                    None => self.pressed()?,
+                };
                 if got != expected {
                     return Err(Error::other(format!("question {i} led to {got}, not {expected}")));
                 }

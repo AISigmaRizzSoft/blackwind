@@ -3,7 +3,7 @@ session: ../sessions/wallpaper.yaml
 steps:
   - wait-focus: Settings
   - move: [450, 300]
-  - move: [599, 124]
+  - move: [260, 162]
   - click: left
   - move: [450, 300]
   - pause: 200
