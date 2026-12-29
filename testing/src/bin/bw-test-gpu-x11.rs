@@ -311,7 +311,18 @@ fn run() -> Res {
     c.present_notify_msc(window, 4, 0, 10, 3)?.check()?;
     match a.next()? {
         Event::PresentCompleteNotify(e) => {
-            check!(e.kind == CompleteKind::NOTIFY_MSC && e.serial == 4 && e.msc % 10 >= 3, "tells the time")
+            check!(e.kind == CompleteKind::NOTIFY_MSC && e.serial == 4 && e.msc % 10 >= 3, "tells the time");
+            // Chromium starts the clock of its animations from this.
+            let begins = |e: &present::CompleteNotifyEvent| e.ust == (e.msc * 1_000_000).div_ceil(60);
+            check!(begins(&e), "says when a picture of the screen began");
+            for serial in 10..15 {
+                std::thread::sleep(Duration::from_millis(7));
+                c.present_notify_msc(window, serial, 0, 0, 0)?.check()?;
+                match a.next()? {
+                    Event::PresentCompleteNotify(e) if e.serial == serial && begins(&e) => {}
+                    e => return Err(format!("not when it began: {e:?}").into()),
+                }
+            }
         }
         e => return Err(format!("{e:?}").into()),
     }

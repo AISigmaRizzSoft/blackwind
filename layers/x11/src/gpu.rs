@@ -191,6 +191,12 @@ fn count() -> u64 {
     clock() * RATE / SECOND
 }
 
+/// When that one began. Apps start the clock of their animations from this, so it must not be just any time while it is
+/// shown.
+fn began(picture: u64) -> u64 {
+    picture.saturating_mul(SECOND).div_ceil(RATE)
+}
+
 /// Which one is meant by a request.
 fn target(asked: u64, now: u64, divisor: u64, remainder: u64, at_once: bool) -> u64 {
     if asked > now {
@@ -648,7 +654,8 @@ impl Server {
     /// Tell who wants to know, and give the memory back.
     fn finish_job(&mut self, job: Job, mode: CompleteMode) {
         let kind = if job.picture.is_some() { CompleteKind::PIXMAP } else { CompleteKind::NOTIFY_MSC };
-        let (ust, msc) = (clock(), count());
+        let msc = count();
+        let ust = began(msc);
         let mut all = vec![(job.window, job.serial)];
         all.extend(job.picture.iter().flat_map(|p| &p.notifies).copied());
         for (window, serial) in all {
@@ -745,7 +752,7 @@ impl Server {
         for j in &self.presenting.jobs {
             let time = if j.target > now {
                 // When that one begins.
-                (j.target.saturating_mul(SECOND).div_ceil(RATE)).saturating_sub(clock()).clamp(1, 3600 * SECOND)
+                began(j.target).saturating_sub(clock()).clamp(1, 3600 * SECOND)
             } else {
                 let p = j.picture.as_ref();
                 match p.and_then(|p| p.surface.borrow().buffer.clone()).filter(|b| !b.is_finished()) {
@@ -773,7 +780,14 @@ pub fn pulled(s: &Rc<RefCell<Surface>>) {
 
 #[cfg(test)]
 mod tests {
-    use super::target;
+    use super::{began, target, RATE, SECOND};
+
+    #[test]
+    fn pictures_begin_when_they_count() {
+        for n in 1..1000 {
+            assert_eq!([began(n) - 1, began(n)].map(|t| t * RATE / SECOND), [n - 1, n]);
+        }
+    }
 
     #[test]
     fn targets() {
