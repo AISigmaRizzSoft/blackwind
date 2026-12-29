@@ -19,6 +19,7 @@ mod decoration;
 mod earlier;
 mod gpu;
 mod icon;
+mod idle;
 mod output;
 mod pointer;
 mod positioner;
@@ -86,6 +87,8 @@ struct State {
     holding: pointer::Holding,
     /// Apps that keep the screen from locking.
     awake: awake::Awake,
+    /// Apps that want to know when the user is away.
+    idle: idle::Idle,
     /// For title bars, with their height.
     look: Option<(Look, i32)>,
     /// Frame callbacks of things that aren't in a window, such as cursors.
@@ -121,6 +124,7 @@ impl State {
             tokens: vec![],
             holding: Default::default(),
             awake: Default::default(),
+            idle: Default::default(),
             look: decoration::load(),
             later: vec![],
             started: Instant::now(),
@@ -157,12 +161,12 @@ impl State {
             | Event::Locked { .. }
             | Event::Switch { .. }
             | Event::Terminal
-            | Event::Used { .. }
             | Event::Screenshot
             | Event::History { .. }
             | Event::Launcher
             | Event::Dragging { .. } => return,
             Event::Minimized { .. } | Event::Settled { .. } | Event::Screen { .. } => return,
+            Event::Used { ago, awake } => return self.was_used(ago, awake),
             Event::Direct { direct } => return self.set_direct(direct),
             Event::Locks { on } => return self.set_locks(on),
             Event::Offer { kind, offer, source } => return self.offered(kind, offer, source),
@@ -398,6 +402,7 @@ fn turn(bus: &mut Bus, door: &Door, session: &mut Session, settled: Instant) -> 
     state.draw_waiting();
     state.update_holding();
     state.update_awake();
+    state.update_idle();
     display.flush_clients()?;
     if let Some(e) = state.lost.take() {
         return Err(e);
@@ -420,6 +425,7 @@ fn turn(bus: &mut Bus, door: &Door, session: &mut Session, settled: Instant) -> 
         card.give_back();
     }
     let timeout = (has_old || !state.later.is_empty()).then_some(Duration::from_millis(16));
+    let timeout = timeout.into_iter().chain(state.idle.patience()).min();
     let apps = Watch(display.as_fd());
     let drawing = state.waits();
     let mut sources = vec![

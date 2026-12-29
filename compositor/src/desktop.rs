@@ -140,6 +140,18 @@ struct Layer {
     awake: BTreeSet<u32>,
     /// See [`Request::WatchUse`]. The last use that it was told of.
     uses: Option<Option<Instant>>,
+    /// When it was told last, and whether something kept the screen from locking then.
+    told_use: Option<(Instant, bool)>,
+}
+
+impl Layer {
+    /// When to tell it of the last use, or that something keeps the screen from locking now or doesn't any more.
+    fn next_news(&self, active: Instant, awake: bool) -> Option<Instant> {
+        let last = self.uses?;
+        let (Some(last), Some((told, was_awake))) = (last, self.told_use) else { return Some(active) };
+        let use_news = (active > last).then(|| last + USE_EVERY);
+        use_news.into_iter().chain((awake != was_awake).then(|| told + USE_EVERY)).min()
+    }
 }
 
 /// What an app has for one of its windows. A square, premultiplied.
@@ -599,6 +611,7 @@ impl Desktop {
             holder: None,
             awake: BTreeSet::new(),
             uses: None,
+            told_use: None,
         };
         self.layers.insert(self.next_layer, layer);
         self.changed |= shell;
@@ -663,7 +676,7 @@ impl Desktop {
 
     fn change_lock(&mut self, focus: Option<Key>) {
         self.look = Look::default();
-        self.active = Some(Instant::now());
+        self.awake = Some(Instant::now());
         self.set_focus(focus);
         self.restack();
         self.changed = true;
@@ -674,7 +687,8 @@ impl Desktop {
 
     /// Lock if the user wants that, because nobody is there.
     fn lock_by_itself(&mut self) {
-        self.active = Some(Instant::now());
+        // Doesn't count as use. If it fails, try again after the same time.
+        self.awake = Some(Instant::now());
         if let Err(why) = self.lock() {
             eprintln!("compositor: can't lock: {why}");
         }
@@ -720,20 +734,36 @@ impl Desktop {
         }
     }
 
+    /// Whether something keeps the screen from locking.
+    fn is_kept_awake(&self) -> bool {
+        !self.locked && (self.film || self.kept.values().any(|until| *until > Instant::now()))
+    }
+
     /// Tell the layers that want to know when the user did something.
     pub fn tell_used(&mut self) {
-        // Nobody needs to know that somebody types a password.
-        let Some(at) = self.active.filter(|_| !self.locked) else { return };
+        let Some(at) = self.active else { return };
+        let (now, awake) = (Instant::now(), self.is_kept_awake());
         let mut due = vec![];
         for (id, l) in &mut self.layers {
-            let news = |last: &Option<Instant>| last.is_none_or(|last| at > last + USE_EVERY);
-            if l.uses.as_ref().is_some_and(news) {
-                l.uses = Some(Some(at));
+            if l.next_news(at, awake).is_some_and(|t| t <= now) {
+                (l.uses, l.told_use) = (Some(Some(at)), Some((now, awake)));
                 due.push(*id);
             }
         }
-        let ago = at.elapsed().as_millis().try_into().unwrap_or(u32::MAX);
-        due.into_iter().for_each(|id| self.send((id, 0), Event::Used { ago }));
+        // Nobody needs to know exactly when somebody types a password.
+        let ago = if self.locked { Duration::ZERO } else { at.elapsed() };
+        let ago = ago.as_millis().try_into().unwrap_or(u32::MAX);
+        due.into_iter().for_each(|id| self.send((id, 0), Event::Used { ago, awake }));
+    }
+
+    /// When there is something to tell them, if nothing happens until then.
+    pub fn tells_used_at(&self) -> Option<Instant> {
+        let (at, awake) = (self.active?, self.is_kept_awake());
+        let news = self.layers.values().filter_map(|l| l.next_news(at, awake)).min();
+        // A program that keeps the screen from locking may not say when it's over.
+        let watched = awake && !self.film && self.layers.values().any(|l| l.uses.is_some());
+        let over = self.kept.values().max().filter(|_| watched);
+        news.into_iter().chain(over.copied()).min()
     }
 
     fn find(&self, key: Key) -> Option<&Window> {
@@ -857,7 +887,7 @@ impl Desktop {
             Request::ShiftPointer { window, by } => self.shift_pointer((id, window), by),
             Request::StayAwake { window, on: true } => drop(layer.awake.insert(window)),
             Request::StayAwake { window, .. } => drop(layer.awake.remove(&window)),
-            Request::WatchUse { on } => layer.uses = on.then_some(None),
+            Request::WatchUse { on } => (layer.uses, layer.told_use) = (on.then_some(None), None),
             Request::Paste { offer, format, to } => {
                 let kind = Kind::ALL.into_iter().find(|k| self.sees(id, *k, offer));
                 let from = kind.and_then(|k| Some((k, self.offers[k as usize].as_ref()?)));

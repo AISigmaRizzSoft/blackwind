@@ -89,7 +89,7 @@ impl Server {
             | Event::History { .. }
             | Event::Launcher
             | Event::Holding { .. } => return,
-            Event::Used { ago } => return self.was_used(ago),
+            Event::Used { ago, .. } => return self.was_used(ago),
             Event::Motion { by, .. } => return self.mouse_moved(by),
             Event::PointerShifted { .. } => return self.input.asked.done(),
             Event::Presented { .. } | Event::Removed { .. } | Event::Settled { .. } => return,

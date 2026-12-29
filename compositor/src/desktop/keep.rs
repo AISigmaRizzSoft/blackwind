@@ -17,7 +17,7 @@ impl Keep for Rect {
 
 keep!(struct Layer {
     name, shell, locker, server, gone, buffers, watches = false, screenshot = false, motion = false, holder = None,
-    awake = BTreeSet::new(), uses = None, history = false
+    awake = BTreeSet::new(), uses = None, told_use = None, history = false
 });
 keep!(struct Window {
     key, id, order, minimized, rect, record, icon = None, space, calls, buffer, inlay, presented, state, tile, loose, floats, given,

@@ -29,6 +29,7 @@ implemented. Source links point to the implementation in this directory.
 | `xdg_activation_v1` | 1 | Partial | An app in use lets another Wayland app come to the front. See [`src/activation.rs`](src/activation.rs). |
 | `wp_presentation` | 2 | Partial | When pictures were seen, but not how often the monitor shows new ones. See [`src/presentation.rs`](src/presentation.rs). |
 | `zwp_idle_inhibit_manager_v1` | 1 | Supported | Apps keep the screen from locking while their window can be seen. See [`src/awake.rs`](src/awake.rs). |
+| `ext_idle_notifier_v1` | 2 | Supported | Apps hear when the user is away and back. See [`src/idle.rs`](src/idle.rs). |
 | `zwp_relative_pointer_manager_v1` | 1 | Implemented | How the mouse moves, with and without acceleration. See [`src/pointer.rs`](src/pointer.rs). |
 | `zwp_pointer_constraints_v1` | 1 | Partial | A region counts as the rectangle around it. See [`src/pointer.rs`](src/pointer.rs). |
 
@@ -88,6 +89,13 @@ implemented. Source links point to the implementation in this directory.
   or on a workspace that isn't shown. A window behind others still counts. After that, the time until the screen locks
   starts from the beginning.
 - SDL 2 asks over D-Bus first, which `bw-xdg` answers. Without that, its inhibitor only ends with the window.
+
+### Telling apps that the user is away
+
+- Input to any app counts, also of other layers and on the lock screen. Locking the screen by itself doesn't.
+- Nobody counts as away while something keeps the screen from locking: an inhibitor of any layer, a request over D-Bus, or
+  a full screen window that can be seen. `get_input_idle_notification` ignores all that.
+- Less than a second counts as a second.
 
 ### Holding the pointer
 
@@ -158,7 +166,7 @@ support is listed for reference; partial support remains tracked in the sections
 - [x] `ext_data_control_manager_v1` (`ext-data-control`) — clipboard and primary-selection access without a window.
   Open to every app.
 - [ ] `ext_foreign_toplevel_list_v1` (`ext-foreign-toplevel-list`) — listing and controlling other toplevels.
-- [ ] `ext_idle_notifier_v1` (`ext-idle-notify`) — reporting user idle state.
+- [x] `ext_idle_notifier_v1` (`ext-idle-notify`) — reporting user idle state.
 - [ ] `ext_image_capture_source_v1` and `ext_image_copy_capture_manager_v1` (`ext-image-capture-*`) — screen and window capture.
 - [ ] `ext_session_lock_manager_v1` (`ext-session-lock`) — secure session locking.
 - [ ] `ext_transient_seat_manager_v1` (`ext-transient-seat`) — temporary input seats.
@@ -238,6 +246,7 @@ support is listed for reference; partial support remains tracked in the sections
 | [`src/activation.rs`](src/activation.rs) | xdg-activation |
 | [`src/presentation.rs`](src/presentation.rs) | presentation-time |
 | [`src/awake.rs`](src/awake.rs) | idle-inhibit |
+| [`src/idle.rs`](src/idle.rs) | ext-idle-notify |
 | [`src/clipboard.rs`](src/clipboard.rs) | Data device, clipboard, primary selection, and drag-and-drop |
 | [`src/gpu.rs`](src/gpu.rs) | linux-dmabuf buffers and feedback |
 | [`src/cursor.rs`](src/cursor.rs) | Cursor surfaces and cursor-shape protocol |

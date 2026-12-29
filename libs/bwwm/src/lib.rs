@@ -462,9 +462,11 @@ pub enum Event {
         y: i32,
     },
     /// This many milliseconds ago the user did something, with any app. Comes about once a second while the user does,
-    /// and only to layers that [asked](Request::WatchUse).
+    /// and only to layers that [asked](Request::WatchUse). `awake` is whether something keeps the screen from locking,
+    /// such as a film. Then this also comes when that changes. Older compositors never say so.
     Used {
         ago: u32,
+        awake: bool,
     },
     /// Button 1 is left, 2 middle, 3 right.
     Button {
@@ -678,7 +680,7 @@ impl Event {
             Event::Motion { window, by } => [35, window, by.x as u32, by.y as u32, by.raw_x as u32, by.raw_y as u32],
             Event::Holding { window, on } => [36, window, on as u32, 0, 0, 0],
             Event::PointerShifted { window, x, y } => [37, window, x as u32, y as u32, 0, 0],
-            Event::Used { ago } => [38, 0, ago, 0, 0, 0],
+            Event::Used { ago, awake } => [38, 0, ago, awake as u32, 0, 0],
             Event::Monitor { number, count, id, area: a } => [30, number << 16 | count, a.x, a.y, a.w << 16 | a.h, id],
         }
     }
@@ -729,7 +731,7 @@ impl Event {
             }
             36 => Event::Holding { window, on: a != 0 },
             37 => Event::PointerShifted { window, x: a as i32, y: b as i32 },
-            38 => Event::Used { ago: a },
+            38 => Event::Used { ago: a, awake: b != 0 },
             39 => Event::History { x: a as i32, y: b as i32 },
             _ => return None,
         })

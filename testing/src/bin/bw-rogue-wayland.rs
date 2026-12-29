@@ -19,6 +19,9 @@ use wayland_client::protocol::{
     wl_subcompositor::WlSubcompositor, wl_subsurface::WlSubsurface, wl_surface::WlSurface,
 };
 use wayland_client::{delegate_noop, event_created_child, globals::*, Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1::ExtIdleNotificationV1, ext_idle_notifier_v1::ExtIdleNotifierV1,
+};
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
@@ -159,6 +162,7 @@ ignore!(WlOutput, WlPointer, WlRegion, WlSeat, WlShm, WlShmPool, WlSubcompositor
 ignore!(WpCursorShapeDeviceV1, WpCursorShapeManagerV1, ZwpPrimarySelectionDeviceManagerV1);
 ignore!(ZwpPrimarySelectionOfferV1, ZwpPrimarySelectionSourceV1);
 ignore!(ZwpIdleInhibitManagerV1, ZwpIdleInhibitorV1);
+ignore!(ExtIdleNotifierV1, ExtIdleNotificationV1);
 ignore!(WpFractionalScaleManagerV1, WpFractionalScaleV1, WpPresentation, WpPresentationFeedback);
 ignore!(WpSinglePixelBufferManagerV1, WpViewport, WpViewporter, XdgActivationV1, XdgActivationTokenV1);
 ignore!(ZxdgDecorationManagerV1, ZxdgToplevelDecorationV1);
@@ -185,6 +189,7 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let scales: WpFractionalScaleManagerV1 = globals.bind(&q, 1..=1, ())?;
     let presentation: WpPresentation = globals.bind(&q, 1..=2, ())?;
     let awake: ZwpIdleInhibitManagerV1 = globals.bind(&q, 1..=1, ())?;
+    let idle: ExtIdleNotifierV1 = globals.bind(&q, 2..=2, ())?;
     let activation: XdgActivationV1 = globals.bind(&q, 1..=1, ())?;
     let relative: ZwpRelativePointerManagerV1 = globals.bind(&q, 1..=1, ())?;
     let constraints: ZwpPointerConstraintsV1 = globals.bind(&q, 1..=1, ())?;
@@ -412,6 +417,14 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
                 let inhibitor = awake.create_inhibitor(&s, &q, ());
                 if r.below(2) == 0 {
                     inhibitor.destroy();
+                }
+                let after = if slip { r.number() as u32 } else { r.below(2000) as u32 };
+                let notice = match r.below(2) {
+                    0 => idle.get_idle_notification(after, &seat, &q, ()),
+                    _ => idle.get_input_idle_notification(after, &seat, &q, ()),
+                };
+                if r.below(2) == 0 {
+                    notice.destroy();
                 }
                 match r.below(6) {
                     0 => v.set_source(-1.0, -1.0, -1.0, -1.0),

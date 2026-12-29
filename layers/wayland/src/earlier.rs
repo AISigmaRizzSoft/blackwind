@@ -14,7 +14,7 @@
 //! What the library has read or not sent yet would be lost. It always reads whole requests, since apps send
 //! them that way. If it has something to send that an app doesn't take, there is no update.
 use crate::{
-    activation, awake, clipboard, cursor, decoration, gpu, icon, output, pointer, positioner, presentation, seat,
+    activation, awake, clipboard, cursor, decoration, gpu, icon, idle, output, pointer, positioner, presentation, seat,
     shell, surface, view,
 };
 use crate::{App, Id, State};
@@ -32,6 +32,9 @@ use std::sync::{Arc, Mutex};
 use wayland_protocols::ext::data_control::v1::server::{
     ext_data_control_device_v1::ExtDataControlDeviceV1, ext_data_control_manager_v1::ExtDataControlManagerV1,
     ext_data_control_offer_v1::ExtDataControlOfferV1, ext_data_control_source_v1::ExtDataControlSourceV1,
+};
+use wayland_protocols::ext::idle_notify::v1::server::{
+    ext_idle_notification_v1::ExtIdleNotificationV1, ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
 use wayland_protocols::wp::cursor_shape::v1::server::{
     wp_cursor_shape_device_v1::WpCursorShapeDeviceV1, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
@@ -98,7 +101,7 @@ type Res<T> = std::result::Result<T, String>;
 pub type Globals = &'static [(&'static str, fn(&DisplayHandle, usize) -> GlobalId)];
 
 /// Without monitors, which come and go.
-const FIXED: [Globals; 14] = [
+const FIXED: [Globals; 15] = [
     surface::GLOBALS,
     shell::GLOBALS,
     seat::GLOBALS,
@@ -113,6 +116,7 @@ const FIXED: [Globals; 14] = [
     decoration::GLOBALS,
     pointer::GLOBALS,
     awake::GLOBALS,
+    idle::GLOBALS,
 ];
 
 pub struct Global {
@@ -332,6 +336,8 @@ kinds! {
     WpPresentationFeedback: (),
     ZwpIdleInhibitManagerV1: (),
     ZwpIdleInhibitorV1: Id,
+    ExtIdleNotifierV1: (),
+    ExtIdleNotificationV1: (),
 }
 
 /// The first object of each app, which is always there.
@@ -583,6 +589,7 @@ fields!(
     tokens = vec![],
     holding = Default::default(),
     awake = Default::default(),
+    idle = Default::default(),
 );
 
 impl Keep for Session {

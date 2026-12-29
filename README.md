@@ -174,6 +174,8 @@ seen. Many ask over D-Bus instead, through `org.freedesktop.ScreenSaver` or the 
 which `bw-xdg` answers. These don't say which window it is for, so it lasts until the app takes it back or quits, even if
 its window is hidden. Session files from before this need `grants: [awake]` for `bw-xdg`.
 
+Wayland apps can also hear when you are away and back, so `swayidle` works, for example.
+
 A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop, `screenshot`
 to take pictures of the screen, `apps` to offer apps for the launcher, `screen` to show the screen and send input,
 `awake` to keep the screen from locking,

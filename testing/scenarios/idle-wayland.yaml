@@ -1,0 +1,25 @@
+# A Wayland app without a window hears when the user is away and back. Its lines are numbered, so none is too much.
+session: ../sessions/idle-wayland.yaml
+steps:
+  - wait-focus: Film
+  - pause: 300
+  # A film only matters to those that don't want to know about input alone.
+  - wait-line: {file: target/idle-wayland, line: "1 input away"}
+  - pause: 1000
+  - wait-line: {file: target/idle-wayland, line: "2 usual away"}
+  - move: [300, 200]
+  - wait-line: {file: target/idle-wayland, line: "3 usual back"}
+  - wait-line: {file: target/idle-wayland, line: "4 input back"}
+  - wait-line: {file: target/idle-wayland, line: "5 usual away"}
+  - wait-line: {file: target/idle-wayland, line: "6 input away"}
+  # Neither an update nor locking is something that the user does.
+  - call: {program: systemb, member: update}
+  - call: {program: compositor, member: lock}
+  - wait-focus: Lock screen
+  - pause: 1500
+  # But this is, even though the screen is locked.
+  - move: [310, 200]
+  - wait-line: {file: target/idle-wayland, line: "7 usual back"}
+  - wait-line: {file: target/idle-wayland, line: "8 input back"}
+  - wait-line: {file: target/idle-wayland, line: "9 usual away"}
+  - wait-line: {file: target/idle-wayland, line: "10 input away"}

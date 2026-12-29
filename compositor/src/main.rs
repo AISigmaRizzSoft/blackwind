@@ -454,6 +454,7 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
             .chain(desktop.panels_at())
             .chain(desktop.unseen_at())
             .chain(desktop.locks_at())
+            .chain(desktop.tells_used_at())
             .chain(desktop.shrinks_at())
             .chain(desktop.gives_in_at())
             .min();
