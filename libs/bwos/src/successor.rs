@@ -2,9 +2,9 @@
 //! Going on as a newer version of the same program, with everything that is open.
 //!
 //! On Linux a process can run another program, and keep its number, its children and its open files. Others don't notice.
-use crate::{Access, Handle, Process, SharedMemory};
+use crate::{Access, App, Handle, Process, SharedMemory};
 use std::io::{Error, Result};
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -192,6 +192,25 @@ impl Process {
         // More than one process could be meant otherwise.
         let id = i32::try_from(id).ok().filter(|i| *i > 1).ok_or(Error::other("bad process number"))?;
         Ok(Process { id, pidfd: handle.0, exit: None })
+    }
+}
+
+impl App {
+    /// For [`App::adopt`]: the numbers of its keeper, and that of the handle that says how the app ends.
+    pub fn numbers(&self) -> ((i64, i64), Option<i64>) {
+        let end = self.end.as_ref().filter(|_| self.exit.is_none());
+        (self.keeper.numbers(), end.map(|e| e.as_raw_fd().into()))
+    }
+
+    /// How it has ended, as far as [`App::exit_code`] has found out.
+    pub fn known_exit(&self) -> Option<i32> {
+        self.exit
+    }
+
+    /// Its keeper, the handle that says how it ends, and the code if it has ended already. Without any of them, the
+    /// process is the app itself.
+    pub fn adopt(keeper: Process, end: Option<Handle>, exit: Option<i32>) -> App {
+        App { keeper, end: end.map(|h| h.0), exit }
     }
 }
 

@@ -187,6 +187,11 @@ to take pictures of the screen, `apps` to offer apps for the launcher, `screen` 
 name isn't started with the session but from the launcher. [`nested.yaml`](sessions/nested.yaml)
 is a complete session. systemb stamps every call with its sender and grants, so programs can't claim others.
 
+systemb also knows which app each process belongs to, also if the process detaches itself. What you start in a terminal
+counts as part of the terminal, unless the launcher has an entry for that program. This is what the question for a
+screenshot goes by when it says who is asking. An app can't be told apart from another if a program outside of
+BlackWind, such as systemd, starts it.
+
 ## Settings
 
 `~/.config/blackwind/settings.yaml` holds what the settings window saves, plus `desktop`, the apps with an icon

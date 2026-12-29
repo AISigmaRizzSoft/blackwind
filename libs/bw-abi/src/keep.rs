@@ -808,6 +808,24 @@ impl Keep for bwos::Process {
     }
 }
 
+/// As a process, and then how it ends: a handle that will say it, or the code.
+impl Keep for bwos::App {
+    fn write(&self, out: &mut Out) -> State {
+        let ((id, handle), end) = self.numbers();
+        let end = State::List(end.map(|n| out.handle(n)).into_iter().collect());
+        State::List(vec![State::Number(id), out.handle(handle), end, self.known_exit().write(out)])
+    }
+    fn read(state: &State, from: &mut In) -> ::std::result::Result<Self, String> {
+        let list = state.list()?;
+        let process = State::List(list.iter().take(2).cloned().collect());
+        let keeper = bwos::Process::read(&process, from)?;
+        // Older versions had no keepers.
+        let [_, _, end, exit] = list else { return Ok(bwos::App::adopt(keeper, None, None)) };
+        let end = end.list()?.first().map(|n| from.handle(n)).transpose()?;
+        Ok(bwos::App::adopt(keeper, end, Keep::read(exit, from)?))
+    }
+}
+
 impl Keep for bwos::gpu::Layout {
     fn write(&self, out: &mut Out) -> State {
         [self.width, self.height, self.offset, self.stride].write(out)

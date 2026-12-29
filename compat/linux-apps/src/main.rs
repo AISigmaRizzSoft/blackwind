@@ -37,6 +37,8 @@ struct App {
     links: Vec<String>,
     /// The id of the app that this only opens a link in.
     opens_in: String,
+    /// The file that runs when only this app does. May be empty.
+    program: String,
 }
 
 /// The main section of a desktop file.
@@ -100,12 +102,19 @@ fn command(exec: &str, name: &str) -> Option<Vec<String>> {
 }
 
 /// Where a program is, if it is installed.
-fn installed(program: &str) -> bool {
+fn installed(program: &str) -> Option<PathBuf> {
     if program.contains('/') {
-        return Path::new(program).is_file();
+        return Some(program.into()).filter(|p: &PathBuf| p.is_file());
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|p| p.join(program).is_file())
+    std::env::split_paths(&path).map(|p| p.join(program)).find(|p| p.is_file())
+}
+
+/// The file that runs when this app does, to know it when something else starts it. None if it gets arguments, as it
+/// may be an app only together with these, such as `python3 app.py`. For a script, it's one that nothing ever runs.
+fn own_program(command: &[String]) -> Option<String> {
+    let [program] = command else { return None };
+    std::fs::canonicalize(installed(program)?).ok()?.into_os_string().into_string().ok()
 }
 
 fn parse(id: &str, text: &str, terminal: &[String], languages: &[String]) -> Option<App> {
@@ -121,9 +130,8 @@ fn parse(id: &str, text: &str, terminal: &[String], languages: &[String]) -> Opt
     let name = unescape(translated.or(e.get("Name"))?);
     let mut command = command(e.get("Exec")?, &name)?;
     let needed = e.get("TryExec").copied().unwrap_or(&command[0]);
-    if !installed(needed) {
-        return None;
-    }
+    installed(needed)?;
+    let program = own_program(&command).unwrap_or_default();
     if yes("Terminal") {
         if terminal.is_empty() {
             return None;
@@ -139,6 +147,7 @@ fn parse(id: &str, text: &str, terminal: &[String], languages: &[String]) -> Opt
         command,
         links,
         opens_in: String::new(),
+        program,
     })
 }
 
@@ -296,6 +305,7 @@ fn run() -> std::io::Result<()> {
                 ("icon", a.icon.as_str().into()),
                 ("command", Value::List(command)),
                 ("opens-in", a.opens_in.as_str().into()),
+                ("program", a.program.as_str().into()),
             ])
         });
         bus.call("systemb", "offer-apps", map([("apps", Value::List(list.collect())), ("more", more.into())]), &[])
@@ -392,5 +402,9 @@ mod tests {
         }
         assert_eq!(p("Terminal=true", &["foot".into(), "-e".into()]).unwrap().command, ["foot", "-e", "sh"]);
         assert!(p("OnlyShowIn=GNOME;BlackWind;", &[]).is_some());
+        // The terminal isn't what makes it this app.
+        let sh = std::fs::canonicalize(installed("sh").unwrap()).unwrap();
+        assert_eq!(Path::new(&p("Terminal=true", &["foot".into()]).unwrap().program), sh);
+        assert_eq!(own_program(&["sh".into(), "x".into()]), None);
     }
 }

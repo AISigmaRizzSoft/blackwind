@@ -1,0 +1,44 @@
+# For who.yaml.
+version: 1
+programs:
+  compositor: {run: bw-compositor, args: ["800x600"], essential: true}
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  linux-apps:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_RUNTIME_DIR/who/applications" && cd "$XDG_RUNTIME_DIR/who" || exit
+        # An app is known by its own program, so this one needs to be a file of its own.
+        cp "$(readlink -f "$(command -v bash)")" tool
+        # Ends at once, but not what it has started.
+        printf '#!/bin/sh\ncd "%s"\n[ -e left ] && name=later || name=left\n(setsid sh -c "echo \\$\\$ >$name; exec sleep 30" &)\n' "$PWD" >picker
+        # As from a terminal: a tool without an entry in the menu, and one with it, which starts something itself.
+        printf '#!/bin/sh\ncd "%s"\necho $$ >term\nsleep 30 & echo $! >plain\n' "$PWD" >term
+        printf 'echo "echo \\$\\$ >tool-itself; sleep 30 & echo \\$! >from-tool; wait" >script\n' >>term
+        printf './tool <script\n' >>term
+        chmod +x picker term
+        entry() { printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s\n' "$2" "$PWD/$1" >"applications/$1.desktop"; }
+        entry picker "Picture Taker"
+        entry term "Terminal"
+        entry tool "A Tool"
+        export XDG_DATA_DIRS="$PWD"
+        exec bw-linux-apps
+    after: [shell]
+    grants: [apps]
+    env: {XDG_DATA_HOME: /nonexistent}
+  check:
+    run: sh
+    args:
+      - -c
+      - |
+        # The last one starts after the update.
+        exec bw-test-who "$XDG_RUNTIME_DIR/who" "left=picker:Picture Taker" term=term:Terminal plain=term:Terminal \
+          "tool-itself=tool:A Tool" "from-tool=tool:A Tool" 1=: me=check:bw-test-who \
+          "later=picker:Picture Taker" "left=picker:Picture Taker" plain=term:Terminal "from-tool=tool:A Tool"
+    after: [linux-apps]

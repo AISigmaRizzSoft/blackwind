@@ -427,27 +427,6 @@ impl Process {
         Process::start(command)
     }
 
-    /// Start an app that has nothing to do with us, in the user's home. It is told
-    /// to end when we are gone.
-    ///
-    /// It gets a process session of its own, which programs that it starts share.
-    /// That is how a layer knows which connections belong to one app.
-    pub fn spawn_app(program: &str, args: &[String], env: &[(&str, &str)]) -> Result<Process> {
-        let mut command = Command::new(program);
-        command.args(args).envs(env.iter().copied()).env_remove(CHANNEL_VAR).stdin(Stdio::null());
-        if let Some(home) = std::env::var_os("HOME").filter(|h| Path::new(h).is_dir()) {
-            command.current_dir(home);
-        }
-        // Runs in the child only, and both are plain system calls.
-        unsafe {
-            command.pre_exec(|| {
-                check(libc::setsid())?;
-                check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM)).map(|_| ())
-            })
-        };
-        Process::start(command)
-    }
-
     fn start(mut command: Command) -> Result<Process> {
         let mut child = command.spawn()?;
         let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) } as RawFd;
@@ -461,12 +440,9 @@ impl Process {
         }
     }
 
-    /// Tell an app from [`Process::spawn_app`], and what it has started, that it should end.
-    pub fn ask_to_end(&self) {
-        // It leads a group of its own, and its number stays taken as long as we have it.
-        if self.exit.is_none() {
-            unsafe { libc::kill(-self.id, libc::SIGTERM) };
-        }
+    /// Its number among all processes.
+    pub fn number(&self) -> u32 {
+        self.id as u32
     }
 
     /// None while running. Death by signal N is reported as 128 + N.
@@ -499,6 +475,156 @@ impl Drop for Process {
             // SAFETY: its number stays taken until we have waited for it.
             unsafe { libc::kill(self.id, libc::SIGKILL) };
             let _ = self.wait_for(0);
+        }
+    }
+}
+
+/// An app that has nothing to do with us, together with everything that it starts.
+///
+/// Between us and the app is its keeper, a process that does nothing but wait. Whatever is left behind by a program
+/// that ends becomes a child of the keeper, also if it tried to detach itself. So the keeper is among the
+/// [`crate::starters_of`] each of the app's processes, and stays until the last one has ended. Only what other
+/// programs start for the app isn't part of it.
+///
+/// Wait for it to know when the app has ended, and after that, when all that it has left behind has ended too.
+/// Dropping it kills the app, but not what it has left behind.
+pub struct App {
+    pub(crate) keeper: Process,
+    /// The keeper writes here how the app has ended. None if a version without keepers started it.
+    pub(crate) end: Option<OwnedFd>,
+    pub(crate) exit: Option<i32>,
+}
+
+impl Source for App {
+    fn raw(&self) -> RawFd {
+        self.end.as_ref().filter(|_| self.exit.is_none()).map_or(self.keeper.raw(), |e| e.as_raw_fd())
+    }
+}
+
+impl App {
+    /// Start it in the user's home. It is told to end when we are gone.
+    ///
+    /// It gets a process session of its own, which programs that it starts share.
+    /// That is how a layer knows which connections belong to one app.
+    pub fn spawn(program: &str, args: &[String], env: &[(&str, &str)]) -> Result<App> {
+        let mut command = Command::new(program);
+        command.args(args).envs(env.iter().copied()).env_remove(CHANNEL_VAR).stdin(Stdio::null());
+        if let Some(home) = std::env::var_os("HOME").filter(|h| Path::new(h).is_dir()) {
+            command.current_dir(home);
+        }
+        let mut ends = [0; 2];
+        check(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) })?;
+        // SAFETY: nobody else has them.
+        let [end, theirs] = ends.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        let to = theirs.as_raw_fd();
+        // SAFETY: runs in the child only, and all of it is plain system calls.
+        unsafe {
+            command.pre_exec(move || {
+                check(libc::setsid())?;
+                check(libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1))?;
+                check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL))?;
+                // What is meant for the app doesn't end its keeper.
+                let (mut all, mut before) = (std::mem::zeroed(), std::mem::zeroed());
+                libc::sigfillset(&mut all);
+                check(libc::sigprocmask(libc::SIG_SETMASK, &all, &mut before))?;
+                match check(libc::fork())? {
+                    0 => {
+                        check(libc::sigprocmask(libc::SIG_SETMASK, &before, std::ptr::null_mut()))?;
+                        check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM)).map(|_| ())
+                    }
+                    app => keep(app, to),
+                }
+            })
+        };
+        Ok(App { keeper: Process::start(command)?, end: Some(end), exit: None })
+    }
+
+    /// Tell it, and what it has started, that it should end.
+    pub fn ask_to_end(&mut self) {
+        // The keeper leads their group, and its number stays taken as long as we have it.
+        if self.exit_code().is_ok_and(|e| e.is_none()) {
+            unsafe { libc::kill(-self.keeper.id, libc::SIGTERM) };
+        }
+    }
+
+    /// None while the app itself is running. Death by signal N is reported as 128 + N.
+    pub fn exit_code(&mut self) -> Result<Option<i32>> {
+        let Some(end) = &self.end else { return self.keeper.exit_code() };
+        if self.exit.is_none() {
+            let mut code = [0; 4];
+            // SAFETY: there is room for as much.
+            match check(unsafe { libc::read(end.as_raw_fd(), code.as_mut_ptr().cast(), 4) } as i32) {
+                Ok(4) => self.exit = Some(i32::from_ne_bytes(code)),
+                // Somebody has killed the keeper, and the app with it.
+                Ok(_) => self.exit = Some(128 + libc::SIGKILL),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(self.exit)
+    }
+
+    /// Whether any of its processes is left.
+    pub fn is_there(&mut self) -> bool {
+        matches!(self.keeper.exit_code(), Ok(None))
+    }
+
+    /// Its number among the [`crate::starters_of`] its processes.
+    pub fn number(&self) -> u32 {
+        self.keeper.id as u32
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // One without a keeper is killed as any other process.
+        if self.end.is_some() && self.is_there() && !crate::successor::is_trial() {
+            // SAFETY: its number stays taken until we have waited for it.
+            unsafe { libc::kill(self.keeper.id, libc::SIGUSR1) };
+            let _ = self.keeper.wait_for(0);
+        }
+    }
+}
+
+/// What the keeper of an app does, with all signals blocked. This is still a copy of the program that starts the app,
+/// so it only makes plain system calls.
+fn keep(app: libc::pid_t, to: RawFd) -> ! {
+    // SAFETY: nothing here touches memory other than its own variables.
+    unsafe {
+        // Somebody may wait until all copies of the others are closed.
+        libc::syscall(libc::SYS_close_range, 0, to - 1, 0);
+        libc::syscall(libc::SYS_close_range, to + 1, u32::MAX, 0);
+        libc::chdir(c"/".as_ptr());
+        libc::prctl(libc::PR_SET_NAME, c"bw-app".as_ptr());
+        let mut wanted = std::mem::zeroed();
+        libc::sigemptyset(&mut wanted);
+        libc::sigaddset(&mut wanted, libc::SIGCHLD);
+        libc::sigaddset(&mut wanted, libc::SIGUSR1);
+        let (mut is_running, mut is_dropped) = (true, false);
+        loop {
+            let mut status = 0;
+            match libc::waitpid(-1, &mut status, libc::WNOHANG) {
+                0 if is_dropped && !is_running => libc::_exit(0),
+                0 => {
+                    if libc::sigwaitinfo(&wanted, std::ptr::null_mut()) == libc::SIGUSR1 {
+                        is_dropped = true;
+                        // One that belongs to another user now can't be killed.
+                        if is_running && libc::kill(app, libc::SIGKILL) < 0 {
+                            libc::_exit(0);
+                        }
+                    }
+                }
+                p if p == app => {
+                    is_running = false;
+                    let signal = libc::WTERMSIG(status);
+                    let code = if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { 128 + signal };
+                    libc::write(to, (&raw const code).cast(), 4);
+                    libc::close(to);
+                }
+                // None is left.
+                p if p < 0 => libc::_exit(0),
+                _ => {}
+            }
         }
     }
 }

@@ -131,6 +131,8 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
 - `org.freedesktop.appearance` is complete. Its `contrast` and `reduced-motion` say "no preference"
   until BlackWind has such settings.
 - Add remaining portals, including screen sharing, with permission prompts.
+- Permission manager. systemb knows which app a process belongs to (`who-is`). Still to do: what each app may do,
+  the user's own rules, the questions, and a page in Settings.
 - Build a native screenshot tool, part of the shell and reached by a shortcut. It covers every monitor,
   in front of everything, full-screen windows and panels too, which apps such as
   Flameshot can't do reliably on Wayland. It needs neither portals nor D-Bus. Choosing an area,

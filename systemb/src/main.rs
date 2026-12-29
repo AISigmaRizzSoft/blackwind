@@ -14,7 +14,8 @@
 //!
 //! - `offer-apps {apps, more}`: replace the caller's list, or with `more` add to
 //!   it. Each app has an `id`, a `name`, a `command` and maybe an `icon`, the
-//!   path of a PNG file. Such apps aren't on the bus. They get the environment
+//!   path of a PNG file. `program` is the file that only this app runs, if there
+//!   is one, which tells who it is when others start it. Such apps aren't on the bus. They get the environment
 //!   that the session file gives the caller.
 //!
 //! - `start-service {id, command}`: start something in the background, with the same environment. It isn't one of the
@@ -23,6 +24,11 @@
 //! Methods for any program:
 //!
 //! - `ready`: programs that start after the caller can start now.
+//!
+//! - `who-is {process}`: which app a process belongs to: `{id, name, program}`, where the last is the file that the
+//!   process runs. That is the app that was started from the list, with everything that it starts itself. But if one
+//!   of its programs is what another app in the list is, such as one started in a terminal, it's that one. `id` is
+//!   empty for a process that has nothing to do with this session.
 //!
 //! - `tell-when-gone {program}`: call the caller's `gone {program}` once that
 //!   one has left the bus. It must be there now.
@@ -44,11 +50,13 @@
 //! - `is-outdated`: whether another version is installed than the one that runs.
 //! - `end-session`: ask apps to end, and give them a moment for that. Then end everything.
 mod config;
+mod identity;
 mod update;
 
 use bwbus::{map, Kind, Message, Value, SYSTEMB};
 use bwos::{wait, Channel, Handle, Process, Received, Wait, MAX_MESSAGE};
 use config::{Program, DEBUGGER};
+use identity::Identity;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Result;
 use std::path::{Path, PathBuf};
@@ -95,14 +103,16 @@ struct App {
     command: Vec<String>,
     /// The id of the app that this only opens something in. May be empty.
     opens_in: String,
+    /// The file that this app runs and no other. May be empty.
+    program: String,
 }
 
 /// What a program had started in the background.
 struct Service {
-    /// Who that was, until it leaves.
+    /// Who that was, until it leaves or knows that this has ended.
     from: Option<String>,
     id: String,
-    process: Process,
+    process: bwos::App,
 }
 
 struct Broker {
@@ -111,8 +121,8 @@ struct Broker {
     peers: BTreeMap<String, Peer>,
     /// Apps by who offered them.
     offers: BTreeMap<String, Vec<App>>,
-    /// Those that were started, with their ids.
-    running: Vec<(String, Process)>,
+    /// Those that were started, with their ids. One that has ended stays as long as something that it has started.
+    running: Vec<(String, bwos::App)>,
     services: Vec<Service>,
     /// Unanswered calls: caller, serial, callee.
     pending: Vec<(String, u32, String)>,
@@ -129,6 +139,11 @@ struct Broker {
     update: Option<update::Update>,
     /// Programs that offer apps, and have to do that again.
     outdated: BTreeSet<String>,
+}
+
+/// Whether the app itself does, and not only something that it has started.
+fn runs(app: &mut bwos::App) -> bool {
+    matches!(app.exit_code(), Ok(None))
 }
 
 fn log(text: std::fmt::Arguments) {
@@ -419,8 +434,16 @@ impl Broker {
             let text = |k| a.get(k).and_then(Value::str).unwrap_or_default().to_string();
             let words = a.get("command").and_then(Value::list).unwrap_or_default();
             let command: Vec<String> = words.iter().filter_map(|w| Some(w.str()?.to_string())).collect();
-            let app =
-                App { id: text("id"), name: text("name"), icon: text("icon"), command, opens_in: text("opens-in") };
+            // It is only for those that are started in another way, so no reason to refuse the app.
+            let program = Some(text("program")).filter(|p| p.len() <= 500).unwrap_or_default();
+            let app = App {
+                id: text("id"),
+                name: text("name"),
+                icon: text("icon"),
+                command,
+                opens_in: text("opens-in"),
+                program,
+            };
             if app.id.is_empty() || app.name.is_empty() || app.command.is_empty() {
                 return Err("an app needs an id, a name and a command".into());
             }
@@ -461,15 +484,16 @@ impl Broker {
                 None => Ok(map([])),
             };
         }
+        let is_full = self.count_running() >= MAX_APPS;
         let found = self.offers.iter().find_map(|(from, l)| Some((from, l.iter().find(|a| a.id == id)?)));
         let (from, app) = found.ok_or("there is no such app")?;
-        if self.running.len() >= MAX_APPS {
+        if is_full {
             return Err("too many apps are running".into());
         }
         let env = self.programs.get(from).map(|p| p.env.clone()).unwrap_or_default();
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let (program, args) = app.command.split_first().unwrap();
-        let process = Process::spawn_app(program, args, &env).map_err(|e| format!("{program}: {e}"))?;
+        let process = bwos::App::spawn(program, args, &env).map_err(|e| format!("{program}: {e}"))?;
         self.running.push((id.into(), process));
         log(format_args!("started app {id}"));
         Ok(map([]))
@@ -481,25 +505,35 @@ impl Broker {
         let words = body.get("command").and_then(Value::list).unwrap_or_default();
         let words: Vec<String> = words.iter().filter_map(|w| Some(w.str()?.to_string())).collect();
         let (program, args) = words.split_first().ok_or("a service needs a command")?;
-        if self.services.len() >= MAX_APPS {
+        if self.services.iter_mut().filter_map(|s| s.process.exit_code().ok()?.is_none().then_some(())).count()
+            >= MAX_APPS
+        {
             return Err("too many services are running".into());
         }
         let env = self.programs.get(from).map(|p| p.env.clone()).unwrap_or_default();
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let process = Process::spawn_app(program, args, &env).map_err(|e| format!("{program}: {e}"))?;
+        let process = bwos::App::spawn(program, args, &env).map_err(|e| format!("{program}: {e}"))?;
         self.services.push(Service { from: Some(from.into()), id: id.into(), process });
         log(format_args!("started service {id}"));
         Ok(map([]))
     }
 
-    /// Forget services that have exited, and say so.
+    /// How many apps the user has open. What others have left behind doesn't count.
+    fn count_running(&mut self) -> usize {
+        self.running.iter_mut().filter_map(|(_, a)| runs(a).then_some(())).count()
+    }
+
+    /// Say which services have exited, and forget them once nothing of them is left.
     fn end_services(&mut self) {
-        let is_over = |s: &mut Service| !matches!(s.process.exit_code(), Ok(None));
-        for mut s in self.services.extract_if(.., is_over).collect::<Vec<_>>() {
-            let code = s.process.exit_code().ok().flatten().unwrap_or(1);
-            let Some(from) = s.from else { continue };
+        let over = self.services.iter_mut().filter_map(|s| {
+            let code = s.process.exit_code().unwrap_or(Some(1))?;
+            Some((s.from.take()?, s.id.clone(), code))
+        });
+        let over: Vec<_> = over.collect();
+        self.services.retain_mut(|s| s.process.is_there());
+        for (from, id, code) in over {
             let (peer, member) = (SYSTEMB.into(), "service-ended".into());
-            let body = map([("id", s.id.as_str().into()), ("code", (code as i64).into())]);
+            let body = map([("id", (&*id).into()), ("code", (code as i64).into())]);
             self.send(&from, Message { kind: Kind::Call, serial: 0, peer, member, grants: vec![], body }, vec![]);
         }
     }
@@ -515,12 +549,12 @@ impl Broker {
         });
         let words = split_command(command).ok_or("couldn't parse command")?;
         let (program, args) = words.split_first().ok_or("command is empty")?;
-        if self.running.len() >= MAX_APPS {
-            return Err("too many apps are running".into());
-        }
         let env = env_source.map(|p| p.env.clone()).unwrap_or_default();
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let process = Process::spawn_app(program, args, &env).map_err(|e| format!("{program}: {e}"))?;
+        if self.count_running() >= MAX_APPS {
+            return Err("too many apps are running".into());
+        }
+        let process = bwos::App::spawn(program, args, &env).map_err(|e| format!("{program}: {e}"))?;
         self.running.push((format!("command:{program}"), process));
         log(format_args!("started command {program}"));
         Ok(map([]))
@@ -542,6 +576,11 @@ impl Broker {
                 }
                 self.watched.insert((program.into(), from.into()));
                 Ok(map([]))
+            }
+            "who-is" => {
+                let process = body.get("process").and_then(Value::int).and_then(|p| u32::try_from(p).ok());
+                let Identity { id, name, program } = self.who_is(process.ok_or("process is missing")?);
+                Ok(map([("id", (&*id).into()), ("name", (&*name).into()), ("program", (&*program).into())]))
             }
             "programs" if self.peers[from].grants.iter().any(|g| g == "debug") => Ok(Value::Map(
                 self.runtime
@@ -600,6 +639,8 @@ impl Broker {
                 Ok(map([]))
             }
             "running-apps" => {
+                let open: Vec<String> =
+                    self.running.iter_mut().filter_map(|(id, a)| runs(a).then(|| id.clone())).collect();
                 let is_running =
                     |(n, p): &(&String, &Program)| p.launcher.is_some() && self.runtime[*n].process.is_some();
                 let own = self.programs.iter().filter(is_running).map(|(n, _)| n.as_str());
@@ -608,7 +649,7 @@ impl Broker {
                     room = room.saturating_sub(id.len() + 16);
                     room > 0
                 };
-                let all = own.chain(self.running.iter().map(|(id, _)| self.stays_as(id)));
+                let all = own.chain(open.iter().map(|id| self.stays_as(id)));
                 Ok(Value::List(all.take_while(fits).map(Value::from).collect()))
             }
             "update" | "is-outdated" => self.serve_update(member),
@@ -647,8 +688,8 @@ impl Broker {
                 self.exited(name, code);
             }
         }
-        // Forget apps that have exited.
-        self.running.retain_mut(|(_, a)| matches!(a.exit_code(), Ok(None)));
+        // Forget apps that have exited. Asking for the code first is what tells when something is left.
+        self.running.retain_mut(|(_, a)| runs(a) || a.is_there());
         self.end_services();
         self.go_on_updating();
         Ok(())
@@ -656,18 +697,18 @@ impl Broker {
 
     /// Apps end while everything that they need is still there.
     fn close_apps(&mut self) -> Result<()> {
-        self.running.iter().for_each(|(_, a)| a.ask_to_end());
+        self.running.iter_mut().for_each(|(_, a)| a.ask_to_end());
         let deadline = Instant::now() + APP_TIME;
-        while !self.running.is_empty() && Instant::now() < deadline {
+        while self.count_running() > 0 && Instant::now() < deadline {
             self.turn(Some(deadline.saturating_duration_since(Instant::now())))?;
         }
-        for (id, _) in &self.running {
+        for (id, _) in self.running.iter_mut().filter_map(|(id, a)| runs(a).then_some((id, ()))) {
             log(format_args!("not waiting for {id} any longer"));
         }
         // What apps have saved last may still be on its way.
-        self.services.iter().for_each(|s| s.process.ask_to_end());
+        self.services.iter_mut().for_each(|s| s.process.ask_to_end());
         let deadline = Instant::now() + SERVICE_TIME;
-        while !self.services.is_empty() && Instant::now() < deadline {
+        while self.services.iter_mut().any(|s| runs(&mut s.process)) && Instant::now() < deadline {
             self.turn(Some(deadline.saturating_duration_since(Instant::now())))?;
         }
         Ok(())
@@ -687,7 +728,11 @@ impl Broker {
         }
         // Apps exit when the layer they were connected to is gone.
         let services = std::mem::take(&mut self.services).into_iter().map(|s| s.process);
-        for app in std::mem::take(&mut self.running).into_iter().map(|(_, app)| app).chain(services) {
+        for mut app in std::mem::take(&mut self.running).into_iter().map(|(_, app)| app).chain(services) {
+            // Not for what it has left behind. That may be meant to stay.
+            if !runs(&mut app) {
+                continue;
+            }
             wait(&[Wait::read(&app)], Some(deadline.saturating_duration_since(Instant::now())))?;
         }
         Ok(())

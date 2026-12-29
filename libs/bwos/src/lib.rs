@@ -10,6 +10,8 @@
 //! - [`SharedMemory`]: memory two processes can map.
 //! - [`Pipe`]: a stream of bytes, whose ends can be sent as handles.
 //! - [`Process`]: a started program.
+//! - [`App`]: a started app, with everything that it starts.
+//! - [`starters_of`], [`program_of`]: where a process comes from.
 //! - [`Library`]: functions from a shared library of ours.
 //! - [`wait`]: sleep until any [`Source`] is ready.
 //! - [`Naps`]: whether the computer was asleep.
@@ -38,6 +40,8 @@ pub mod paint;
 pub mod successor;
 #[cfg(target_os = "linux")]
 pub mod unix;
+#[cfg(target_os = "linux")]
+pub use unix::{program_of, starters_of};
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("bwos has no implementation for this platform yet");
@@ -153,5 +157,66 @@ mod tests {
         let mut p = Process::spawn("/bin/sh".as_ref(), &["-c".into(), "exit 7".into()], &[], theirs, None).unwrap();
         assert_eq!(wait(&[Wait::read(&p)], Some(Duration::from_secs(5))).unwrap(), [true]);
         assert_eq!(p.exit_code().unwrap(), Some(7));
+    }
+
+    fn shell(script: &str) -> App {
+        App::spawn("sh", &["-c".into(), script.into()], &[]).unwrap()
+    }
+
+    /// Wait for as many lines in a file.
+    fn lines(file: &std::path::Path, count: usize) -> Vec<String> {
+        for _ in 0..500 {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            if text.ends_with('\n') && text.lines().count() >= count {
+                return text.lines().map(String::from).collect();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{} has too little", file.display())
+    }
+
+    #[test]
+    fn apps_keep_what_they_start() {
+        let file = std::env::temp_dir().join(format!("bwos-app-{}", std::process::id()));
+        let path = file.display();
+        // Something that detaches itself in every way, and outlives the app.
+        let mut app = shell(&format!("(setsid sh -c 'echo $$ >{path}; exec sleep 60' &) ; exit 7"));
+        let left: u32 = lines(&file, 1)[0].parse().unwrap();
+        assert_eq!(wait(&[Wait::read(&app)], Some(Duration::from_secs(5))).unwrap(), [true]);
+        assert_eq!(app.exit_code().unwrap(), Some(7));
+        assert!(app.is_there());
+        assert!(starters_of(left).contains(&app.number()));
+        assert!(!starters_of(std::process::id()).contains(&app.number()));
+        // Now it is about the rest.
+        assert_eq!(wait(&[Wait::read(&app)], Some(Duration::from_millis(50))).unwrap(), [false]);
+        let end = |n: u32| std::process::Command::new("kill").arg(n.to_string()).status().unwrap();
+        assert!(end(left).success());
+        assert_eq!(wait(&[Wait::read(&app)], Some(Duration::from_secs(5))).unwrap(), [true]);
+        assert!(!app.is_there());
+        assert_eq!(app.exit_code().unwrap(), Some(7));
+
+        // Dropping kills the app, even one that doesn't want to end, but nothing else.
+        std::fs::remove_file(&file).unwrap();
+        let mut app = shell(&format!("trap '' TERM; setsid sleep 60 & echo $! >{path}; echo $$ >>{path}; wait"));
+        let numbers: Vec<u32> = lines(&file, 2).iter().map(|l| l.parse().unwrap()).collect();
+        app.ask_to_end();
+        assert_eq!(wait(&[Wait::read(&app)], Some(Duration::from_millis(100))).unwrap(), [false]);
+        drop(app);
+        assert!(program_of(numbers[0]).is_some() && program_of(numbers[1]).is_none());
+        end(numbers[0]);
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn apps_end_as_others_do() {
+        assert!(App::spawn("/no/such/program", &[], &[]).is_err());
+        let mut app = shell("exec sleep 60");
+        app.ask_to_end();
+        assert_eq!(wait(&[Wait::read(&app)], Some(Duration::from_secs(5))).unwrap(), [true]);
+        assert_eq!(app.exit_code().unwrap(), Some(128 + 15));
+        // Signals work in it.
+        let mut app = shell("trap 'exit 3' TERM; kill $$; exit 4");
+        wait(&[Wait::read(&app)], Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(app.exit_code().unwrap(), Some(3));
     }
 }

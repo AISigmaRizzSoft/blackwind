@@ -31,7 +31,7 @@ keep!(struct Step { program, asked, until });
 
 keep!(struct Runtime { process, ready, exit, starts, file = (0, 0) });
 keep!(struct Service { from, id, process });
-keep!(struct App { id, name, icon, command, opens_in = String::new() });
+keep!(struct App { id, name, icon, command, opens_in = String::new(), program = String::new() });
 keep!(struct Peer { channel, queue, grants });
 
 /// All but what is in the session file, which may be a new one.

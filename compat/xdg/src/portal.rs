@@ -99,12 +99,14 @@ pub fn address(path: &str) -> String {
     "file://".to_string() + &path.bytes().map(one).collect::<String>()
 }
 
-/// The user should know this program again. What it says about itself isn't asked.
-fn name_of(process: u32) -> String {
-    let file = std::fs::read_link(format!("/proc/{process}/exe")).ok();
-    let name = file.as_ref().and_then(|f| f.file_name()?.to_str());
-    // After an update, the file that runs is gone.
-    name.map_or("an app", |n| n.strip_suffix(" (deleted)").unwrap_or(n)).into()
+/// The user should know this app again. What it says about itself isn't asked.
+fn name_of(bus: &mut Bus, process: u32) -> Result<String> {
+    let name = match bus.call(SYSTEMB, "who-is", map([("process", i64::from(process).into())]), &[]) {
+        Ok((v, _)) => v.get("name").and_then(Value::str).map(String::from),
+        Err(e) if e.kind() == ErrorKind::Other => None,
+        Err(e) => return Err(e),
+    };
+    Ok(name.filter(|n| !n.is_empty()).unwrap_or("an app".into()))
 }
 
 impl Portal {
@@ -229,7 +231,7 @@ impl Portal {
         let options = m.argument(1).unwrap_or(Any::Other);
         let Some(id) = self.begin(apps, from, m, &options, None) else { return Ok(()) };
         let choose = options.get("interactive").number() == Some(1);
-        let app = name_of(apps.process(from)?);
+        let app = name_of(bus, apps.process(from)?)?;
         let body = map([("id", id.into()), ("app", app.as_str().into()), ("choose", choose.into())]);
         self.ask(apps, bus, id, SHELL, "screenshot", body)
     }
@@ -237,7 +239,7 @@ impl Portal {
     fn choose_files(&mut self, apps: &mut Apps, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
         let options = m.argument(2).unwrap_or(Any::Other);
         let files = Files::read(&m.member, &options);
-        let app = name_of(apps.process(from)?);
+        let app = name_of(bus, apps.process(from)?)?;
         let mut body = files.question(&m.text(1), &app, &options);
         let Some(id) = self.begin(apps, from, m, &options, Some(files)) else { return Ok(()) };
         if let Value::Map(b) = &mut body {

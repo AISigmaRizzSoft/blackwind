@@ -1,0 +1,28 @@
+# Which app a process belongs to, also if it detaches itself or was started by another app.
+session: ../sessions/who.yaml
+steps:
+  - wait-program: {name: linux-apps, state: exited, code: 0}
+  # Pi
+  - key: 125
+  - wait-focus: Launcher
+  - key: 25
+  - key: 23
+  - key: 28
+  - wait-no-window: Launcher
+  # Te
+  - key: 125
+  - wait-focus: Launcher
+  - key: 20
+  - key: 18
+  - key: 28
+  - wait-no-window: Launcher
+  - pause: 1500
+  # The next version still knows.
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - key: 125
+  - wait-focus: Launcher
+  - key: 25
+  - key: 23
+  - key: 28
+  - wait-program: {name: check, state: exited, code: 0}
