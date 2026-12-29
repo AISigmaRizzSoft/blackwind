@@ -134,8 +134,10 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
 - Permission manager. systemb knows which app a process belongs to (`who-is`) and what the user lets it do (`may`),
   the shell asks, and Settings has a page with rules. That covers screenshots, reading the clipboard without a window,
   all keyboard shortcuts, keeping the screen on, notifications, the microphone and playing sound, and drives Flatpak's
-  permission store and its override for sound. Still to do: cameras, and a fence for apps that are denied a device,
-  with Flatpak's overrides for devices.
+  permission store and its override for sound.
+- TODO, once there is a webcam to test with: permission for cameras. Through PipeWire it is like the microphone, but
+  apps also open `/dev/video0` themselves. So apps that are denied a device need a fence, which would cover sound cards
+  too, and Flatpaks their override for devices.
 - A sound service of our own, instead of PipeWire and WirePlumber. It asks systemb for the permissions `microphone` and
   `sound` itself, and `bw-pipewire` goes.
 - Build a native screenshot tool, part of the shell and reached by a shortcut. It covers every monitor,
