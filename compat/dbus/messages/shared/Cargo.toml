@@ -1,0 +1,17 @@
+[package]
+name = "dbus-messages-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "bw_dbus"
+crate-type = ["cdylib"]
+doc = false
+doctest = false
+
+[dependencies]
+interface = { package = "dbus-messages", path = ".." }
+bw-abi.workspace = true
+stabby.workspace = true

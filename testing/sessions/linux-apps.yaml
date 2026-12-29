@@ -25,9 +25,13 @@ programs:
     run: bw-dbus
     args: [bus]
     restart: true
+  xdg:
+    run: bw-xdg
+    after: [dbus]
+    restart: true
   linux-apps:
     run: bw-linux-apps
-    after: [wayland, x11, dbus, shell]
+    after: [wayland, x11, xdg, shell]
     grants: [apps]
     # For the apps it offers.
     env:

@@ -4,8 +4,8 @@
 //! Files in `dbus-1/services` say which program has a name on the bus. systemb starts it, and what
 //! apps have sent waits until the program has taken the name.
 use crate::broker::{Broker, FAILED, NO_SERVICE};
-use crate::wire::{Message, Writer};
 use bwbus::{map, Bus, Call, Value, SYSTEMB};
+use dbus_messages::{Message, Writer};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Result};
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ fn parse(text: &str) -> Option<(String, Vec<String>)> {
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim(), v.trim()))
         .collect();
-    let name = entries.get("Name").filter(|n| crate::wire::is_bus_name(n))?;
+    let name = entries.get("Name").filter(|n| dbus_messages::is_bus_name(n))?;
     let command = words(entries.get("Exec")?).filter(|c| !c.is_empty())?;
     Some((name.to_string(), command))
 }
@@ -154,6 +154,11 @@ impl Services {
                 s.calls.push((from, m));
                 continue;
             }
+            if broker.is_reserved(&name) {
+                // Not one of these. It is about to come back.
+                self.starting.insert(name, Starting { since: Instant::now(), calls: vec![(from, m)] });
+                continue;
+            }
             self.refresh();
             let Some(command) = self.known.get(&name) else {
                 broker.refuse(from, &m, NO_SERVICE, &format!("The name {name} is not on the bus"));
@@ -187,7 +192,7 @@ impl Services {
             if broker.find(&name).is_some() {
                 calls.into_iter().for_each(|(from, m)| broker.deliver_late(from, m));
             } else {
-                eprintln!("dbus: {name} was started, but isn't on the bus");
+                eprintln!("dbus: {name} should have come, but isn't on the bus");
                 refuse_all(broker, calls, TIMED_OUT, &format!("The service {name} didn't come to the bus"));
             }
         }

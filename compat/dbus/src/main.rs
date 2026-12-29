@@ -3,32 +3,29 @@
 //!
 //!     bw-dbus NAME
 //!
-//! Apps that aren't made for BlackWind expect a D-Bus session bus. This is one:
-//! it listens at `$XDG_RUNTIME_DIR/NAME`, passes messages between apps, and
-//! turns calls to the services of a desktop into calls on systemb's bus. No
-//! other D-Bus daemon is needed, and nothing else in BlackWind knows D-Bus. Apps
-//! find it by themselves if NAME is `bus`. Otherwise, or if there is a
-//! `DBUS_SESSION_BUS_ADDRESS` from elsewhere, set that to `unix:path=...`.
+//! Apps that aren't made for BlackWind expect a D-Bus session bus. This is one: it listens at `$XDG_RUNTIME_DIR/NAME`
+//! and passes messages between apps, so no other D-Bus daemon is needed. What they say isn't its business. Apps find it
+//! by themselves if NAME is `bus`. Otherwise, or if there is a `DBUS_SESSION_BUS_ADDRESS` from elsewhere, set that to
+//! `unix:path=...`.
 //!
-//! So far it provides notifications, the tray, and pictures of the screen. Installed services start when they
-//! are called. That needs the `apps` grant, and they get the environment that the session file sets for this
-//! program, so that is the place for `WAYLAND_DISPLAY`.
-mod appearance;
+//! Installed services start when they are called. That needs the `apps` grant, and they get the environment that the
+//! session file sets for this program, so that is the place for `WAYLAND_DISPLAY`.
+//!
+//! Programs of BlackWind can provide services too. One calls this on systemb's bus:
+//!
+//! - `connect {names}`, with one end of a stream: it is on the bus then, without having to say hello, and has these
+//!   names. From then on no app can take them. If the program leaves, calls wait until it does this again. The answer
+//!   is `{connected}`.
 mod broker;
-mod notifications;
-mod portal;
 mod services;
-mod tray;
-mod wire;
 
 use broker::Broker;
 use bw_abi::keep;
-use bwbus::{until_session_ends, Bus, Call, HAND_OVER, SYSTEMB};
+use bwbus::{map, until_session_ends, Bus, Call, Value, HAND_OVER, SYSTEMB};
 use bwos::gpu::{read_with_handles, write_with_handles};
 use bwos::unix::Watch;
 use bwos::{wait, Wait};
-use notifications::Notifications;
-use portal::Portal;
+use dbus_messages::{Handles, Message};
 use services::Services;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind, Result};
@@ -37,11 +34,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
-use tray::Tray;
-use wire::{Handles, Message};
 
 const MAX_APPS: usize = 512;
-/// How often to look whether the shell is back.
+/// How often to look whether a service has come.
 const RETRY: Duration = Duration::from_secs(1);
 /// Longest line while an app introduces itself.
 const MAX_LINE: usize = 4096;
@@ -170,12 +165,8 @@ impl App {
 
     /// The next complete message.
     fn message(&mut self) -> Result<Option<Message>> {
-        let bad = |_| Error::other("sent an invalid message");
-        let Some(n) = Message::length(&self.input).map_err(bad)?.filter(|n| *n <= self.input.len()) else {
-            return Ok(None);
-        };
-        let mut m = Message::parse(&self.input[..n]).map_err(bad)?;
-        self.input.drain(..n);
+        let next = Message::next(&mut self.input).map_err(|_| Error::other("sent an invalid message"))?;
+        let Some(mut m) = next else { return Ok(None) };
         // They come no later than the end of their message.
         let count = m.expects as usize;
         if count > self.handles.len() || count > 0 && !self.takes_handles {
@@ -187,7 +178,7 @@ impl App {
 }
 
 keep!(struct App { stream, open, known, takes_handles, input, handles, output, passed });
-keep!(struct Server { id, broker, apps, last, notifications, tray, portal, services = Services::default() });
+keep!(struct Server { id, broker, apps, last, services = Services::default() });
 
 /// All that the next version of this program has to know.
 struct Whole {
@@ -199,17 +190,12 @@ struct Whole {
 }
 keep!(struct Whole { bus, call, listener, server });
 
-const SERVICES: [&str; 3] = [notifications::NAME, tray::NAME, portal::NAME];
-
 struct Server {
     id: String,
     broker: Broker,
     apps: BTreeMap<u32, App>,
     /// The number of the last one.
     last: u32,
-    notifications: Notifications,
-    tray: Tray,
-    portal: Portal,
     services: Services,
 }
 
@@ -236,6 +222,33 @@ impl Server {
         Ok(true)
     }
 
+    fn join(&mut self, app: App, user: u32, process: u32) -> u32 {
+        // They would last for years.
+        self.last = self.last.checked_add(1).expect("too many connections");
+        self.broker.join(self.last, user, process);
+        self.apps.insert(self.last, app);
+        self.last
+    }
+
+    /// A program of ours provides services.
+    fn connect(&mut self, call: &mut Call) -> std::result::Result<Value, String> {
+        let names = call.body.get("names").and_then(Value::list).ok_or("names is missing")?;
+        let names: Vec<String> = names.iter().filter_map(|n| Some(n.str()?.to_string())).collect();
+        let handle = call.handles.pop().ok_or("a stream is missing")?;
+        let stream = UnixStream::from(OwnedFd::from(handle));
+        let open = || {
+            stream.set_nonblocking(true)?;
+            bwos::unix::peer(&stream)
+        };
+        let (user, process) = open().map_err(|e| format!("not a stream: {e}"))?;
+        let id = self.join(App { open: true, known: true, ..App::new(stream) }, user, process);
+        if !self.broker.provide(id, &names) {
+            self.drop_app(id, None);
+            return Err("these names aren't free".into());
+        }
+        Ok(map([("connected", true.into())]))
+    }
+
     fn drop_app(&mut self, id: u32, why: Option<Error>) {
         if let Some(why) = why.filter(|w| ![ErrorKind::BrokenPipe, ErrorKind::ConnectionReset].contains(&w.kind())) {
             eprintln!("dbus: closed the connection of app {id}: {why}");
@@ -247,19 +260,8 @@ impl Server {
     /// Do what the messages led to, until there is nothing more.
     fn deliver(&mut self, bus: &mut Bus) -> Result<()> {
         loop {
-            for (from, m) in std::mem::take(&mut self.broker.calls) {
-                if m.path == tray::PATH {
-                    self.tray.call(&mut self.broker, from, &m);
-                } else if portal::is_ours(&m.path) {
-                    self.portal.call(&mut self.broker, bus, from, &m)?;
-                } else {
-                    self.notifications.call(&mut self.broker, bus, from, &m)?;
-                }
-            }
-            self.tray.follow(&mut self.broker, bus)?;
-            self.portal.follow(&mut self.broker, bus)?;
             self.services.follow(&mut self.broker, bus)?;
-            if self.broker.out.is_empty() && self.broker.calls.is_empty() {
+            if self.broker.out.is_empty() && self.broker.wanted.is_empty() {
                 return Ok(());
             }
             for (to, bytes, handles) in std::mem::take(&mut self.broker.out) {
@@ -302,17 +304,8 @@ fn begin() -> Result<(Bus, Watch<UnixListener>, Server)> {
     let listener = Watch(listen(&socket_path(name)?)?);
     // Only has to be different from other buses.
     let id = format!("{:032x}", std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos());
-    let broker = Broker::new(&id, &SERVICES, &tray::LISTEN);
-    let s = Server {
-        id,
-        broker,
-        apps: BTreeMap::new(),
-        last: 0,
-        notifications: Notifications::default(),
-        tray: Tray::default(),
-        portal: Portal::default(),
-        services: Services::default(),
-    };
+    let broker = Broker::new(&id);
+    let s = Server { id, broker, apps: BTreeMap::new(), last: 0, services: Services::default() };
     bus.ready()?;
     Ok((bus, listener, s))
 }
@@ -321,25 +314,25 @@ fn run(earlier: Option<Whole>) -> Result<()> {
     let (mut bus, mut listener, mut s) = match earlier {
         Some(mut w) => {
             w.bus.took_over(&w.call)?;
-            w.server.broker.provide(&SERVICES);
+            w.server.broker.give_up_own_names();
             (w.bus, w.listener, w.server)
         }
         None => begin()?,
     };
     loop {
         let mut hands_over = None;
-        while let Some(call) = bus.next_call()? {
+        loop {
+            s.deliver(&mut bus)?;
+            // The last thing before waiting: some may have come in while we called systemb.
+            let Some(mut call) = bus.next_call()? else { break };
             if call.member == HAND_OVER && call.from == SYSTEMB {
                 hands_over = Some(call);
                 continue;
             }
-            bus.reply(&call, Ok((bwbus::map([]), vec![])))?;
-            s.notifications.told(&mut s.broker, &call);
-            s.tray.told(&mut s.broker, &call);
-            s.portal.told(&mut s.broker, &call);
+            let result = if call.member == "connect" { s.connect(&mut call) } else { Ok(map([])) };
+            bus.reply(&call, result.map(|r| (r, vec![])))?;
             s.services.told(&mut s.broker, &call);
         }
-        s.deliver(&mut bus)?;
         if let Some(call) = hands_over {
             let all = Whole { bus, call, listener, server: s };
             all.bus.hand_over(&all.call, &all)?;
@@ -356,7 +349,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         if s.apps.len() < MAX_APPS {
             sources.push(Wait::read(&listener));
         }
-        let ready = wait(&sources, (s.tray.waits() || s.portal.waits() || s.services.waits()).then_some(RETRY))?;
+        let ready = wait(&sources, s.services.waits().then_some(RETRY))?;
         for (id, _) in ids.iter().zip(&ready[1..]).filter(|(_, r)| **r) {
             let result = s.serve(*id).and_then(|here| {
                 if here {
@@ -377,9 +370,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
                 let (user, process) = bwos::unix::peer(&stream)?;
                 if user == bwos::unix::user() {
                     stream.set_nonblocking(true)?;
-                    s.last = s.last.checked_add(1).ok_or_else(|| Error::other("too many connections"))?;
-                    s.broker.join(s.last, user, process);
-                    s.apps.insert(s.last, App::new(stream));
+                    s.join(App::new(stream), user, process);
                 }
             }
         }
@@ -426,7 +417,8 @@ mod tests {
         let (mut app, theirs) = connected(introduction);
         let message = |expects| {
             let (path, interface, member) = ("/a".into(), "a.b".into(), "C".into());
-            Message { kind: wire::SIGNAL, serial: 1, path, interface, member, expects, ..Default::default() }.encode()
+            Message { kind: dbus_messages::SIGNAL, serial: 1, path, interface, member, expects, ..Default::default() }
+                .encode()
         };
         let files = ["/dev/null", "/dev/zero", "/dev/full"];
         // The first one comes in two parts.
@@ -458,7 +450,7 @@ mod tests {
     #[test]
     fn missing_handles() {
         let (mut app, theirs) = connected(b"\0AUTH EXTERNAL 30\r\nNEGOTIATE_UNIX_FD\r\nBEGIN\r\n");
-        let m = Message { kind: wire::REPLY, serial: 1, reply_to: 1, expects: 1, ..Default::default() };
+        let m = Message { kind: dbus_messages::REPLY, serial: 1, reply_to: 1, expects: 1, ..Default::default() };
         write_with_handles(&theirs, &m.encode(), &[]).unwrap();
         app.read().unwrap();
         assert!(app.message().is_err());

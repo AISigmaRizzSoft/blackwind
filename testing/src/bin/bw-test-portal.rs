@@ -17,14 +17,10 @@
 //!
 //! Such a service. It takes a moment to begin, and says its `WAYLAND_DISPLAY` and how
 //! many calls there were.
-#[allow(dead_code)]
-#[path = "../../../compat/dbus/src/wire.rs"]
-mod wire;
-
 use bwbus::{until_session_ends, Bus};
+use dbus_messages::{Message, Writer, CALL, ERROR, REPLY, SIGNAL};
 use std::io::{BufReader, Error, Read, Result, Write};
 use std::os::unix::net::UnixStream;
-use wire::{Message, Writer, CALL, ERROR, REPLY, SIGNAL};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -55,9 +51,8 @@ impl App {
     fn next(&mut self) -> Result<Message> {
         let bad = |_| Error::other("not a D-Bus message");
         loop {
-            if let Some(n) = Message::length(&self.input).map_err(bad)?.filter(|n| *n <= self.input.len()) {
-                let bytes: Vec<u8> = self.input.drain(..n).collect();
-                return Message::parse(&bytes).map_err(bad);
+            if let Some(m) = Message::next(&mut self.input).map_err(bad)? {
+                return Ok(m);
             }
             let mut part = [0; 4096];
             match self.stream.read(&mut part)? {
@@ -85,7 +80,7 @@ impl App {
         });
         let method = ("org.freedesktop.portal.Screenshot", "Screenshot");
         self.call(PORTAL, PATH, method, ("sa{sv}", options.done()))?;
-        let path = self.answer()?.texts().first().copied().flatten().unwrap_or_default().to_string();
+        let path = self.answer()?.text(0);
         match path.starts_with(PATH) && path.ends_with(token) {
             true => Ok(path),
             false => Err(Error::other(format!("strange path {path}"))),
@@ -138,7 +133,7 @@ impl App {
         loop {
             let m = self.next()?;
             if m.kind == SIGNAL && m.member == "SettingChanged" {
-                let key = m.texts().get(1).copied().flatten().unwrap_or_default().to_string();
+                let key = m.text(1);
                 return Ok(App::setting(&key, m.argument(2).and_then(|v| v.number()), &m));
             }
         }
@@ -153,7 +148,7 @@ impl App {
         while all.len() < 2 {
             let m = self.next()?;
             match m.kind {
-                REPLY => all.push(m.texts()[0].unwrap_or_default().to_string()),
+                REPLY => all.push(m.text(0)),
                 ERROR => all.push(m.error.rsplit('.').next().unwrap_or_default().to_string()),
                 _ => {}
             }
@@ -208,7 +203,7 @@ impl App {
                 continue;
             }
             match &*m.member {
-                "ActionInvoked" => chosen = m.texts().get(1).copied().flatten().map(String::from),
+                "ActionInvoked" => chosen = Some(m.text(1)),
                 "NotificationClosed" => {
                     let why = m.argument(1).and_then(|n| n.number()).unwrap_or(0);
                     return Ok(chosen.unwrap_or_else(|| why.to_string()));
@@ -242,6 +237,41 @@ impl App {
         let [r, g, b] = [bytes[at], bytes[at + 1], bytes[at + 2]];
         Ok(format!("{}x{}:{r:02x}{g:02x}{b:02x}", info.width, info.height))
     }
+
+    /// Ask them one after the other.
+    fn questions(&mut self, all: &[String]) -> Result<()> {
+        for (i, question) in all.iter().enumerate() {
+            if question == "wait" {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                continue;
+            }
+            let (how, expected) = question.split_once('=').unwrap_or((question, ""));
+            let service = how.strip_prefix("service:");
+            if ["notify", "look", "changed"].contains(&how) || service.is_some() {
+                let got = match how {
+                    _ if service.is_some() => self.service(service.unwrap())?,
+                    "notify" => self.notify()?,
+                    "look" => self.look()?,
+                    _ => self.changed()?,
+                };
+                if got != expected {
+                    return Err(Error::other(format!("question {i} led to {got}, not {expected}")));
+                }
+                continue;
+            }
+            let path = self.ask(how == "choose", &format!("question{i}"))?;
+            if how == "close" {
+                self.call(PORTAL, &path, ("org.freedesktop.portal.Request", "Close"), ("", vec![]))?;
+                self.answer()?;
+                continue;
+            }
+            let got = self.result(&path)?;
+            if got != expected {
+                return Err(Error::other(format!("question {i} led to {got}, not {expected}")));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn run() -> Result<()> {
@@ -267,42 +297,15 @@ fn run() -> Result<()> {
     }
     Bus::connect()?.ready()?;
     // Apps ask for this first, to see what there is.
+    if args[1..].iter().all(|q| q == "wait" || q.starts_with("service:")) {
+        return app.questions(&args[1..]);
+    }
     let version = Writer::default().string("org.freedesktop.portal.Screenshot").string("version").done();
     app.call(PORTAL, PATH, ("org.freedesktop.DBus.Properties", "Get"), ("ss", version))?;
     if app.answer()?.argument(0).and_then(|v| v.number()) != Some(2) {
         return Err(Error::other("wrong version"));
     }
-    for (i, question) in args[1..].iter().enumerate() {
-        if question == "wait" {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            continue;
-        }
-        let (how, expected) = question.split_once('=').unwrap_or((question, ""));
-        let service = how.strip_prefix("service:");
-        if ["notify", "look", "changed"].contains(&how) || service.is_some() {
-            let got = match how {
-                _ if service.is_some() => app.service(service.unwrap())?,
-                "notify" => app.notify()?,
-                "look" => app.look()?,
-                _ => app.changed()?,
-            };
-            if got != expected {
-                return Err(Error::other(format!("question {i} led to {got}, not {expected}")));
-            }
-            continue;
-        }
-        let path = app.ask(how == "choose", &format!("question{i}"))?;
-        if how == "close" {
-            app.call(PORTAL, &path, ("org.freedesktop.portal.Request", "Close"), ("", vec![]))?;
-            app.answer()?;
-            continue;
-        }
-        let got = app.result(&path)?;
-        if got != expected {
-            return Err(Error::other(format!("question {i} led to {got}, not {expected}")));
-        }
-    }
-    Ok(())
+    app.questions(&args[1..])
 }
 
 fn main() -> Result<()> {

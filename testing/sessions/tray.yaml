@@ -14,7 +14,11 @@ programs:
   dbus:
     run: bw-dbus
     args: [bus]
+  xdg:
+    run: bw-xdg
+    after: [dbus]
+    restart: true
   icons:
     run: bw-test-tray
     args: [bus]
-    after: [dbus]
+    after: [xdg]

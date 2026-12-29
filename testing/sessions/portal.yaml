@@ -20,7 +20,10 @@ programs:
   dbus:
     run: bw-dbus
     args: [bus]
+  xdg:
+    run: bw-xdg
+    after: [dbus]
   asks:
     run: bw-test-portal
     args: [bus, wait, close, "whole=1200x600:2c2543", wait, "whole=no", wait, "whole=no", wait, "choose=400x600:2f2748", wait, "choose=198x104:7c5cff", wait, "choose=no"]
-    after: [dbus, window]
+    after: [xdg, window]

@@ -15,6 +15,12 @@ programs:
   dbus:
     run: bw-dbus
     args: [bus]
+  # It takes a while to come back.
+  xdg:
+    run: sh
+    args: [-c, '[ -e "$XDG_RUNTIME_DIR/again" ] && sleep 1; touch "$XDG_RUNTIME_DIR/again"; exec bw-xdg']
+    after: [dbus]
+    restart: true
   app:
     run: bw-test-portal
     args:
@@ -24,7 +30,9 @@ programs:
       - "changed=accent-color:3b82f6"
       - "changed=color-scheme:1"
       - "look=color-scheme:1 accent-color:3b82f6 contrast:0 reduced-motion:0"
-    after: [dbus, shell]
+      - wait
+      - "look=color-scheme:1 accent-color:3b82f6 contrast:0 reduced-motion:0"
+    after: [xdg, shell]
   settings:
     run: bw-settings
     after: [app]

@@ -5,10 +5,10 @@
 //! one with a menu (com.canonical.dbusmenu), and register the first here. We read
 //! them, keep the shell up to date, and tell the app what the user clicked. Apps
 //! may never answer, so for each there is only one question at a time.
-use crate::broker::Broker;
-use crate::wire::{is_path, Any, Message, Writer, REPLY};
+use crate::apps::Apps;
 use bwbus::{map, Bus, Call, Value, SYSTEMB};
 use bwos::SharedMemory;
+use dbus_messages::{is_path, Any, Message, Writer, REPLY};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Result};
 use std::path::{Path, PathBuf};
@@ -252,9 +252,9 @@ fn entries(menu: &Any, depth: usize, left: &mut usize) -> Value {
 
 impl Tray {
     /// An app calls us.
-    pub fn call(&mut self, broker: &mut Broker, from: u32, m: &Message) {
+    pub fn call(&mut self, apps: &mut Apps, from: u32, m: &Message) {
         let texts = m.texts();
-        let text = |i: usize| texts.get(i).copied().flatten().unwrap_or_default();
+        let text = |i: usize| texts.get(i).and_then(|t| t.as_deref()).unwrap_or_default();
         let w = Writer::default;
         let all: Vec<String> = self.items.values().map(Item::full_name).collect();
         let property = |w: Writer, name: &str| match name {
@@ -268,35 +268,35 @@ impl Tray {
             ("ProtocolVersion", "i"),
         ];
         match (&*m.member, &*m.signature) {
-            ("RegisterStatusNotifierItem", "s") => match self.register(broker, from, text(0)) {
+            ("RegisterStatusNotifierItem", "s") => match self.register(apps, from, text(0)) {
                 Ok(name) => {
-                    broker.answer(from, m, "", vec![]);
-                    broker.emit(PATH, NAME, "StatusNotifierItemRegistered", "s", w().string(&name).done());
+                    apps.answer(from, m, "", vec![]);
+                    apps.emit(PATH, NAME, "StatusNotifierItemRegistered", "s", w().string(&name).done());
                 }
-                Err(e) => broker.fail(from, m, e),
+                Err(e) => apps.fail(from, m, e),
             },
             // Others may show the icons too.
-            ("RegisterStatusNotifierHost", "s") => broker.answer(from, m, "", vec![]),
+            ("RegisterStatusNotifierHost", "s") => apps.answer(from, m, "", vec![]),
             ("Get", "ss") => match known.iter().find(|k| k.0 == text(1)) {
-                Some((name, kind)) => broker.answer(from, m, "v", property(w().signature(kind), name).done()),
-                None => broker.fail(from, m, "There is no such property"),
+                Some((name, kind)) => apps.answer(from, m, "v", property(w().signature(kind), name).done()),
+                None => apps.fail(from, m, "There is no such property"),
             },
             ("GetAll", "s") => {
                 let list = w().array('{', |w| known.iter().fold(w, |w, (n, kind)| property(w.entry(n, kind), n)));
-                broker.answer(from, m, "a{sv}", list.done());
+                apps.answer(from, m, "a{sv}", list.done());
             }
-            ("Introspect", "") => broker.answer(from, m, "s", w().string(INTROSPECTION).done()),
-            ("Ping", "") => broker.answer(from, m, "", vec![]),
-            _ => broker.unknown_method(from, m),
+            ("Introspect", "") => apps.answer(from, m, "s", w().string(INTROSPECTION).done()),
+            ("Ping", "") => apps.answer(from, m, "", vec![]),
+            _ => apps.unknown_method(from, m),
         }
     }
 
     /// Apps say a name on the bus, or the path of an object of their own.
-    fn register(&mut self, broker: &Broker, from: u32, what: &str) -> std::result::Result<String, &'static str> {
+    fn register(&mut self, apps: &Apps, from: u32, what: &str) -> std::result::Result<String, &'static str> {
         let (app, name, path) = if is_path(what) {
             (from, format!(":1.{from}"), what)
         } else {
-            (broker.find(what).filter(|a| *a != 0).ok_or("Nobody has this name")?, what.into(), "/StatusNotifierItem")
+            (apps.find(what).filter(|a| *a != 0).ok_or("Nobody has this name")?, what.into(), "/StatusNotifierItem")
         };
         // Again, maybe because it changed everything.
         if let Some(old) = self.items.values_mut().find(|i| i.app == app && i.path == path) {
@@ -324,41 +324,41 @@ impl Tray {
         Ok(name)
     }
 
-    fn ask(&mut self, broker: &mut Broker, id: i64, question: Question) {
+    fn ask(&mut self, apps: &mut Apps, id: i64, question: Question) {
         let Some(item) = self.items.get(&id) else { return };
         let w = Writer::default;
         let menu = item.menu.as_deref().unwrap_or("/");
         let serial = match question {
             Question::Properties => {
-                broker.call(item.app, &item.path, (PROPERTIES, "GetAll"), "s", w().string(ITEM).done())
+                apps.call(item.app, &item.path, (PROPERTIES, "GetAll"), "s", w().string(ITEM).done())
             }
             Question::Activate(x, y) => {
                 let at = w().u32(x as u32).u32(y as u32).done();
-                broker.call(item.app, &item.path, (ITEM, "Activate"), "ii", at)
+                apps.call(item.app, &item.path, (ITEM, "Activate"), "ii", at)
             }
-            Question::AboutToShow => broker.call(item.app, menu, (MENU, "AboutToShow"), "i", w().u32(0).done()),
+            Question::AboutToShow => apps.call(item.app, menu, (MENU, "AboutToShow"), "i", w().u32(0).done()),
             Question::Menu => {
                 // Everything below the top, and all about it.
                 let body = w().u32(0).u32(-1i32 as u32).strings([].into_iter()).done();
-                broker.call(item.app, menu, (MENU, "GetLayout"), "iias", body)
+                apps.call(item.app, menu, (MENU, "GetLayout"), "iias", body)
             }
         };
         self.questions.insert(serial, (id, question));
     }
 
     /// Get the menu of an app, or let it open its own at this place.
-    fn ask_for_menu(&mut self, broker: &mut Broker, id: i64, (x, y): (i64, i64)) {
+    fn ask_for_menu(&mut self, apps: &mut Apps, id: i64, (x, y): (i64, i64)) {
         let Some(item) = self.items.get_mut(&id) else { return };
         if item.menu.is_none() {
             let at = Writer::default().u32(x as u32).u32(y as u32).done();
-            broker.post(item.app, &item.path, (ITEM, "ContextMenu"), "ii", at);
+            apps.post(item.app, &item.path, (ITEM, "ContextMenu"), "ii", at);
         } else if !std::mem::replace(&mut item.menu_asked, true) {
-            self.ask(broker, id, Question::AboutToShow);
+            self.ask(apps, id, Question::AboutToShow);
         }
     }
 
     /// Something from systemb's bus.
-    pub fn told(&mut self, broker: &mut Broker, call: &Call) {
+    pub fn told(&mut self, apps: &mut Apps, call: &Call) {
         let number = |k: &str| call.body.get(k).and_then(Value::int).unwrap_or(0);
         let (id, at) = (number("id"), (number("x"), number("y")));
         match (&*call.from, &*call.member) {
@@ -370,16 +370,16 @@ impl Tray {
                 let menu = call.body.get("menu").and_then(Value::bool) == Some(true);
                 match self.items.get(&id) {
                     Some(item) if !menu && !item.only_menu => {
-                        self.ask(broker, id, Question::Activate(at.0, at.1));
+                        self.ask(apps, id, Question::Activate(at.0, at.1));
                     }
-                    _ => self.ask_for_menu(broker, id, at),
+                    _ => self.ask_for_menu(apps, id, at),
                 }
             }
             (SHELL, "tray-choose") => {
                 let Some(Item { app, menu: Some(menu), .. }) = self.items.get(&id) else { return };
                 let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as u32;
                 let w = Writer::default().u32(number("entry") as u32).string("clicked");
-                broker.post(*app, menu, (MENU, "Event"), "isvu", w.signature("i").u32(0).u32(now).done());
+                apps.post(*app, menu, (MENU, "Event"), "isvu", w.signature("i").u32(0).u32(now).done());
             }
             _ => {}
         }
@@ -391,24 +391,24 @@ impl Tray {
     }
 
     /// Take in what apps have sent, and let the shell know.
-    pub fn follow(&mut self, broker: &mut Broker, bus: &mut Bus) -> Result<()> {
-        for (serial, m) in std::mem::take(&mut broker.answers) {
+    pub fn follow(&mut self, apps: &mut Apps, bus: &mut Bus) -> Result<()> {
+        for (serial, m) in std::mem::take(&mut apps.answers) {
             if let Some((id, question)) = self.questions.remove(&serial) {
-                self.answered(broker, bus, id, question, &m)?;
+                self.answered(apps, bus, id, question, &m)?;
             }
         }
-        for (app, m) in std::mem::take(&mut broker.heard) {
+        for (app, m) in std::mem::take(&mut apps.heard) {
             let of = |i: &&mut Item| i.app == app && i.path == m.path;
             self.items.values_mut().filter(of).for_each(|i| i.changed = true);
         }
         // Those that left, or gave up their name.
         let (here, gone) = std::mem::take(&mut self.items)
             .into_iter()
-            .partition::<BTreeMap<_, _>, _>(|(_, i)| broker.find(&i.name) == Some(i.app));
+            .partition::<BTreeMap<_, _>, _>(|(_, i)| apps.find(&i.name) == Some(i.app));
         self.items = here;
         for (id, item) in gone {
             let name = Writer::default().string(&item.full_name()).done();
-            broker.emit(PATH, NAME, "StatusNotifierItemUnregistered", "s", name);
+            apps.emit(PATH, NAME, "StatusNotifierItemUnregistered", "s", name);
             if item.shown.is_some() {
                 self.shell(bus, "tray-remove", map([("id", id.into())]), None)?;
             }
@@ -417,12 +417,12 @@ impl Tray {
         for id in due {
             let item = self.items.get_mut(&id).unwrap();
             (item.asked, item.changed) = (true, false);
-            self.ask(broker, id, Question::Properties);
+            self.ask(apps, id, Question::Properties);
         }
         self.show(bus)
     }
 
-    fn answered(&mut self, broker: &mut Broker, bus: &mut Bus, id: i64, question: Question, m: &Message) -> Result<()> {
+    fn answered(&mut self, apps: &mut Apps, bus: &mut Bus, id: i64, question: Question, m: &Message) -> Result<()> {
         let Some(item) = self.items.get_mut(&id) else { return Ok(()) };
         let good = m.kind == REPLY;
         match question {
@@ -436,9 +436,9 @@ impl Tray {
                 item.only_menu = p.get("ItemIsMenu").number() == Some(1);
             }
             Question::Activate(..) if good => {}
-            Question::Activate(x, y) => self.ask_for_menu(broker, id, (x, y)),
+            Question::Activate(x, y) => self.ask_for_menu(apps, id, (x, y)),
             // Not all know this question. Then the menu is always ready.
-            Question::AboutToShow => self.ask(broker, id, Question::Menu),
+            Question::AboutToShow => self.ask(apps, id, Question::Menu),
             Question::Menu => {
                 item.menu_asked = false;
                 let Some(menu) = m.argument(1).filter(|_| good) else { return Ok(()) };

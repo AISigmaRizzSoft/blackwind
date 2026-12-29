@@ -13,6 +13,9 @@ programs:
   dbus:
     run: bw-dbus
     args: [bus]
+  xdg:
+    run: bw-xdg
+    after: [dbus]
   chat:
     run: bw-test-window
     args: [Chat]
@@ -26,4 +29,4 @@ programs:
   app:
     run: bw-test-portal
     args: [bus, "notify=default", "notify=reply", "notify=2"]
-    after: [dbus, other]
+    after: [xdg, other]

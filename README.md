@@ -100,7 +100,8 @@ After an intended visual change, run `target/debug/bwtest --update SCENARIO.yaml
 
      Linux apps -- bw-wayland      a layer for all of their windows
                    bw-x11          an X server that is a layer, too
-                   bw-dbus         D-Bus, turned into calls on systemb's bus
+                   bw-dbus         a D-Bus session bus
+                   bw-xdg          notifications, tray icons and screenshots for them, over D-Bus
                    bw-linux-apps   puts them in the launcher
 
   Windows programs -- bw-win32     a layer for their windows, through a driver for Wine
@@ -133,7 +134,8 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications, tray |
 | `shell/settings` | The settings window |
 | `shell/lock` | `bw-lock`, which asks for the password while the screen is locked |
-| `compat/dbus` | `bw-dbus`, a D-Bus session bus on top of systemb, with notifications, tray icons and screenshots. Starts services that apps call |
+| `compat/dbus` | `bw-dbus`, a D-Bus session bus. Starts services that apps call. `messages` in it is `libbw_dbus.so`, which reads and writes D-Bus messages |
+| `compat/xdg` | `bw-xdg`, what Linux apps expect of a desktop: notifications, tray icons, screenshots, and how they should look |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps, and starts them with the front ends if the user wants that |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
 | `sessions` | The session to use, and the script that starts it |
@@ -300,7 +302,7 @@ When a monitor is disconnected, the windows on it move to workspaces of the main
 
 ![Flameshot asks for a picture](testing/scenarios/portal-whole.png)
 
-Linux apps ask for a picture of the screen through the desktop portal, which `bw-dbus` answers. BlackWind asks you
+Linux apps ask for a picture of the screen through the desktop portal, which `bw-xdg` answers. BlackWind asks you
 each time, and shows the picture that the app would get. Some apps let you choose: click a monitor, drag over a part, or
 take everything. Nothing is remembered yet, and only the mouse can say yes, so that typing never does by accident.
 
@@ -311,7 +313,7 @@ portal on desktops that it knows, so the launcher tells it, and no other app, th
 XDG_CURRENT_DESKTOP=BlackWind:GNOME flameshot gui
 ```
 
-Copying from there needs a Flameshot that is running already, since `bw-dbus` doesn't start programs yet.
+Copying from there needs a Flameshot that is running already.
 `flameshot full` never finishes, and doesn't with a plain X server and D-Bus either. Not supported yet are sharing the screen,
 picking a color, choosing files, and apps from Flatpak, which can't open the picture.
 

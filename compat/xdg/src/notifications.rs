@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Notifications of apps, shown by our shell.
-use crate::broker::Broker;
-use crate::wire::{Message, Writer};
+use crate::apps::Apps;
 use bwbus::{map, Bus, Call, Value};
+use dbus_messages::{Message, Writer};
 
 pub const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -63,37 +63,34 @@ struct Request {
 }
 
 fn read(m: &Message) -> Option<Request> {
-    let mut r = m.arguments();
-    let app = r.string().ok()?;
-    let id = r.u32().ok()?;
-    let _icon = r.string().ok()?;
-    let title = [r.string().ok()?, app, "Notification"].into_iter().find(|t| !t.trim().is_empty())?;
-    let text = plain(r.string().ok()?);
+    let texts = m.texts();
+    let text = |i: usize| texts.get(i).and_then(|t| t.as_deref());
+    let app = text(0)?;
+    let id = m.argument(1)?.number()? as u32;
+    let title = [text(3)?, app, "Notification"].into_iter().find(|t| !t.trim().is_empty())?;
     let actions = m.argument(5)?;
     let actions = actions.list().chunks_exact(2).map(|a| (a[0].text().to_string(), a[1].text().to_string()));
     // Hints may hold a picture that is too large to read this way.
     let hints = m.argument(6);
     let entry = hints.as_ref().map_or("", |h| h.get("desktop-entry").text());
     let app = if entry.is_empty() { app } else { entry }.to_string();
-    r.skip("as").ok()?;
-    r.skip("a{sv}").ok()?;
-    let seconds = match r.u32().ok()? as i32 {
+    let seconds = match m.argument(7)?.number()? {
         // Up to us.
         ..0 => 6,
         // Until it is clicked. We don't let them pile up forever.
         0 => 60,
-        ms => (ms as i64 + 999) / 1000,
+        ms => (ms + 999) / 1000,
     };
-    Some(Request { id, title: title.into(), text, seconds, actions: actions.take(4).collect(), app })
+    Some(Request { id, title: title.into(), text: plain(text(4)?), seconds, actions: actions.take(4).collect(), app })
 }
 
 impl Notifications {
-    pub fn call(&mut self, broker: &mut Broker, bus: &mut Bus, from: u32, m: &Message) -> std::io::Result<()> {
+    pub fn call(&mut self, apps: &mut Apps, bus: &mut Bus, from: u32, m: &Message) -> std::io::Result<()> {
         let w = Writer::default;
         match (&*m.member, &*m.signature) {
             ("Notify", "susssasa{sv}i") => {
                 let Some(request) = read(m) else {
-                    broker.unknown_method(from, m);
+                    apps.unknown_method(from, m);
                     return Ok(());
                 };
                 let id = match request.id {
@@ -117,38 +114,36 @@ impl Notifications {
                     ("seconds", request.seconds.into()),
                 ]);
                 match self.shell(bus, "notify", shown)? {
-                    Ok(()) => broker.answer(from, m, "u", w().u32(id).done()),
-                    Err(e) => broker.fail(from, m, &e),
+                    Ok(()) => apps.answer(from, m, "u", w().u32(id).done()),
+                    Err(e) => apps.fail(from, m, &e),
                 }
             }
             ("CloseNotification", "u") => {
-                let id = m.arguments().u32().unwrap_or(0);
+                let id = m.argument(0).and_then(|n| n.number()).unwrap_or(0) as u32;
                 match self.shell(bus, "close-notification", map([("id", (id as i64).into())]))? {
                     Ok(()) => {
-                        broker.answer(from, m, "", vec![]);
+                        apps.answer(from, m, "", vec![]);
                         // 3: closed by a call.
-                        broker.emit(PATH, NAME, "NotificationClosed", "uu", w().u32(id).u32(3).done());
+                        apps.emit(PATH, NAME, "NotificationClosed", "uu", w().u32(id).u32(3).done());
                     }
-                    Err(e) => broker.fail(from, m, &e),
+                    Err(e) => apps.fail(from, m, &e),
                 }
             }
-            ("GetCapabilities", "") => {
-                broker.answer(from, m, "as", w().strings(["actions", "body"].into_iter()).done())
-            }
+            ("GetCapabilities", "") => apps.answer(from, m, "as", w().strings(["actions", "body"].into_iter()).done()),
             ("GetServerInformation", "") => {
                 let version = env!("CARGO_PKG_VERSION");
                 let body = w().string("BlackWind").string("BlackWind").string(version).string("1.2").done();
-                broker.answer(from, m, "ssss", body);
+                apps.answer(from, m, "ssss", body);
             }
-            ("Introspect", "") => broker.answer(from, m, "s", w().string(INTROSPECTION).done()),
-            ("Ping", "") => broker.answer(from, m, "", vec![]),
-            _ => broker.unknown_method(from, m),
+            ("Introspect", "") => apps.answer(from, m, "s", w().string(INTROSPECTION).done()),
+            ("Ping", "") => apps.answer(from, m, "", vec![]),
+            _ => apps.unknown_method(from, m),
         }
         Ok(())
     }
 
     /// The shell says what became of one.
-    pub fn told(&mut self, broker: &mut Broker, call: &Call) {
+    pub fn told(&mut self, apps: &mut Apps, call: &Call) {
         if (&*call.from, &*call.member) != ("shell", "notification-done") {
             return;
         }
@@ -156,10 +151,10 @@ impl Notifications {
         let id = call.body.get("id").and_then(Value::int).unwrap_or(0) as u32;
         let w = || Writer::default().u32(id);
         if text("how") == "chosen" {
-            broker.emit(PATH, NAME, "ActionInvoked", "us", w().string(text("action")).done());
+            apps.emit(PATH, NAME, "ActionInvoked", "us", w().string(text("action")).done());
         }
         let why = if text("how") == "expired" { 1 } else { 2 };
-        broker.emit(PATH, NAME, "NotificationClosed", "uu", w().u32(why).done());
+        apps.emit(PATH, NAME, "NotificationClosed", "uu", w().u32(why).done());
     }
 
     /// The inner error is a refusal. The shell may be restarting, for example.

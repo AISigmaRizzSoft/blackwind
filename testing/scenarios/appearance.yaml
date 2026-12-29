@@ -22,8 +22,13 @@ steps:
   - key-down: 42
   - key: 15
   - key-up: 42
-  # It is told again after the shell was restarted.
+  # It is told again after the shell and the portal were restarted.
   - call: {program: systemb, member: kill, name: shell}
   - pause: 1500
+  - call: {program: systemb, member: kill, name: xdg}
+  - pause: 2500
   - key: 57
+  # Its last question comes while there is no portal, and waits for that.
+  - pause: 600
+  - call: {program: systemb, member: kill, name: xdg}
   - wait-program: {name: app, state: exited, code: 0}

@@ -2,12 +2,13 @@
 //! Who is on the bus, what they are called, and who gets which message.
 //!
 //! Nothing here does input or output, so that it can be tested on its own.
-use crate::wire::{is_bus_name, Handles, Message, Writer, CALL, ERROR, NO_AUTO_START, NO_REPLY, REPLY, SIGNAL};
+use dbus_messages::{
+    is_bus_name, Any, Handles, Message, Writer, CALL, DRIVER, DRIVER_PATH, ERROR, NO_AUTO_START, NO_REPLY, REPLY,
+    SIGNAL,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const DRIVER: &str = "org.freedesktop.DBus";
-const DRIVER_PATH: &str = "/org/freedesktop/DBus";
-/// The number of the services we provide ourselves.
+/// The number of the bus itself.
 const US: u32 = 0;
 /// For each app: matches, names, and calls that wait for an answer.
 const MAX_EACH: usize = 4096;
@@ -96,7 +97,7 @@ impl Rule {
     }
 
     /// `sender` has every name of who sent the message.
-    fn fits(&self, m: &Message, sender: &dyn Fn(&str) -> bool, texts: &[Option<&str>]) -> bool {
+    fn fits(&self, m: &Message, sender: &dyn Fn(&str) -> bool, texts: &[Option<String>]) -> bool {
         let same = |wanted: &Option<String>, is: &str| wanted.as_deref().is_none_or(|w| w == is);
         let below = |b: &str| b == "/" || m.path.strip_prefix(b).is_some_and(|r| r.is_empty() || r.starts_with('/'));
         self.kind.is_none_or(|k| k == m.kind)
@@ -106,7 +107,7 @@ impl Rule {
             && same(&self.destination, &m.destination)
             && self.below.as_deref().is_none_or(below)
             && self.sender.as_deref().is_none_or(sender)
-            && self.arguments.iter().all(|(n, wanted)| texts.get(*n).copied().flatten() == Some(wanted))
+            && self.arguments.iter().all(|(n, wanted)| texts.get(*n).and_then(|t| t.as_ref()) == Some(wanted))
     }
 }
 
@@ -130,8 +131,8 @@ bw_abi::keep!(struct Rule { kind, sender, interface, member, path, below, destin
 bw_abi::keep!(struct Peer { said_hello, user, process, handles, monitor = false, rules });
 bw_abi::keep!(struct Owner { peer, replaceable });
 bw_abi::keep!(struct Broker {
-    id, serial, peers, names, waiting, out, calls, wanted = vec![], answers, heard
-} new { listen: &crate::tray::LISTEN });
+    id, serial, peers, names, reserved = BTreeSet::new(), waiting, out, wanted = vec![]
+});
 
 pub struct Broker {
     id: String,
@@ -139,19 +140,14 @@ pub struct Broker {
     peers: BTreeMap<u32, Peer>,
     /// Who has a name, followed by those waiting for it.
     names: BTreeMap<String, Vec<Owner>>,
+    /// Names that only programs of BlackWind can have. Calls wait if none has them now.
+    reserved: BTreeSet<String>,
     /// Who has to answer, whom, and which call.
     waiting: BTreeSet<(u32, u32, u32)>,
     /// Messages to deliver.
     pub out: Vec<(u32, Vec<u8>, Handles)>,
-    /// Calls to the services we provide, with who made them.
-    pub calls: Vec<(u32, Message)>,
     /// Calls to names that nobody has, and questions about those. See `services`.
     pub wanted: Vec<(u32, Message)>,
-    /// What came back for our own calls, by their numbers.
-    pub answers: Vec<(u32, Message)>,
-    /// Signals with an interface from `listen`, and who sent them.
-    pub heard: Vec<(u32, Message)>,
-    listen: &'static [&'static str],
 }
 
 fn unique(peer: u32) -> String {
@@ -159,34 +155,49 @@ fn unique(peer: u32) -> String {
 }
 
 impl Broker {
-    /// `services` are names that belong to us. We also get signals of these
-    /// interfaces.
-    pub fn new(id: &str, services: &[&str], listen: &'static [&'static str]) -> Broker {
-        let mut new = Broker {
+    pub fn new(id: &str) -> Broker {
+        Broker {
             id: id.into(),
             serial: 0,
             peers: BTreeMap::new(),
             names: BTreeMap::new(),
+            reserved: BTreeSet::new(),
             waiting: BTreeSet::new(),
             out: vec![],
-            calls: vec![],
             wanted: vec![],
-            answers: vec![],
-            heard: vec![],
-            listen,
-        };
-        new.provide(services);
-        new
+        }
     }
 
-    /// These names are ours. The version before this one may not have had them all.
-    pub fn provide(&mut self, services: &[&str]) {
-        for s in services {
-            let owners = self.names.entry(s.to_string()).or_default();
-            if owners.first().is_none_or(|o| o.peer != US) {
-                owners.insert(0, Owner { peer: US, replaceable: false });
-            }
+    /// Reserve these names for programs of BlackWind, and give them to this peer, which is one. It doesn't have to say
+    /// hello. False if another one has them.
+    pub fn provide(&mut self, peer: u32, names: &[String]) -> bool {
+        let is_taken = |n: &String| self.reserved.contains(n) && self.names.contains_key(n);
+        if names.iter().any(|n| !is_bus_name(n) || n == DRIVER || is_taken(n)) {
+            return false;
         }
+        self.peers.get_mut(&peer).unwrap().said_hello = true;
+        self.owner_changed(&unique(peer), None, Some(peer));
+        for n in names {
+            let owners = self.names.entry(n.clone()).or_default();
+            let old = owners.first().map(|o| o.peer);
+            // Apps that have or want it won't get it any more.
+            *owners = vec![Owner { peer, replaceable: false }];
+            self.reserved.insert(n.clone());
+            self.owner_changed(n, old, Some(peer));
+        }
+        true
+    }
+
+    /// Before there was `bw-xdg`, this program had its services, and their names.
+    pub fn give_up_own_names(&mut self) {
+        let names: Vec<String> = self.names.keys().cloned().collect();
+        for n in &names {
+            self.give_up(US, n);
+        }
+    }
+
+    pub fn is_reserved(&self, name: &str) -> bool {
+        self.reserved.contains(name)
     }
 
     pub fn join(&mut self, peer: u32, user: u32, process: u32) {
@@ -240,10 +251,6 @@ impl Broker {
 
     /// False if the app can't get this message. It would close the connection.
     fn send(&mut self, to: u32, m: &Message) -> bool {
-        if to == US && m.expects == 0 {
-            self.answers.push((m.reply_to, m.clone()));
-            return true;
-        }
         let fits = m.expects == 0 || self.peers.get(&to).is_some_and(|p| p.handles);
         if fits {
             self.out.push((to, m.encode(), m.handles.clone()));
@@ -253,45 +260,18 @@ impl Broker {
 
     fn respond(&mut self, to: u32, call: &Message, m: Message) {
         if call.flags & NO_REPLY == 0 {
-            // From the name that was called, or the one behind it.
-            let sender = if [DRIVER, ""].contains(&&*call.destination) { DRIVER.into() } else { unique(US) };
             let serial = self.next_serial();
-            let m = Message { serial, sender, reply_to: call.serial, destination: unique(to), flags: NO_REPLY, ..m };
+            let m = Message {
+                serial,
+                sender: DRIVER.into(),
+                reply_to: call.serial,
+                destination: unique(to),
+                flags: NO_REPLY,
+                ..m
+            };
             self.observe(US, &m);
             self.send(to, &m);
         }
-    }
-
-    /// Call an app. The answer comes to `answers` with the number that this
-    /// returns, sooner or later: apps can take as long as they want.
-    pub fn call(&mut self, to: u32, path: &str, method: (&str, &str), signature: &str, body: Vec<u8>) -> u32 {
-        let serial = self.tell(to, path, method, signature, body, 0);
-        self.waiting.insert((to, US, serial));
-        serial
-    }
-
-    /// Call an app that doesn't have to answer.
-    pub fn post(&mut self, to: u32, path: &str, method: (&str, &str), signature: &str, body: Vec<u8>) {
-        self.tell(to, path, method, signature, body, NO_REPLY);
-    }
-
-    fn tell(&mut self, to: u32, path: &str, method: (&str, &str), signature: &str, body: Vec<u8>, flags: u8) -> u32 {
-        let serial = self.next_serial();
-        let m = Message {
-            kind: CALL,
-            flags,
-            serial,
-            path: path.into(),
-            interface: method.0.into(),
-            member: method.1.into(),
-            sender: unique(US),
-            destination: unique(to),
-            signature: signature.into(),
-            body,
-            ..Default::default()
-        };
-        self.send(to, &m);
-        serial
     }
 
     pub fn answer(&mut self, to: u32, call: &Message, signature: &str, body: Vec<u8>) {
@@ -316,27 +296,8 @@ impl Broker {
         self.refuse(to, call, UNKNOWN_METHOD, &text);
     }
 
-    /// The process of an app.
-    pub fn process(&self, peer: u32) -> u32 {
-        self.peers.get(&peer).map_or(0, |p| p.process)
-    }
-
     pub fn is_here(&self, peer: u32) -> bool {
         self.peers.contains_key(&peer)
-    }
-
-    /// A signal that is only for this app.
-    pub fn emit_to(&mut self, to: u32, path: &str, signal: (&str, &str), signature: &str, body: Vec<u8>) {
-        let m = self.signal(path, signal.0, signal.1, signature, body);
-        let m = Message { sender: unique(US), destination: unique(to), ..m };
-        self.observe(US, &m);
-        self.send(to, &m);
-    }
-
-    /// A signal from one of our services.
-    pub fn emit(&mut self, path: &str, interface: &str, member: &str, signature: &str, body: Vec<u8>) {
-        let m = self.signal(path, interface, member, signature, body);
-        self.broadcast(US, &Message { sender: unique(US), ..m });
     }
 
     fn signal(&mut self, path: &str, interface: &str, member: &str, signature: &str, body: Vec<u8>) -> Message {
@@ -388,6 +349,10 @@ impl Broker {
     /// The answer is a number from the specification.
     fn request_name(&mut self, peer: u32, name: &str, flags: u32) -> u32 {
         let (replaceable, replace, dont_wait) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+        if self.is_reserved(name) {
+            // Someone else has it, or it waits for them.
+            return if dont_wait { 3 } else { 2 };
+        }
         let list = self.names.entry(name.into()).or_default();
         let old = list.first().map(|o| o.peer);
         if old == Some(peer) {
@@ -454,14 +419,9 @@ impl Broker {
                     }
                 }
             }
-            SIGNAL if m.destination.is_empty() => {
-                self.broadcast(from, &m);
-                if self.listen.contains(&&*m.interface) {
-                    self.heard.push((from, m));
-                }
-            }
+            SIGNAL if m.destination.is_empty() => self.broadcast(from, &m),
             SIGNAL => {
-                if let Some(to) = self.find(&m.destination).filter(|t| *t != US) {
+                if let Some(to) = self.find(&m.destination) {
                     self.send(to, &m);
                 }
             }
@@ -473,7 +433,6 @@ impl Broker {
 
     fn pass_on(&mut self, from: u32, m: Message) {
         match self.find(&m.destination) {
-            Some(US) => self.calls.push((from, m)),
             Some(to) => {
                 if m.flags & NO_REPLY == 0 {
                     let mine = self.waiting.iter().filter(|w| w.1 == from).count();
@@ -490,7 +449,7 @@ impl Broker {
             None if m.destination.starts_with(':') => {
                 self.refuse(from, &m, NO_OWNER, &format!("The name {} is not on the bus", m.destination));
             }
-            None if m.flags & NO_AUTO_START != 0 => {
+            None if m.flags & NO_AUTO_START != 0 && !self.is_reserved(&m.destination) => {
                 self.refuse(from, &m, NO_SERVICE, &format!("The name {} is not on the bus", m.destination));
             }
             None => self.wanted.push((from, m)),
@@ -504,7 +463,7 @@ impl Broker {
     /// Which service something in `wanted` is about.
     pub fn wanted_name(&self, m: &Message) -> String {
         if self.is_for_driver(m) {
-            return m.texts().first().copied().flatten().unwrap_or_default().into();
+            return m.text(0);
         }
         m.destination.clone()
     }
@@ -527,8 +486,7 @@ impl Broker {
     }
 
     fn driver(&mut self, from: u32, m: &Message) {
-        let texts = m.texts();
-        let name = texts.first().copied().flatten().unwrap_or_default().to_string();
+        let name = m.text(0);
         let w = Writer::default;
         let wanted = match &*m.member {
             "RequestName" | "StartServiceByName" => "su",
@@ -572,8 +530,7 @@ impl Broker {
                 self.owner_changed(&unique(from), None, Some(from));
             }
             "RequestName" => {
-                let mut r = m.arguments();
-                let flags = r.string().and_then(|_| r.u32()).unwrap_or(0);
+                let flags = m.argument(1).and_then(|f| f.number()).unwrap_or(0) as u32;
                 if !is_bus_name(name) || name == DRIVER {
                     return self.refuse(from, m, INVALID, &format!("{name} can't be a name"));
                 }
@@ -590,7 +547,7 @@ impl Broker {
             "ListNames" => {
                 let peers = self.peers.iter().filter(|(_, p)| p.said_hello).map(|(id, _)| unique(*id));
                 let list: Vec<String> =
-                    [DRIVER.into(), unique(US)].into_iter().chain(self.names.keys().cloned()).chain(peers).collect();
+                    [DRIVER.into()].into_iter().chain(self.names.keys().cloned()).chain(peers).collect();
                 self.answer(from, m, "as", w().strings(list.iter().map(|s| &**s)).done());
             }
             "ListActivatableNames" => self.wanted.push((from, m.clone())),
@@ -669,7 +626,7 @@ impl Broker {
         if flags != 0 {
             return self.refuse(from, m, INVALID, "BecomeMonitor flags must be zero");
         }
-        let crate::wire::Any::List(rules) = rules else {
+        let Any::List(rules) = rules else {
             return self.refuse(from, m, INVALID, "BecomeMonitor expects an array of match rules");
         };
         if rules.len() > MAX_EACH {
@@ -677,7 +634,7 @@ impl Broker {
         }
         let mut parsed = Vec::with_capacity(rules.len());
         for value in rules {
-            let crate::wire::Any::Text(text) = value else {
+            let Any::Text(text) = value else {
                 return self.refuse(from, m, INVALID, "Monitor match rules must be strings");
             };
             let Some(rule) = Rule::parse(&text) else {
@@ -755,7 +712,7 @@ mod tests {
     }
 
     fn with(peers: u32) -> Broker {
-        let mut b = Broker::new("0123", &["our.Service"], &["our.Ear"]);
+        let mut b = Broker::new("0123");
         for p in 1..=peers {
             b.join(p, 1000, 50);
             assert!(b.receive(p, call(DRIVER, "Hello", 1, "", vec![])));
@@ -768,7 +725,7 @@ mod tests {
         let body = Writer::default().string("x.y").u32(flags).done();
         b.receive(peer, call(DRIVER, "RequestName", 5, "su", body));
         let (_, m) = sent(b).into_iter().find(|(to, m)| *to == peer && m.kind == REPLY).unwrap();
-        m.arguments().u32().unwrap()
+        m.argument(0).unwrap().number().unwrap() as u32
     }
 
     #[test]
@@ -785,10 +742,34 @@ mod tests {
         assert_eq!(b.find("x.y"), Some(1));
         let told: Vec<(u32, String)> = sent(&mut b).into_iter().map(|(to, m)| (to, m.member)).collect();
         assert_eq!(told, [(1, "NameAcquired".into())]);
-        // Ours can't be taken.
-        let body = Writer::default().string("our.Service").u32(2 | 4).done();
-        b.receive(1, call(DRIVER, "RequestName", 6, "su", body));
-        assert_eq!(sent(&mut b)[0].1.arguments().u32().unwrap(), 3);
+    }
+
+    #[test]
+    fn reserved_names() {
+        let mut b = with(2);
+        assert_eq!(request(&mut b, 1, 1), 1);
+        b.join(3, 1000, 50);
+        let names = ["x.y".to_string()];
+        assert!(b.provide(3, &names));
+        let told: Vec<(u32, String)> = sent(&mut b).into_iter().map(|(to, m)| (to, m.member)).collect();
+        let of = |to, member: &str| (to, member.to_string());
+        assert_eq!(told, [of(3, "NameAcquired"), of(1, "NameLost"), of(3, "NameAcquired")]);
+        // Nobody else gets it, not even another program of ours.
+        assert_eq!((request(&mut b, 1, 2), request(&mut b, 1, 2 | 4)), (2, 3));
+        b.join(4, 1000, 50);
+        assert!(!b.provide(4, &names) && !b.provide(4, &["nonsense".to_string()]));
+        // While it's away, calls wait.
+        b.leave(3);
+        assert_eq!((b.find("x.y"), request(&mut b, 1, 2 | 4)), (None, 3));
+        let polite = Message { flags: NO_AUTO_START, ..call("x.y", "Do", 9, "", vec![]) };
+        b.receive(1, polite);
+        assert_eq!((sent(&mut b).len(), b.wanted.len()), (0, 1));
+        assert!(b.provide(4, &names));
+        sent(&mut b);
+        for (from, m) in std::mem::take(&mut b.wanted) {
+            b.deliver_late(from, m);
+        }
+        assert_eq!(sent(&mut b)[0].0, 4);
     }
 
     #[test]
@@ -839,29 +820,6 @@ mod tests {
         wanted.into_iter().for_each(|(from, m)| b.deliver_late(from, m));
         let got: Vec<_> = sent(&mut b).into_iter().map(|(to, m)| (to, m.kind, m.serial.max(m.reply_to))).collect();
         assert_eq!((got[0], got[1].0, got[1].1, got.len()), ((2, CALL, 10), 1, REPLY, 2));
-    }
-
-    #[test]
-    fn our_own_calls() {
-        let mut b = with(2);
-        let ask = |b: &mut Broker| b.call(1, "/a", ("a.b", "Do"), "", vec![]);
-        let (first, second) = (ask(&mut b), ask(&mut b));
-        let got = sent(&mut b);
-        assert_eq!((got[0].0, &*got[0].1.sender, got[1].1.serial), (1, ":1.0", second));
-        let reply =
-            |n| Message { kind: REPLY, serial: 2, reply_to: n, destination: ":1.0".into(), ..Default::default() };
-        // Not from someone else, and not twice.
-        for (from, n) in [(2, first), (1, first), (1, first), (1, 999)] {
-            b.receive(from, reply(n));
-        }
-        assert_eq!(b.answers.iter().map(|a| (a.0, a.1.kind)).collect::<Vec<_>>(), [(first, REPLY)]);
-        b.leave(1);
-        assert_eq!((b.answers[1].0, b.answers[1].1.kind), (second, ERROR));
-        for interface in ["our.Ear", "a.b"] {
-            let m = Message { kind: SIGNAL, interface: interface.into(), ..call("", "Sig", 3, "", vec![]) };
-            b.receive(2, m);
-        }
-        assert_eq!(b.heard.iter().map(|h| (h.0, &*h.1.interface)).collect::<Vec<_>>(), [(2, "our.Ear")]);
     }
 
     #[test]
@@ -917,7 +875,7 @@ mod tests {
 
     #[test]
     fn hello_comes_first() {
-        let mut b = Broker::new("0", &[], &[]);
+        let mut b = Broker::new("0");
         b.join(1, 0, 0);
         assert!(!b.receive(1, call(DRIVER, "ListNames", 1, "", vec![])));
     }

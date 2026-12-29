@@ -13,3 +13,12 @@ steps:
   - wait-focus: Menu
   - pause: 300
   - expect-screen: menu
+  - key: 1
+  - wait-no-window: Menu
+  # They also come back if what shows them crashes.
+  - call: {program: systemb, member: kill, name: xdg}
+  - pause: 1500
+  - click: right
+  - wait-focus: Menu
+  - pause: 300
+  - expect-screen: menu

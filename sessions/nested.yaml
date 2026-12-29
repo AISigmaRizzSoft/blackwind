@@ -60,9 +60,14 @@ programs:
       WIN32_DISPLAY: win32-0
       XDG_SESSION_TYPE: wayland
       XDG_CURRENT_DESKTOP: BlackWind
+  # What Linux apps expect of a desktop: notifications, tray icons, screenshots, and how they should look.
+  xdg:
+    run: bw-xdg
+    after: [dbus]
+    restart: true
   linux-apps:
     run: bw-linux-apps
-    after: [wayland, x11, dbus, shell]
+    after: [wayland, x11, xdg, shell]
     grants: [apps]
     # For the apps it offers.
     env: *linux

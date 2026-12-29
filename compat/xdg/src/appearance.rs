@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! How apps should look (`org.freedesktop.appearance`): dark or light, the accent, and what
 //! else there is. Apps read it through the settings portal, and hear when it changes.
-use crate::wire::Writer;
 use bw_app::{settings, Settings};
+use dbus_messages::Writer;
 
 pub const NAMESPACE: &str = "org.freedesktop.appearance";
 

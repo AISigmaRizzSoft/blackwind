@@ -12,6 +12,7 @@ bwbus.workspace = true
 bw32.workspace = true
 bwwm.workspace = true
 bw-native.workspace = true
+dbus-messages.workspace = true
 png.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging", "unstable"] }

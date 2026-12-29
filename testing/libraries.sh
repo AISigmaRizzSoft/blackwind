@@ -75,6 +75,7 @@ only_in knight cosmic_text
 only_in bwwm "compositor speaks a different protocol version"
 only_in bw_native "window size out of range"
 only_in bw_app "neither XDG_CONFIG_HOME nor HOME is set"
+only_in bw_dbus "ybnqiuxtdhsog"
 only_in bw32 "is no size for a window"
 if grep -q wayland_client target/debug/libknight.so; then
     echo "testing/libraries.sh: the engine has to know nothing of Wayland" >&2

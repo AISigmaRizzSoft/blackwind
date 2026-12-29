@@ -79,8 +79,10 @@ declare. The GTK and Qt application interfaces remain plain C ABI interfaces for
   by tested apps, and limits apps' ability to inspect or control other apps.
 - **Win32:** `bw-win32` models windows directly. A thin Wine driver forwards requests and pixels;
   Wine continues to provide the rest of the Windows API.
-- **D-Bus:** `bw-dbus` implements a D-Bus session bus over systemb. XDG desktop integration belongs
-  in a distinct compatibility layer, rather than in the D-Bus implementation.
+- **D-Bus:** `bw-dbus` implements a D-Bus session bus, and nothing else. Programs of BlackWind can
+  provide services on it, whose names apps can't take.
+- **XDG:** `bw-xdg` is such a program. It has the services that Linux apps expect of a desktop, and turns
+  them into calls to the shell. New portals belong there.
 - **Nested mode:** `bw-nested` presents a BlackWind screen through the host desktop. It is an
   optional program and is not part of compositor policy.
 
@@ -118,7 +120,6 @@ The local issue tracker is `/home/giygas/bw_bugs.md`; it is the live source for 
 bugs. Keep its `[DONE]` markings in sync when fixes land.
 
 - Stop test-framework environment variables from leaking into the launched session.
-- Correct session restore when Steam remains open but a Steam-launched game has closed.
 - Make initial tiling handle Steam's requested minimum size consistently.
 - Resolve windows reported as maximized while still using normal position and size.
 - Update the audio popup's label when its slider changes.
@@ -127,8 +128,6 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
 ### Desktop and Linux integration
 
 - Add notification actions and click handling.
-- Move XDG-specific compatibility out of `bw-dbus` into its own layer. Keep the D-Bus bus
-  implementation focused on D-Bus.
 - Add an XDG file chooser portal and a reusable file chooser popup for BlackWind settings and apps.
 - `org.freedesktop.appearance` is complete. Its `contrast` and `reduced-motion` say "no preference"
   until BlackWind has such settings.

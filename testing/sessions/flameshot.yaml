@@ -29,7 +29,10 @@ programs:
   dbus:
     run: bw-dbus
     args: [bus]
+  xdg:
+    run: bw-xdg
+    after: [dbus]
   flameshot:
     run: testing/apps/flameshot.sh
-    after: [wayland, x11, dbus, window]
+    after: [wayland, x11, xdg, window]
     env: {WAYLAND_DISPLAY: blackwind-0, DISPLAY: ":77", XDG_SESSION_TYPE: wayland, XDG_CURRENT_DESKTOP: BlackWind}

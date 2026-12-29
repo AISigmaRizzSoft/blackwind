@@ -90,9 +90,9 @@ name = "bw-dbus"
 version = "0.1.0"
 dependencies = [
  "bw-abi",
- "bw-app",
  "bwbus",
  "bwos",
+ "dbus-messages",
 ]
 
 [[package]]
@@ -227,6 +227,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bw-xdg"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "bw-app",
+ "bwbus",
+ "bwos",
+ "dbus-messages",
+]
+
+[[package]]
 name = "bw32"
 version = "0.1.0"
 dependencies = [
@@ -285,6 +296,7 @@ dependencies = [
  "bwbus",
  "bwos",
  "bwwm",
+ "dbus-messages",
  "png",
  "wayland-client",
  "wayland-protocols",
@@ -393,6 +405,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "dbus-messages"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "stabby",
+]
+
+[[package]]
+name = "dbus-messages-shared"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "dbus-messages",
+ "stabby",
 ]
 
 [[package]]

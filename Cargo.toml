@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["libs/*", "libs/*/shared", "systemb", "compositor", "screen", "layers/*", "layers/*/shared", "shell/*", "compat/*", "knight/core", "knight/core/engine", "knight/core/shared", "knight/layers/*", "knight/layers/*/shared", "testing", "testing/pam"]
+members = ["libs/*", "libs/*/shared", "systemb", "compositor", "screen", "layers/*", "layers/*/shared", "shell/*", "compat/*", "compat/dbus/messages", "compat/dbus/messages/shared", "knight/core", "knight/core/engine", "knight/core/shared", "knight/layers/*", "knight/layers/*/shared", "testing", "testing/pam"]
 # These are in C and have their own build.sh.
 exclude = ["knight/layers/gtk4", "compat/wine", "experiments"]
 
@@ -17,6 +17,7 @@ bwbus = { path = "libs/bwbus" }
 bwwm = { path = "libs/bwwm" }
 bw32 = { path = "libs/bw32" }
 bw-app = { path = "libs/bw-app" }
+dbus-messages = { path = "compat/dbus/messages" }
 bw-native = { path = "layers/native" }
 knight = { path = "knight/core" }
 knight-engine = { path = "knight/core/engine" }

@@ -7,15 +7,11 @@
 //! The first icon sends its pixels. A click changes its color. The second one is
 //! a file, and can't do anything with a click but show its menu, like those of
 //! many apps. Both have the same menu.
-#[allow(dead_code)]
-#[path = "../../../compat/dbus/src/wire.rs"]
-mod wire;
-
 use bwbus::{until_session_ends, Bus};
 use bwos::{unix::Watch, wait, Wait};
+use dbus_messages::{Message, Writer, CALL, ERROR, NO_REPLY, SIGNAL};
 use std::io::{Error, Read, Result, Write};
 use std::os::unix::net::UnixStream;
-use wire::{Message, Writer, CALL, ERROR, NO_REPLY, SIGNAL};
 
 const DBUS: &str = "org.freedesktop.DBus";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -72,6 +68,13 @@ impl App {
         })
     }
 
+    fn register(&mut self) -> Result<()> {
+        for path in [FIRST, SECOND] {
+            self.call(WATCHER, "/StatusNotifierWatcher", "RegisterStatusNotifierItem", Some(path))?;
+        }
+        Ok(())
+    }
+
     fn changed(&mut self, what: &str) -> Result<()> {
         for path in [FIRST, SECOND] {
             let (interface, member) = (ITEM.into(), what.into());
@@ -83,9 +86,8 @@ impl App {
     fn next(&mut self) -> Result<Message> {
         let bad = |_| Error::other("not a D-Bus message");
         loop {
-            if let Some(n) = Message::length(&self.input).map_err(bad)?.filter(|n| *n <= self.input.len()) {
-                let bytes: Vec<u8> = self.input.drain(..n).collect();
-                return Message::parse(&bytes).map_err(bad);
+            if let Some(m) = Message::next(&mut self.input).map_err(bad)? {
+                return Ok(m);
             }
             while let Some(call) = self.bus.next_call()? {
                 self.bus.reply(&call, Err("no methods here".into()))?;
@@ -151,7 +153,7 @@ impl App {
 
     /// False to quit.
     fn serve(&mut self, m: Message) -> Result<bool> {
-        let mut answer = Message { kind: wire::REPLY, reply_to: m.serial, ..Default::default() };
+        let mut answer = Message { kind: dbus_messages::REPLY, reply_to: m.serial, ..Default::default() };
         answer.destination = m.sender.clone();
         let mut on = true;
         match &*m.member {
@@ -196,14 +198,18 @@ fn run() -> Result<()> {
     }
     let mut app = App { bus, stream, input: vec![], serial: 0, clicks: 0, attention: false, away: false };
     app.call(DBUS, "/org/freedesktop/DBus", "Hello", None)?;
-    for path in [FIRST, SECOND] {
-        app.call(WATCHER, "/StatusNotifierWatcher", "RegisterStatusNotifierItem", Some(path))?;
-    }
+    let watch = format!("type='signal',member='NameOwnerChanged',arg0='{WATCHER}'");
+    app.call(DBUS, "/org/freedesktop/DBus", "AddMatch", Some(&watch))?;
+    app.register()?;
     app.bus.ready()?;
     loop {
         let m = app.next()?;
         if m.kind == ERROR {
             return Err(Error::other(m.error));
+        }
+        // As toolkits do when the tray comes back.
+        if m.member == "NameOwnerChanged" && !m.text(2).is_empty() {
+            app.register()?;
         }
         if m.kind == CALL && !app.serve(m)? {
             return Ok(());

@@ -6,9 +6,9 @@
 //! An app gets the path of an object at once, and later a signal from there with the
 //! answer.
 use crate::appearance::{self, Look};
-use crate::broker::Broker;
-use crate::wire::{Message, Writer};
+use crate::apps::Apps;
 use bwbus::{map, Bus, Call, Value, SYSTEMB};
+use dbus_messages::{Message, Writer};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Result};
 
@@ -44,8 +44,7 @@ struct Request {
 }
 
 bw_abi::keep!(struct Request { app, path });
-// An older version doesn't know whether apps have read it.
-bw_abi::keep!(struct Portal { requests, last, look = None, is_read = true, listens = false });
+bw_abi::keep!(struct Portal { requests, last, look, listens });
 
 #[derive(Default)]
 pub struct Portal {
@@ -54,8 +53,6 @@ pub struct Portal {
     last: i64,
     /// What apps know.
     look: Option<Look>,
-    /// Whether any app has asked for that.
-    is_read: bool,
     /// The shell says when it may be different.
     listens: bool,
 }
@@ -83,44 +80,42 @@ fn name_of(process: u32) -> String {
 }
 
 impl Portal {
-    pub fn call(&mut self, broker: &mut Broker, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
+    pub fn call(&mut self, apps: &mut Apps, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
         let w = Writer::default;
         let texts = m.texts();
-        let text = |i: usize| texts.get(i).copied().flatten().unwrap_or_default();
+        let text = |i: usize| texts.get(i).and_then(|t| t.as_deref()).unwrap_or_default();
         if m.path != PATH {
             let of = |(_, r): &(&i64, &Request)| r.app == from && r.path == m.path;
             let id = self.requests.iter().find(of).map(|(id, _)| *id);
             match (&*m.interface, &*m.member) {
                 (REQUEST | "", "Close") if id.is_some() => {
-                    broker.answer(from, m, "", vec![]);
+                    apps.answer(from, m, "", vec![]);
                     self.forget(bus, id.unwrap())?;
                 }
-                (_, "Introspect") => broker.answer(from, m, "s", w().string(REQUEST_INTROSPECTION).done()),
-                _ => broker.unknown_method(from, m),
+                (_, "Introspect") => apps.answer(from, m, "s", w().string(REQUEST_INTROSPECTION).done()),
+                _ => apps.unknown_method(from, m),
             }
             return Ok(());
         }
         match (&*m.member, &*m.signature) {
             ("Get", "ss") if text(0) == SETTINGS && text(1) == "version" => {
-                broker.answer(from, m, "v", w().signature("u").u32(2).done());
+                apps.answer(from, m, "v", w().signature("u").u32(2).done());
             }
             ("GetAll", "s") if text(0) == SETTINGS => {
-                broker.answer(from, m, "a{sv}", w().array('{', |w| w.entry("version", "u").u32(2)).done());
+                apps.answer(from, m, "a{sv}", w().array('{', |w| w.entry("version", "u").u32(2)).done());
             }
             ("ReadOne" | "Read", "ss") if m.interface == SETTINGS => {
-                self.is_read = true;
                 let look = self.look.get_or_insert_with(Look::load);
                 match look.get(text(1)).filter(|_| text(0) == appearance::NAMESPACE) {
                     Some(s) => {
                         // The older one has it in one more wrapping.
                         let w = if m.member == "Read" { w().signature("v") } else { w() };
-                        broker.answer(from, m, "v", s.write(w.signature(s.kind())).done());
+                        apps.answer(from, m, "v", s.write(w.signature(s.kind())).done());
                     }
-                    None => broker.fail(from, m, "There is no such setting"),
+                    None => apps.fail(from, m, "There is no such setting"),
                 }
             }
             ("ReadAll", "as") if m.interface == SETTINGS => {
-                self.is_read = true;
                 let look = self.look.get_or_insert_with(Look::load);
                 let names = m.argument(0).map(|a| a.list().iter().map(|n| n.text().to_owned()).collect::<Vec<_>>());
                 let all = |w: Writer| look.all().iter().fold(w, |w, (key, s)| s.write(w.entry(key, s.kind())));
@@ -128,30 +123,30 @@ impl Portal {
                     true => w.structure().string(appearance::NAMESPACE).array('{', all),
                     false => w,
                 });
-                broker.answer(from, m, "a{sa{sv}}", body.done());
+                apps.answer(from, m, "a{sa{sv}}", body.done());
             }
             ("Screenshot", "sa{sv}") if [SCREENSHOT, ""].contains(&&*m.interface) => {
-                self.screenshot(broker, bus, from, m)?
+                self.screenshot(apps, bus, from, m)?
             }
             ("Get", "ss") if (text(0), text(1)) == (SCREENSHOT, "version") => {
-                broker.answer(from, m, "v", w().signature("u").u32(2).done());
+                apps.answer(from, m, "v", w().signature("u").u32(2).done());
             }
             // Apps look for other portals like this, and do without if there is an error.
-            ("Get", "ss") => broker.fail(from, m, "There is no such property"),
+            ("Get", "ss") => apps.fail(from, m, "There is no such property"),
             ("GetAll", "s") if text(0) == SCREENSHOT => {
-                broker.answer(from, m, "a{sv}", w().array('{', |w| w.entry("version", "u").u32(2)).done());
+                apps.answer(from, m, "a{sv}", w().array('{', |w| w.entry("version", "u").u32(2)).done());
             }
-            ("GetAll", "s") => broker.fail(from, m, "There is no such interface"),
-            ("Introspect", "") => broker.answer(from, m, "s", w().string(INTROSPECTION).done()),
-            ("Ping", "") => broker.answer(from, m, "", vec![]),
-            _ => broker.unknown_method(from, m),
+            ("GetAll", "s") => apps.fail(from, m, "There is no such interface"),
+            ("Introspect", "") => apps.answer(from, m, "s", w().string(INTROSPECTION).done()),
+            ("Ping", "") => apps.answer(from, m, "", vec![]),
+            _ => apps.unknown_method(from, m),
         }
         Ok(())
     }
 
-    fn screenshot(&mut self, broker: &mut Broker, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
+    fn screenshot(&mut self, apps: &mut Apps, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
         if self.requests.len() >= MAX_REQUESTS {
-            broker.fail(from, m, "There are too many requests");
+            apps.fail(from, m, "There are too many requests");
             return Ok(());
         }
         let options = m.argument(1);
@@ -164,13 +159,13 @@ impl Portal {
         let token = token.unwrap_or(format!("blackwind{}", self.last));
         let path = format!("{PATH}/request/1_{from}/{token}");
         if self.requests.values().any(|r| r.path == path) {
-            broker.fail(from, m, "This handle_token is in use");
+            apps.fail(from, m, "This handle_token is in use");
             return Ok(());
         }
-        broker.answer(from, m, "o", Writer::default().string(&path).done());
+        apps.answer(from, m, "o", Writer::default().string(&path).done());
         self.requests.insert(self.last, Request { app: from, path });
         let choose = option("interactive").and_then(|i| i.number()) == Some(1);
-        let app = name_of(broker.process(from));
+        let app = name_of(apps.process(from)?);
         let body = map([("id", self.last.into()), ("app", app.as_str().into()), ("choose", choose.into())]);
         let watch = map([("program", SHELL.into())]);
         let asked =
@@ -178,8 +173,8 @@ impl Portal {
         match asked {
             Ok(_) => {}
             Err(e) if e.kind() == ErrorKind::Other => {
-                eprintln!("dbus: no screenshot for {app}: {e}");
-                self.respond(broker, self.last, None);
+                eprintln!("xdg: no screenshot for {app}: {e}");
+                self.respond(apps, self.last, None);
             }
             Err(e) => return Err(e),
         }
@@ -191,49 +186,49 @@ impl Portal {
         bus.post(SHELL, "forget-screenshot", map([("id", id.into())]))
     }
 
-    fn respond(&mut self, broker: &mut Broker, id: i64, path: Option<&str>) {
+    fn respond(&mut self, apps: &mut Apps, id: i64, path: Option<&str>) {
         let Some(r) = self.requests.remove(&id) else { return };
         // 1: the user said no.
         let w = Writer::default().u32(path.is_none() as u32);
         let results = |w: Writer| path.into_iter().fold(w, |w, p| w.entry("uri", "s").string(&address(p)));
-        broker.emit_to(r.app, &r.path, (REQUEST, "Response"), "ua{sv}", w.array('{', results).done());
+        apps.emit_to(r.app, &r.path, (REQUEST, "Response"), "ua{sv}", w.array('{', results).done());
     }
 
     /// Something from systemb's bus.
-    pub fn told(&mut self, broker: &mut Broker, call: &Call) {
+    pub fn told(&mut self, apps: &mut Apps, call: &Call) {
         match (&*call.from, &*call.member) {
             // It has forgotten what it was asked.
             (SYSTEMB, "gone") => {
                 self.listens = false;
                 let all: Vec<i64> = self.requests.keys().copied().collect();
-                all.into_iter().for_each(|id| self.respond(broker, id, None));
+                all.into_iter().for_each(|id| self.respond(apps, id, None));
             }
             (SHELL, "screenshot-done") => {
                 let id = call.body.get("id").and_then(Value::int).unwrap_or(0);
                 let path = call.body.get("path").and_then(Value::str).filter(|p| !p.is_empty());
-                self.respond(broker, id, path);
+                self.respond(apps, id, path);
             }
-            (SHELL, "settings-changed") => self.look_again(broker),
+            (SHELL, "settings-changed") => self.look_again(apps),
             _ => {}
         }
     }
 
-    fn look_again(&mut self, broker: &mut Broker) {
+    fn look_again(&mut self, apps: &mut Apps) {
         let new = Look::load();
         let Some(old) = self.look.replace(new.clone()) else { return };
         for (key, s) in new.changes(&old) {
             let w = Writer::default().string(appearance::NAMESPACE).string(key).signature(s.kind());
-            broker.emit(PATH, SETTINGS, "SettingChanged", "ssv", s.write(w).done());
+            apps.emit(PATH, SETTINGS, "SettingChanged", "ssv", s.write(w).done());
         }
     }
 
-    /// Whether to try again in a while.
+    /// Whether to try again in a while. Apps may have read it before this program crashed, so it always listens.
     pub fn waits(&self) -> bool {
-        self.is_read && !self.listens
+        !self.listens
     }
 
     /// Hear of changes from the shell, again if it was restarted.
-    fn listen(&mut self, broker: &mut Broker, bus: &mut Bus) -> Result<()> {
+    fn listen(&mut self, apps: &mut Apps, bus: &mut Bus) -> Result<()> {
         let watch = map([("program", SHELL.into())]);
         let asked = bus
             .call(SHELL, "tell-settings", map([]), &[])
@@ -242,7 +237,7 @@ impl Portal {
             Ok(_) => {
                 self.listens = true;
                 // It may have happened meanwhile.
-                self.look_again(broker);
+                self.look_again(apps);
                 Ok(())
             }
             Err(e) if e.kind() == ErrorKind::Other => Ok(()),
@@ -251,11 +246,11 @@ impl Portal {
     }
 
     /// Nobody waits for the questions of apps that have left.
-    pub fn follow(&mut self, broker: &mut Broker, bus: &mut Bus) -> Result<()> {
+    pub fn follow(&mut self, apps: &mut Apps, bus: &mut Bus) -> Result<()> {
         if self.waits() {
-            self.listen(broker, bus)?;
+            self.listen(apps, bus)?;
         }
-        let gone = |(id, r): (&i64, &Request)| (!broker.is_here(r.app)).then_some(*id);
+        let gone = |(id, r): (&i64, &Request)| (!apps.is_here(r.app)).then_some(*id);
         let gone: Vec<i64> = self.requests.iter().filter_map(gone).collect();
         gone.into_iter().try_for_each(|id| self.forget(bus, id))
     }
