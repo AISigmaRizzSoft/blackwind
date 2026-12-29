@@ -21,6 +21,13 @@ pub struct Volume {
     pub muted: bool,
 }
 
+/// What a slider is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Change {
+    Percent(u32),
+    ToggleMute,
+}
+
 impl Device {
     pub fn name(self) -> &'static str {
         match self {
@@ -41,6 +48,14 @@ impl Device {
     /// How loud it is now. None if there is no such device.
     pub fn read(self) -> Option<Volume> {
         read_volume(self as u32).map(|(percent, muted)| Volume { percent: percent as u8, muted: muted != 0 })
+    }
+
+    /// Like reading, this waits for another program.
+    pub fn apply(self, change: Change) {
+        match change {
+            Change::Percent(percent) => set_volume(self as u32, percent),
+            Change::ToggleMute => toggle_mute(self as u32),
+        }
     }
 }
 
@@ -113,13 +128,17 @@ impl Slider {
     /// Whether an action was about this one. If so, it did what the user wants already, and the device may be
     /// different.
     pub fn act(&self, ui: &Ui, action: &Action) -> bool {
+        self.change(ui, action).map(|c| self.device.apply(c)).is_some()
+    }
+
+    /// What an action on this one asks for, for those who can't wait until it is done.
+    pub fn change(&self, ui: &Ui, action: &Action) -> Option<Change> {
         match action {
             Action::Changed(id) if *id == self.slider => {
-                set_volume(self.device as u32, ui.value(*id).round().clamp(0.0, MOST) as u32);
+                Some(Change::Percent(ui.value(*id).round().clamp(0.0, MOST) as u32))
             }
-            Action::Clicked(id) if *id == self.mute => toggle_mute(self.device as u32),
-            _ => return false,
+            Action::Clicked(id) if *id == self.mute => Some(Change::ToggleMute),
+            _ => None,
         }
-        true
     }
 }

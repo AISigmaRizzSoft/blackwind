@@ -1,0 +1,33 @@
+# Widgets on the lock screen, where the settings say, and the password always in reach.
+session: ../sessions/lock-widgets.yaml
+steps:
+  - wait-focus: One
+  - key-down: 125
+  - key: 38
+  - key-up: 125
+  - wait-focus: Lock screen
+  - pause: 400
+  - expect-screen: locked
+  # Using the others doesn't take the keyboard: "b", mute, "a".
+  - key: 48
+  - move: [1129, 497]
+  - click: left
+  - wait-line: {file: target/volume/@DEFAULT_AUDIO_SINK@, line: "0.40 [MUTED]"}
+  - move: [1220, 534]
+  - click: left
+  - key: 30
+  - pause: 400
+  - expect-screen: used
+  # Its monitor is gone, so the password is on the other one, still with what was typed.
+  - call: {program: screen, member: arrange, monitors: [{name: DP-1, row: 0, main: true, on: true}, {name: HDMI-A-1, row: 0, main: false, on: false}]}
+  - wait-focus: Lock screen
+  - pause: 400
+  - expect-screen: one-monitor
+  # "bird"
+  - key: 1
+  - key: 48
+  - key: 23
+  - key: 19
+  - key: 32
+  - key: 28
+  - wait-focus: One

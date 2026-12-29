@@ -4,6 +4,7 @@
 //!     bw-settings [--size WIDTHxHEIGHT] [--add-ons NAME,...]
 //!
 //! With `--add-ons`, exactly these count as installed. Both are for tests.
+mod lock;
 mod monitors;
 mod permissions;
 mod shortcuts;
@@ -47,6 +48,12 @@ const CSS: &str = "
 .pictures button { padding: 0; min-width: 142px; min-height: 80px; border-radius: 8px }
 .pictures button.chosen { outline: 3px solid @accent }
 .pictures button .short { margin: 0 8px }
+#lock-map {
+    border-radius: 6px; outline: 1px solid alpha(@window_fg, 0.2);
+    background: linear-gradient(160deg, mix(@window_bg, @accent, 0.34), @window_bg 60%, mix(@window_bg, black, 0.16));
+}
+.tile { padding: 0; border-radius: 6px; background: @control; outline: 1px solid alpha(@window_fg, 0.2) }
+.tile.chosen { outline: 2px solid @accent }
 .new-row { min-height: 4px; border-radius: 2px; background: @accent }
 .moves { padding: 9px 0 }
 .choices button:checked { background: @accent; color: @accent_fg }
@@ -162,6 +169,7 @@ struct Window {
     margin: Slider,
     lock_after: Slider,
     lock_asleep: Id,
+    on_lock: lock::Card,
     tiling: Id,
     reopen: Id,
     terminal: Id,
@@ -372,6 +380,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let lock_after = Slider::new(ui, lock, ("Lock by itself", about), LOCK_AFTER, 1.0);
     let lock_asleep = ui.switch(true);
     line(ui, lock, "Lock after sleep", "When the computer wakes up", lock_asleep);
+    let on_lock = lock::Card::new(ui, window_page);
 
     let session_page = page(ui, &mut pages, "Session");
     let session = card(ui, session_page, "Login");
@@ -511,6 +520,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
         margin,
         lock_after,
         lock_asleep,
+        on_lock,
         tiling,
         reopen,
         terminal,
@@ -633,6 +643,7 @@ fn run() -> std::io::Result<()> {
     w.shortcuts.refresh(&mut app, &settings.shortcuts)?;
     show(app.ui(), &w, &settings);
     w.monitors.refresh(&mut app);
+    w.on_lock.set_monitors(&mut app, w.monitors.in_use(), &settings.lock);
     w.wallpaper.show(app.ui(), &settings.wallpaper);
     picker_css(app.ui(), &w, &settings);
     w.wallpaper.list(&mut app, wallpaper::recent(&settings.wallpaper))?;
@@ -675,6 +686,7 @@ fn run() -> std::io::Result<()> {
             // The last one when there are other monitors.
             News::System(SystemEvent::Screen { .. }) => {
                 w.monitors.refresh(&mut app);
+                w.on_lock.set_monitors(&mut app, w.monitors.in_use(), &Settings::load().lock);
                 continue;
             }
             _ => continue,
@@ -685,6 +697,7 @@ fn run() -> std::io::Result<()> {
         let mut status = None;
         if let Some(result) = w.monitors.action(&mut app, &action) {
             say(&mut app, w.status, result);
+            w.on_lock.set_monitors(&mut app, w.monitors.in_use(), &s.lock);
             continue;
         }
         if let Some(result) = w.permissions.action(&mut app, &action)? {
@@ -705,6 +718,7 @@ fn run() -> std::io::Result<()> {
         }
         match action {
             _ if of_keys => {}
+            _ if w.on_lock.action(&mut app, &action, &mut s.lock) => {}
             _ if picture.is_some() => match picture.unwrap() {
                 Ok(path) => {
                     s.wallpaper = path;
@@ -735,9 +749,9 @@ fn run() -> std::io::Result<()> {
             }
             Action::Clicked(id) if id == w.close => break,
             Action::Clicked(id) if id == w.reset => {
-                let Settings { desktop, wallpaper, panels, mut shortcuts, .. } = s;
+                let Settings { desktop, wallpaper, panels, hub, loose, lock, mut shortcuts, .. } = s;
                 shortcuts.retain(|what, _| what.starts_with(START));
-                s = Settings { desktop, wallpaper, panels, shortcuts, ..Default::default() }
+                s = Settings { desktop, wallpaper, panels, hub, loose, lock, shortcuts, ..Default::default() }
             }
             Action::Toggled(id, on) if id == w.dark => s.dark = on,
             Action::Toggled(id, on) if id == w.kana => s.kana = on,

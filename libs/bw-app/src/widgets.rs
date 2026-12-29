@@ -220,7 +220,7 @@ pub fn place_for(corner: (i32, i32), room: (i32, i32), size: (i32, i32)) -> (i32
 /// What a new user has on the lock screen.
 pub fn standard_lock() -> Vec<Placed> {
     let all = |widget: Widget, down: i32| Placed { monitor: On::All, ..Placed::new(widget, (WHOLE / 2, down)) };
-    vec![all(Kind::Clock.into(), 380), all(Kind::Password.into(), 560)]
+    vec![all(Kind::Clock.into(), 240), all(Kind::Password.into(), 700)]
 }
 
 #[cfg(test)]

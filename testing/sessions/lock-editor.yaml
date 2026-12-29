@@ -1,0 +1,35 @@
+# For lock-editor.yaml. The password is "bird", see testing/pam.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    essential: true
+  screen:
+    run: bw-test-monitors
+    args: ["DP-1=1000x800", "HDMI-A-1=640x480"]
+    after: [compositor]
+    grants: [screen]
+    essential: true
+  lock:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_RUNTIME_DIR/pam"
+        ln -sf "$PWD/target/debug/libbw_test_pam.so" "$XDG_RUNTIME_DIR/pam/libpam.so.0"
+        export LD_LIBRARY_PATH="$XDG_RUNTIME_DIR/pam"
+        export PATH="$PWD/testing/stand-ins:$PATH"
+        rm -rf target/volume
+        exec bw-lock --clock "Thursday, 24 December  09:41"
+    after: [compositor, screen]
+    grants: [layer, lock]
+    env: {KNIGHT_FONTS: testing/fonts}
+  settings:
+    run: bw-settings
+    after: [compositor, screen]
+    grants: [layer]
+    env:
+      KNIGHT_FONTS: testing/fonts
+      # No pictures from this computer.
+      HOME: /none
+      XDG_DATA_DIRS: /none

@@ -1,0 +1,50 @@
+# For lock-widgets.yaml. The password is "bird", see testing/pam.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    essential: true
+  screen:
+    run: bw-test-monitors
+    args: ["DP-1=640x480", "HDMI-A-1=800x600"]
+    after: [compositor]
+    grants: [screen]
+    essential: true
+  shell:
+    run: sh
+    args:
+      - -c
+      - |
+        rm -rf target/volume
+        mkdir -p "$XDG_CONFIG_HOME/blackwind"
+        cat >"$XDG_CONFIG_HOME/blackwind/settings.yaml" <<END
+        version: 4
+        lock-screen:
+          - {widget: clock, at: [1000, 0], monitor: all}
+          - {widget: password, at: [0, 1000], monitor: HDMI-A-1}
+          - {widget: {audio: both}, at: [1000, 1000], monitor: HDMI-A-1}
+          - {widget: {clock: date}, at: [500, 500]}
+          - {widget: history, at: [0, 0], monitor: all}
+        END
+        exec bw-shell --clock "Thu 24 Dec  09:41"
+    after: [compositor, screen]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  lock:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_RUNTIME_DIR/pam"
+        ln -sf "$PWD/target/debug/libbw_test_pam.so" "$XDG_RUNTIME_DIR/pam/libpam.so.0"
+        export LD_LIBRARY_PATH="$XDG_RUNTIME_DIR/pam"
+        export PATH="$PWD/testing/stand-ins:$PATH"
+        exec bw-lock --clock "Thursday, 24 December  09:41"
+    after: [compositor, screen]
+    grants: [layer, lock]
+    env: {KNIGHT_FONTS: testing/fonts}
+  one:
+    run: bw-test-window
+    args: [One]
+    after: [shell, lock]
+    grants: [layer]

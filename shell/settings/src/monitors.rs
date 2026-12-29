@@ -152,6 +152,13 @@ impl Card {
         self.show(app.ui(), list);
     }
 
+    /// Names and sizes of those that are on, the main one first
+    pub fn in_use(&self) -> Vec<(String, (i64, i64))> {
+        let mut on: Vec<_> = self.monitors.iter().filter(|m| m.on).collect();
+        on.sort_by_key(|m| !m.main);
+        on.into_iter().map(|m| (m.name.clone(), m.size)).collect()
+    }
+
     fn arrange(&mut self, session: &mut Session, new: &[Monitor]) -> std::io::Result<Vec<Monitor>> {
         let one = |m: &Monitor| {
             map([("name", m.name.as_str().into()), ("row", m.row.into()), ("main", m.main.into()), ("on", m.on.into())])

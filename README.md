@@ -382,6 +382,25 @@ middle of the screen, it goes exactly there. It can be on one monitor, the main 
 In the file, `at` says where, in thousandths of the free room: `[0, 0]` is the upper left corner, `[1000, 1000]` the lower
 right one, and `[500, 500]` the middle. So it stays in its corner on a monitor of another size.
 
+## Widgets on the lock screen
+
+![Choosing what is on the lock screen](testing/scenarios/lock-editor-other-monitor.png)
+
+*Settings* → *Windows* has a small picture of the lock screen. Drag the clock, the password and other widgets there to
+where they should be, or use the arrows. On the lock screen itself, nothing can be moved.
+
+Only widgets that are made for it can go there, which are clocks and audio so far. The password can be moved, but not
+removed. It is in front of the others and has the keyboard, and if its monitor isn't connected, it goes to the main one.
+If two widgets are in the same place, the later one is in front.
+
+The file has them as `lock-screen`, in the same way as `desktop-widgets`:
+
+```yaml
+lock-screen:
+  - {widget: {clock: large}, at: [500, 240], monitor: all}
+  - {widget: password, at: [500, 700], monitor: all}
+```
+
 ## Workspaces
 
 ![Numbers for workspaces on the panel](testing/scenarios/workspaces-first.png)

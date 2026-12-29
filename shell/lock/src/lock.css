@@ -4,14 +4,24 @@ window {
     background: linear-gradient(160deg, mix(@window_bg, @accent, 0.34), @window_bg 60%, mix(@window_bg, black, 0.16));
 }
 window.wallpaper { background: black }
+window.piece { background: transparent; padding: 0 }
 /* Has to be readable on any picture. */
-.card { background: alpha(@window_bg, 0.86); border: 1px solid @line; border-radius: 18px; padding: 24px 30px 20px }
+.card { background: alpha(@window_bg, 0.86); border: 1px solid @line; border-radius: 18px; padding: 20px 30px }
+/* Below it is the line that says what was wrong. */
+.field { padding: 20px 30px 8px }
 .time { font-size: 64px; font-weight: bold }
+.small { font-size: 1.2em; font-weight: bold }
 .password {
     background: @control; border: 1px solid @accent; border-radius: 9px;
-    padding: 9px 12px; margin: 14px 0 0; min-width: 240px; min-height: 22px;
+    padding: 9px 12px; margin: 0; min-width: 240px; min-height: 22px;
 }
 .password.empty { border-color: @line }
 .password:focus { border-color: @accent; box-shadow: 0 0 0 1px @accent }
 .empty .dots { opacity: 0.5 }
-.status { min-height: 20px }
+.status { min-height: 20px; max-width: 360px }
+.volume { min-width: 280px }
+.volume button.mute { background: transparent; padding: 4px }
+.volume button.mute:hover { background: @control }
+.volume scale.muted highlight { background: alpha(@window_fg, 0.4) }
+.volume .percent { min-width: 44px }
+.symbol { image-color: currentColor }
