@@ -59,7 +59,10 @@ mkdir "$here/home/.wine"
 printf '[Software\\\\Wine\\\\Drivers] 1\n#time=1\n"Graphics"="wayland"\n\n' >"$here/home/.wine/user.reg"
 wine HOME="$here/home" WIN32_DISPLAY=x VERSION=9.0
 grep -q 'Graphics /d bw,wayland /f' "$here/home/reg"
+# Programs with WPF draw without 3D, unless somebody has set that already.
+grep -q 'DisableHWAcceleration /t REG_DWORD /d 1 /f' "$here/home/reg"
 sed -i 's/"wayland"/"bw,wayland"/' "$here/home/.wine/user.reg"
+printf '[Software\\\\Microsoft\\\\Avalon.Graphics] 1\n"DisableHWAcceleration"=dword:00000000\n\n' >>"$here/home/.wine/user.reg"
 rm "$here/home/reg"
 wine HOME="$here/home" WIN32_DISPLAY=x VERSION=9.0
 is "driver a b  c"
