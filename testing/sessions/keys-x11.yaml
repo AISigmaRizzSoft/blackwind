@@ -14,7 +14,7 @@ programs:
     env: {KNIGHT_FONTS: testing/fonts}
   x11:
     run: bw-x11
-    args: [":41", /dev/null]
+    args: [":80", /dev/null]
     after: [shell]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts}
@@ -23,4 +23,4 @@ programs:
     run: sh
     args: [-c, "rm -f target/keys-x11; bw-test-keys-x11 target/keys-x11 &"]
     after: [x11]
-    env: {DISPLAY: ":41"}
+    env: {DISPLAY: ":80"}

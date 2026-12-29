@@ -1,0 +1,32 @@
+# For desktop-widgets.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    essential: true
+  screen:
+    run: bw-test-monitors
+    args: ["DP-1=640x480", "HDMI-A-1=1000x640"]
+    after: [compositor]
+    grants: [screen]
+    essential: true
+  shell:
+    run: sh
+    args:
+      - -c
+      - |
+        rm -rf target/volume
+        export PATH="$PWD/testing/stand-ins:$PATH"
+        mkdir -p "$XDG_CONFIG_HOME/blackwind"
+        cat >"$XDG_CONFIG_HOME/blackwind/settings.yaml" <<END
+        version: 4
+        desktop-widgets:
+          - {widget: clock, at: [1000, 0], monitor: all}
+          - {widget: audio, at: [0, 1000]}
+          - {widget: dark, at: [60, 500], monitor: HDMI-A-1}
+          - {widget: tiling, at: [1000, 1000], monitor: DP-7}
+        END
+        exec bw-shell --clock "Thu 24 Dec  09:41"
+    after: [compositor, screen]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}

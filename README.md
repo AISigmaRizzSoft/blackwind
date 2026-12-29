@@ -329,7 +329,7 @@ and after `lock-after` minutes without a key or the mouse, if that isn't 0. Some
 ![Dragging a clock onto the panel](testing/scenarios/panels-adding.png)
 
 Everything on a panel is a widget. Right click the desktop or a panel and choose *Edit widgets*. Drag widgets onto a
-panel, between panels, or off them. Drag a panel to another edge. Every change can be undone. There can be up to 8
+panel, between panels, or back into the editor to remove them. Drag its title to move the editor out of the way. Drag a panel to another edge. Every change can be undone. There can be up to 8
 panels, along a whole edge or only as long as they need.
 
 Click a widget there to choose how it looks. The clock has the time alone, the date with it, or both large; the audio one
@@ -353,6 +353,8 @@ panels:
   - {edge: top, length: full, parts: [session, space, {clock: time}, space, tray, quick-settings]}
   - {edge: bottom, monitor: all, length: fit, hides: true, parts: [launcher, workspaces, {app: foot}, windows]}
 quick-settings: [tiling, dark, screenshot, {audio: speaker}, {clock: large}]
+desktop-widgets:
+  - {widget: clock, at: [1000, 0], monitor: all}
 ```
 
 The tray has the icons of apps that go on running without a window. Any program on systemb's bus can put an icon there,
@@ -369,6 +371,16 @@ the quick settings in place of the session menu. That menu is still on the deskt
 The button at the right end of the panel opens them. They are made of the same widgets as the panels: small ones three
 across, wide ones in a row of their own. While you edit widgets, click that button, and they open for dragging things in,
 out and around. *Copied before* is what Super+C shows, and *Restart* starts BlackWind again without closing anything.
+
+## Widgets on the desktop
+
+![Widgets on the desktop of two monitors](testing/scenarios/desktop-widgets-open.png)
+
+Drag any widget from the editor or a panel onto the desktop, and it stays there, behind all windows. Near an edge or the
+middle of the screen, it goes exactly there. It can be on one monitor, the main one or all of them, as panels can.
+
+In the file, `at` says where, in thousandths of the free room: `[0, 0]` is the upper left corner, `[1000, 1000]` the lower
+right one, and `[500, 500]` the middle. So it stays in its corner on a monitor of another size.
 
 ## Workspaces
 

@@ -20,10 +20,10 @@ steps:
   - release: left
   - wait-no-window: Dragged
   - expect-screen: added
-  # Off the panel is gone.
+  # Into the editor is gone.
   - move: [778, 580]
   - press: left
-  - move: [700, 400]
+  - move: [600, 200]
   - expect-screen: removing
   - release: left
   - move: [700, 300]

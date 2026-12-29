@@ -1,29 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! How loud speakers and microphones are. CRUDE: this calls PipeWire's `wpctl` until there is a sound service of our own.
+//! How loud speakers and microphones are. Keeps what shows it up to date.
 use crate::panels::Spot;
-use crate::symbols::Symbol;
-use crate::widgets::{views, Inside, Slider};
+use crate::widgets::{views, Inside};
 use crate::{Desktop, Menu};
+use bw_app::sound::{Device, Slider, Volume};
 use bw_app::{Action, Level, Shell};
 use std::io::Result;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// How often to look whether something else has changed it, while that shows.
 const LOOK: Duration = Duration::from_secs(5);
-const MOST: f64 = 150.0;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Device {
-    Speaker,
-    Microphone,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Volume {
-    pub percent: u8,
-    pub muted: bool,
-}
 
 /// What it was when we looked last.
 #[derive(Default)]
@@ -31,51 +17,6 @@ pub struct Sound {
     speaker: Option<Volume>,
     microphone: Option<Volume>,
     looked: Option<Instant>,
-}
-
-impl Device {
-    pub fn name(self) -> &'static str {
-        match self {
-            Device::Speaker => "Speaker",
-            Device::Microphone => "Microphone",
-        }
-    }
-
-    pub fn symbol(self, muted: bool) -> Symbol {
-        match (self, muted) {
-            (Device::Speaker, false) => Symbol::Speaker,
-            (Device::Speaker, true) => Symbol::SpeakerOff,
-            (Device::Microphone, false) => Symbol::Microphone,
-            (Device::Microphone, true) => Symbol::MicrophoneOff,
-        }
-    }
-
-    /// As `wpctl` calls it
-    fn target(self) -> &'static str {
-        match self {
-            Device::Speaker => "@DEFAULT_AUDIO_SINK@",
-            Device::Microphone => "@DEFAULT_AUDIO_SOURCE@",
-        }
-    }
-
-    fn read(self) -> Option<Volume> {
-        let out = Command::new("wpctl").args(["get-volume", self.target()]).output().ok()?;
-        out.status.success().then(|| parse(&String::from_utf8_lossy(&out.stdout)))?
-    }
-
-    fn set(self, what: &str, to: &str) {
-        match Command::new("wpctl").args([what, self.target(), to]).status() {
-            Ok(status) if status.success() => {}
-            Ok(_) => eprintln!("shell: wpctl failed"),
-            Err(e) => eprintln!("shell: can't run wpctl: {e}"),
-        }
-    }
-}
-
-/// `Volume: 0.40 [MUTED]`
-fn parse(line: &str) -> Option<Volume> {
-    let share = line.split_whitespace().nth(1)?.parse::<f64>().ok()?;
-    Some(Volume { percent: (share * 100.0).round().clamp(0.0, MOST) as u8, muted: line.contains("[MUTED]") })
 }
 
 impl Sound {
@@ -139,20 +80,11 @@ impl Desktop {
 
     /// True if it was about one of these sliders.
     pub fn sound_action(&mut self, window: u32, sliders: Vec<Slider>, action: &Action) -> Result<bool> {
-        let (device, moving) = match action {
-            Action::Changed(id) => {
-                let Some(s) = sliders.iter().find(|s| s.slider == *id) else { return Ok(false) };
-                let percent = self.s.ui(window).value(*id).round().clamp(0.0, MOST);
-                s.device.set("set-volume", &format!("{percent}%"));
-                (s.device, Some((window, *id)))
-            }
-            Action::Clicked(id) => {
-                let Some(s) = sliders.iter().find(|s| s.is_mute(*id)) else { return Ok(false) };
-                s.device.set("set-mute", "toggle");
-                (s.device, None)
-            }
-            _ => return Ok(false),
-        };
+        let ui = self.s.ui(window);
+        let Some(slider) = sliders.iter().find(|s| s.act(ui, action)) else { return Ok(false) };
+        let device = slider.device;
+        // One that is being moved is right already.
+        let moving = matches!(action, Action::Changed(_)).then_some((window, slider.slider));
         // What it really is now, which may still be muted.
         *self.sound.of(device) = device.read();
         self.show_sound(moving);
@@ -183,17 +115,5 @@ impl Desktop {
         self.spot = spot;
         self.read_sound();
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_wpctl_says() {
-        assert_eq!(parse("Volume: 0.40\n"), Some(Volume { percent: 40, muted: false }));
-        assert_eq!(parse("Volume: 1.05 [MUTED]\n"), Some(Volume { percent: 105, muted: true }));
-        assert_eq!((parse(""), parse("Volume: x")), (None, None));
     }
 }

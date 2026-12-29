@@ -19,8 +19,8 @@ The design is in [design/screenshot-tool.png](design/screenshot-tool.png).
 
 The design is in [design/widgets.png](design/widgets.png).
 
-- [ ] One widget for the taskbar, the quick settings (both done), the desktop and the lock screen, with variants (volume: speaker,
-      microphone, or both in a popup). It chooses one by the room it gets, and the user can choose another
+- [ ] One widget for the taskbar, the quick settings, the desktop (these are done) and the lock screen, with variants
+      (volume: speaker, microphone, or both in a popup). It chooses one by the room it gets, and the user can choose another
 - [x] Quick settings like Windows 11's, but all of it made of widgets: small ones three across, wide ones below
 - [x] Spacers and other widgets in the taskbar, in an order of the user's choosing
 - [ ] An editor for the lock screen, in Settings. Nothing can be rearranged on the lock screen itself

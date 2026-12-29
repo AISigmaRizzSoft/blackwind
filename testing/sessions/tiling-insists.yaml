@@ -18,7 +18,7 @@ programs:
     env: {KNIGHT_FONTS: testing/fonts}
   x11:
     run: bw-x11
-    args: [":66"]
+    args: [":84"]
     after: [compositor]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts}
@@ -27,14 +27,14 @@ programs:
     run: sh
     args: [-c, "sleep 1; exec bw-test-x11 Calm 800 300"]
     after: [shell, x11]
-    env: {DISPLAY: ":66"}
+    env: {DISPLAY: ":84"}
   two:
     run: sh
     args: [-c, "sleep 2; exec bw-test-x11 Remembers 900 500 2"]
     after: [shell, x11]
-    env: {DISPLAY: ":66"}
+    env: {DISPLAY: ":84"}
   three:
     run: sh
     args: [-c, "sleep 5; exec bw-test-x11 Insists 900 200 1000"]
     after: [shell, x11]
-    env: {DISPLAY: ":66"}
+    env: {DISPLAY: ":84"}

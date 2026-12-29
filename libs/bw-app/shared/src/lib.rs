@@ -7,8 +7,11 @@ mod panels;
 mod pictures;
 mod session;
 mod settings;
+mod sound;
+mod symbols;
 mod themes;
 mod titlebar;
+mod widgets;
 
 use bw_abi::Outcome;
 use interface::abi::{Functions, NewBar, SessionFunctions};
@@ -16,6 +19,7 @@ use interface::keyboard::KeyboardFunctions;
 use interface::settings::SettingsFunctions;
 use interface::themes::ThemeFunctions;
 use interface::titlebar::{Button, TitleBarFunctions};
+use interface::widgets::WidgetFunctions;
 use keyboard::Keyboard;
 use knight::Fonts;
 use session::Session;
@@ -38,6 +42,7 @@ bw_abi::export!(
         keyboard: interface::keyboard_functions!([bw_abi::serve] Keyboard),
         title_bar: interface::title_bar_functions!([bw_abi::serve] TitleBar),
         settings: interface::settings_functions!([bw_abi::serve_functions] settings),
+        widgets: interface::widget_functions!([bw_abi::serve_functions] widgets),
         themes: interface::theme_functions!([bw_abi::serve_functions] themes),
     }
 );

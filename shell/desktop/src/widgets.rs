@@ -2,10 +2,10 @@
 //! What widgets look like and do, wherever they are.
 use crate::icons::Picture;
 use crate::panels::{Area, Spot};
-use crate::sound::{Device, Volume};
-use crate::symbols::Symbol;
 use crate::tray::Icon;
 use crate::{map, soft, Desktop, Do, Entry};
+use bw_app::sound::{Device, Slider};
+use bw_app::symbols::Symbol;
 use bw_app::widgets::{Kind, Widget};
 use bw_app::{Action, Align, Id, Press, Ui};
 use std::io::Result;
@@ -15,11 +15,13 @@ use std::rc::Rc;
 const SMALL: f32 = 18.0;
 const LARGE: f32 = 22.0;
 
-/// What holds widgets: a panel, by its place in a list, or the quick settings.
+/// What holds widgets: a panel or a place on the desktop, by its number in a list, or the quick settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Host {
     Panel(usize),
     Hub,
+    /// Has only one.
+    Desktop(usize),
 }
 
 /// How much room there is.
@@ -34,6 +36,15 @@ pub enum Room {
     },
     /// Three small ones next to each other, or a wide one.
     Hub,
+    /// As much as it wants.
+    Desktop,
+}
+
+impl Room {
+    /// Symbols are large there, and names go below them.
+    fn is_large(self) -> bool {
+        matches!(self, Room::Hub | Room::Desktop)
+    }
 }
 
 /// The button of a window.
@@ -46,20 +57,6 @@ pub struct Task {
     pub label: Id,
     /// What the icon shows.
     pub picture: Picture,
-}
-
-/// Sets how loud something is.
-#[derive(Clone, Copy)]
-pub struct Slider {
-    pub device: Device,
-    pub slider: Id,
-    /// The button that turns it off and on, and the symbol on it.
-    mute: Id,
-    symbol: Id,
-    /// Says how loud it is, if there is room.
-    label: Option<Id>,
-    /// What it shows now
-    shown: Option<Volume>,
 }
 
 /// What is in a widget and changes.
@@ -92,10 +89,10 @@ fn look(widget: &Widget, room: Room) -> &'static str {
     let by_room = match (&widget.kind, room) {
         (Kind::Clock, Room::Row { .. }) => "date",
         (Kind::Clock, Room::Column { .. }) => "time",
-        (Kind::Clock, Room::Hub) => "large",
-        (Kind::Audio, Room::Hub) => "speaker",
+        (Kind::Clock, _) => "large",
+        (Kind::Audio, Room::Hub | Room::Desktop) => "speaker",
         (Kind::Audio, _) => "both",
-        (_, Room::Hub) => "name",
+        (_, Room::Hub | Room::Desktop) => "name",
         _ => "icon",
     };
     widget.variant_name().unwrap_or(by_room)
@@ -104,7 +101,7 @@ fn look(widget: &Widget, room: Room) -> &'static str {
 /// Whether it takes a whole row of the quick settings.
 fn is_wide(widget: &Widget) -> bool {
     match widget.kind {
-        Kind::Tray | Kind::Workspaces => true,
+        Kind::Tray | Kind::Workspaces | Kind::Windows => true,
         Kind::Clock => look(widget, Room::Hub) != "time",
         Kind::Audio => look(widget, Room::Hub) != "both",
         _ => false,
@@ -138,6 +135,7 @@ pub fn name_of(kind: &Kind) -> &str {
         Kind::Tray => "Tray",
         Kind::Workspaces => "Workspaces",
         Kind::Audio => "Audio",
+        Kind::Password => "Password",
         Kind::App(id) => id,
         button => button_for(button).1,
     }
@@ -147,10 +145,10 @@ pub fn name_of(kind: &Kind) -> &str {
 fn symbol_button(ui: &mut Ui, symbol: Symbol, name: &str, look: &str, room: Room) -> Id {
     let button = ui.empty_button(Press::Click);
     ui.set_label(button, name);
-    let inside = if room == Room::Hub { ui.column(6.0) } else { ui.row(7.0) };
+    let inside = if room.is_large() { ui.column(6.0) } else { ui.row(7.0) };
     ui.set_expand(inside, true, false);
     ui.set_align(inside, Align::Center, Align::Center);
-    let icon = symbol.show(ui, if room == Room::Hub { LARGE } else { SMALL });
+    let icon = symbol.show(ui, if room.is_large() { LARGE } else { SMALL });
     ui.add(inside, icon);
     if look == "name" {
         let label = ui.short_text(name);
@@ -161,69 +159,13 @@ fn symbol_button(ui: &mut Ui, symbol: Symbol, name: &str, look: &str, room: Room
     button
 }
 
-impl Slider {
-    /// A button to mute it, the slider, and how loud it is. Returns what holds them.
-    pub fn new(ui: &mut Ui, device: Device, with_label: bool) -> (Id, Slider) {
-        let row = ui.row(8.0);
-        ui.set_class(row, "volume", true);
-        let mute = ui.empty_button(Press::Click);
-        ui.set_class(mute, "mute", true);
-        let symbol = device.symbol(false).show(ui, SMALL);
-        ui.add(mute, symbol);
-        ui.add(row, mute);
-        let slider = ui.slider(0.0, 150.0, 1.0, 0.0);
-        ui.set_label(slider, device.name());
-        // Among others on a panel, it is only as long as it has to be.
-        ui.set_expand(slider, with_label, false);
-        ui.set_align(slider, Align::Fill, Align::Center);
-        ui.add(row, slider);
-        let label = with_label.then(|| {
-            let label = ui.text("");
-            ui.set_class(label, "percent", true);
-            ui.set_align(label, Align::Fill, Align::Center);
-            ui.add(row, label);
-            label
-        });
-        let mut new = Slider { device, slider, mute, symbol, label, shown: Some(Volume { percent: 0, muted: true }) };
-        new.show(ui, None, false);
-        (row, new)
-    }
-
-    pub fn is_mute(&self, id: Id) -> bool {
-        self.mute == id
-    }
-
-    /// Bring it up to date. While it is being moved, it is right already.
-    pub fn show(&mut self, ui: &mut Ui, volume: Option<Volume>, moving: bool) {
-        if self.shown == volume {
-            return;
-        }
-        self.shown = volume;
-        let muted = volume.is_some_and(|v| v.muted);
-        ui.remove(self.symbol);
-        self.symbol = self.device.symbol(muted).show(ui, SMALL);
-        ui.add(self.mute, self.symbol);
-        let what = if muted { "Turn on" } else { "Turn off" };
-        ui.set_label(self.mute, &format!("{what}: {}", self.device.name()));
-        ui.set_enabled(self.mute, volume.is_some());
-        ui.set_enabled(self.slider, volume.is_some());
-        ui.set_class(self.slider, "muted", muted);
-        if let Some(v) = volume.filter(|_| !moving) {
-            ui.set_value(self.slider, v.percent as f64);
-        }
-        if let Some(label) = self.label {
-            let text = volume.map_or("None".into(), |v| if v.muted { "Off".into() } else { format!("{}%", v.percent) });
-            ui.set_text(label, &text);
-        }
-    }
-}
-
 /// All that show something, with their window, their monitor, and whether they are in a column.
 macro_rules! views {
     ($desktop:expr) => {{
         let panels = $desktop.panels.iter_mut();
         let panels = panels.map(|p| (p.window, p.monitor, p.edge.is_vertical(), &mut p.views));
-        panels.chain($desktop.hub.iter_mut().map(|h| (h.window, h.monitor, false, &mut h.views)))
+        let loose = $desktop.loose.iter_mut().map(|l| (l.window, l.monitor, false, &mut l.views));
+        panels.chain($desktop.hub.iter_mut().map(|h| (h.window, h.monitor, false, &mut h.views))).chain(loose)
     }};
 }
 pub(crate) use views;
@@ -271,7 +213,7 @@ impl Desktop {
                 };
                 ui.set_class(clock, "clock", true);
                 let across = if vertical { (Align::Center, Align::Fill) } else { (Align::Fill, Align::Center) };
-                let across = if room == Room::Hub { (Align::Center, Align::Center) } else { across };
+                let across = if room.is_large() { (Align::Center, Align::Center) } else { across };
                 ui.set_align(clock, across.0, across.1);
                 inside = Inside::Clock(time, date);
                 clock
@@ -295,7 +237,7 @@ impl Desktop {
                 row
             }
             Kind::Audio if look == "both" => {
-                symbol_button(ui, Symbol::Speaker, "Sound", if room == Room::Hub { "name" } else { "icon" }, room)
+                symbol_button(ui, Symbol::Speaker, "Sound", if room.is_large() { "name" } else { "icon" }, room)
             }
             Kind::Audio => {
                 let device = if look == "speaker" { Device::Speaker } else { Device::Microphone };
@@ -303,7 +245,7 @@ impl Desktop {
                     // A slider that lies down would be too wide, so it is in a popup.
                     symbol_button(ui, device.symbol(false), device.name(), "icon", room)
                 } else {
-                    let (row, slider) = Slider::new(ui, device, room == Room::Hub);
+                    let (row, slider) = Slider::new(ui, device, room.is_large());
                     inside = Inside::Audio(slider);
                     row
                 }
@@ -319,7 +261,7 @@ impl Desktop {
                 ui.set_label(button, name);
                 let icon = self.icons.widget(ui, name, icon, 20);
                 ui.set_expand(icon, true, false);
-                if room == Room::Hub {
+                if room.is_large() {
                     let both = ui.column(6.0);
                     ui.set_expand(both, true, false);
                     ui.set_align(both, Align::Center, Align::Center);
@@ -338,7 +280,7 @@ impl Desktop {
                 symbol_button(ui, symbol, name, look, room)
             }
         };
-        if room == Room::Hub {
+        if room.is_large() {
             ui.set_class(id, if is_wide(&widget) { "wide" } else { "small" }, true);
         }
         ui.set_class(id, "part", true);
@@ -351,24 +293,41 @@ impl Desktop {
         match host {
             Host::Panel(i) => &self.panels[i].views,
             Host::Hub => self.hub.as_ref().map_or(&[], |h| &h.views),
+            Host::Desktop(i) => &self.loose[i].views,
+        }
+    }
+
+    /// The same one by its place in the settings.
+    pub fn in_settings(&self, host: Host) -> Host {
+        match host {
+            Host::Panel(i) => Host::Panel(self.panels[i].which),
+            Host::Hub => Host::Hub,
+            Host::Desktop(i) => Host::Desktop(self.loose[i].which),
         }
     }
 
     /// The window of a host, and the number of its monitor
-    fn place_of(&self, host: Host) -> (u32, usize) {
+    pub fn place_of(&self, host: Host) -> (u32, usize) {
         match host {
             Host::Panel(i) => (self.panels[i].window, self.panels[i].monitor),
             Host::Hub => self.hub.as_ref().map_or((0, 0), |h| (h.window, h.monitor)),
+            Host::Desktop(i) => (self.loose[i].window, self.loose[i].monitor),
+        }
+    }
+
+    /// Where all of a host is on screen.
+    pub fn whole(&self, host: Host) -> Area {
+        match host {
+            Host::Panel(i) => self.panels[i].area,
+            Host::Hub => self.hub.as_ref().map_or(Area::default(), |h| h.area),
+            Host::Desktop(i) => self.loose[i].area,
         }
     }
 
     /// Where something in a host is on screen.
     pub fn area_of(&mut self, host: Host, id: Id) -> Area {
         let (window, _) = self.place_of(host);
-        let area = match host {
-            Host::Panel(i) => self.panels[i].area,
-            Host::Hub => self.hub.as_ref().map_or(Area::default(), |h| h.area),
-        };
+        let area = self.whole(host);
         self.s.layout(window);
         let r = self.s.ui(window).rect(id);
         Area { x: area.x + r.x as i32, y: area.y + r.y as i32, w: r.w as i32, h: r.h as i32 }
@@ -377,7 +336,11 @@ impl Desktop {
     /// Where something opens that belongs to a widget.
     pub fn beside(&mut self, host: Host, id: Id) -> Spot {
         let along = self.area_of(host, id);
-        let Host::Panel(i) = host else { return Spot::Above(along.x, along.y) };
+        let i = match host {
+            Host::Panel(i) => i,
+            Host::Hub => return Spot::Above(along.x, along.y),
+            Host::Desktop(i) => return self.beside_loose(i, along),
+        };
         let crate::panels::Panel { edge, area, .. } = self.panels[i];
         // In line with the widget, and clear of the whole panel.
         Spot::Beside(
@@ -441,15 +404,16 @@ impl Desktop {
         let Some(v) = self.views(host).iter().find(|v| v.id == id) else { return Ok(()) };
         let (at, widget) = (v.at, v.widget.clone());
         let spot = self.beside(host, id);
-        let place = match host {
-            Host::Panel(i) => Host::Panel(self.panels[i].which),
-            Host::Hub => Host::Hub,
-        };
+        let place = self.in_settings(host);
         if menu {
             let mut entries = vec![];
             if let Kind::App(app) = widget.kind {
                 entries.push(("Open", Do::Start(app)));
-                let name = if host == Host::Hub { "Remove" } else { "Remove from panel" };
+                let name = match host {
+                    Host::Panel(_) => "Remove from panel",
+                    Host::Hub => "Remove",
+                    Host::Desktop(_) => "Remove from desktop",
+                };
                 entries.push((name, Do::Unplace(place, at)));
             } else {
                 let name = if host == Host::Hub { "Edit quick settings…" } else { "Edit widgets…" };
@@ -491,7 +455,7 @@ impl Desktop {
             Kind::Lock => Do::Lock,
             Kind::Restart => Do::Update,
             Kind::App(app) => Do::Start(app),
-            Kind::Windows | Kind::Clock | Kind::Space | Kind::Tray | Kind::Workspaces => return Ok(()),
+            Kind::Windows | Kind::Clock | Kind::Space | Kind::Tray | Kind::Workspaces | Kind::Password => return Ok(()),
         };
         self.close_hub()?;
         self.carry_out(what)

@@ -28,7 +28,7 @@ steps:
   - wait-no-window: Dragged
   - move: [815, 513]
   - press: left
-  - move: [400, 40]
+  - move: [400, 200]
   - wait-window: Dragged
   - release: left
   - wait-no-window: Dragged

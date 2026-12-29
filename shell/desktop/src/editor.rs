@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
-//! Changing the panels and the quick settings with the mouse. Every change is used and saved at once,
+//! Changing the panels, the quick settings and the widgets on the desktop with the mouse. Every change is used and saved at once,
 //! and can be undone until the editor is closed.
 use crate::panels::{Area, Spot};
 use crate::widgets::{name_of, Host};
-use crate::{widgets_in, Desktop, GAP};
+use crate::{Desktop, GAP};
 use bw_app::monitors::id_of;
 use bw_app::panels::{self, Edge, On, Panel, MAX_WIDGETS};
-use bw_app::widgets::{self, Kind, Widget};
-use bw_app::{map, Action, Align, Id, Key, Level, Press, Shell, Ui, Value};
+use bw_app::widgets::{place_for, Kind, Placed, Widget, WHOLE};
+use bw_app::{map, Action, Align, Id, Key, Level, Press, Settings, Shell, Ui, Value};
 use std::io::Result;
 
 const MAX_UNDO: usize = 100;
@@ -22,7 +22,9 @@ pub struct Editor {
     /// The names of the monitors, as far as they have any.
     names: Vec<Option<String>>,
     chips: Vec<(Id, Kind)>,
-    /// The panel or the quick settings, and maybe one of the widgets there, by their places in the settings.
+    /// Where the user has put it, or None for the middle
+    put: Option<(i32, i32)>,
+    /// Where, and maybe one of the widgets there, by their places in the settings.
     selected: (Host, Option<usize>),
     undo: Vec<Layout>,
     drag: Option<Drag>,
@@ -31,9 +33,10 @@ pub struct Editor {
 
 /// What can be changed here.
 #[derive(Clone, PartialEq)]
-struct Layout {
+pub struct Layout {
     panels: Vec<Panel>,
     hub: Vec<Widget>,
+    loose: Vec<Placed>,
 }
 
 struct Widgets {
@@ -68,12 +71,16 @@ enum What {
     /// A widget, by its place in the settings
     Widget(Host, usize),
     Panel(usize),
+    /// The editor itself, out of the way
+    Editor,
 }
 
 struct Drag {
     what: What,
     /// Follows the pointer and says what it is.
     ghost: u32,
+    /// Where the pointer holds a widget of the desktop or the editor, and the size of that
+    held: Option<((i32, i32), (i32, i32))>,
     label: Id,
     /// Shows on a panel where it would go. In the quick settings, the widget there shows that.
     marker: Option<(usize, Id)>,
@@ -85,6 +92,8 @@ enum Target {
     None,
     /// Before this widget. The panel is the one at this place on the screen.
     Place(Host, usize),
+    /// On the desktop of this monitor, with its top left corner here
+    Loose(usize, (i32, i32)),
     /// Of the monitor with this number.
     Edge(Edge, usize),
 }
@@ -111,9 +120,10 @@ fn build(ui: &mut Ui) -> (Vec<(Id, Kind)>, Widgets) {
     };
     let title = ui.text("Edit widgets");
     ui.set_class(title, "title", true);
+    ui.set_draggable(title, true);
     ui.add(page, title);
     for line in [
-        "Drag these onto a panel, or off it to remove them.",
+        "Drag these onto a panel or the desktop, or back here to remove them.",
         "Click one to change it, or drag a whole panel to move it.",
     ] {
         let line = dim(ui, line);
@@ -122,7 +132,7 @@ fn build(ui: &mut Ui) -> (Vec<(Id, Kind)>, Widgets) {
     let mut chips = vec![];
     let all = ui.flow(6.0);
     ui.set_class(all, "chips", true);
-    for (_, kind) in Kind::PLAIN {
+    for (_, kind) in Kind::PLAIN.into_iter().filter(|(_, k)| k.fits_panel()) {
         let chip = ui.button(name_of(&kind));
         ui.set_draggable(chip, true);
         ui.add(all, chip);
@@ -150,6 +160,7 @@ fn build(ui: &mut Ui) -> (Vec<(Id, Kind)>, Widgets) {
     let card = ui.column(0.0);
     ui.set_class(card, "card", true);
     ui.add(page, card);
+    let (third, widget) = line(ui, card);
     let (first, panel) = line(ui, card);
     let edges = Edge::ALL.map(|e| {
         let b = ui.empty_button(Press::Radio);
@@ -172,7 +183,6 @@ fn build(ui: &mut Ui) -> (Vec<(Id, Kind)>, Widgets) {
     let hides = ui.switch(false);
     ui.set_label(hides, "Hide until the pointer is at the edge");
     ui.add(hiding, hides);
-    let (third, widget) = line(ui, card);
     let (looks, about) = line(ui, card);
     ui.set_text(about, "Looks like");
     let [earlier, later, remove_widget] = buttons(ui, third, ["Earlier", "Later", "Remove"]);
@@ -212,15 +222,49 @@ fn build(ui: &mut Ui) -> (Vec<(Id, Kind)>, Widgets) {
 
 impl Layout {
     fn standard() -> Layout {
-        Layout { panels: panels::standard(), hub: widgets::standard_hub() }
+        Layout::of(&Settings::default())
     }
 
-    /// The widgets of a panel that is there, or those in the quick settings.
-    fn of(&mut self, host: Host) -> &mut Vec<Widget> {
+    pub fn of(s: &Settings) -> Layout {
+        Layout { panels: s.panels.clone(), hub: s.hub.clone(), loose: s.loose.clone() }
+    }
+
+    pub fn give(self, s: &mut Settings) {
+        (s.panels, s.hub, s.loose) = (self.panels, self.hub, self.loose);
+    }
+
+    /// The widgets that are in an order, if this is there and has such.
+    fn row(&mut self, host: Host) -> Option<&mut Vec<Widget>> {
         match host {
-            Host::Panel(i) => &mut self.panels[i].widgets,
-            Host::Hub => &mut self.hub,
+            Host::Panel(i) => self.panels.get_mut(i).map(|p| &mut p.widgets),
+            Host::Hub => Some(&mut self.hub),
+            Host::Desktop(_) => None,
         }
+    }
+
+    /// One of them, by its place in the settings.
+    pub fn widget(&mut self, host: Host, at: usize) -> Option<&mut Widget> {
+        match host {
+            Host::Desktop(i) => self.loose.get_mut(i).map(|p| &mut p.widget),
+            _ => self.row(host)?.get_mut(at),
+        }
+    }
+
+    /// The same, but it isn't there any more.
+    pub fn take(&mut self, host: Host, at: usize) -> Option<Widget> {
+        self.widget(host, at)?;
+        Some(match host {
+            Host::Desktop(i) => self.loose.remove(i).widget,
+            _ => self.row(host)?.remove(at),
+        })
+    }
+}
+
+/// A place on the desktop is as good as the widget there.
+fn only(place: Host) -> Option<usize> {
+    match place {
+        Host::Desktop(i) => Some(i),
+        _ => None,
     }
 }
 
@@ -228,7 +272,7 @@ impl Desktop {
     /// With this selected
     pub fn open_editor(&mut self, place: Host) -> Result<()> {
         if self.editor.is_some() {
-            self.select(place, None);
+            self.select(place, only(place));
             return self.show_editor();
         }
         self.close_hub()?;
@@ -237,8 +281,18 @@ impl Desktop {
         let (chips, w) = build(self.s.ui(window));
         let area = Area::default();
         let (spot, names) = (self.spot, vec![]);
-        self.editor =
-            Some(Editor { window, area, spot, names, chips, selected: (place, None), undo: vec![], drag: None, w });
+        self.editor = Some(Editor {
+            window,
+            area,
+            spot,
+            names,
+            chips,
+            put: None,
+            selected: (place, only(place)),
+            undo: vec![],
+            drag: None,
+            w,
+        });
         self.read_names();
         self.build_panels()?;
         self.show_editor()
@@ -265,16 +319,16 @@ impl Desktop {
 
     /// Make the editor match the panels, and keep it in the middle.
     pub fn show_editor(&mut self) -> Result<()> {
-        let mut settings = self.s.settings().clone();
-        let layout = Layout { panels: settings.panels.clone(), hub: settings.hub.clone() };
-        let panels = &layout.panels;
+        let mut layout = Layout::of(self.s.settings());
         let Some(e) = &mut self.editor else { return Ok(()) };
         // What was selected may be gone.
         if let Host::Panel(i) = &mut e.selected.0 {
-            *i = (*i).min(panels.len().saturating_sub(1));
+            *i = (*i).min(layout.panels.len().saturating_sub(1));
         }
-        let there = widgets_in(&mut settings, e.selected.0).cloned().unwrap_or_default();
-        let widget = e.selected.1.and_then(|i| there.get(i));
+        let count = layout.row(e.selected.0).map_or(0, |all| all.len());
+        let widget = e.selected.1.and_then(|i| layout.widget(e.selected.0, i).cloned());
+        let widget = widget.as_ref();
+        let panels = &layout.panels;
         if widget.is_none() {
             e.selected.1 = None;
         }
@@ -290,7 +344,11 @@ impl Desktop {
         let Some(e) = &mut self.editor else { return Ok(()) };
         let panel = match e.selected.0 {
             Host::Panel(i) => panels.get(i),
-            Host::Hub => None,
+            _ => None,
+        };
+        let loose = match e.selected.0 {
+            Host::Desktop(i) => layout.loose.get(i).filter(|_| widget.is_some()),
+            _ => None,
         };
         let ui = self.s.ui(e.window);
         let about_panel = panel.is_some() && widget.is_none();
@@ -306,8 +364,9 @@ impl Desktop {
         // The one it is on is there even if it isn't connected.
         let mut choices = vec![On::All, On::Main];
         choices.extend(e.names.iter().flatten().cloned().map(On::Only));
-        choices.extend(panel.map(|p| p.monitor.clone()).filter(|on| !choices.contains(on)));
-        ui.set_visible(e.w.monitors, about_panel && (self.monitors.all().len() > 1 || choices.len() > 3));
+        let on = panel.filter(|_| about_panel).map(|p| &p.monitor).or(loose.map(|p| &p.monitor));
+        choices.extend(on.cloned().filter(|on| !choices.contains(on)));
+        ui.set_visible(e.w.monitors, on.is_some() && (self.monitors.all().len() > 1 || choices.len() > 3));
         if !e.w.choices.iter().map(|c| &c.1).eq(&choices) {
             for (old, _) in e.w.choices.drain(..) {
                 ui.remove(old);
@@ -324,7 +383,7 @@ impl Desktop {
                 e.w.choices.push((button, on));
             }
         }
-        if let Some((button, _)) = e.w.choices.iter().find(|c| Some(&c.1) == panel.map(|p| &p.monitor)) {
+        if let Some((button, _)) = e.w.choices.iter().find(|c| Some(&c.1) == on) {
             ui.set_on(*button, true);
         }
         if let Some(w) = widget {
@@ -347,7 +406,9 @@ impl Desktop {
         }
         let at = e.selected.1.unwrap_or(0);
         ui.set_enabled(e.w.earlier, at > 0);
-        ui.set_enabled(e.w.later, at + 1 < there.len());
+        ui.set_enabled(e.w.later, at + 1 < count);
+        ui.set_visible(e.w.earlier, loose.is_none());
+        ui.set_visible(e.w.later, loose.is_none());
         ui.set_enabled(e.w.add_panel, panels::has_room(panels));
         ui.set_enabled(e.w.undo, !e.undo.is_empty());
         ui.set_enabled(e.w.reset, layout != Layout::standard());
@@ -356,12 +417,17 @@ impl Desktop {
         let (Spot::Above(x, y) | Spot::Beside(_, Area { x, y, .. })) = e.spot;
         let room = self.clear[self.monitors.at(x, y)];
         let mut area = Area { x: room.x + (room.w - w) / 2, y: room.y + (room.h - h) / 2, w, h };
+        if let Some((x, y)) = e.put {
+            // It may have grown since then.
+            let on = self.clear[self.monitors.at(x, y)];
+            (area.x, area.y) = (x.min(on.right() - w).max(on.x), y.min(on.bottom() - h).max(on.y));
+        }
         // Beside the quick settings, as far as there is room.
         if let Some(hub) = self
             .hub
             .as_ref()
             .map(|h| h.area)
-            .filter(|h| h.x < area.right() && area.x < h.right() && h.y < area.bottom())
+            .filter(|h| e.put.is_none() && h.x < area.right() && area.x < h.right() && h.y < area.bottom())
         {
             let (left, right) = (hub.x - GAP - w, hub.right() + GAP);
             area.x = if hub.x - room.x > room.right() - hub.right() {
@@ -394,12 +460,13 @@ impl Desktop {
     fn hosts(&self) -> Vec<(Host, u32, Vec<(usize, Id)>)> {
         let panels = self.panels.iter().map(|p| (Host::Panel(p.which), p.window, &p.views));
         let all = panels.chain(self.hub.iter().map(|h| (Host::Hub, h.window, &h.views)));
+        let all = all.chain(self.loose.iter().map(|l| (Host::Desktop(l.which), l.window, &l.views)));
         all.map(|(host, window, views)| (host, window, views.iter().map(|v| (v.at, v.id)).collect())).collect()
     }
 
     /// Have them like this from now on.
     fn use_layout(&mut self, new: Layout) -> Result<()> {
-        self.save_settings(|s| (s.panels, s.hub) = (new.panels, new.hub))?;
+        self.save_settings(|s| new.give(s))?;
         self.show_editor()
     }
 
@@ -408,8 +475,7 @@ impl Desktop {
     }
 
     fn change(&mut self, change: impl FnOnce(&mut Layout)) -> Result<()> {
-        let s = self.s.settings();
-        let old = Layout { panels: s.panels.clone(), hub: s.hub.clone() };
+        let old = Layout::of(self.s.settings());
         let mut new = old.clone();
         change(&mut new);
         if new == old {
@@ -439,8 +505,8 @@ impl Desktop {
         let chip = |id: Id| e.chips.iter().find(|c| c.0 == id).map(|c| c.1.clone());
         match action {
             Action::Drag(id, x, y) => {
-                let Some(kind) = chip(id) else { return Ok(()) };
-                self.drag(What::New(kind), window, x as i32 + origin.0, y as i32 + origin.1)
+                let what = chip(id).map_or(What::Editor, What::New);
+                self.drag(what, window, x as i32 + origin.0, y as i32 + origin.1)
             }
             Action::Drop(..) => self.drop_dragged(),
             Action::Toggled(id, on) if id == e.w.full => self.change_panels(|all| {
@@ -455,16 +521,20 @@ impl Desktop {
             }),
             Action::Toggled(id, _) if e.w.choices.iter().any(|c| c.0 == id) => {
                 let on = e.w.choices.iter().find(|c| c.0 == id).map(|c| c.1.clone()).unwrap_or_default();
-                self.change_panels(|all| {
-                    if let Some(p) = all.get_mut(panel) {
-                        p.monitor = on;
+                self.change(|all| {
+                    let its = match host {
+                        Host::Desktop(i) => all.loose.get_mut(i).map(|p| &mut p.monitor),
+                        _ => all.panels.get_mut(panel).map(|p| &mut p.monitor),
+                    };
+                    if let Some(its) = its {
+                        *its = on;
                     }
                 })
             }
             Action::Toggled(id, _) if e.w.looks.iter().any(|l| l.0 == id) => {
                 let variant = e.w.looks.iter().find(|l| l.0 == id).and_then(|l| l.1);
                 self.change(|all| {
-                    if let Some(w) = widget.and_then(|at| all.of(host).get_mut(at)) {
+                    if let Some(w) = widget.and_then(|at| all.widget(host, at)) {
                         w.variant = variant;
                     }
                 })
@@ -504,29 +574,13 @@ impl Desktop {
             }
             Action::Clicked(id) => {
                 if let Some(kind) = chip(id) {
-                    let count = self.hosts().iter().find(|h| h.0 == host).map_or(0, |_| {
-                        let s = self.s.settings();
-                        if host == Host::Hub {
-                            s.hub.len()
-                        } else {
-                            s.panels[panel].widgets.len()
-                        }
-                    });
-                    if host == Host::Hub && !kind.fits_hub() {
-                        return Ok(());
-                    }
-                    self.select(host, Some(count));
-                    return self.change(|all| {
-                        if count < MAX_WIDGETS && panel < all.panels.len() {
-                            all.of(host).push(kind.into());
-                        }
-                    });
+                    return self.add_widget(host, kind);
                 }
                 let Some(at) = widget else { return Ok(()) };
                 let to = match id {
                     _ if id == e.w.remove_widget => {
                         e.selected.1 = None;
-                        return self.change(|all| drop(all.of(host).remove(at)));
+                        return self.change(|all| drop(all.take(host, at)));
                     }
                     _ if id == e.w.earlier && at > 0 => at - 1,
                     _ if id == e.w.later => at + 1,
@@ -534,8 +588,8 @@ impl Desktop {
                 };
                 self.select(host, Some(to));
                 self.change(|all| {
-                    if to < all.of(host).len() {
-                        all.of(host).swap(at, to);
+                    if let Some(row) = all.row(host).filter(|row| to < row.len()) {
+                        row.swap(at, to);
                     }
                 })
             }
@@ -543,17 +597,35 @@ impl Desktop {
         }
     }
 
-    /// Something was done to a panel or the quick settings while editing.
+    /// Add one at the end, or in the middle of the desktop.
+    fn add_widget(&mut self, host: Host, kind: Kind) -> Result<()> {
+        let mut layout = Layout::of(self.s.settings());
+        let fits = match host {
+            Host::Panel(_) => kind.fits_panel(),
+            Host::Hub => kind.fits_hub(),
+            Host::Desktop(_) => kind.fits_desktop(),
+        };
+        let is_loose = matches!(host, Host::Desktop(_));
+        let Some(count) = layout.row(host).map(|all| all.len()).or(is_loose.then_some(layout.loose.len())) else {
+            return Ok(());
+        };
+        if !fits || count >= MAX_WIDGETS {
+            return Ok(());
+        }
+        self.select(if is_loose { Host::Desktop(count) } else { host }, Some(count));
+        self.change(|all| match all.row(host) {
+            Some(row) => row.push(kind.into()),
+            None => all.loose.push(Placed::new(kind.into(), (WHOLE / 2, WHOLE / 2))),
+        })
+    }
+
+    /// Something was done to a panel, the quick settings or a widget on the desktop while editing.
     pub fn edit_widgets(&mut self, host: Host, action: Action) -> Result<()> {
         let widget = |id: Id| self.views(host).iter().find(|v| v.id == id).map(|v| v.at);
-        let (place, window, area) = match (host, &self.hub) {
-            (Host::Panel(i), _) => (Host::Panel(self.panels[i].which), self.panels[i].window, self.panels[i].area),
-            (Host::Hub, Some(h)) => (host, h.window, h.area),
-            (Host::Hub, None) => return Ok(()),
-        };
+        let (place, (window, _), area) = (self.in_settings(host), self.place_of(host), self.whole(host));
         match action {
             Action::Clicked(id) => {
-                let widget = widget(id);
+                let widget = widget(id).or(only(place));
                 self.select(place, widget);
                 self.show_editor()
             }
@@ -561,6 +633,7 @@ impl Desktop {
                 let what = match (widget(id), place) {
                     (Some(at), _) => What::Widget(place, at),
                     (None, Host::Panel(i)) => What::Panel(i),
+                    (None, Host::Desktop(i)) => What::Widget(place, i),
                     (None, Host::Hub) => return Ok(()),
                 };
                 self.drag(what, window, x as i32 + area.x, y as i32 + area.y)
@@ -590,6 +663,16 @@ impl Desktop {
             ui.set_class(ui.root(), "ghost", true);
             let label = ui.text("");
             ui.add(ui.root(), label);
+            ui.set_expand(label, true, true);
+            ui.set_align(label, Align::Center, Align::Center);
+            let area = match what {
+                What::Widget(Host::Desktop(_), _) => self.loose.iter().find(|l| l.window == from).map(|l| l.area),
+                What::Editor => Some(e.area),
+                _ => None,
+            };
+            ui.set_class(ui.root(), "held", area.is_some());
+            // It may have moved a good way before this is known to be dragging.
+            let held = area.map(|a| (((x - a.x).clamp(0, a.w), (y - a.y).clamp(0, a.h)), (a.w, a.h)));
             let source = match what {
                 What::Widget(_, at) => {
                     let host = self.hosts().into_iter().find(|h| h.1 == from);
@@ -600,14 +683,15 @@ impl Desktop {
             if let Some(id) = source {
                 self.s.ui(from).set_class(id, "dragged", true);
             }
-            let drag = Drag { what: what.clone(), ghost, label, marker: None, target: Target::None };
+            let drag = Drag { what: what.clone(), ghost, held, label, marker: None, target: Target::None };
             self.editor.as_mut().unwrap().drag = Some(drag);
         }
         let target = match &what {
             What::Panel(p) => self.edge_at(*p, x, y),
             What::New(kind) => self.place_at(kind, x, y),
+            What::Editor => self.loose_at(x, y),
             What::Widget(host, at) => {
-                let kind = widgets_in(&mut self.s.settings().clone(), *host).map(|all| all[*at].kind.clone());
+                let kind = Layout::of(self.s.settings()).widget(*host, *at).map(|w| w.kind.clone());
                 kind.map_or(Target::None, |kind| self.place_at(&kind, x, y))
             }
         };
@@ -624,9 +708,8 @@ impl Desktop {
                     }
                 }
             }
-            (What::Widget(host, at), Target::None | Target::Place(..)) => {
-                let mut settings = self.s.settings().clone();
-                let kind = widgets_in(&mut settings, *host).map_or(Kind::Space, |all| all[*at].kind.clone());
+            (What::Widget(host, at), Target::None | Target::Place(..) | Target::Loose(..)) => {
+                let kind = Layout::of(self.s.settings()).widget(*host, *at).map_or(Kind::Space, |w| w.kind.clone());
                 let app = self.apps.iter().find(|a| matches!(&kind, Kind::App(id) if *id == a.id));
                 let name = app.map_or(name_of(&kind), |a| &a.name);
                 if target == Target::None {
@@ -635,19 +718,24 @@ impl Desktop {
                     name.to_string()
                 }
             }
-            (What::New(kind), Target::None | Target::Place(..)) => name_of(kind).to_string(),
+            (What::New(kind), Target::None | Target::Place(..) | Target::Loose(..)) => name_of(kind).to_string(),
+            (What::Editor, _) => "Edit widgets".to_string(),
             (What::Panel(_), _) | (_, Target::Edge(..)) => String::new(),
         };
         self.mark(target)?;
         let Some(d) = self.editor.as_mut().and_then(|e| e.drag.as_mut()) else { return Ok(()) };
         d.target = target;
         let ui = self.s.ui(d.ghost);
-        if ui.text_of(d.label) != text {
-            ui.set_text(d.label, &text);
-            let (_, (w, h)) = ui.wanted_size();
-            self.s.resize(d.ghost, w as u32, h as u32)?;
+        ui.set_text(d.label, &text);
+        let (_, (w, h)) = ui.wanted_size();
+        // As large as what it stands for, where that would be.
+        let (w, h) = match (target, d.held) {
+            (Target::Loose(..), Some((_, (w, h)))) => (w as u32, h as u32),
+            _ => (w as u32, h as u32),
+        };
+        if self.s.size(d.ghost) != (w, h) {
+            self.s.resize(d.ghost, w, h)?;
         }
-        let (w, h) = self.s.size(d.ghost);
         // Beside the pointer, on the side with room.
         let beside = |at: i32, size: u32, start: i32, end: i32| {
             if at + 14 + size as i32 <= end {
@@ -657,7 +745,10 @@ impl Desktop {
             }
         };
         let on = Area::from(self.monitors.all()[self.monitors.at(x, y)].place());
-        let (x, y) = (beside(x, w, on.x, on.right()), beside(y, h, on.y, on.bottom()));
+        let (x, y) = match target {
+            Target::Loose(_, corner) => corner,
+            _ => (beside(x, w, on.x, on.right()), beside(y, h, on.y, on.bottom())),
+        };
         self.s.place(d.ghost, Shell { level: Level::Overlay, x, y, keyboard: false, hides: 0, held: false })
     }
 
@@ -713,12 +804,30 @@ impl Desktop {
         Target::Place(Host::Hub, self.s.settings().hub.len())
     }
 
+    /// The place on the desktop for what the pointer holds here.
+    fn loose_at(&mut self, x: i32, y: i32) -> Target {
+        let monitor = self.monitors.at(x, y);
+        let Some(d) = self.editor.as_ref().and_then(|e| e.drag.as_ref()) else { return Target::None };
+        let (ghost, held) = (d.ghost, d.held);
+        let (hold, size) = held.unwrap_or_else(|| {
+            let (_, (w, h)) = self.s.ui(ghost).wanted_size();
+            ((w as i32 / 2, h as i32 / 2), (w as i32, h as i32))
+        });
+        let (room, corner) = (self.loose_room(monitor), (x - hold.0, y - hold.1));
+        let at = place_for((corner.0 - room.x, corner.1 - room.y), (room.w, room.h), size);
+        let there = Placed::new(Kind::Clock.into(), at).corner((room.w, room.h), size);
+        Target::Loose(monitor, (room.x + there.0, room.y + there.1))
+    }
+
     fn place_at(&mut self, kind: &Kind, x: i32, y: i32) -> Target {
         if self.hub.as_ref().is_some_and(|h| h.area.has(x, y, 0)) {
             return if kind.fits_hub() { self.place_in_hub(x, y) } else { Target::None };
         }
         let near = |around| self.panels.iter().position(|p| p.area.has(x, y, around));
-        let Some(panel) = near(0).or_else(|| near(NEAR)) else { return Target::None };
+        let Some(panel) = near(0).or_else(|| near(NEAR)) else {
+            let on_editor = self.editor.as_ref().is_some_and(|e| e.area.has(x, y, 0));
+            return if kind.fits_desktop() && !on_editor { self.loose_at(x, y) } else { Target::None };
+        };
         let vertical = self.panels[panel].edge.is_vertical();
         let views: Vec<(usize, Id)> = self.panels[panel].views.iter().map(|v| (v.at, v.id)).collect();
         for (at, id) in &views {
@@ -780,7 +889,9 @@ impl Desktop {
 
     fn drop_dragged(&mut self) -> Result<()> {
         let Some(d) = self.editor.as_ref().and_then(|e| e.drag.as_ref()) else { return Ok(()) };
-        let (what, mut target) = (d.what.clone(), d.target);
+        let (what, mut target, ghost) = (d.what.clone(), d.target, d.ghost);
+        let (w, h) = self.s.size(ghost);
+        let size = (w as i32, h as i32);
         // From here on, this is about the settings.
         if let Target::Place(Host::Panel(panel), _) = &mut target {
             *panel = self.panels[*panel].which;
@@ -792,30 +903,64 @@ impl Desktop {
                 let on = self.moved_to(&self.s.settings().panels[p].monitor, monitor);
                 self.change_panels(|all| (all[p].edge, all[p].monitor) = (edge, on))
             }
+            (What::Editor, Target::Loose(_, corner)) => {
+                if let Some(e) = &mut self.editor {
+                    e.put = Some(corner);
+                }
+                self.show_editor()
+            }
             (What::New(kind), Target::Place(host, at)) => {
                 self.select(host, Some(at));
                 self.change(|all| {
-                    if all.of(host).len() < MAX_WIDGETS {
-                        all.of(host).insert(at, kind.into());
+                    if let Some(row) = all.row(host).filter(|row| row.len() < MAX_WIDGETS) {
+                        row.insert(at, kind.into());
                     }
                 })
             }
             (What::Widget(host, at), Target::None) => {
                 self.select(host, None);
-                self.change(|all| drop(all.of(host).remove(at)))
+                self.change(|all| drop(all.take(host, at)))
             }
             (What::Widget(from, at), Target::Place(host, mut to)) => {
-                let mut settings = self.s.settings().clone();
-                let full = widgets_in(&mut settings, host).is_none_or(|all| all.len() >= MAX_WIDGETS);
+                let count = Layout::of(self.s.settings()).row(host).map_or(MAX_WIDGETS, |all| all.len());
                 if from == host && at < to {
                     to -= 1;
-                } else if from != host && full {
+                } else if from != host && count >= MAX_WIDGETS {
                     return Ok(());
                 }
                 self.select(host, Some(to));
                 self.change(|all| {
-                    let widget = all.of(from).remove(at);
-                    all.of(host).insert(to, widget);
+                    let Some(widget) = all.take(from, at) else { return };
+                    if let Some(row) = all.row(host) {
+                        row.insert(to, widget);
+                    }
+                })
+            }
+            (what @ (What::New(_) | What::Widget(..)), Target::Loose(monitor, corner)) => {
+                let room = self.loose_room(monitor);
+                let at = place_for((corner.0 - room.x, corner.1 - room.y), (room.w, room.h), size);
+                let mut layout = Layout::of(self.s.settings());
+                let (widget, from) = match &what {
+                    What::Widget(Host::Desktop(i), _) => {
+                        let i = *i;
+                        let Some(old) = layout.loose.get(i) else { return Ok(()) };
+                        let on = self.moved_to(&old.monitor, monitor);
+                        self.select(Host::Desktop(i), Some(i));
+                        return self.change(|all| (all.loose[i].at, all.loose[i].monitor) = (at, on));
+                    }
+                    What::Widget(host, at) => (layout.take(*host, *at), Some((*host, *at))),
+                    What::New(kind) => (Some(kind.clone().into()), None),
+                    What::Panel(_) | What::Editor => (None, None),
+                };
+                let count = layout.loose.len();
+                let Some(widget) = widget.filter(|_| count < MAX_WIDGETS) else { return Ok(()) };
+                let monitor = self.moved_to(&On::Main, monitor);
+                self.select(Host::Desktop(count), Some(count));
+                self.change(|all| {
+                    if let Some((host, at)) = from {
+                        all.take(host, at);
+                    }
+                    all.loose.push(Placed { widget, monitor, at });
                 })
             }
             _ => Ok(()),

@@ -1,27 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Small pictures in one color, for widgets. They are drawn here from a few lines and circles, on a square of
-//! 24 by 24, and the style sheet gives them their color.
-use bw_app::{Align, Id, Image, Ui};
+//! Draws the symbols on widgets, from a few lines and circles, on a square of 24 by 24.
+use interface::symbols::Symbol;
+use knight::Image;
 use std::f32::consts::TAU;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Symbol {
-    Speaker,
-    SpeakerOff,
-    Microphone,
-    MicrophoneOff,
-    More,
-    Sliders,
-    Tiles,
-    Moon,
-    Camera,
-    Clipboard,
-    Gear,
-    Pencil,
-    Lock,
-    Restart,
-    Leave,
-}
 
 /// More than any of them is shown with, so that they stay sharp.
 const SIDE: usize = 72;
@@ -142,7 +123,7 @@ fn distance(shape: &Shape, x: f32, y: f32) -> f32 {
     }
 }
 
-fn draw(symbol: Symbol) -> Image {
+pub fn draw(symbol: Symbol) -> Image {
     let shapes = shapes(symbol);
     let scale = SIDE as f32 / UNITS;
     let pixel = |i: usize| {
@@ -159,16 +140,6 @@ fn draw(symbol: Symbol) -> Image {
         (covered * 255.0).round() as u32 * 0x01010101
     };
     Image::new(SIDE, SIDE, (0..SIDE * SIDE).map(pixel).collect()).expect("as many pixels as it has")
-}
-
-impl Symbol {
-    /// A widget that shows it.
-    pub fn show(self, ui: &mut Ui, size: f32) -> Id {
-        let id = ui.image(draw(self), size, size);
-        ui.set_class(id, "symbol", true);
-        ui.set_align(id, Align::Center, Align::Center);
-        id
-    }
 }
 
 #[cfg(test)]

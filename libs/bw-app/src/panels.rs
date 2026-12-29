@@ -10,7 +10,7 @@ use crate::widgets::{Kind, Widget};
 
 /// More than this isn't a desktop but a mistake.
 pub const MAX_PANELS: usize = 8;
-/// On a panel, and in the quick settings
+/// On a panel, in the quick settings, on the desktop, and on the lock screen
 pub const MAX_WIDGETS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +73,15 @@ impl On {
             "main" | "" => On::Main,
             "all" => On::All,
             name => On::Only(name.into()),
+        }
+    }
+
+    /// The numbers of those that it is, of monitors with these ids.
+    pub fn of(&self, ids: &[u32]) -> Vec<usize> {
+        match self {
+            On::Main => vec![0],
+            On::All => (0..ids.len()).collect(),
+            On::Only(name) => ids.iter().position(|id| *id == bw_native::monitors::id_of(name)).into_iter().collect(),
         }
     }
 }

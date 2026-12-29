@@ -57,7 +57,7 @@ impl Desktop {
         let ui = self.s.ui(window);
         let root = ui.root();
         ui.clear(root);
-        for (class, on) in [("hub", true), ("editing", editing), ("selected", false)] {
+        for (class, on) in [("hub", true), ("tiles", true), ("editing", editing), ("selected", false)] {
             ui.set_class(root, class, on);
         }
         let scroll = ui.scroll();

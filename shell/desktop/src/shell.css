@@ -77,10 +77,10 @@ window.audio .volume scale { min-width: 190px }
 
 /* Three small widgets in a row, or a wide one. hub.rs knows how wide that is. */
 window.hub { padding: 12px }
-window.hub .small { min-width: 104px; max-width: 104px; min-height: 48px; padding: 9px 8px 7px; border-radius: 10px }
-window.hub .wide { min-width: 328px; padding: 6px 12px; min-height: 30px; border-radius: 10px; background: @control }
-window.hub .space { min-height: 48px; padding: 9px 8px 7px }
-window.hub .on { background: @accent; color: @accent_fg }
+.tiles .small { min-width: 104px; max-width: 104px; min-height: 48px; padding: 9px 8px 7px; border-radius: 10px }
+.tiles .wide { min-width: 328px; padding: 6px 12px; min-height: 30px; border-radius: 10px; background: @control }
+.tiles .space { min-height: 48px; padding: 9px 8px 7px }
+.tiles .on { background: @accent; color: @accent_fg }
 window.hub .large .time { font-size: 30px; font-weight: bold }
 window.hub .empty { min-width: 328px; padding: 14px 12px }
 window.hub .before { border-left: 4px solid @accent }
@@ -109,3 +109,13 @@ window.toast .heading { font-weight: bold }
 .size48 { min-width: 48px; min-height: 48px; border-radius: 12px; font-size: 25px }
 .tint0 { background: #7c5cff } .tint1 { background: #2f7de1 } .tint2 { background: #1f9d6a }
 .tint3 { background: #d9660a } .tint4 { background: #c93f7f } .tint5 { background: #5b6b8c }
+
+/* On the desktop, where they have to be readable on any picture. */
+window.loose { background: transparent; border: none; border-radius: 12px; padding: 0 }
+.loose .small, .loose .wide { background: alpha(@window_bg, 0.86); border: 1px solid @line; min-width: 0 }
+.loose .small { min-width: 88px; max-width: 140px }
+.loose .on { background: @accent }
+.loose .volume { min-width: 260px }
+.loose .large { padding: 10px 22px 12px }
+.loose .large .time { font-size: 46px }
+window.ghost.held { border-radius: 12px; background: alpha(@accent, 0.7) }

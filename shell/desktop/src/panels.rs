@@ -3,8 +3,7 @@
 use crate::icons::Picture;
 use crate::widgets::{views, Host, Inside, Room, Task, View};
 use crate::{Desktop, Do, Info, Spaces, GAP};
-use bw_app::monitors::id_of;
-use bw_app::panels::{self, Edge, On};
+use bw_app::panels::{self, Edge};
 use bw_app::widgets::Kind;
 use bw_app::{Action, Align, Id, Level, Press, Shell, Ui};
 use std::io::Result;
@@ -68,13 +67,8 @@ pub enum Spot {
 /// Where to show panels, on monitors with these ids: the numbers of a panel and of a
 /// monitor. The user always has one, even if none of theirs belongs on these monitors.
 fn spread(panels: &[panels::Panel], ids: &[u32]) -> Vec<(usize, usize)> {
-    let on = |p: &panels::Panel| match &p.monitor {
-        On::Main => vec![0],
-        On::All => (0..ids.len()).collect(),
-        On::Only(name) => ids.iter().position(|id| *id == id_of(name)).into_iter().collect(),
-    };
     let each = panels.iter().enumerate();
-    let shown: Vec<_> = each.flat_map(|(i, p)| on(p).into_iter().map(move |m| (i, m))).collect();
+    let shown: Vec<_> = each.flat_map(|(i, p)| p.monitor.of(ids).into_iter().map(move |m| (i, m))).collect();
     match shown.is_empty() {
         true => (0..panels.len()).map(|i| (i, 0)).collect(),
         false => shown,
@@ -161,6 +155,7 @@ impl Desktop {
             let area = if same { self.panels[i].area } else { Area::default() };
             self.panels[i] = Panel { window, which, monitor, edge, full, hides, held: editing, area, bar, views };
         }
+        self.build_loose()?;
         self.read_sound();
         self.show_time();
         self.show_tasks()?;
@@ -185,6 +180,7 @@ impl Desktop {
         if old.first() != self.work.first() {
             self.place_toasts()?;
         }
+        self.arrange_loose()?;
         self.arrange_hub()
     }
 
@@ -441,6 +437,8 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bw_app::monitors::id_of;
+    use bw_app::panels::On;
 
     #[test]
     fn monitors() {

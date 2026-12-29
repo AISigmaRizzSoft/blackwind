@@ -16,6 +16,8 @@ pub mod abi;
 pub mod keyboard;
 pub mod panels;
 pub mod settings;
+pub mod sound;
+pub mod symbols;
 pub mod themes;
 pub mod titlebar;
 pub mod widgets;

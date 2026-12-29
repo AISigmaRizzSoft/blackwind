@@ -1,0 +1,68 @@
+# Widgets on the desktop: in their places, and put into others by the user.
+session: ../sessions/desktop-widgets.yaml
+steps:
+  - expect-screen: open
+  # They work.
+  - move: [33, 491]
+  - click: left
+  - wait-line: {file: target/volume/@DEFAULT_AUDIO_SINK@, line: "0.40 [MUTED]"}
+  - move: [750, 320]
+  - click: left
+  - move: [800, 100]
+  - expect-screen: used
+  - move: [750, 320]
+  - click: left
+  # The menu of one of them edits it.
+  - move: [750, 320]
+  - click: right
+  - wait-focus: Menu
+  - key: 28
+  - wait-focus: Edit widgets
+  - move: [800, 100]
+  - expect-screen: editing
+  # To the lower right corner. Close to it is exactly there.
+  - move: [740, 330]
+  - press: left
+  - move: [748, 338]
+  - wait-window: Dragged
+  - move: [1585, 606]
+  - expect-screen: moving
+  - release: left
+  - wait-no-window: Dragged
+  - expect-screen: moved
+  # The editor out of the way, by its title.
+  - move: [1100, 110]
+  - press: left
+  - move: [1092, 114]
+  - wait-window: Dragged
+  - move: [880, 120]
+  - expect-screen: moving-editor
+  - release: left
+  - wait-no-window: Dragged
+  # One from the panel.
+  - move: [408, 540]
+  - press: left
+  - move: [500, 300]
+  - wait-window: Dragged
+  - move: [1450, 300]
+  - release: left
+  - wait-no-window: Dragged
+  - expect-screen: off-panel
+  # Back into the editor is gone.
+  - move: [1590, 606]
+  - press: left
+  - move: [1400, 580]
+  - wait-window: Dragged
+  - move: [900, 300]
+  - expect-screen: removing
+  - release: left
+  - wait-no-window: Dragged
+  - expect-screen: removed
+  - key: 1
+  - wait-no-window: Edit widgets
+  - expect-screen: done
+  # A monitor less, and there again. They stay in front of the background.
+  - call: {program: screen, member: arrange, monitors: [{name: DP-1, row: 0, main: false, on: false}, {name: HDMI-A-1, row: 0, main: true, on: true}]}
+  - expect-screen: one-monitor
+  - call: {program: screen, member: arrange, monitors: [{name: DP-1, row: 0, main: true, on: true}, {name: HDMI-A-1, row: 0, main: false, on: true}]}
+  - expect-screen: done

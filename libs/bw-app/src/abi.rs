@@ -5,7 +5,7 @@ use crate::panels::{Edge, On, Panel};
 use crate::settings::{DesktopIcons, SettingsFunctions};
 use crate::themes::ThemeFunctions;
 use crate::titlebar::{Button, TitleBarFunctions, Used};
-use crate::widgets::{Kind, Widget};
+use crate::widgets::{Kind, Placed, Widget, WidgetFunctions};
 use crate::{News, Session, Settings, SystemEvent};
 use bw_abi::{Lent, Outcome, Wired};
 use knight::abi::{Happened, Picture};
@@ -82,11 +82,12 @@ pub struct Functions {
     pub title_bar: TitleBarFunctions,
     pub settings: SettingsFunctions,
     pub themes: ThemeFunctions,
+    pub widgets: WidgetFunctions,
 }
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 18;
+    const MAJOR: u32 = 19;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -119,6 +120,15 @@ pub struct Bar {
     hides: bool,
 }
 
+/// [`Placed`]
+#[stabby::stabby]
+pub struct Pinned {
+    widget: Item,
+    monitor: SString,
+    x: i32,
+    y: i32,
+}
+
 /// [`Settings`]
 #[stabby::stabby]
 pub struct Chosen {
@@ -131,6 +141,8 @@ pub struct Chosen {
     shortcuts: SVec<SString>,
     panels: SVec<Bar>,
     hub: SVec<Item>,
+    loose: SVec<Pinned>,
+    lock: SVec<Pinned>,
     text_size: i64,
     hover_delay: i64,
     hover_margin: i64,
@@ -175,6 +187,18 @@ impl Wired for Widget {
     }
 }
 
+impl Wired for Placed {
+    type Wire = Pinned;
+    type Kept = Placed;
+    type Rust<'a> = &'a Placed;
+    fn give(v: &Placed) -> Pinned {
+        Pinned { widget: Widget::give(&v.widget), monitor: v.monitor.name().into(), x: v.at.0, y: v.at.1 }
+    }
+    fn keep(w: Pinned) -> Placed {
+        Placed { widget: Widget::keep(w.widget), monitor: On::named(&w.monitor), at: (w.x, w.y) }
+    }
+}
+
 impl Wired for Panel {
     type Wire = Bar;
     type Kept = Panel;
@@ -216,6 +240,8 @@ impl Wired for Settings {
                 as u8,
             panels: v.panels.iter().map(Panel::give).collect(),
             hub: v.hub.iter().map(Widget::give).collect(),
+            loose: v.loose.iter().map(Placed::give).collect(),
+            lock: v.lock.iter().map(Placed::give).collect(),
             text_size: v.text_size,
             dark: v.dark,
             kana: v.kana,
@@ -260,6 +286,8 @@ impl Wired for Settings {
             desktop_icons: DesktopIcons::ALL.get(w.desktop_icons as usize).map_or(DesktopIcons::Main, |(i, _)| *i),
             panels: Vec::<Panel>::keep(w.panels),
             hub: Vec::<Widget>::keep(w.hub),
+            loose: Vec::<Placed>::keep(w.loose),
+            lock: Vec::<Placed>::keep(w.lock),
             theme: str::keep(w.theme),
             terminal: str::keep(w.terminal),
             shortcuts: Vec::<String>::keep(w.shortcuts).chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(),

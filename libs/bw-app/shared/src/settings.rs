@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Reads and writes the user's settings, and makes style sheets of them.
 use crate::{panels, themes};
+use interface::panels::MAX_WIDGETS;
 use interface::settings::{
     custom_accent, DesktopIcons, Settings, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES,
 };
+use interface::widgets::{standard_lock, Kind, Placed};
 use std::io::{Error, Result};
 use std::path::{Path, PathBuf};
 use yaml_rust2::{Yaml, YamlLoader};
@@ -52,8 +54,26 @@ fn parse(text: &str) -> Settings {
     let icons = |name: &str| DesktopIcons::ALL.iter().find(|(_, n)| *n == name);
     s.desktop_icons = y["desktop-icons"].as_str().and_then(icons).map_or(s.desktop_icons, |(i, _)| *i);
     s.text_size = y["text-size"].as_i64().filter(|t| TEXT_SIZES.contains(t)).unwrap_or(s.text_size);
+    if let Some(lock) = panels::parse_placed(&y["lock-screen"]) {
+        s.lock = safe_lock(lock);
+    }
     s.theme = y["theme"].as_str().unwrap_or_default().into();
     s
+}
+
+/// Only what may be on the lock screen, and the password exactly once.
+fn safe_lock(mut all: Vec<Placed>) -> Vec<Placed> {
+    let mut passwords = 0;
+    all.retain(|p| {
+        let is_password = p.widget.kind == Kind::Password;
+        passwords += is_password as usize;
+        p.widget.kind.is_safe_locked() && !(is_password && passwords > 1)
+    });
+    if passwords == 0 {
+        all.truncate(MAX_WIDGETS - 1);
+        all.extend(standard_lock().into_iter().filter(|p| p.widget.kind == Kind::Password));
+    }
+    all
 }
 
 /// The part that themes have too.
@@ -80,7 +100,13 @@ pub fn read_look(s: &mut Settings, y: &Yaml) {
             panels::add_hub(&mut s.panels);
         }
     }
-    s.hub = panels::parse_widgets(&y["quick-settings"]).unwrap_or(std::mem::take(&mut s.hub));
+    if let Some(hub) = panels::parse_widgets(&y["quick-settings"], Kind::fits_hub) {
+        s.hub = hub;
+    }
+    if let Some(mut loose) = panels::parse_placed(&y["desktop-widgets"]) {
+        loose.retain(|p| p.widget.kind.fits_desktop());
+        s.loose = loose;
+    }
 }
 
 fn write(s: &Settings) -> String {
@@ -102,6 +128,7 @@ fn write(s: &Settings) -> String {
         desktop_icons,
         wine_driver,
         xdg_apps,
+        lock,
         ..
     } = s;
     let icons = DesktopIcons::ALL.iter().find(|(i, _)| i == desktop_icons).map_or("main", |(_, name)| *name);
@@ -114,20 +141,23 @@ fn write(s: &Settings) -> String {
          hover: {hover}\nhover-delay: {hover_delay}\nhover-margin: {hover_margin}\n\
          lock-after: {lock_after}\nlock-asleep: {lock_asleep}\ntiling: {tiling}\nreopen: {reopen}\nterminal: {}\n\
          shortcuts: {{{}}}\n\
-         wallpaper: {}\ndesktop: [{}]\ndesktop-icons: {icons}\ntheme: {}\n{}",
+         wallpaper: {}\ndesktop: [{}]\ndesktop-icons: {icons}\ntheme: {}\n\
+         lock-screen: {}\n{}",
         quote(accent),
         quote(terminal),
         shortcuts.join(", "),
         quote(wallpaper),
         desktop.join(", "),
         quote(theme),
+        panels::write_placed(lock),
         write_layout(s)
     )
 }
 
-/// The panels and quick settings
+/// The panels, the quick settings, and what is on the desktop
 pub(crate) fn write_layout(s: &Settings) -> String {
-    format!("quick-settings: {}\n{}", panels::write_widgets(&s.hub), panels::write(&s.panels))
+    let (hub, loose) = (panels::write_widgets(&s.hub), panels::write_placed(&s.loose));
+    format!("quick-settings: {hub}\ndesktop-widgets: {loose}\n{}", panels::write(&s.panels))
 }
 
 pub fn load() -> Settings {
@@ -189,7 +219,7 @@ pub(crate) fn folder() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use interface::panels::{Edge, On, Panel};
-    use interface::widgets::{Kind, Widget};
+    use interface::widgets::Widget;
 
     #[test]
     fn files() {
@@ -226,7 +256,11 @@ mod tests {
             Panel { edge: Edge::Top, monitor: On::All, full: true, hides: false, widgets: vec![] },
         ];
         let hub = vec![Widget::from(Kind::Audio).with("microphone"), Kind::Dark.into()];
-        let s = Settings { theme: "My: own".into(), panels, hub, ..s };
+        let place = |widget: Widget, monitor: On| Placed { widget, monitor, at: (0, 1000) };
+        let loose = vec![place(app("a: \"b\""), On::All), place(Kind::Audio.into(), On::Only("a: \"b".into()))];
+        let password = place(Kind::Password.into(), On::Main);
+        let lock = vec![password.clone(), place(Widget::from(Kind::Clock).with("time"), On::All)];
+        let s = Settings { theme: "My: own".into(), panels, hub, loose, lock, ..s };
         assert_eq!(parse(&write(&s)), s);
         assert_eq!(
             parse("text-size: 999\nhover-delay: -1\nhover-margin: 61\nlock-after: 61\naccent: [1]\ndesktop-icons: up\nfuture: 1"),
@@ -246,6 +280,18 @@ mod tests {
         );
         let hub = [Kind::Clock.into(), Kind::Audio.into(), Widget { kind: Kind::Lock, variant: Some(1) }];
         assert_eq!(parse(some).hub, hub);
+        // Nothing on the lock screen that isn't for there, and always the password, once.
+        let lock = |list: &str| parse(&format!("lock-screen: [{list}]")).lock;
+        assert_eq!(lock(""), [standard_lock().remove(1)]);
+        let twice = lock(
+            "{widget: history, at: [0, 0]}, {widget: {app: x}, at: [0, 0]}, {widget: password, at: [-5, 9999]}, \
+                          {widget: password, at: [5, 5]}, {widget: clock}",
+        );
+        assert_eq!(twice, [Placed { at: (0, 1000), ..password }]);
+        let elsewhere = "panels: [{edge: top, parts: [password]}]\nquick-settings: [password, windows]\n\
+                         desktop-widgets: [{widget: password, at: [1, 1]}, {widget: space, at: [1, 1]}]";
+        let s2 = parse(&format!("version: 4\n{elsewhere}"));
+        assert_eq!((s2.panels[0].widgets.len(), s2.hub.len(), s2.loose.len()), (0, 0, 0));
         let old = |parts: &str| {
             let all = parse(&format!("panels: [{{edge: left}}, {{edge: top, parts: [{parts}]}}]")).panels;
             all.into_iter().map(|p| p.widgets.into_iter().map(|w| w.kind).collect::<Vec<_>>()).collect::<Vec<_>>()

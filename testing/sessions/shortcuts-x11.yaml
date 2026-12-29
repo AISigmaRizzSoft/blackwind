@@ -14,7 +14,7 @@ programs:
     env: {KNIGHT_FONTS: testing/fonts}
   x11:
     run: bw-x11
-    args: [":43", /dev/null]
+    args: [":81", /dev/null]
     after: [shell]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts}
@@ -23,7 +23,7 @@ programs:
     run: sh
     args: [-c, "rm -f target/shortcuts-x11; bw-test-shortcuts-x11 target/shortcuts-x11 &"]
     after: [x11]
-    env: {DISPLAY: ":43"}
+    env: {DISPLAY: ":81"}
   other:
     run: bw-test-window
     launcher: Other

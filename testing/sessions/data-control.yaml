@@ -11,11 +11,11 @@ programs:
     grants: [layer]
   x11:
     run: bw-x11
-    args: [":50"]
+    args: [":82"]
     after: [compositor]
     grants: [layer]
   # Has no window, so nothing of this is in use.
   app:
     run: testing/apps/data-control.sh
     after: [wayland, x11]
-    env: {DISPLAY: ":50", WAYLAND_DISPLAY: blackwind-0, LC_ALL: C.UTF-8}
+    env: {DISPLAY: ":82", WAYLAND_DISPLAY: blackwind-0, LC_ALL: C.UTF-8}

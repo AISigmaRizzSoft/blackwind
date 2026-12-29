@@ -43,27 +43,29 @@
 mod editor;
 mod hub;
 mod icons;
+mod loose;
 mod memory;
 mod panels;
 mod questions;
 mod shots;
 mod sound;
-mod symbols;
 mod terminal;
 mod tray;
 mod update;
 mod widgets;
 
 use bw_app::settings::DesktopIcons;
+use bw_app::sound::Slider;
 use bw_app::widgets::{Kind, Widget};
 use bw_app::{
     map, Action, Align, Call, Id, Image, Key, Level, Monitors, News, Session, Settings, Shell, SystemEvent, Ui, Value,
     CAPS_LOCK, NUM_LOCK, SCROLL_LOCK,
 };
 use bwbus::shortcuts::{self, Chord, Wanted};
-use editor::Editor;
+use editor::{Editor, Layout};
 use hub::Hub;
 use icons::{Icons, Picture};
+use loose::Loose;
 use memory::Memory;
 use panels::{Area, Panel, Spot};
 use questions::{Questions, Said};
@@ -75,7 +77,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tray::{Icon, Tray};
 use update::Updates;
-use widgets::{Host, Slider};
+use widgets::Host;
 
 const CSS: &str = include_str!("shell.css");
 /// Space between things and the edge of the screen.
@@ -259,6 +261,8 @@ struct Desktop {
     clear: Vec<Area>,
     editor: Option<Editor>,
     hub: Option<Hub>,
+    /// Widgets on the desktop
+    loose: Vec<Loose>,
     sound: Sound,
     launcher: Option<Launcher>,
     menu: Option<Menu>,
@@ -284,14 +288,6 @@ fn picture(mut handles: Vec<bwos::Handle>, w: u32, h: u32) -> Result<Option<Imag
     let mut pixels = vec![0; w * h];
     memory.copy_out(0, &mut pixels);
     Ok(Image::new(w, h, pixels))
-}
-
-/// The widgets of a panel, by its place in the settings, or those in the quick settings.
-fn widgets_in(s: &mut Settings, host: Host) -> Option<&mut Vec<Widget>> {
-    match host {
-        Host::Panel(i) => s.panels.get_mut(i).map(|p| &mut p.widgets),
-        Host::Hub => Some(&mut s.hub),
-    }
 }
 
 /// A failed call must not take the desktop down, unless the session is over.
@@ -346,6 +342,7 @@ impl Desktop {
             clear: vec![screen],
             editor: None,
             hub: None,
+            loose: vec![],
             sound: Sound::default(),
             launcher: None,
             menu: None,
@@ -465,6 +462,7 @@ impl Desktop {
             if i == self.backgrounds.len() {
                 let window = self.s.open("Desktop", w, h)?;
                 self.backgrounds.push(Background { window, area: Area::default(), wallpaper: None });
+                self.close_loose()?;
             }
             let Background { window, area: old, .. } = self.backgrounds[i];
             if old == area {
@@ -820,10 +818,10 @@ impl Desktop {
                 }
             }),
             Do::Unplace(host, at) => self.save_settings(|s| {
-                if let Some(widgets) = widgets_in(s, host) {
-                    if matches!(widgets.get(at), Some(Widget { kind: Kind::App(_), .. })) {
-                        widgets.remove(at);
-                    }
+                let mut layout = Layout::of(s);
+                if let Some(Widget { kind: Kind::App(_), .. }) = layout.widget(host, at) {
+                    layout.take(host, at);
+                    layout.give(s);
                 }
             }),
             Do::Tile(monitor, tiled) => {
@@ -1310,6 +1308,12 @@ impl Desktop {
             return match self.editor {
                 Some(_) => self.edit_widgets(Host::Hub, action),
                 None => self.hub_action(action),
+            };
+        }
+        if let Some(i) = self.loose.iter().position(|l| l.window == window) {
+            return match self.editor {
+                Some(_) => self.edit_widgets(Host::Desktop(i), action),
+                None => self.loose_action(i, action),
             };
         }
         if let Some(i) = self.backgrounds.iter().position(|b| b.window == window) {

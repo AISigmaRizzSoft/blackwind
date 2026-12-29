@@ -12,7 +12,7 @@ programs:
     env: {KNIGHT_FONTS: testing/fonts}
   x11:
     run: bw-x11
-    args: [":66"]
+    args: [":85"]
     after: [compositor]
     grants: [layer]
   # Copies a text on the first key, then a password on the second, and clears the clipboard a moment later.
@@ -40,4 +40,4 @@ programs:
         tk.bind("<Key>", key)
         tk.mainloop()
     after: [x11, clipboard]
-    env: {DISPLAY: ":66"}
+    env: {DISPLAY: ":85"}
