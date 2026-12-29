@@ -405,8 +405,8 @@ impl Broker {
             let Some(r) = self.runtime.get_mut(name).filter(|_| p.launcher.is_none()) else { continue };
             if r.exit == Some(0) {
                 r.exit = None;
-            } else if r.process.is_some() && !r.ready {
-                // It is at it, but may have looked at something old.
+            } else if r.process.is_some() {
+                // It is at it, or about to end, but may have looked at something old.
                 self.outdated.insert(name.clone());
             }
         }

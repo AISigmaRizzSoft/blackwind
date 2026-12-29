@@ -12,7 +12,9 @@ programs:
     grants: [layer, shell]
     env: {KNIGHT_FONTS: testing/fonts}
   linux-apps:
-    run: bw-linux-apps
+    run: sh
+    # Slow to end, so that some changes come between.
+    args: [-c, "bw-linux-apps; sleep 0.5"]
     after: [shell]
     grants: [apps]
     env:
