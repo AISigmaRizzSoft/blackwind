@@ -3,6 +3,7 @@
 //! remote desktops. The user can take them back at any time, which the compositor tells us.
 use crate::earlier::{object, Globals};
 use crate::{Id, State};
+use bwbus::Bus;
 use std::collections::{BTreeMap, BTreeSet};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::server::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::{self, ZwpKeyboardShortcutsInhibitManagerV1},
@@ -38,11 +39,14 @@ impl State {
     }
 
     /// Tell the compositor which windows want all keys now, and apps whether they get them.
-    pub fn update_keys(&mut self) {
+    pub fn update_keys(&mut self, bus: &mut Bus) {
         if self.keys.inhibitors.is_empty() && self.keys.slots.is_empty() {
             return;
         }
-        let wanted: BTreeSet<u32> = self.keys.inhibitors.iter().filter_map(|i| self.slot_of(i.surface)).collect();
+        let shown: Vec<(Id, u32)> =
+            self.keys.inhibitors.iter().filter_map(|i| Some((i.surface, self.slot_of(i.surface)?))).collect();
+        let allowed = shown.into_iter().filter(|(id, _)| self.may(bus, *id, "keys"));
+        let wanted: BTreeSet<u32> = allowed.map(|(_, slot)| slot).collect();
         let known: BTreeSet<u32> = self.keys.slots.keys().copied().collect();
         for slot in wanted.symmetric_difference(&known) {
             let on = wanted.contains(slot);

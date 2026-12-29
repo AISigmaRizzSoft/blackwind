@@ -3,6 +3,7 @@
 //! know for how long nobody was there. When it locks is up to the user, and
 //! nothing here can turn a monitor off.
 use crate::server::*;
+use bwbus::{Bus, Call, May, Permits};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use x11rb_protocol::protocol::screensaver::*;
@@ -20,12 +21,20 @@ pub struct Use {
     holders: BTreeMap<u32, u32>,
     /// The slots of the windows that do so for them.
     awake: BTreeSet<u32>,
+    /// Whether the user lets them.
+    permits: Permits,
 }
-bw_abi::keep!(struct Use { at, asked, holders, awake });
+bw_abi::keep!(struct Use { at, asked, holders, awake, permits = Permits::default() });
 
 impl Default for Use {
     fn default() -> Use {
-        Use { at: Instant::now(), asked: false, holders: BTreeMap::new(), awake: BTreeSet::new() }
+        Use {
+            at: Instant::now(),
+            asked: false,
+            holders: BTreeMap::new(),
+            awake: BTreeSet::new(),
+            permits: Permits::default(),
+        }
     }
 }
 
@@ -114,11 +123,23 @@ impl Server {
 
     /// Tell the compositor which windows keep the screen from locking. It counts
     /// only while they can be seen.
-    pub fn update_awake(&mut self) {
+    pub fn update_awake(&mut self, bus: &mut Bus) {
         if self.used.holders.is_empty() && self.used.awake.is_empty() {
             return;
         }
-        let for_holder = |id: u32| self.used.holders.keys().any(|h| self.same_app(*h, Self::owner(id)));
+        let mut allowed = vec![];
+        for h in self.used.holders.keys() {
+            let process = self.clients.get(h).map_or(0, |c| c.process);
+            match self.used.permits.may(bus, *h, process, "awake") {
+                Ok(May::Yes) => allowed.push(*h),
+                Ok(_) => {}
+                Err(e) => {
+                    self.sent::<()>(Err(e));
+                    return;
+                }
+            }
+        }
+        let for_holder = |id: u32| allowed.iter().any(|h| self.same_app(*h, Self::owner(id)));
         let tops = self.windows[&ROOT].children.iter().filter(|w| for_holder(**w));
         let shown = |w: &u32| self.windows[w].top.as_ref()?.shown_in();
         let wanted: BTreeSet<u32> = tops.filter_map(shown).collect();
@@ -133,6 +154,10 @@ impl Server {
             }
             self.sent(r.map(drop));
         }
+    }
+
+    pub fn permissions_told(&mut self, call: &Call) -> bool {
+        self.used.permits.told(call)
     }
 
     /// An app is gone.

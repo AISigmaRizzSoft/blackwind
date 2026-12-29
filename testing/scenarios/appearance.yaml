@@ -12,6 +12,7 @@ steps:
   - key: 57
   - key: 15
   - key: 15
+  - key: 15
   # Light
   - key: 57
   - pause: 300

@@ -41,7 +41,7 @@ mod xinput1;
 mod xkb;
 
 use bw_native::{Display, Event};
-use bwbus::{until_session_ends, Bus, Call, HAND_OVER, SYSTEMB};
+use bwbus::{map, until_session_ends, Bus, Call, HAND_OVER, SYSTEMB};
 use bwos::gpu::RenderDevice;
 use bwos::unix::{peer, user, Watch};
 use bwos::{wait, Wait};
@@ -301,7 +301,8 @@ fn run(earlier: Option<Whole>) -> Result<()> {
                 hands_over = Some(call);
                 continue;
             }
-            bus.reply(&call, Err("no methods here".into()))?;
+            let known = server.permissions_told(&call);
+            bus.reply(&call, known.then(|| (map([]), vec![])).ok_or("no methods here".into()))?;
         }
         while let Some(event) = server.display.next_event()? {
             server.happened(event);
@@ -328,7 +329,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         }
         server.draw_tops();
         server.update_hold();
-        server.update_awake();
+        server.update_awake(&mut bus);
         server.give_back();
         server.show_pointer();
         if let Some(e) = server.lost.take() {

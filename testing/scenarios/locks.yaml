@@ -16,6 +16,7 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key: 57
   - pause: 300
   - expect-screen: num

@@ -231,8 +231,9 @@ impl Portal {
         let options = m.argument(1).unwrap_or(Any::Other);
         let Some(id) = self.begin(apps, from, m, &options, None) else { return Ok(()) };
         let choose = options.get("interactive").number() == Some(1);
-        let app = name_of(bus, apps.process(from)?)?;
-        let body = map([("id", id.into()), ("app", app.as_str().into()), ("choose", choose.into())]);
+        // The shell finds out who that is, and what the user has decided about it.
+        let process = i64::from(apps.process(from)?);
+        let body = map([("id", id.into()), ("process", process.into()), ("choose", choose.into())]);
         self.ask(apps, bus, id, SHELL, "screenshot", body)
     }
 

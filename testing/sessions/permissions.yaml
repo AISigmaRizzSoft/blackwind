@@ -1,0 +1,56 @@
+# For permissions.yaml
+version: 1
+programs:
+  compositor:
+    run: sh
+    args:
+      - -c
+      - |
+        # What counts for all apps, and something from a later version that has to stay.
+        mkdir -p "$XDG_CONFIG_HOME/blackwind"
+        cat >"$XDG_CONFIG_HOME/blackwind/permissions.yaml" <<END
+        defaults: {notifications: ask}
+        rules:
+          - {folder: /opt/games, teleport: deny}
+        END
+        exec bw-compositor 1100x800
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  dbus:
+    run: bw-dbus
+    args: [bus]
+  xdg:
+    run: bw-xdg
+    after: [dbus]
+  settings:
+    run: bw-settings
+    launcher: Settings
+    args: [--size, 960x640, --add-ons, none]
+    after: [shell]
+    grants: [layer, permissions]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}
+  asks:
+    run: bw-test-portal
+    args: [bus, "notify=2", "notify=2", "whole=no", "whole=no"]
+    after: [xdg, shell]
+  # The same program, but another app.
+  again:
+    run: bw-test-portal
+    launcher: Zebra
+    args: [bus, wait, "whole=1100x800:27213a", "notify=no"]
+    after: [xdg]
+  # Anybody may look, but not change anything.
+  check:
+    run: sh
+    after: [shell]
+    args:
+      - -c
+      - |
+        rules="$XDG_CONFIG_HOME/blackwind/permissions.yaml"
+        until grep -q 'screenshot: allow' "$rules" && grep -q 'notifications: deny' "$rules"; do sleep 0.1; done
+        grep -q 'teleport: deny' "$rules" || exit 1

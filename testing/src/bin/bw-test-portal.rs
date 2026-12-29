@@ -8,7 +8,7 @@
 //! part. ANSWER is what has to come of it: `no`, or the size and the color of the
 //! pixel in the middle, such as `800x600:ff0000`. `close` asks, and gives up at once.
 //! `wait` waits for a second. `notify` shows a notification instead. ANSWER is then the
-//! action that the user chooses, or else the number that says why it went away. `look`
+//! action that the user chooses, or else the number that says why it went away, or `no` if it is refused. `look`
 //! reads how apps should look, and `changed` waits for what is different:
 //! `files:METHOD:OPTION,...` asks for files, and ANSWER is their paths with a space between
 //! them, below the folder in `TEST_FILES`, or `no`, and then what else was chosen.
@@ -370,7 +370,8 @@ impl App {
             if ["notify", "look", "changed"].contains(&how) || service.is_some() {
                 let got = match how {
                     _ if service.is_some() => self.service(service.unwrap())?,
-                    "notify" => self.notify()?,
+                    // The user may not allow it.
+                    "notify" => self.notify().or_else(|e| if expected == "no" { Ok("no".into()) } else { Err(e) })?,
                     "look" => self.look()?,
                     _ => self.changed()?,
                 };

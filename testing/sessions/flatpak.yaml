@@ -1,0 +1,22 @@
+# For flatpak.yaml. The store is in a folder of its own.
+version: 1
+programs:
+  compositor:
+    run: sh
+    args: [-c, "rm -rf /tmp/bw-test-flatpak && exec bw-compositor 640x400"]
+    essential: true
+  dbus:
+    run: bw-dbus
+    args: [bus]
+    after: [compositor]
+    grants: [apps]
+    # Also for the services that it has started.
+    env: {XDG_DATA_HOME: /tmp/bw-test-flatpak}
+  xdg:
+    run: bw-xdg
+    after: [dbus]
+    restart: true
+    env: {XDG_DATA_HOME: /tmp/bw-test-flatpak}
+  check:
+    run: testing/apps/flatpak.sh
+    after: [xdg]

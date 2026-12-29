@@ -1,0 +1,32 @@
+# A tool without a window reads the clipboard, twice as each app. It gets nothing before the user says so.
+session: ../sessions/permissions-wayland.yaml
+steps:
+  - wait-focus: Permission
+  - pause: 500
+  - move: [400, 420]
+  - expect-screen: asked
+  # This time, which is as long as it goes on.
+  - move: [600, 265]
+  - click: left
+  - wait-line: {file: target/permissions-wayland, line: "1 got a secret"}
+  - wait-line: {file: target/permissions-wayland, line: "2 got a secret"}
+  # Escape is for not now.
+  - wait-focus: Permission
+  - key: 1
+  - wait-line: {file: target/permissions-wayland, line: "3 got nothing"}
+  - wait-line: {file: target/permissions-wayland, line: "4 got nothing"}
+  # The shell crashes, and nobody answers. Then it is there again.
+  - wait-focus: Permission
+  - call: {program: systemb, member: kill, name: shell}
+  - wait-line: {file: target/permissions-wayland, line: "5 got nothing"}
+  - wait-focus: Permission
+  # The same with another version, which begins with what this one knew.
+  - call: {program: systemb, member: update}
+  - pause: 500
+  - wait-focus: Permission
+  - pause: 500
+  # Never, and that counts for all that come after it.
+  - move: [370, 265]
+  - click: left
+  - wait-no-window: Permission
+  - wait-line: {file: target/permissions-wayland, line: "80 got nothing"}

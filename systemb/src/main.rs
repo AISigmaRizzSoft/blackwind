@@ -30,10 +30,18 @@
 //!   of its programs is what another app in the list is, such as one started in a terminal, it's that one. `id` is
 //!   empty for a process that has nothing to do with this session.
 //!
+//! - `may {process, what}`: whether the app that the process belongs to may do something. See `permissions.rs`.
+//!
+//! - `permissions {from}`: what the user has decided about apps, and `tell-permissions`: call the caller's
+//!   `permissions-changed` when that becomes something else.
+//!
 //! - `tell-when-gone {program}`: call the caller's `gone {program}` once that
 //!   one has left the bus. It must be there now.
 //!
 //! A program should answer `hand-over`, see `bwbus::Bus::hand_over`.
+//!
+//! For those with the `permissions` grant, `set-permission` changes them, and `apps` below says for which there could
+//! be rules. The shell may do that too.
 //!
 //! Methods for programs with the `shell` grant:
 //!
@@ -51,12 +59,14 @@
 //! - `end-session`: ask apps to end, and give them a moment for that. Then end everything.
 mod config;
 mod identity;
+mod permissions;
 mod update;
 
 use bwbus::{map, Kind, Message, Value, SYSTEMB};
 use bwos::{wait, Channel, Handle, Process, Received, Wait, MAX_MESSAGE};
 use config::{Program, DEBUGGER};
 use identity::Identity;
+use permissions::Permissions;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Result;
 use std::path::{Path, PathBuf};
@@ -139,6 +149,9 @@ struct Broker {
     update: Option<update::Update>,
     /// Programs that offer apps, and have to do that again.
     outdated: BTreeSet<String>,
+    permissions: Permissions,
+    /// Who wants to know when they change
+    permission_listeners: BTreeSet<String>,
 }
 
 /// Whether the app itself does, and not only something that it has started.
@@ -211,6 +224,8 @@ impl Broker {
             wants_update: false,
             update: None,
             outdated: BTreeSet::new(),
+            permissions: Permissions::new(),
+            permission_listeners: BTreeSet::new(),
         }
     }
 
@@ -303,13 +318,13 @@ impl Broker {
             self.answer(&caller, serial, Err(format!("{callee} disconnected")));
         }
         self.watched.retain(|(_, watcher)| watcher != name);
+        self.permission_listeners.remove(name);
         self.services.iter_mut().filter(|s| s.from.as_deref() == Some(name)).for_each(|s| s.from = None);
         let (told, kept) = std::mem::take(&mut self.watched).into_iter().partition(|(left, _)| left == name);
         self.watched = kept;
         let told: BTreeSet<(String, String)> = told;
         for (_, watcher) in told {
-            let (peer, member, body) = (SYSTEMB.into(), "gone".into(), map([("program", name.into())]));
-            self.send(&watcher, Message { kind: Kind::Call, serial: 0, peer, member, grants: vec![], body }, vec![]);
+            self.tell(&watcher, "gone", map([("program", name.into())]));
         }
     }
 
@@ -408,6 +423,12 @@ impl Broker {
         }
         self.pending.push((from.to_string(), m.serial, to.clone()));
         self.send_bytes(&to, bytes, handles);
+    }
+
+    /// Call a program without waiting for what it says.
+    fn tell(&mut self, to: &str, member: &str, body: Value) {
+        let (peer, member) = (SYSTEMB.into(), member.into());
+        self.send(to, Message { kind: Kind::Call, serial: 0, peer, member, grants: vec![], body }, vec![]);
     }
 
     fn has_grant(&self, name: &str, grant: &str) -> bool {
@@ -532,9 +553,7 @@ impl Broker {
         let over: Vec<_> = over.collect();
         self.services.retain_mut(|s| s.process.is_there());
         for (from, id, code) in over {
-            let (peer, member) = (SYSTEMB.into(), "service-ended".into());
-            let body = map([("id", (&*id).into()), ("code", (code as i64).into())]);
-            self.send(&from, Message { kind: Kind::Call, serial: 0, peer, member, grants: vec![], body }, vec![]);
+            self.tell(&from, "service-ended", map([("id", (&*id).into()), ("code", (code as i64).into())]));
         }
     }
 
@@ -582,6 +601,16 @@ impl Broker {
                 let Identity { id, name, program } = self.who_is(process.ok_or("process is missing")?);
                 Ok(map([("id", (&*id).into()), ("name", (&*name).into()), ("program", (&*program).into())]))
             }
+            "may" => self.may(body),
+            "permissions" => self.permissions(body),
+            "tell-permissions" => {
+                self.permission_listeners.insert(from.into());
+                Ok(map([]))
+            }
+            "set-permission" if ["permissions", "shell", "debug"].iter().any(|g| self.has_grant(from, g)) => {
+                self.set_permission(body)
+            }
+            "set-permission" => Err("needs the permissions grant".into()),
             "programs" if self.peers[from].grants.iter().any(|g| g == "debug") => Ok(Value::Map(
                 self.runtime
                     .iter()
@@ -615,7 +644,7 @@ impl Broker {
             "update" | "is-outdated" if self.has_grant(from, "debug") => self.serve_update(member),
             "apps" | "start-app" | "run-command" | "find-apps" | "running-apps" | "end-session" | "update"
             | "is-outdated"
-                if !self.has_grant(from, "shell") =>
+                if !(self.has_grant(from, "shell") || member == "apps" && self.has_grant(from, "permissions")) =>
             {
                 Err("needs the shell grant".into())
             }

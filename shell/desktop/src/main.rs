@@ -20,6 +20,12 @@
 //!   `chosen`, `dismissed` or `expired`. If the user chooses something, the newest
 //!   window of `app` comes to the front, if that is given.
 //! - `close-notification {id}`
+//! - `ask-permission {id, process, what}`: ask the user whether the app of this process may do something that
+//!   systemb's `may` says to ask about. `id` is a number of the caller's choice, which is told what came of it:
+//!   `permission-answer {id, allow}`. With `clipboard`, `keys`, `awake` and `notifications` as `what`.
+//! - `screenshot {id, process, choose}`: a picture of the screen for the app of this process, if the user allows it.
+//!   With `choose`, they choose the part. Then comes `screenshot-done {id, path}`, without a path if there is none.
+//!   `forget-screenshot {id}` when it isn't wanted any more.
 //! - `tray-set {id, title, attention, icon, width, height}`: show an icon in the
 //!   tray, or change it. `id` is a number of the caller's choice. `icon` is the
 //!   path of a PNG file. Or else shared memory comes along, with the pixels as
@@ -38,6 +44,7 @@ mod editor;
 mod icons;
 mod memory;
 mod panels;
+mod questions;
 mod shots;
 mod terminal;
 mod tray;
@@ -53,6 +60,7 @@ use editor::Editor;
 use icons::{Icons, Picture};
 use memory::Memory;
 use panels::{Area, Panel, Spot};
+use questions::{Questions, Said};
 use shots::Shots;
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Result};
@@ -250,6 +258,7 @@ struct Desktop {
     toasts: Vec<Toast>,
     tray: Tray,
     shots: Shots,
+    questions: Questions,
     memory: Memory,
     updates: Updates,
 }
@@ -390,6 +399,7 @@ impl Desktop {
             toasts: vec![],
             tray: Tray::default(),
             shots: Shots::default(),
+            questions: Questions::default(),
             memory,
             updates: Updates::default(),
         };
@@ -1174,7 +1184,7 @@ impl Desktop {
             "notify" | "close-notification" | "settings-changed" | "tell-settings" | "apps-changed" => Ok(map([])),
             "tray-set" => tray::check(&call.body).map(|_| map([])),
             "updated" if call.from != "systemb" => Err("only systemb knows that".into()),
-            "updated" | "tray-remove" | "tray-menu" | "gone" => Ok(map([])),
+            "updated" | "tray-remove" | "tray-menu" | "gone" | "ask-permission" => Ok(map([])),
             "screenshot" if call.body.get("id").and_then(Value::int).is_none() => Err("id must be a number".into()),
             "screenshot" | "forget-screenshot" => Ok(map([])),
             m => Err(format!("shell has no method {m}")),
@@ -1204,6 +1214,7 @@ impl Desktop {
                 let left = text(&call.body, "program");
                 self.tray_remove(|i| i.owner == left)?;
                 self.listeners.retain(|l| *l != left);
+                self.forget_questions(&left)?;
                 self.forget_shot(|s| s.0 == left)
             }
             "screenshot" if good => {
@@ -1213,7 +1224,12 @@ impl Desktop {
                 };
                 // So that it goes away when the program does.
                 soft(self.s.call("systemb", "tell-when-gone", map([("program", call.from.as_str().into())])))?;
-                self.ask_for_shot(key.expect("it was checked"), &app, flag(&call.body, "choose"))
+                let process = call.body.get("process").and_then(Value::int);
+                self.ask_for_shot(key.expect("it was checked"), app, process, flag(&call.body, "choose"))
+            }
+            "ask-permission" => {
+                soft(self.s.call("systemb", "tell-when-gone", map([("program", call.from.as_str().into())])))?;
+                self.ask_permission(call.from, &call.body)
             }
             "forget-screenshot" => self.forget_shot(|s| key.as_ref() == Some(s)),
             "updated" if good => self.updated(&call.body),
@@ -1272,6 +1288,9 @@ impl Desktop {
         }
         if self.shots.window() == Some(window) {
             return self.shot_action(action);
+        }
+        if self.questions.window() == Some(window) {
+            return self.question_action(action);
         }
         if let Some(panel) = self.panel_of(window) {
             return match self.editor {
@@ -1423,6 +1442,8 @@ impl Desktop {
             self.editor_key(key)?;
         } else if self.shots.window() == Some(window) {
             self.shot_key(key)?;
+        } else if self.questions.window() == Some(window) {
+            self.question_key(key)?;
         }
         Ok(())
     }
@@ -1478,7 +1499,9 @@ impl Desktop {
                     } else if self.editor.as_ref().is_some_and(|e| e.window == w) {
                         self.close_editor()?;
                     } else if self.shots.window() == Some(w) {
-                        self.end_shot(false)?;
+                        self.end_shot(Said::No)?;
+                    } else if self.questions.window() == Some(w) {
+                        self.end_question(Said::No)?;
                     }
                 }
                 News::System(e) => self.system(e)?,

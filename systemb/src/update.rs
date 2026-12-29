@@ -47,6 +47,7 @@ impl Keep for Broker {
             ("pending", self.pending.write(out)),
             ("watched", self.watched.write(out)),
             ("serial", self.serial.write(out)),
+            ("permission-listeners", self.permission_listeners.write(out)),
         ];
         State::Map(all.into_iter().map(of).collect())
     }
@@ -64,6 +65,9 @@ impl Keep for Broker {
         // Older versions had none.
         if state.get("services").is_some() {
             b.services = get(state, "services", from)?;
+        }
+        if state.get("permission-listeners").is_some() {
+            b.permission_listeners = get(state, "permission-listeners", from)?;
         }
         b.pending = get(state, "pending", from)?;
         b.watched = get(state, "watched", from)?;

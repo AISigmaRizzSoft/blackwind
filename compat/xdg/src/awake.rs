@@ -62,6 +62,11 @@ pub fn is_ours(path: &str) -> bool {
     PATHS.contains(&path)
 }
 
+/// Whether a request to the portal is about the screen. It could also be about logging out.
+pub fn is_about_screen(m: &Message) -> bool {
+    m.argument(1).as_ref().and_then(Any::number).unwrap_or(0) & IDLE != 0
+}
+
 impl Awake {
     pub fn call(&mut self, apps: &mut Apps, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
         let w = Writer::default;
@@ -91,8 +96,7 @@ impl Awake {
 
     /// The portal has given an app this path for its request. The inner error is a refusal.
     pub fn request(&mut self, bus: &mut Bus, from: u32, path: &str, m: &Message) -> Result<Answer> {
-        let flags = m.argument(1).as_ref().and_then(Any::number).unwrap_or(0);
-        self.begin(bus, from, path.into(), flags & IDLE != 0)
+        self.begin(bus, from, path.into(), is_about_screen(m))
     }
 
     /// Apps have other ways to ask, which they only try if this one fails. So don't promise what we can't do, as in a

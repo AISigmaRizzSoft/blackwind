@@ -16,6 +16,7 @@ steps:
   # Light style, over the last tab.
   - key: 15
   - key: 15
+  - key: 15
   - key: 57
   - expect-screen: light
   # The accent colors are one stop. Right: blue.
@@ -43,8 +44,10 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key-up: 42
   - key: 57
+  - key: 15
   - key: 15
   - key: 15
   - key: 15
@@ -154,13 +157,13 @@ steps:
   - release: left
   - expect-screen: small
   # The last page: front ends for other apps, and the driver for Wine.
-  - move: [510, 89]
+  - move: [135, 127]
   - click: left
   - pause: 200
   - expect-screen: integration
-  - move: [538, 263]
+  - move: [538, 301]
   - click: left
-  - move: [538, 362]
+  - move: [538, 400]
   - click: left
   - expect-screen: integrated
   # Back where it was: each page scrolls on its own.
@@ -176,7 +179,7 @@ steps:
   - move: [595, 273]
   - release: left
   - expect-screen: bar-dragged
-  - move: [595, 130]
+  - move: [595, 168]
   - click: left
   - expect-screen: bar-clicked
   # Its corner, from just outside. It doesn't get too small for what is in it.

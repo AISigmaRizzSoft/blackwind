@@ -5,13 +5,14 @@
 //!
 //! With `--add-ons`, exactly these count as installed. Both are for tests.
 mod monitors;
+mod permissions;
 mod wallpaper;
 
 use bw_app::settings::{
     add_on, custom_accent, DesktopIcons, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES,
 };
 use bw_app::{map, themes, Action, Align, App, Id, News, Origin, Press, Settings, SystemEvent, Ui};
-use std::io::{Error, Result};
+use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
 
 const CSS: &str = "
@@ -46,6 +47,14 @@ const CSS: &str = "
 .pictures button .short { margin: 0 8px }
 .new-row { min-height: 4px; border-radius: 2px; background: @accent }
 .moves { padding: 9px 0 }
+.choices button:checked { background: @accent; color: @accent_fg }
+.card > .rules { padding: 0 }
+.rules > box { padding: 9px 0; border-top: 1px solid @line }
+.rules > box:first-child { border-top: none }
+.rules > .inside { padding: 0 0 9px 18px; border-top: none }
+.inside > box { padding: 4px 0 }
+.found { padding: 9px 0 }
+.none { margin: 9px 0 }
 .experimental { color: @warning; font-weight: bold }
 ";
 
@@ -155,6 +164,7 @@ struct Window {
     reopen: Id,
     terminal: Id,
     wallpaper: wallpaper::Card,
+    permissions: permissions::Card,
     /// In the order of [`DesktopIcons::ALL`].
     icons: Vec<Id>,
     /// Holds a button for each theme.
@@ -221,7 +231,7 @@ fn card(ui: &mut Ui, page: Id, title: &str) -> Id {
     card
 }
 
-const PAGE_NAMES: [&str; 6] = ["Displays", "Input", "Windows", "Session", "Appearance", "Integration"];
+const PAGE_NAMES: [&str; 7] = ["Displays", "Input", "Windows", "Session", "Appearance", "Permissions", "Integration"];
 
 /// Each scrolls on its own. The first is the one to be seen.
 fn page(ui: &mut Ui, pages: &mut Vec<Id>, title: &str) -> Id {
@@ -422,6 +432,9 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, has: &dyn Fn(&str) -> bool) -
     line(ui, theme, "Save the current look", "Colors, panels, wallpaper and style sheet", saving);
     ui.set_label(name, "Name of the theme");
 
+    let allowed = page(ui, &mut pages, "Permissions");
+    let permissions = permissions::Card::new(ui, allowed);
+
     let integration = page(ui, &mut pages, "Integration");
     let other = card(ui, integration, "Other apps");
     let is_here = has("front-ends");
@@ -491,6 +504,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, has: &dyn Fn(&str) -> bool) -
         reopen,
         terminal,
         wallpaper,
+        permissions,
         icons,
         list,
         themes: vec![],
@@ -565,6 +579,15 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     w.picker.show(ui, &s.accent);
 }
 
+/// Show what went wrong, if anything did.
+fn say(app: &mut App, status: Id, result: std::result::Result<(), String>) {
+    app.ui().set_visible(status, result.is_err());
+    if let Err(why) = result {
+        app.ui().set_text(status, &why);
+        app.reveal(status);
+    }
+}
+
 fn main() -> std::io::Result<()> {
     bwbus::until_session_ends(run())
 }
@@ -587,6 +610,13 @@ fn run() -> std::io::Result<()> {
     let mut app = App::new("Settings", CSS, size.0, size.1)?;
     let mut w = build(app.ui(), load_custom_accents(), &has);
     list_themes(app.ui(), &mut w);
+    // An older systemb has nothing to tell.
+    if let Err(e) = app.session.call("systemb", "tell-permissions", map([])) {
+        if e.kind() != ErrorKind::Other {
+            return Err(e);
+        }
+    }
+    w.permissions.refresh(&mut app)?;
     let settings = app.session.settings().clone();
     show(app.ui(), &w, &settings);
     w.monitors.refresh(&mut app);
@@ -606,9 +636,16 @@ fn run() -> std::io::Result<()> {
             News::Call(call) => {
                 let is_answer = call.from == wallpaper::FILES && call.member == "files-chosen";
                 let why = || "settings has no such method".to_string();
-                app.session.reply(&call, is_answer.then(|| map([])).ok_or_else(why))?;
+                let known = is_answer || call.from == "systemb" && call.member == "permissions-changed";
+                app.session.reply(&call, known.then(|| map([])).ok_or_else(why))?;
+                if call.from == "systemb" && call.member == "permissions-changed" {
+                    w.permissions.refresh(&mut app)?;
+                }
                 if is_answer {
-                    w.wallpaper.chosen(&mut app, &call.body)?;
+                    match w.permissions.chosen(&mut app, &call.body)? {
+                        Some(result) => say(&mut app, w.status, result),
+                        None => w.wallpaper.chosen(&mut app, &call.body)?,
+                    }
                 }
                 continue;
             }
@@ -625,11 +662,11 @@ fn run() -> std::io::Result<()> {
         let mut s = old.clone();
         let mut status = None;
         if let Some(result) = w.monitors.action(&mut app, &action) {
-            app.ui().set_visible(w.status, result.is_err());
-            if let Err(why) = result {
-                app.ui().set_text(w.status, &why);
-                app.reveal(w.status);
-            }
+            say(&mut app, w.status, result);
+            continue;
+        }
+        if let Some(result) = w.permissions.action(&mut app, &action)? {
+            say(&mut app, w.status, result);
             continue;
         }
         if picture.is_none() {

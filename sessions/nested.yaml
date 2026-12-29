@@ -49,7 +49,7 @@ programs:
     run: bw-settings
     launcher: Settings
     after: [compositor]
-    grants: [layer]
+    grants: [layer, permissions]
   # The rest is for apps that aren't made for BlackWind, and optional.
   wayland:
     run: bw-wayland

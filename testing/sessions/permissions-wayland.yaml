@@ -1,0 +1,25 @@
+# For permissions-wayland.yaml
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x500"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [shell]
+    grants: [layer]
+  tool:
+    # Not one that updates wait for.
+    run: sh
+    args: [-c, "rm -f target/permissions-wayland; bw-test-paste-wayland target/permissions-wayland 40 &"]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}

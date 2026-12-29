@@ -3,6 +3,7 @@
 //! only while the user can see the window, which is up to the compositor.
 use crate::earlier::Globals;
 use crate::{Id, State};
+use bwbus::Bus;
 use std::collections::BTreeSet;
 use wayland_protocols::wp::idle_inhibit::zv1::server::{
     zwp_idle_inhibit_manager_v1::{self, ZwpIdleInhibitManagerV1},
@@ -31,8 +32,11 @@ impl State {
     }
 
     /// Tell the compositor which windows keep the screen from locking now.
-    pub fn update_awake(&mut self) {
-        let wanted: BTreeSet<u32> = self.awake.surfaces.iter().filter_map(|id| self.window_showing(*id)).collect();
+    pub fn update_awake(&mut self, bus: &mut Bus) {
+        let surfaces: Vec<(Id, u32)> =
+            self.awake.surfaces.iter().filter_map(|id| Some((*id, self.window_showing(*id)?))).collect();
+        let allowed = surfaces.into_iter().filter(|(id, _)| self.may(bus, *id, "awake"));
+        let wanted: BTreeSet<u32> = allowed.map(|(_, slot)| slot).collect();
         let changed: Vec<u32> = wanted.symmetric_difference(&self.awake.slots).copied().collect();
         for slot in changed {
             let on = wanted.contains(&slot);

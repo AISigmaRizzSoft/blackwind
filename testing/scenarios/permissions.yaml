@@ -1,0 +1,75 @@
+# The user is asked what an app may do, and decides it for good. Settings can change that.
+session: ../sessions/permissions.yaml
+steps:
+  - wait-focus: Permission
+  - pause: 500
+  # The keyboard doesn't say yes by accident.
+  - key: 28
+  - move: [550, 700]
+  - expect-screen: asked
+  # Always. So the second one comes without a question.
+  - move: [637, 415]
+  - click: left
+  - wait-no-window: Permission
+  - wait-window: Notification
+  - pause: 300
+  - move: [1060, 35]
+  - click: left
+  - pause: 500
+  - wait-window: Notification
+  - pause: 300
+  - click: left
+  - wait-focus: Screenshot
+  - pause: 500
+  - expect-screen: picture
+  # Never. The next time it isn't even asked.
+  - move: [500, 621]
+  - click: left
+  - wait-program: {name: asks, state: exited, code: 0}
+  - key: 125
+  - wait-focus: Launcher
+  - key: 31
+  - key: 18
+  - key: 28
+  - wait-focus: Settings
+  - pause: 500
+  - move: [598, 124]
+  - click: left
+  - pause: 300
+  - expect-screen: settings
+  - move: [500, 600]
+  - scroll: [0, 40]
+  - pause: 500
+  - expect-screen: rules
+  # A new one, for an app that the user can start. "ze"
+  - move: [600, 600]
+  - click: left
+  - key: 44
+  - key: 18
+  - pause: 300
+  - expect-screen: found
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 57
+  - pause: 300
+  - expect-screen: added
+  - move: [823, 563]
+  - click: left
+  - pause: 300
+  - scroll: [0, 6]
+  - pause: 300
+  - expect-screen: allowed
+  - move: [957, 479]
+  - click: left
+  - wait-program: {name: check, state: exited, code: 0}
+  - move: [1005, 80]
+  - click: left
+  - wait-no-window: Settings
+  # It gets its picture, and nothing asks. "ze"
+  - key: 125
+  - wait-focus: Launcher
+  - key: 44
+  - key: 18
+  - key: 28
+  - wait-program: {name: again, state: exited, code: 0}

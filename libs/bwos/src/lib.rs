@@ -11,7 +11,7 @@
 //! - [`Pipe`]: a stream of bytes, whose ends can be sent as handles.
 //! - [`Process`]: a started program.
 //! - [`App`]: a started app, with everything that it starts.
-//! - [`starters_of`], [`program_of`]: where a process comes from.
+//! - [`starters_of`], [`program_of`], [`guest_of`], [`package_of`]: where a process comes from.
 //! - [`Library`]: functions from a shared library of ours.
 //! - [`wait`]: sleep until any [`Source`] is ready.
 //! - [`Naps`]: whether the computer was asleep.
@@ -41,7 +41,7 @@ pub mod successor;
 #[cfg(target_os = "linux")]
 pub mod unix;
 #[cfg(target_os = "linux")]
-pub use unix::{program_of, starters_of};
+pub use unix::{guest_of, package_of, program_of, starters_of};
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("bwos has no implementation for this platform yet");

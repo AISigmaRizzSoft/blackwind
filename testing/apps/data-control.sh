@@ -10,6 +10,9 @@ expect() {
     echo "$* got '$got' instead of '$want'"
     exit 1
 }
+# There is no shell that could ask the user.
+mkdir -p "$XDG_CONFIG_HOME/blackwind"
+echo 'defaults: {clipboard: allow}' >"$XDG_CONFIG_HOME/blackwind/permissions.yaml"
 printf 'schön €' | waycopy || exit 1
 want='schön €'
 expect waypaste

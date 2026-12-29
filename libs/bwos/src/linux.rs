@@ -629,6 +629,12 @@ fn keep(app: libc::pid_t, to: RawFd) -> ! {
     }
 }
 
+/// The folder for what the user has set. It may not exist yet.
+pub fn settings_folder() -> Option<PathBuf> {
+    let folder = variable("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| Some(home_folder()?.join(".config")))?;
+    Some(folder.join("blackwind"))
+}
+
 /// A folder for what programs remember by themselves. Only the user can read it.
 pub fn state_folder() -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

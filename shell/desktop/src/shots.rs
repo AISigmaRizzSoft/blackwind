@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! Pictures of the screen for other programs. The user is asked every time, and
-//! sees what the program would get. The picture is from before the question, so
+//! Pictures of the screen for other programs. Unless the user has decided about the
+//! app before, they are asked and see what it would get. The picture is from before the question, so
 //! the question isn't on it, and what shows can't change until the answer.
 use crate::panels::Area;
-use crate::{number, soft, Desktop, GAP};
-use bw_app::{map, Action, Align, Id, Image, Key, Level, Shell};
+use crate::questions::{readable, Buttons, Said, Subject};
+use crate::{number, soft, Desktop};
+use bw_app::{map, Action, Align, Id, Image, Key};
 use bwos::{Access, SharedMemory};
 use std::collections::VecDeque;
 use std::io::{BufWriter, Error, Result};
@@ -14,8 +15,6 @@ use std::time::{Duration, Instant};
 
 /// The preview is at most this large.
 const PREVIEW: (i32, i32) = (720, 400);
-/// The user has to have seen the question to say yes.
-const TOO_FAST: Duration = Duration::from_millis(400);
 /// In pixels of the preview. Anything less was a click.
 const MIN_DRAG: f32 = 6.0;
 /// Programs get a file. Older ones are deleted, in case they didn't do that.
@@ -29,6 +28,8 @@ type Asker = (String, i64);
 struct Shot {
     window: u32,
     asker: Asker,
+    /// The app and what is known about it. Not if an older program asked.
+    subject: Option<Subject>,
     whole: Image,
     small: Image,
     /// How many pixels are one of the preview.
@@ -43,8 +44,7 @@ struct Shot {
     start: (f32, f32),
     dragged: bool,
     all: Id,
-    deny: Id,
-    allow: Id,
+    buttons: Buttons,
     since: Instant,
 }
 
@@ -111,12 +111,27 @@ fn save((w, h, bytes): (u32, u32, Vec<u8>), path: PathBuf) -> Result<PathBuf> {
 }
 
 impl Desktop {
-    /// Ask the user whether this program can have a picture.
-    pub fn ask_for_shot(&mut self, asker: Asker, app: &str, choose: bool) -> Result<()> {
-        if self.shots.open.is_some() {
+    /// Ask the user whether this app can have a picture, unless they have said so before. `process` is one of its own.
+    pub fn ask_for_shot(&mut self, asker: Asker, app: String, process: Option<i64>, choose: bool) -> Result<()> {
+        let subject = match process {
+            Some(process) => match self.may(process, "screenshot")? {
+                Some(s) if s.answer != "deny" => Some(s),
+                _ => return self.tell_asker(&asker, None),
+            },
+            None => None,
+        };
+        let allowed = subject.as_ref().is_some_and(|s| s.answer == "allow");
+        if allowed && !choose {
+            return match soft(self.take_shot())? {
+                Some(whole) => self.save_shot(asker, &whole, None),
+                None => self.tell_asker(&asker, None),
+            };
+        }
+        if self.shots.open.is_some() || self.questions.window().is_some() {
             // One question at a time.
             return self.tell_asker(&asker, None);
         }
+        let app = readable(subject.as_ref().map_or(&app, |s| &s.name));
         let Some(whole) = soft(self.take_shot())? else { return self.tell_asker(&asker, None) };
         let (w, h) = (whole.width() as i32, whole.height() as i32);
         let room = self.clear[0];
@@ -131,14 +146,15 @@ impl Desktop {
         let page = ui.column(12.0);
         ui.set_expand(page, true, true);
         ui.add(ui.root(), page);
-        // Whatever they call themselves, the question has to stay readable.
-        let app: String = app.chars().filter(|c| !c.is_control()).take(40).collect();
-        let title = ui.text(&format!("Give {app} a picture of the screen?"));
+        let title = ui.text(&match allowed {
+            true => format!("Which part of the screen should {app} get?"),
+            false => format!("Give {app} a picture of the screen?"),
+        });
         ui.set_class(title, "title", true);
         ui.add(page, title);
         let about = ui.text(match choose {
             true => "Drag over the part that it should get, or click a monitor.",
-            false => "This is what it gets, once.",
+            false => "This is what it gets.",
         });
         ui.set_class(about, "dim", true);
         ui.add(page, about);
@@ -155,14 +171,11 @@ impl Desktop {
         let gap = ui.row(0.0);
         ui.set_expand(gap, true, false);
         ui.add(end, gap);
-        let deny = ui.button("Don't allow");
-        ui.add(end, deny);
-        let allow = ui.button("Allow");
-        ui.set_class(allow, "suggested", true);
-        ui.add(end, allow);
+        let buttons = Buttons::new(ui, end, !allowed && subject.as_ref().is_some_and(Subject::can_be_kept));
         self.shots.open = Some(Shot {
             window,
             asker,
+            subject,
             whole,
             small,
             scale,
@@ -172,18 +185,11 @@ impl Desktop {
             start: (0.0, 0.0),
             dragged: false,
             all,
-            deny,
-            allow,
+            buttons,
             since: Instant::now(),
         });
         self.show_part();
-        // Nothing has the keyboard's focus: whatever the user is typing must not say yes.
-        let ui = self.s.ui(window);
-        ui.focus(None);
-        let (_, (w, h)) = ui.wanted_size();
-        self.s.resize(window, w as u32, h as u32)?;
-        let (x, y) = (room.x + (room.w - w as i32) / 2, (room.y + (room.h - h as i32) / 2).max(room.y + GAP));
-        self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true, hides: 0, held: false })
+        self.place_question(window)
     }
 
     fn take_shot(&mut self) -> Result<Image> {
@@ -227,9 +233,9 @@ impl Desktop {
             (one(x - r.x, w), one(y - r.y, h))
         };
         match action {
-            Action::Clicked(id) if id == s.deny => return self.end_shot(false),
-            Action::Clicked(id) if id == s.allow => {
-                return if s.since.elapsed() < TOO_FAST { Ok(()) } else { self.end_shot(true) };
+            Action::Clicked(id) if s.buttons.said(id, s.since).is_some() => {
+                let said = s.buttons.said(id, s.since).unwrap_or(Said::No);
+                return self.end_shot(said);
             }
             Action::Clicked(id) if id == s.all => s.part = None,
             Action::Clicked(id) if id == s.view && s.choose && !s.dragged => {
@@ -259,7 +265,7 @@ impl Desktop {
 
     pub fn shot_key(&mut self, key: Key) -> Result<()> {
         if key == Key::Escape {
-            self.end_shot(false)
+            self.end_shot(Said::No)
         } else {
             Ok(())
         }
@@ -268,24 +274,32 @@ impl Desktop {
     /// The program doesn't want it any more.
     pub fn forget_shot(&mut self, gone: impl Fn(&Asker) -> bool) -> Result<()> {
         match self.shots.open.take_if(|s| gone(&s.asker)) {
-            Some(s) => self.s.close(s.window),
-            None => Ok(()),
+            Some(s) => self.s.close(s.window)?,
+            None => return Ok(()),
         }
+        self.next_question()
     }
 
-    pub fn end_shot(&mut self, allowed: bool) -> Result<()> {
+    pub fn end_shot(&mut self, said: Said) -> Result<()> {
         let Some(s) = self.shots.open.take() else { return Ok(()) };
         self.s.close(s.window)?;
-        let folder = match allowed {
-            true => soft(bwos::private_folder())?,
-            false => None,
-        };
-        let Some(folder) = folder else { return self.tell_asker(&s.asker, None) };
+        if let Some(subject) = &s.subject {
+            self.keep_answer(subject, said)?;
+        }
+        match said.allows() {
+            true => self.save_shot(s.asker, &s.whole, s.part)?,
+            false => self.tell_asker(&s.asker, None)?,
+        }
+        self.next_question()
+    }
+
+    fn save_shot(&mut self, asker: Asker, whole: &Image, part: Option<Area>) -> Result<()> {
+        let Some(folder) = soft(bwos::private_folder())? else { return self.tell_asker(&asker, None) };
         self.shots.count += 1;
         let path = folder.join(format!("screenshot-{}-{}.png", std::process::id(), self.shots.count));
-        let picture = cut(&s.whole, s.part);
+        let picture = cut(whole, part);
         // Large ones take a moment, and nothing else should wait for that.
-        self.shots.saving.push((s.asker, std::thread::spawn(move || save(picture, path))));
+        self.shots.saving.push((asker, std::thread::spawn(move || save(picture, path))));
         Ok(())
     }
 

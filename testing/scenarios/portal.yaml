@@ -17,7 +17,7 @@ steps:
   - pause: 1500
   - move: [700, 540]
   - expect-screen: whole
-  - move: [985, 480]
+  - move: [882, 480]
   - click: left
   - pause: 1500
   - move: [700, 540]

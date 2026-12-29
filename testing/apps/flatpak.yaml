@@ -1,0 +1,19 @@
+# What the user decides about a Flatpak is also in Flatpak's own store, and goes from there with the rule. Needs
+# flatpak and xdg-permission-store.
+session: ../sessions/flatpak.yaml
+steps:
+  # What was there before is in the store by then.
+  - pause: 2500
+  - call: {program: systemb, member: set-permission, kind: package, of: org.example.App, what: screenshot, answer: allow}
+  - call: {program: systemb, member: set-permission, kind: package, of: org.example.App, what: awake, answer: deny}
+  # Flatpak knows nothing of this, and nothing of apps that aren't Flatpaks.
+  - call: {program: systemb, member: set-permission, kind: package, of: org.example.App, what: clipboard, answer: deny}
+  - call: {program: systemb, member: set-permission, kind: app, of: org.example.Other, what: screenshot, answer: deny}
+  - pause: 1500
+  - call: {program: systemb, member: set-permission, kind: package, of: org.example.App, what: screenshot, answer: deny}
+  - pause: 1500
+  # Another one goes on with it.
+  - call: {program: systemb, member: kill, name: xdg}
+  - pause: 1500
+  - call: {program: systemb, member: set-permission, kind: package, of: org.example.App, remove: true}
+  - wait-program: {name: check, state: exited, code: 0}

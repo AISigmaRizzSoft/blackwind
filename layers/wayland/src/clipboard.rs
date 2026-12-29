@@ -98,7 +98,7 @@ pub const GLOBALS: Globals = &[
     ("zwp_primary_selection_device_manager_v1", |d, _| {
         d.create_global::<State, ZwpPrimarySelectionDeviceManagerV1, ()>(1, ())
     }),
-    // Open to every app, as on other desktops that have it.
+    // Every app sees what kinds of things there are, but has to be allowed to read them.
     ("ext_data_control_manager_v1", |d, _| d.create_global::<State, ExtDataControlManagerV1, ()>(1, ())),
 ];
 
@@ -252,7 +252,7 @@ impl State {
         }
     }
 
-    fn receive(&mut self, offer: u32, format: &str, to: OwnedFd) {
+    pub fn receive(&mut self, offer: u32, format: &str, to: OwnedFd) {
         let r = self.compositor.paste(offer, format, &to.into());
         self.sent(r);
     }
@@ -730,7 +730,7 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for State {
 impl Dispatch<ExtDataControlOfferV1, u32> for State {
     fn request(
         state: &mut Self,
-        _: &Client,
+        client: &Client,
         _: &ExtDataControlOfferV1,
         request: control_offer::Request,
         offer: &u32,
@@ -738,7 +738,7 @@ impl Dispatch<ExtDataControlOfferV1, u32> for State {
         _: &mut DataInit<'_, Self>,
     ) {
         if let control_offer::Request::Receive { mime_type, fd } = request {
-            state.receive(*offer, &mime_type, fd);
+            state.receive_unseen(client, *offer, mime_type, fd);
         }
     }
 }

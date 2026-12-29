@@ -22,6 +22,7 @@ mod icon;
 mod idle;
 mod keys;
 mod output;
+mod permissions;
 mod pointer;
 mod positioner;
 mod presentation;
@@ -92,6 +93,8 @@ struct State {
     idle: idle::Idle,
     /// Apps that want all keys.
     keys: keys::Keys,
+    /// What apps may do, and what waits for the user to say so.
+    permissions: permissions::Permissions,
     /// For title bars, with their height.
     look: Option<(Look, i32)>,
     /// Frame callbacks of things that aren't in a window, such as cursors.
@@ -129,6 +132,7 @@ impl State {
             awake: Default::default(),
             idle: Default::default(),
             keys: Default::default(),
+            permissions: Default::default(),
             look: decoration::load(),
             later: vec![],
             started: Instant::now(),
@@ -390,7 +394,8 @@ fn turn(bus: &mut Bus, door: &Door, session: &mut Session, settled: Instant) -> 
             hands_over = Some(call);
             continue;
         }
-        bus.reply(&call, Err("no methods here".into()))?;
+        let known = state.permissions_told(&call);
+        bus.reply(&call, known.then(|| (map([]), vec![])).ok_or("no methods here".into()))?;
     }
     while let Some(event) = state.compositor.next_event()? {
         state.event(event);
@@ -407,9 +412,10 @@ fn turn(bus: &mut Bus, door: &Door, session: &mut Session, settled: Instant) -> 
     display.dispatch_clients(state)?;
     state.draw_waiting();
     state.update_holding();
-    state.update_awake();
+    state.paste_allowed(bus);
+    state.update_awake(bus);
     state.update_idle();
-    state.update_keys();
+    state.update_keys(bus);
     display.flush_clients()?;
     if let Some(e) = state.lost.take() {
         return Err(e);

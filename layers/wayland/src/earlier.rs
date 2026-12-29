@@ -598,6 +598,7 @@ fields!(
     awake = Default::default(),
     idle = Default::default(),
     keys = Default::default(),
+    permissions = Default::default(),
 );
 
 impl Keep for Session {

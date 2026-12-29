@@ -182,14 +182,14 @@ Wayland apps can also hear when you are away and back, so `swayidle` works, for 
 
 A program can only do what its session file grants: `layer` to open windows, `shell` to be the desktop, `screenshot`
 to take pictures of the screen, `apps` to offer apps for the launcher, `screen` to show the screen and send input,
-`awake` to keep the screen from locking,
+`awake` to keep the screen from locking, `permissions` to change what apps may do,
 `lock` to unlock the screen, `debug` to watch and control the session. A program with a `launcher`
 name isn't started with the session but from the launcher. [`nested.yaml`](sessions/nested.yaml)
 is a complete session. systemb stamps every call with its sender and grants, so programs can't claim others.
 
 systemb also knows which app each process belongs to, also if the process detaches itself. What you start in a terminal
-counts as part of the terminal, unless the launcher has an entry for that program. This is what the question for a
-screenshot goes by when it says who is asking. An app can't be told apart from another if a program outside of
+counts as part of the terminal, unless the launcher has an entry for that program. This is what
+[permissions](#permissions) go by. An app can't be told apart from another if a program outside of
 BlackWind, such as systemd, starts it.
 
 ## Settings
@@ -392,9 +392,10 @@ parts of the picture and choosing a window aren't there yet.
 
 ![Flameshot asks for a picture](testing/scenarios/portal-whole.png)
 
-Linux apps ask for a picture of the screen through the desktop portal, which `bw-xdg` answers. BlackWind asks you
-each time, and shows the picture that the app would get. Some apps let you choose: click a monitor, drag over a part, or
-take everything. Nothing is remembered yet, and only the mouse can say yes, so that typing never does by accident.
+Linux apps ask for a picture of the screen through the desktop portal, which `bw-xdg` answers. BlackWind asks you,
+and shows the picture that the app would get. Some apps let you choose: click a monitor, drag over a part, or
+take everything. With **Always** or **Never**, it [doesn't ask again](#permissions) for this app. Only the mouse can say yes, so
+that typing never does by accident.
 
 [Flameshot](https://flameshot.org) 12 works. Open it from the launcher, then click its icon in the tray. It only uses the
 portal on desktops that it knows, so the launcher tells it, and no other app, that this is GNOME too. From a terminal:
@@ -406,6 +407,31 @@ XDG_CURRENT_DESKTOP=BlackWind:GNOME flameshot gui
 Copying from there needs a Flameshot that is running already.
 `flameshot full` never finishes, and doesn't with a plain X server and D-Bus either. Not supported yet are sharing the screen,
 picking a color, choosing files, and apps from Flatpak, which can't open the picture.
+
+## Permissions
+
+![What one app may do](testing/scenarios/permissions-allowed.png)
+
+What an app may do when it asks BlackWind for it. You choose for each whether that is allowed, never allowed, or BlackWind asks you:
+
+| Permission | Until you say otherwise | Where it counts |
+|---|---|---|
+| Take screenshots | Ask | The desktop portal |
+| Read what you copy | Ask | Wayland tools without a window, such as clipboard managers. Not one that you start in the terminal that you are using |
+| Have all keyboard shortcuts | Allow | Wayland apps. Super+Escape still takes them back |
+| Keep the screen on | Allow | Wayland, X11 and D-Bus |
+| Show notifications | Allow | D-Bus |
+
+A question has four answers. **This time** and **Not now** count until the app ends, and for one picture only with screenshots.
+**Always** and **Never** make a rule for the app. **Permissions** in the settings window lists the rules, and makes new ones: for an app
+in the launcher, alone or with all that it starts, for a program or all programs in a folder, and for a Windows program
+by the name of its file. If several rules fit, the most exact one counts: program, Windows program, app, folder, and then whatever started it.
+
+For a Flatpak, BlackWind also puts what you decide about screenshots, notifications and the screen into Flatpak's own permission store, so it
+counts on other desktops too. Once the rule is gone, what was there before comes back.
+
+The rules are in `~/.config/blackwind/permissions.yaml`. BlackWind doesn't lock apps in, so they don't stop programs that want to harm you:
+any program of yours could change that file, for example. The microphone, sound, cameras and other apps' windows aren't covered yet.
 
 ## Themes
 

@@ -222,6 +222,27 @@ impl Apps {
         self.tell(to, path, method, signature, body, NO_REPLY);
     }
 
+    /// The same for a service with this name, which starts if it isn't there.
+    pub fn call_service(
+        &mut self,
+        name: &str,
+        path: &str,
+        method: (&str, &str),
+        signature: &str,
+        body: Vec<u8>,
+    ) -> u32 {
+        self.send(Message {
+            kind: CALL,
+            path: path.into(),
+            interface: method.0.into(),
+            member: method.1.into(),
+            destination: name.into(),
+            signature: signature.into(),
+            body,
+            ..Default::default()
+        })
+    }
+
     fn tell(&mut self, to: u32, path: &str, method: (&str, &str), signature: &str, body: Vec<u8>, flags: u8) -> u32 {
         self.send(Message {
             kind: CALL,

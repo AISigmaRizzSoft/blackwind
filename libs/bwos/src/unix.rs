@@ -201,6 +201,39 @@ pub fn program_of(process: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{process}/exe")).ok()
 }
 
+/// The program that this one runs, if it only runs others that weren't made for this system: `game.exe` in Wine.
+pub fn guest_of(process: u32) -> Option<String> {
+    let runs = program_of(process)?;
+    if !runs.file_name()?.as_encoded_bytes().starts_with(b"wine") {
+        return None;
+    }
+    let line = std::fs::read(format!("/proc/{process}/cmdline")).ok()?;
+    guest_in(&line)
+}
+
+fn guest_in(line: &[u8]) -> Option<String> {
+    // Wine puts the program there as Windows would name it, or it is still on the way to that.
+    line.split(|b| *b == 0).take(3).find_map(|word| {
+        let name = std::str::from_utf8(word).ok()?.rsplit(['\\', '/']).next()?;
+        (name.len() > 4 && name.to_ascii_lowercase().ends_with(".exe")).then(|| name.into())
+    })
+}
+
+/// The package that the system confines this process to. On Linux that is a Flatpak, whose processes all have a file
+/// that they can't change.
+pub fn package_of(process: u32) -> Option<String> {
+    let file = File::open(format!("/proc/{process}/root/.flatpak-info")).ok()?;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(file, 1 << 20), &mut text).ok()?;
+    package_in(&text)
+}
+
+fn package_in(text: &str) -> Option<String> {
+    let app = text.lines().skip_while(|l| l.trim() != "[Application]").skip(1).take_while(|l| !l.starts_with('['));
+    let name = app.filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "name")?.1.trim();
+    (!name.is_empty()).then(|| name.into())
+}
+
 /// A read-only file that holds these bytes, to hand to apps.
 pub fn sealed_file(bytes: &[u8]) -> Result<OwnedFd> {
     let fd = unsafe { libc::memfd_create(c"blackwind".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
@@ -350,5 +383,17 @@ mod tests {
         file.set_len(4004).unwrap();
         assert!(memory.read(4000, &mut to).is_err());
         assert!(AppMemory::new(File::open("/dev/zero").unwrap().into()).is_err());
+    }
+
+    #[test]
+    fn guests_and_packages() {
+        let guest = |line: &str| guest_in(line.as_bytes());
+        assert_eq!(guest("C:\\Games\\My Game.exe\0-x\0").as_deref(), Some("My Game.exe"));
+        assert_eq!(guest("wine\0/home/me/a.EXE\0").as_deref(), Some("a.EXE"));
+        assert_eq!((guest("wineserver\0"), guest("")), (None, None));
+        let text = "[Application]\nname=org.example.App\nruntime=x\n[Instance]\nname=no\n";
+        assert_eq!(package_in(text).as_deref(), Some("org.example.App"));
+        assert_eq!(package_in("[Instance]\nname=no\n"), None);
+        assert_eq!((package_of(std::process::id()), guest_of(std::process::id())), (None, None));
     }
 }
