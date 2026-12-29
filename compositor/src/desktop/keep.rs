@@ -17,11 +17,11 @@ impl Keep for Rect {
 
 keep!(struct Layer {
     name, shell, locker, server, gone, buffers, watches = false, screenshot = false, motion = false, holder = None,
-    awake = BTreeSet::new(), uses = None, told_use = None, history = false
+    awake = BTreeSet::new(), uses = None, told_use = None, takes_keys = BTreeSet::new(), history = false
 });
 keep!(struct Window {
     key, id, order, minimized, rect, record, icon = None, space, calls, buffer, inlay, presented, state, tile, loose, floats, given,
-    given_at = Instant::now(), needs = (0, 0), strays = 0, over = None,
+    given_at = Instant::now(), needs = (0, 0), keys_refused = false, keys_told = false, strays = 0, over = None,
     restore, place, anchor, asked, told, want, shows, turns, seen, slid
 });
 keep!(enum Drag { Move { window, dx, dy }, Resize { window, edges, from, rect, size } });

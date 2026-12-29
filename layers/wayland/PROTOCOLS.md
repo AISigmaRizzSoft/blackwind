@@ -30,6 +30,7 @@ implemented. Source links point to the implementation in this directory.
 | `wp_presentation` | 2 | Partial | When pictures were seen, but not how often the monitor shows new ones. See [`src/presentation.rs`](src/presentation.rs). |
 | `zwp_idle_inhibit_manager_v1` | 1 | Supported | Apps keep the screen from locking while their window can be seen. See [`src/awake.rs`](src/awake.rs). |
 | `ext_idle_notifier_v1` | 2 | Supported | Apps hear when the user is away and back. See [`src/idle.rs`](src/idle.rs). |
+| `zwp_keyboard_shortcuts_inhibit_manager_v1` | 1 | Supported | Apps get all keys, until the user takes them back. See [`src/keys.rs`](src/keys.rs). |
 | `zwp_relative_pointer_manager_v1` | 1 | Implemented | How the mouse moves, with and without acceleration. See [`src/pointer.rs`](src/pointer.rs). |
 | `zwp_pointer_constraints_v1` | 1 | Partial | A region counts as the rectangle around it. See [`src/pointer.rs`](src/pointer.rs). |
 
@@ -96,6 +97,14 @@ implemented. Source links point to the implementation in this directory.
 - Nobody counts as away while something keeps the screen from locking: an inhibitor of any layer, a request over D-Bus, or
   a full screen window that can be seen. `get_input_idle_notification` ignores all that.
 - Less than a second counts as a second.
+
+### Giving all keys to an app
+
+- An inhibitor counts while its window has the keyboard, and never on the lock screen. Other surfaces, such as
+  subsurfaces, can't have one that does anything.
+- Super+Escape stays with BlackWind: it takes the keys back, and gives them again. An app that asks again meanwhile is
+  told `inactive`. The shell says all this when a window gets the keys for the first time.
+- Shortcuts with the mouse, such as Super+drag, aren't affected.
 
 ### Holding the pointer
 
@@ -190,7 +199,7 @@ support is listed for reference; partial support remains tracked in the sections
 - [x] `zwp_idle_inhibit_manager_v1` (`idle-inhibit`) — inhibit idle behavior for selected surfaces.
 - [ ] `zwp_input_method_manager_v2` (`input-method`) — input-method side of text input.
 - [ ] `zwp_input_timestamps_manager_v1` (`input-timestamps`) — timestamps for input events.
-- [ ] `zwp_keyboard_shortcuts_inhibit_manager_v1` (`keyboard-shortcuts-inhibit`) — inhibit compositor shortcuts for a surface.
+- [x] `zwp_keyboard_shortcuts_inhibit_manager_v1` (`keyboard-shortcuts-inhibit`) — inhibit compositor shortcuts for a surface.
 - [x] `zwp_linux_dmabuf_v1` (`linux-dmabuf`) — tracked under Stable above; XML is also retained in the legacy directory.
 - [ ] `zwp_linux_explicit_synchronization_v1` (`linux-explicit-synchronization`) — explicit acquire and release synchronization.
 - [x] `zwp_pointer_constraints_v1` (`pointer-constraints`) — lock or confine the pointer to a surface.
@@ -247,6 +256,7 @@ support is listed for reference; partial support remains tracked in the sections
 | [`src/presentation.rs`](src/presentation.rs) | presentation-time |
 | [`src/awake.rs`](src/awake.rs) | idle-inhibit |
 | [`src/idle.rs`](src/idle.rs) | ext-idle-notify |
+| [`src/keys.rs`](src/keys.rs) | keyboard-shortcuts-inhibit |
 | [`src/clipboard.rs`](src/clipboard.rs) | Data device, clipboard, primary selection, and drag-and-drop |
 | [`src/gpu.rs`](src/gpu.rs) | linux-dmabuf buffers and feedback |
 | [`src/cursor.rs`](src/cursor.rs) | Cursor surfaces and cursor-shape protocol |

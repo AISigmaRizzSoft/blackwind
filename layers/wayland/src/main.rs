@@ -20,6 +20,7 @@ mod earlier;
 mod gpu;
 mod icon;
 mod idle;
+mod keys;
 mod output;
 mod pointer;
 mod positioner;
@@ -89,6 +90,8 @@ struct State {
     awake: awake::Awake,
     /// Apps that want to know when the user is away.
     idle: idle::Idle,
+    /// Apps that want all keys.
+    keys: keys::Keys,
     /// For title bars, with their height.
     look: Option<(Look, i32)>,
     /// Frame callbacks of things that aren't in a window, such as cursors.
@@ -125,6 +128,7 @@ impl State {
             holding: Default::default(),
             awake: Default::default(),
             idle: Default::default(),
+            keys: Default::default(),
             look: decoration::load(),
             later: vec![],
             started: Instant::now(),
@@ -163,9 +167,11 @@ impl State {
             | Event::Terminal
             | Event::Screenshot
             | Event::History { .. }
+            | Event::KeysTaken { .. }
             | Event::Launcher
             | Event::Dragging { .. } => return,
             Event::Minimized { .. } | Event::Settled { .. } | Event::Screen { .. } => return,
+            Event::Keys { window, on } => return self.takes_keys(window, on),
             Event::Used { ago, awake } => return self.was_used(ago, awake),
             Event::Direct { direct } => return self.set_direct(direct),
             Event::Locks { on } => return self.set_locks(on),
@@ -403,6 +409,7 @@ fn turn(bus: &mut Bus, door: &Door, session: &mut Session, settled: Instant) -> 
     state.update_holding();
     state.update_awake();
     state.update_idle();
+    state.update_keys();
     display.flush_clients()?;
     if let Some(e) = state.lost.take() {
         return Err(e);

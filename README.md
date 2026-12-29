@@ -165,9 +165,13 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | Super+L | Lock the screen |
 | Print Screen | Take a [screenshot](#screenshots) |
 | Super+C | [What was copied before](#clipboard-history) |
+| Super+Escape | Take the keyboard back from an app that gets all keys, or give it again |
 | Super+left drag, Super+right drag | Move, resize |
 
 Games may keep the pointer to themselves while they have the keyboard. Super and Alt+Tab get you out.
+
+Virtual machines, remote desktops and the like can ask for all keys, also those above, while their window has the
+keyboard. A notification says so the first time. So far this works for Wayland apps.
 
 X11 and Wayland apps that show a film can keep the screen from locking by itself, for as long as their window can be
 seen. Many ask over D-Bus instead, through `org.freedesktop.ScreenSaver` or the portal `org.freedesktop.portal.Inhibit`,

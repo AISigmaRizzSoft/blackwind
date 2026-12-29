@@ -14,8 +14,8 @@
 //! What the library has read or not sent yet would be lost. It always reads whole requests, since apps send
 //! them that way. If it has something to send that an app doesn't take, there is no update.
 use crate::{
-    activation, awake, clipboard, cursor, decoration, gpu, icon, idle, output, pointer, positioner, presentation, seat,
-    shell, surface, view,
+    activation, awake, clipboard, cursor, decoration, gpu, icon, idle, keys, output, pointer, positioner, presentation,
+    seat, shell, surface, view,
 };
 use crate::{App, Id, State};
 use bw_abi::{field, In, Keep, Out, State as Written};
@@ -44,6 +44,10 @@ use wayland_protocols::wp::fractional_scale::v1::server::{
 };
 use wayland_protocols::wp::idle_inhibit::zv1::server::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+};
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::server::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+    zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
 };
 use wayland_protocols::wp::linux_dmabuf::zv1::server::{
     zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
@@ -101,7 +105,7 @@ type Res<T> = std::result::Result<T, String>;
 pub type Globals = &'static [(&'static str, fn(&DisplayHandle, usize) -> GlobalId)];
 
 /// Without monitors, which come and go.
-const FIXED: [Globals; 15] = [
+const FIXED: [Globals; 16] = [
     surface::GLOBALS,
     shell::GLOBALS,
     seat::GLOBALS,
@@ -117,6 +121,7 @@ const FIXED: [Globals; 15] = [
     pointer::GLOBALS,
     awake::GLOBALS,
     idle::GLOBALS,
+    keys::GLOBALS,
 ];
 
 pub struct Global {
@@ -338,6 +343,8 @@ kinds! {
     ZwpIdleInhibitorV1: Id,
     ExtIdleNotifierV1: (),
     ExtIdleNotificationV1: (),
+    ZwpKeyboardShortcutsInhibitManagerV1: (),
+    ZwpKeyboardShortcutsInhibitorV1: (),
 }
 
 /// The first object of each app, which is always there.
@@ -590,6 +597,7 @@ fields!(
     holding = Default::default(),
     awake = Default::default(),
     idle = Default::default(),
+    keys = Default::default(),
 );
 
 impl Keep for Session {

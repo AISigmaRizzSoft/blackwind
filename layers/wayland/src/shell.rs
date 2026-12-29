@@ -344,6 +344,7 @@ impl State {
         }
         self.slot_gone(slot);
         self.slot_sleeps(slot);
+        self.slot_without_keys(slot);
         let r = self.compositor.remove(slot as usize);
         self.sent(r);
         for n in old {

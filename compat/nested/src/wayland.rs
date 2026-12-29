@@ -26,7 +26,7 @@ use wayland_client::protocol::{
 use wayland_client::{delegate_noop, event_created_child, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
-    zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+    zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
 };
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{self as params, Flags, ZwpLinuxBufferParamsV1},
@@ -71,6 +71,8 @@ struct View {
     inhibit: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     /// While all keys come here.
     inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
+    /// The user of the other desktop has taken them back.
+    refused: bool,
     memory: Option<Memory>,
     /// Buffers of earlier ones, of which one may still be on screen.
     old: Vec<WlBuffer>,
@@ -247,6 +249,7 @@ impl View {
     fn change_keys(&mut self, qh: &QueueHandle<View>) {
         if let Some(i) = self.inhibitor.take() {
             i.destroy();
+            self.refused = false;
         } else if let Some(m) = &self.inhibit {
             self.inhibitor = Some(m.inhibit_shortcuts(&self.surface, &self.seat, qh, ()));
         }
@@ -254,8 +257,24 @@ impl View {
     }
 
     fn show_title(&self) {
-        let title = if self.inhibit.is_some() { title(self.inhibitor.is_some()) } else { "BlackWind" };
+        let title = if self.inhibit.is_some() { title(self.inhibitor.is_some() && !self.refused) } else { "BlackWind" };
         self.toplevel.set_title(title.into());
+    }
+}
+
+impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for View {
+    fn event(
+        v: &mut Self,
+        of: &ZwpKeyboardShortcutsInhibitorV1,
+        e: zwp_keyboard_shortcuts_inhibitor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if v.inhibitor.as_ref() == Some(of) {
+            v.refused = matches!(e, zwp_keyboard_shortcuts_inhibitor_v1::Event::Inactive);
+            v.show_title();
+        }
     }
 }
 
@@ -439,7 +458,6 @@ delegate_noop!(View: ignore WlShmPool);
 delegate_noop!(View: ignore ZxdgDecorationManagerV1);
 delegate_noop!(View: ignore ZxdgToplevelDecorationV1);
 delegate_noop!(View: ignore ZwpKeyboardShortcutsInhibitManagerV1);
-delegate_noop!(View: ignore ZwpKeyboardShortcutsInhibitorV1);
 
 pub fn run(mut desktop: Desktop, device: Option<&Path>) -> Result<()> {
     let c = Connection::connect_to_env().map_err(failed)?;
@@ -482,6 +500,7 @@ pub fn run(mut desktop: Desktop, device: Option<&Path>) -> Result<()> {
         keyboard: None,
         inhibit,
         inhibitor: None,
+        refused: false,
         memory: None,
         old: vec![],
         wanted: size,

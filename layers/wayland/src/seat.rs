@@ -223,6 +223,11 @@ impl State {
         }
     }
 
+    /// The surface that gets keys.
+    pub fn keyboard_on(&self) -> Option<Id> {
+        self.seat.keyboard_on
+    }
+
     pub fn key(&mut self, code: u32, pressed: bool) {
         // Skip releases of keys that were pressed elsewhere.
         if if pressed { !self.seat.held.insert(code) } else { !self.seat.held.remove(&code) } {

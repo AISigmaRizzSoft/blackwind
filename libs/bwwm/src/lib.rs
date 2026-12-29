@@ -127,6 +127,7 @@ pub mod wire {
     pub const SHIFT_POINTER: u32 = 22;
     pub const STAY_AWAKE: u32 = 23;
     pub const WATCH_USE: u32 = 24;
+    pub const TAKE_KEYS: u32 = 25;
 
     /// Where the memory with the events says which of these the compositor knows. Older ones have 0 there, and would drop
     /// a layer for such a request.
@@ -136,6 +137,7 @@ pub mod wire {
     pub const KNOWS_CLIPBOARD_TOOLS: u32 = 2;
     pub const KNOWS_HOLDING: u32 = 3;
     pub const KNOWS_USE: u32 = 4;
+    pub const KNOWS_KEYS: u32 = 5;
 
     pub fn words(bytes: &[u8]) -> Vec<u32> {
         bytes.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
@@ -468,6 +470,17 @@ pub enum Event {
         ago: u32,
         awake: bool,
     },
+    /// Whether this window gets all keys while it has the keyboard, or whether the user doesn't want that. The answer to
+    /// [`Request::TakeKeys`], and comes again when the user changes it.
+    Keys {
+        window: u32,
+        on: bool,
+    },
+    /// Only to the shell: the user should know that this window gets all keys, or that it doesn't any more.
+    KeysTaken {
+        id: u32,
+        on: bool,
+    },
     /// Button 1 is left, 2 middle, 3 right.
     Button {
         window: u32,
@@ -681,6 +694,8 @@ impl Event {
             Event::Holding { window, on } => [36, window, on as u32, 0, 0, 0],
             Event::PointerShifted { window, x, y } => [37, window, x as u32, y as u32, 0, 0],
             Event::Used { ago, awake } => [38, 0, ago, awake as u32, 0, 0],
+            Event::Keys { window, on } => [40, window, on as u32, 0, 0, 0],
+            Event::KeysTaken { id, on } => [41, 0, id, on as u32, 0, 0],
             Event::Monitor { number, count, id, area: a } => [30, number << 16 | count, a.x, a.y, a.w << 16 | a.h, id],
         }
     }
@@ -733,6 +748,8 @@ impl Event {
             37 => Event::PointerShifted { window, x: a as i32, y: b as i32 },
             38 => Event::Used { ago: a, awake: b != 0 },
             39 => Event::History { x: a as i32, y: b as i32 },
+            40 => Event::Keys { window, on: a != 0 },
+            41 => Event::KeysTaken { id: a, on: b != 0 },
             _ => return None,
         })
     }
@@ -983,6 +1000,12 @@ pub enum Request {
     WatchUse {
         on: bool,
     },
+    /// Whether this window wants all keys while it has the keyboard, also those of our shortcuts, such as for a virtual
+    /// machine. The user can always take them back. Answered with [`Event::Keys`] if it does.
+    TakeKeys {
+        window: u32,
+        on: bool,
+    },
 }
 
 /// Somebody wants what this layer has offered.
@@ -1040,6 +1063,7 @@ impl Request {
             }
             (STAY_AWAKE, None) => Request::StayAwake { window: id, on: arg != 0 },
             (WATCH_USE, None) => Request::WatchUse { on: arg != 0 },
+            (TAKE_KEYS, None) => Request::TakeKeys { window: id, on: arg != 0 },
             _ => return Err(bad()),
         })
     }

@@ -29,6 +29,7 @@ mod debug;
 mod earlier;
 mod holding;
 mod keep;
+mod keys;
 
 use crate::memory::Memory;
 use crate::screen::{over_any, Rect};
@@ -138,6 +139,8 @@ struct Layer {
     holder: Option<holding::Holder>,
     /// See [`Request::StayAwake`].
     awake: BTreeSet<u32>,
+    /// See [`Request::TakeKeys`].
+    takes_keys: BTreeSet<u32>,
     /// See [`Request::WatchUse`]. The last use that it was told of.
     uses: Option<Option<Instant>>,
     /// When it was told last, and whether something kept the screen from locking then.
@@ -214,6 +217,10 @@ pub struct Window {
     turns: Option<Instant>,
     seen: f32,
     slid: Instant,
+    /// The user doesn't want it to have all keys.
+    keys_refused: bool,
+    /// The user knows that it has them.
+    keys_told: bool,
 }
 
 /// A window as it should be on screen now, or its inlay.
@@ -610,6 +617,7 @@ impl Desktop {
             motion: false,
             holder: None,
             awake: BTreeSet::new(),
+            takes_keys: BTreeSet::new(),
             uses: None,
             told_use: None,
         };
@@ -887,6 +895,7 @@ impl Desktop {
             Request::ShiftPointer { window, by } => self.shift_pointer((id, window), by),
             Request::StayAwake { window, on: true } => drop(layer.awake.insert(window)),
             Request::StayAwake { window, .. } => drop(layer.awake.remove(&window)),
+            Request::TakeKeys { window, on } => self.take_keys((id, window), on),
             Request::WatchUse { on } => (layer.uses, layer.told_use) = (on.then_some(None), None),
             Request::Paste { offer, format, to } => {
                 let kind = Kind::ALL.into_iter().find(|k| self.sees(id, *k, offer));
@@ -1247,6 +1256,8 @@ impl Desktop {
             self.windows.push(Window {
                 space,
                 calls: false,
+                keys_refused: false,
+                keys_told: false,
                 key,
                 id: self.last_id,
                 order: earlier::MOST as u32 + self.last_id,
@@ -1746,6 +1757,7 @@ impl Desktop {
             // Another window may get the same number.
             l.holder.take_if(|h| !exists(&(*id, h.window)));
             l.awake.retain(|w| exists(&(*id, *w)));
+            l.takes_keys.retain(|w| exists(&(*id, *w)));
         }
         if let Some(c) = &mut self.carry {
             c.over = c.over.filter(exists);
@@ -2940,7 +2952,7 @@ impl Desktop {
         self.active = Some(Instant::now());
         let held = |set: &BTreeSet<u32>, keys: [u32; 2]| keys.iter().any(|k| set.contains(k));
         if pressed {
-            let free = self.keys.is_empty() && self.buttons == 0 && !self.locked;
+            let free = self.keys.is_empty() && self.buttons == 0 && !self.locked && !self.gives_all_keys();
             self.tapped = key::SUPER.contains(&code) && free;
             self.keys.insert(code);
             if self.shortcut(code, held(&self.keys, key::SUPER), held(&self.keys, key::ALT)) {
@@ -3123,7 +3135,10 @@ impl Desktop {
     }
 
     fn shortcut(&mut self, code: u32, sup: bool, alt: bool) -> bool {
-        if self.locked {
+        if self.locked || self.shortcut_of_keys(code, sup) {
+            return !self.locked;
+        }
+        if self.gives_all_keys() {
             return false;
         }
         match code {

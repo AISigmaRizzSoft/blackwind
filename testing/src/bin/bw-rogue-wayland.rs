@@ -32,6 +32,10 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 use wayland_protocols::wp::idle_inhibit::zv1::client::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+    zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
@@ -163,6 +167,7 @@ ignore!(WpCursorShapeDeviceV1, WpCursorShapeManagerV1, ZwpPrimarySelectionDevice
 ignore!(ZwpPrimarySelectionOfferV1, ZwpPrimarySelectionSourceV1);
 ignore!(ZwpIdleInhibitManagerV1, ZwpIdleInhibitorV1);
 ignore!(ExtIdleNotifierV1, ExtIdleNotificationV1);
+ignore!(ZwpKeyboardShortcutsInhibitManagerV1, ZwpKeyboardShortcutsInhibitorV1);
 ignore!(WpFractionalScaleManagerV1, WpFractionalScaleV1, WpPresentation, WpPresentationFeedback);
 ignore!(WpSinglePixelBufferManagerV1, WpViewport, WpViewporter, XdgActivationV1, XdgActivationTokenV1);
 ignore!(ZxdgDecorationManagerV1, ZxdgToplevelDecorationV1);
@@ -190,6 +195,7 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let presentation: WpPresentation = globals.bind(&q, 1..=2, ())?;
     let awake: ZwpIdleInhibitManagerV1 = globals.bind(&q, 1..=1, ())?;
     let idle: ExtIdleNotifierV1 = globals.bind(&q, 2..=2, ())?;
+    let shortcuts: ZwpKeyboardShortcutsInhibitManagerV1 = globals.bind(&q, 1..=1, ())?;
     let activation: XdgActivationV1 = globals.bind(&q, 1..=1, ())?;
     let relative: ZwpRelativePointerManagerV1 = globals.bind(&q, 1..=1, ())?;
     let constraints: ZwpPointerConstraintsV1 = globals.bind(&q, 1..=1, ())?;
@@ -425,6 +431,11 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
                 };
                 if r.below(2) == 0 {
                     notice.destroy();
+                }
+                // Two at once for a surface are against the rules.
+                let keys = shortcuts.inhibit_shortcuts(&s, &seat, &q, ());
+                if !slip || r.below(8) > 0 {
+                    keys.destroy();
                 }
                 match r.below(6) {
                     0 => v.set_source(-1.0, -1.0, -1.0, -1.0),

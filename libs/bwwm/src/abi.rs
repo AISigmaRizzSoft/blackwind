@@ -98,6 +98,8 @@ macro_rules! client_functions {
         fn stay_awake[&](window: usize, on: bool) -> std::io::Result<bool>;
         /// See [`Request::WatchUse`](crate::Request::WatchUse).
         fn watch_use[&](on: bool) -> std::io::Result<bool>;
+        /// See [`Request::TakeKeys`](crate::Request::TakeKeys). False as before.
+        fn take_keys[&](window: usize, on: bool) -> std::io::Result<bool>;
         /// Somebody who wants what this layer has offered. Look after each round of
         /// events.
         fn next_paste[&mut]() -> Option<$crate::Paste>;
@@ -133,7 +135,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bwwm";
-    const MAJOR: u32 = 12;
+    const MAJOR: u32 = 13;
 }
 
 pub const SERVER_HANDLES: usize = 3;

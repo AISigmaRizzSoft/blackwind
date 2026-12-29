@@ -414,6 +414,7 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
         // Before drawing, so that nothing shows where it doesn't stay.
         desktop.arrange();
         desktop.watch_holding();
+        desktop.watch_keys();
         // Pace drawing like a real display would.
         let pace = |o: &Option<Output>| o.as_ref().map_or(FRAME, Output::pace);
         let is_due = |d: &Desktop, o: &Option<Output>| match o {

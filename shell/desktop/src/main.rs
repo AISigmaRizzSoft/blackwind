@@ -988,6 +988,24 @@ impl Desktop {
         self.show_message(Message { title, body, seconds, ..Default::default() })
     }
 
+    /// A window gets all keys, also those of our shortcuts, or not any more.
+    fn tell_keys(&mut self, id: u32, on: bool) -> Result<()> {
+        self.read_windows()?;
+        let Some(w) = self.windows.iter().find(|w| w.id == id) else { return Ok(()) };
+        let app = self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(&w.app));
+        let name = app.map(|a| a.name.clone()).unwrap_or_else(|| w.title.clone());
+        let (title, body) = match on {
+            true => (
+                format!("{name} gets all keys"),
+                "Shortcuts such as Alt+Tab don't work in it. Press Super+Escape to have them back.".into(),
+            ),
+            false => ("Shortcuts work again".into(), format!("Press Super+Escape to give all keys to {name}.")),
+        };
+        // The next one takes the place of this one.
+        let key = Some(("compositor".into(), id.into()));
+        self.show_message(Message { key, title: &title, body: &body, seconds: 8, ..Default::default() })
+    }
+
     fn show_message(&mut self, m: Message) -> Result<()> {
         let Message { key, title, body, seconds, app, actions } = m;
         let (tells, offers) = (actions.is_some(), actions.unwrap_or_default());
@@ -1229,6 +1247,7 @@ impl Desktop {
             }
             SystemEvent::Switch { id, done } => self.switch(id, done)?,
             SystemEvent::Terminal => self.start_terminal()?,
+            SystemEvent::KeysTaken { id, on } => self.tell_keys(id, on)?,
             SystemEvent::Launcher if self.launcher.is_some() => self.close_launcher()?,
             SystemEvent::Launcher => self.open_launcher(None)?,
             SystemEvent::Monitor { .. } if self.monitors.hear(&event) => {

@@ -87,6 +87,8 @@ impl Server {
             | Event::Terminal
             | Event::Screenshot
             | Event::History { .. }
+            | Event::Keys { .. }
+            | Event::KeysTaken { .. }
             | Event::Launcher
             | Event::Holding { .. } => return,
             Event::Used { ago, .. } => return self.was_used(ago),

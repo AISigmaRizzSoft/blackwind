@@ -1,0 +1,23 @@
+# BlackWind in a window on another BlackWind gets all keys after Ctrl+Shift, until the user takes them back. Its title
+# says so.
+session: ../sessions/nested-wayland.yaml
+steps:
+  - wait-focus: BlackWind (Ctrl+Shift to send all keys here)
+  - key-down: 29
+  - key: 42
+  - key-up: 29
+  - wait-focus: BlackWind (has all keys, Ctrl+Shift to stop)
+  # This is for the session inside of it.
+  - key-down: 125
+  - key: 16
+  - key-up: 125
+  - pause: 500
+  - wait-focus: BlackWind (has all keys, Ctrl+Shift to stop)
+  - key-down: 125
+  - key: 1
+  - key-up: 125
+  - wait-focus: BlackWind (Ctrl+Shift to send all keys here)
+  - key-down: 125
+  - key: 16
+  - key-up: 125
+  - wait-program: {name: inner, state: exited, code: 0}

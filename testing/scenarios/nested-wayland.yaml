@@ -1,7 +1,7 @@
 # BlackWind in a window on another desktop, which is BlackWind too. Over Wayland. The outer one draws the title bar.
 session: ../sessions/nested-wayland.yaml
 steps:
-  - wait-focus: BlackWind
+  - wait-focus: BlackWind (Ctrl+Shift to send all keys here)
   - expect-screen: opened
   # The pointer is drawn by the inner session, and the outer one hides its own.
   - move: [320, 226]
@@ -17,11 +17,11 @@ steps:
   - move: [420, 130]
   - key-down: 125
   - press: right
-  - wait-drag: BlackWind
+  - wait-drag: BlackWind (Ctrl+Shift to send all keys here)
   - move: [500, 90]
   - release: right
   - key-up: 125
   - move: [5, 5]
   - expect-screen: resized
-  - close: BlackWind
+  - close: BlackWind (Ctrl+Shift to send all keys here)
   - wait-program: {name: inner, state: exited, code: 0}

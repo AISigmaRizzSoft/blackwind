@@ -1,0 +1,67 @@
+# A Wayland app gets all keys, also those of our shortcuts, until the user takes them back. Its lines are numbered, so
+# none is too much.
+session: ../sessions/keys-wayland.yaml
+steps:
+  - wait-focus: Machine
+  - pause: 300
+  - wait-line: {file: target/keys-wayland, line: "1 active"}
+  - expect-screen: told
+  # Super alone would open the launcher, Super+Q close the window, and Alt+Tab switch.
+  - key: 125
+  - key-down: 125
+  - key: 16
+  - key-up: 125
+  - key-down: 56
+  - key: 15
+  - key-up: 56
+  - wait-line: {file: target/keys-wayland, line: "2 key 125"}
+  - wait-line: {file: target/keys-wayland, line: "3 key 125"}
+  - wait-line: {file: target/keys-wayland, line: "4 key 16"}
+  - wait-line: {file: target/keys-wayland, line: "5 key 56"}
+  - wait-line: {file: target/keys-wayland, line: "6 key 15"}
+  - wait-focus: Machine
+  - call: {program: systemb, member: update}
+  # The shell begins again.
+  - expect-screen: updated
+  - key-down: 125
+  - key: 35
+  - key-up: 125
+  - wait-line: {file: target/keys-wayland, line: "7 key 125"}
+  - wait-line: {file: target/keys-wayland, line: "8 key 35"}
+  # The user takes them back. The app asks again, for nothing.
+  - key-down: 125
+  - key: 1
+  - key-up: 125
+  - wait-line: {file: target/keys-wayland, line: "9 key 125"}
+  - wait-line: {file: target/keys-wayland, line: "10 inactive"}
+  - expect-screen: back
+  - key: 30
+  - wait-line: {file: target/keys-wayland, line: "11 key 30"}
+  - wait-line: {file: target/keys-wayland, line: "12 inactive"}
+  # Super opens the launcher again.
+  - key: 125
+  - wait-line: {file: target/keys-wayland, line: "13 key 125"}
+  - expect-screen: launcher
+  - key: 1
+  - wait-focus: Machine
+  # And they can be given again.
+  - key-down: 125
+  - key: 1
+  - key-up: 125
+  - wait-line: {file: target/keys-wayland, line: "14 key 125"}
+  - wait-line: {file: target/keys-wayland, line: "15 active"}
+  - key-down: 125
+  - key: 16
+  - key-up: 125
+  - wait-line: {file: target/keys-wayland, line: "16 key 125"}
+  - wait-line: {file: target/keys-wayland, line: "17 key 16"}
+  - key-down: 125
+  - key: 1
+  - key-up: 125
+  - wait-line: {file: target/keys-wayland, line: "18 key 125"}
+  - wait-line: {file: target/keys-wayland, line: "19 inactive"}
+  - key-down: 125
+  - key: 16
+  - key-up: 125
+  - wait-line: {file: target/keys-wayland, line: "20 key 125"}
+  - wait-line: {file: target/keys-wayland, line: "21 closed"}

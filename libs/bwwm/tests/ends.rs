@@ -128,6 +128,8 @@ fn offers() {
     assert!(matches!(s.next_request().unwrap(), Some(Request::StayAwake { window: 5, on: true })));
     assert!(c.watch_use(true).unwrap());
     assert!(matches!(s.next_request().unwrap(), Some(Request::WatchUse { on: true })));
+    assert!(c.take_keys(5, true).unwrap());
+    assert!(matches!(s.next_request().unwrap(), Some(Request::TakeKeys { window: 5, on: true })));
 }
 
 #[test]
