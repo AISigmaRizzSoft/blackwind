@@ -123,15 +123,15 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
 - Make initial tiling handle Steam's requested minimum size consistently.
 - Resolve windows reported as maximized while still using normal position and size.
 - Update the audio popup's label when its slider changes.
-- Improve the wallpaper Browse picker, which currently has a bespoke and awkward interaction.
 
 ### Desktop and Linux integration
 
 - Add notification actions and click handling.
-- Add an XDG file chooser portal and a reusable file chooser popup for BlackWind settings and apps.
+- The file chooser is there, for BlackWind settings and as an XDG portal. Flatpak apps also need the
+  Documents portal, to reach files outside their sandbox.
 - `org.freedesktop.appearance` is complete. Its `contrast` and `reduced-motion` say "no preference"
   until BlackWind has such settings.
-- Add remaining portals, including screen sharing and file selection, with permission prompts.
+- Add remaining portals, including screen sharing, with permission prompts.
 - Build a native screenshot tool, part of the shell and reached by a shortcut. It opens on the monitor
   with the pointer and in front of everything, full-screen windows and panels too, which apps such as
   Flameshot can't do reliably on Wayland. It needs neither portals nor D-Bus. The design comes first,

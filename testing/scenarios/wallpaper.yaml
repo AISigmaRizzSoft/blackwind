@@ -57,6 +57,21 @@ steps:
   - move: [643, 412]
   - click: left
   - expect-screen: by-path
+  # Or choose it in a window that begins where the last one was.
+  - move: [562, 412]
+  - click: left
+  - pause: 700
+  - expect-screen: browse
+  - move: [410, 255]
+  - click: left
+  - click: left
+  - pause: 1500
+  - expect-screen: browse-pictures
+  - move: [553, 381]
+  - click: left
+  - click: left
+  - pause: 700
+  - expect-screen: browsed
   # A shell that starts later shows it too, and then there is none.
   - call: {program: systemb, member: kill, name: shell}
   - pause: 500

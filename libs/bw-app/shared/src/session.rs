@@ -4,8 +4,8 @@ use crate::kana::Kana;
 use crate::keyboard::Keyboard;
 use crate::pictures::Pictures;
 use crate::settings::{css, load, theme_css};
-use bw_native::Shell;
 use bw_native::{Display, Event as Input, Incoming, Kind, Outgoing, Shape, MAXIMIZED};
+use bw_native::{Popup, Shell};
 use bwbus::{Bus, Call, Value};
 use interface::{News, Settings};
 use knight::{Action, Event, Fonts, Key, Origin, Ui};
@@ -134,6 +134,30 @@ impl Session {
         let size = (width, height);
         self.windows.insert(id, Window { ui, size, first_size: size, pixels: vec![], stale: true });
         Ok(id)
+    }
+
+    pub fn open_popup_window(&mut self, parent: u32, x: i32, y: i32, width: u32, height: u32) -> Result<u32> {
+        let id = self.open_window("", width, height)?;
+        let mut record = self.display.record_mut(id)?;
+        record.popup = Some(Popup { parent, x, y });
+        record.grip = false;
+        Ok(id)
+    }
+
+    pub fn place_popup(&mut self, popup: u32, x: i32, y: i32) -> Result<()> {
+        if let Some(p) = &mut self.display.record_mut(popup)?.popup {
+            (p.x, p.y) = (x, y);
+        }
+        Ok(())
+    }
+
+    pub fn keep_above(&mut self, window: u32) -> Result<()> {
+        self.display.record_mut(window)?.above = true;
+        Ok(())
+    }
+
+    pub fn modifiers(&self) -> u32 {
+        self.keyboard.mask()
     }
 
     /// Does nothing if it is closed already.

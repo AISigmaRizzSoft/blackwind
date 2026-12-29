@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+50:image/png:*.png
+50:image/jpeg:*.jpg
+50:text/plain:*.txt

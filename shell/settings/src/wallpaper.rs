@@ -1,20 +1,17 @@
 // SPDX-License-Identifier: MIT
 //! The picture behind everything, chosen from built-ins and the user's saved picks.
 use crate::{card, line};
-use bw_app::{Action, Align, App, Id, Image, Press, Ui};
-use std::io::{Error, Result};
+use bw_app::{map, Action, Align, App, Id, Image, Press, Ui, Value};
+use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 
 /// Of the pictures in the list, in pixels
 const SIZE: (u32, u32) = (142, 80);
 const COLUMNS: usize = 3;
 const PER_PAGE: usize = 2 * COLUMNS;
+/// The program that has the user choose files
+pub const FILES: &str = "files";
 const MAX_RECENT: usize = 24;
-
-enum BrowseEntry {
-    Folder(PathBuf),
-    Picture(PathBuf),
-}
 
 pub struct Card {
     /// Holds the pictures of one page.
@@ -30,13 +27,8 @@ pub struct Card {
     path: Id,
     choose: Id,
     browse: Id,
-    browser: Id,
-    folder: Id,
-    up: Id,
-    done: Id,
-    items: Id,
-    entries: Vec<(Id, BrowseEntry)>,
-    browse_path: PathBuf,
+    /// How often files were asked for
+    questions: i64,
     /// From the entry, not known to be a picture yet.
     asked: Option<String>,
     /// The one in use. Empty for none.
@@ -84,16 +76,6 @@ fn save_recent(paths: &[String]) -> Result<()> {
     std::fs::rename(next, path)
 }
 
-fn home_pictures() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let pictures = home.join("Pictures");
-    if pictures.is_dir() {
-        pictures
-    } else {
-        home
-    }
-}
-
 impl Card {
     pub fn new(ui: &mut Ui, page: Id) -> Card {
         let card = card(ui, page, "Wallpaper");
@@ -131,24 +113,6 @@ impl Card {
         line(ui, card, "Another file", "PNG, JPEG or WebP", file);
         ui.set_label(path, "Path of a picture");
 
-        let browser = ui.column(5.0);
-        ui.set_class(browser, "browser", true);
-        ui.set_visible(browser, false);
-        let location = ui.row(6.0);
-        let folder = ui.short_text("");
-        ui.set_expand(folder, true, false);
-        ui.set_align(folder, Align::Fill, Align::Center);
-        let up = ui.button("Up");
-        let done = ui.button("Done");
-        for id in [folder, up, done] {
-            ui.add(location, id);
-        }
-        ui.add(browser, location);
-        let items = ui.scroll();
-        ui.set_class(items, "browser-items", true);
-        ui.set_expand(items, true, false);
-        ui.add(browser, items);
-        ui.add(card, browser);
         let (all, shown, used) = (vec![], vec![], String::new());
         let card = Card {
             grid,
@@ -162,13 +126,7 @@ impl Card {
             path,
             choose,
             browse,
-            browser,
-            folder,
-            up,
-            done,
-            items,
-            entries: vec![],
-            browse_path: home_pictures(),
+            questions: 0,
             asked: None,
             used,
         };
@@ -249,54 +207,35 @@ impl Card {
         Ok(())
     }
 
-    fn browse(&mut self, app: &mut App) -> Result<()> {
-        let mut folders = vec![];
-        let mut pictures = vec![];
-        let result = std::fs::read_dir(&self.browse_path);
-        match result {
-            Ok(items) => {
-                for item in items.flatten() {
-                    let path = item.path();
-                    if path.is_dir() {
-                        folders.push(path);
-                    } else if path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| ["png", "jpg", "jpeg", "webp"].iter().any(|ok| e.eq_ignore_ascii_case(ok)))
-                    {
-                        pictures.push(path);
-                    }
-                }
-            }
-            Err(e) => {
-                let ui = app.ui();
-                ui.clear(self.items);
-                let error = ui.paragraph(&format!("Can't open this folder: {e}"));
-                ui.set_class(error, "dim", true);
-                ui.add(self.items, error);
-                return Ok(());
-            }
+    /// Have the user choose a file. The answer comes as a call, see [`Card::chosen`].
+    fn browse(&mut self, app: &mut App) -> Result<std::result::Result<(), String>> {
+        self.questions += 1;
+        let patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"].map(Value::from).to_vec();
+        let filter = map([("name", "Pictures".into()), ("patterns", Value::List(patterns))]);
+        let own = bwos::picture_folders().into_iter().find(|f| f.is_dir()).unwrap_or_default();
+        let folder = Path::new(&self.used).parent().filter(|f| f.is_dir()).unwrap_or(&own);
+        let body = map([
+            ("id", self.questions.into()),
+            ("title", "Choose a wallpaper".into()),
+            ("accept", "Use".into()),
+            ("folder", folder.to_str().unwrap_or_default().into()),
+            ("filters", Value::List(vec![filter])),
+        ]);
+        // Only the last question counts.
+        app.session.post(FILES, "forget-files", map([("id", (self.questions - 1).into())]))?;
+        match app.session.call(FILES, "choose-files", body) {
+            Ok(_) => Ok(Ok(())),
+            Err(e) if e.kind() == ErrorKind::Other => Ok(Err(format!("Can't ask for a file: {e}"))),
+            Err(e) => Err(e),
         }
-        folders.sort_by_key(|path| path.file_name().unwrap_or_default().to_string_lossy().to_lowercase());
-        pictures.sort_by_key(|path| path.file_name().unwrap_or_default().to_string_lossy().to_lowercase());
-        let ui = app.ui();
-        ui.set_text(self.folder, &self.browse_path.to_string_lossy());
-        ui.set_enabled(self.up, self.browse_path.parent().is_some());
-        ui.clear(self.items);
-        self.entries.clear();
-        let mut all = folders.into_iter().map(|path| (path, true)).collect::<Vec<_>>();
-        all.extend(pictures.into_iter().map(|path| (path, false)));
-        for (path, is_folder) in all {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let button = ui.button(if is_folder { format!("{name} /") } else { name.into_owned() }.as_str());
-            ui.set_align(button, Align::Fill, Align::Center);
-            ui.add(self.items, button);
-            self.entries.push((button, if is_folder { BrowseEntry::Folder(path) } else { BrowseEntry::Picture(path) }));
-        }
-        if self.entries.is_empty() {
-            let empty = ui.paragraph("No folders or supported pictures here.");
-            ui.set_class(empty, "dim", true);
-            ui.add(self.items, empty);
+    }
+
+    /// The answer to that. The file isn't known to be a picture yet.
+    pub fn chosen(&mut self, app: &mut App, answer: &Value) -> Result<()> {
+        let path = answer.get("paths").and_then(Value::list).and_then(|p| p.first()).and_then(Value::str);
+        if let (Some(path), Some(true)) = (path, answer.get("id").and_then(Value::int).map(|i| i == self.questions)) {
+            app.session.read_picture(path, SIZE.0, SIZE.1)?;
+            self.asked = Some(path.into());
         }
         Ok(())
     }
@@ -338,37 +277,7 @@ impl Card {
             return Ok(Some(Ok(String::new())));
         }
         if id == self.browse {
-            self.browse_path = home_pictures();
-            app.ui().set_visible(self.browser, true);
-            self.browse(app)?;
-            return Ok(None);
-        }
-        if id == self.done {
-            app.ui().set_visible(self.browser, false);
-            return Ok(None);
-        }
-        if id == self.up {
-            if let Some(parent) = self.browse_path.parent().map(Path::to_path_buf) {
-                self.browse_path = parent;
-                self.browse(app)?;
-            }
-            return Ok(None);
-        }
-        if let Some((_, entry)) = self.entries.iter().find(|(button, _)| *button == id) {
-            match entry {
-                BrowseEntry::Folder(path) => {
-                    self.browse_path = path.clone();
-                    self.browse(app)?;
-                }
-                BrowseEntry::Picture(path) => {
-                    let path = path.to_string_lossy().into_owned();
-                    app.ui().set_text(self.path, &path);
-                    app.ui().set_visible(self.browser, false);
-                    app.session.read_picture(&path, SIZE.0, SIZE.1)?;
-                    self.asked = Some(path);
-                }
-            }
-            return Ok(None);
+            return Ok(self.browse(app)?.err().map(Err));
         }
         if id == self.choose {
             let path = full(app.ui().text_of(self.path));

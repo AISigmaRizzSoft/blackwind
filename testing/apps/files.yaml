@@ -1,0 +1,19 @@
+# zenity, a real app with GTK 4, has the user choose two files over the portal.
+session: ../sessions/files-gtk4.yaml
+steps:
+  - wait-window: Open · zenity
+  - pause: 700
+  - expect-screen: open
+  - move: [350, 265]
+  - click: left
+  - key: 28
+  - pause: 1000
+  - move: [350, 265]
+  - click: left
+  - key-down: 42
+  - move: [350, 293]
+  - click: left
+  - key-up: 42
+  - expect-screen: both
+  - key: 28
+  - wait-program: {name: zenity, state: exited, code: 0}

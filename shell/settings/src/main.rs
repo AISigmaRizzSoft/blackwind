@@ -44,8 +44,6 @@ const CSS: &str = "
 .pictures button { padding: 0; min-width: 142px; min-height: 80px; border-radius: 8px }
 .pictures button.chosen { outline: 3px solid @accent }
 .pictures button .short { margin: 0 8px }
-.browser { padding: 8px; border: 1px solid @line; border-radius: 8px }
-.browser-items button { background: transparent; padding: 4px 8px; min-height: 28px }
 .new-row { min-height: 4px; border-radius: 2px; background: @accent }
 .moves { padding: 9px 0 }
 .experimental { color: @warning; font-weight: bold }
@@ -604,6 +602,15 @@ fn run() -> std::io::Result<()> {
                 let Some(result) = w.wallpaper.arrived(app.ui(), path, image) else { continue };
                 picture = Some(result);
                 Action::Clicked(app.ui().root())
+            }
+            News::Call(call) => {
+                let is_answer = call.from == wallpaper::FILES && call.member == "files-chosen";
+                let why = || "settings has no such method".to_string();
+                app.session.reply(&call, is_answer.then(|| map([])).ok_or_else(why))?;
+                if is_answer {
+                    w.wallpaper.chosen(&mut app, &call.body)?;
+                }
+                continue;
             }
             News::Close(_) => break,
             // The last one when there are other monitors.

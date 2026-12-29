@@ -23,7 +23,7 @@ pub use bw_native::monitors;
 pub use bw_native::monitors::Monitors;
 pub use bw_native::{Event as SystemEvent, Level, Shell, CAPS_LOCK, NUM_LOCK, SCROLL_LOCK};
 pub use bwbus::{map, Call, Value};
-pub use knight::{Action, Align, Id, Image, Key, Origin, Press, Ui};
+pub use knight::{Action, Align, Event, Id, Image, Key, Modifiers, Origin, Press, Ui};
 pub use settings::Settings;
 use std::collections::BTreeMap;
 use std::io::Result;
@@ -103,6 +103,20 @@ impl Session {
         // SAFETY: it stays until the window is closed, and then this goes first.
         self.windows.insert(id, unsafe { Ui::borrowed(self.ui_of(id) as usize as *mut ()) });
         Ok(id)
+    }
+
+    /// Create a menu or something like it, on one of our windows and this far from its corner. It never has the
+    /// keyboard. [`News::Close`] says when the user clicked elsewhere.
+    pub fn open_popup(&mut self, parent: u32, (x, y): (i32, i32), (width, height): (u32, u32)) -> Result<u32> {
+        let id = self.open_popup_window(parent, x, y, width, height)?;
+        // SAFETY: as above.
+        self.windows.insert(id, unsafe { Ui::borrowed(self.ui_of(id) as usize as *mut ()) });
+        Ok(id)
+    }
+
+    /// Put a popup somewhere else on its window.
+    pub fn move_popup(&mut self, popup: u32, (x, y): (i32, i32)) -> Result<()> {
+        self.place_popup(popup, x, y)
     }
 
     /// Does nothing if it is closed already.
@@ -191,22 +205,18 @@ impl App {
             match self.next_news()? {
                 News::Action(_, a) => return Ok(Some(a)),
                 News::Close(_) => return Ok(None),
+                News::Call(call) => self.session.reply(&call, Err("no methods here".into()))?,
                 _ => {}
             }
         }
     }
 
-    /// Wait until anything happens but a call, for programs that want to know more
-    /// than what the user does.
+    /// Wait until anything happens, for programs that want to know more than what
+    /// the user does.
     pub fn next_news(&mut self) -> Result<News> {
         if !std::mem::replace(&mut self.ready, true) {
             self.session.ready()?;
         }
-        loop {
-            match self.session.next(None)? {
-                News::Call(call) => self.session.reply(&call, Err("no methods here".into()))?,
-                news => return Ok(news),
-            }
-        }
+        self.session.next(None)
     }
 }

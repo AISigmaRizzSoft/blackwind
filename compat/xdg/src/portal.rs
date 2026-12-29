@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! What apps can only have if the user agrees (`org.freedesktop.portal`). So far
-//! that is a picture of the screen. The shell asks the user, takes it, and tells us
-//! where the file is. Apps can also read how they should look, see [`appearance`].
+//! What apps can only have if the user agrees (`org.freedesktop.portal`): a picture
+//! of the screen, for which the shell asks, and files, for which `bw-files` does, see
+//! [`files`]. Apps can also read how they should look, see [`appearance`].
 //!
 //! An app gets the path of an object at once, and later a signal from there with the
 //! answer.
 use crate::appearance::{self, Look};
 use crate::apps::Apps;
+use crate::files::{self, Files};
 use bwbus::{map, Bus, Call, Value, SYSTEMB};
-use dbus_messages::{Message, Writer};
+use dbus_messages::{Any, Message, Writer};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Result};
 
@@ -33,6 +34,14 @@ const INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.portal.Scr
 <method name="ReadAll"><arg direction="in" type="as"/><arg direction="out" type="a{sa{sv}}"/></method>
 <property name="version" type="u" access="read"/>
 <signal name="SettingChanged"><arg type="s"/><arg type="s"/><arg type="v"/></signal>
+</interface><interface name="org.freedesktop.portal.FileChooser">
+<method name="OpenFile"><arg direction="in" name="parent_window" type="s"/><arg direction="in" name="title" type="s"/>
+<arg direction="in" name="options" type="a{sv}"/><arg direction="out" name="handle" type="o"/></method>
+<method name="SaveFile"><arg direction="in" name="parent_window" type="s"/><arg direction="in" name="title" type="s"/>
+<arg direction="in" name="options" type="a{sv}"/><arg direction="out" name="handle" type="o"/></method>
+<method name="SaveFiles"><arg direction="in" name="parent_window" type="s"/><arg direction="in" name="title" type="s"/>
+<arg direction="in" name="options" type="a{sv}"/><arg direction="out" name="handle" type="o"/></method>
+<property name="version" type="u" access="read"/>
 </interface></node>"#;
 const REQUEST_INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.portal.Request">
 <method name="Close"/><signal name="Response"><arg type="u"/><arg type="a{sv}"/></signal>
@@ -41,9 +50,11 @@ const REQUEST_INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.po
 struct Request {
     app: u32,
     path: String,
+    /// If it is about files
+    files: Option<Files>,
 }
 
-bw_abi::keep!(struct Request { app, path });
+bw_abi::keep!(struct Request { app, path, files = None });
 bw_abi::keep!(struct Portal { requests, last, look, listens });
 
 #[derive(Default)]
@@ -61,8 +72,17 @@ pub fn is_ours(path: &str) -> bool {
     path.strip_prefix(PATH).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// The versions of what we have.
+fn version(interface: &str) -> Option<u32> {
+    match interface {
+        SCREENSHOT | SETTINGS => Some(2),
+        files::INTERFACE => Some(4),
+        _ => None,
+    }
+}
+
 /// A path as the address of a file.
-fn address(path: &str) -> String {
+pub fn address(path: &str) -> String {
     let one = |b: u8| match b {
         b'/' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
         b if b.is_ascii_alphanumeric() => (b as char).to_string(),
@@ -98,12 +118,6 @@ impl Portal {
             return Ok(());
         }
         match (&*m.member, &*m.signature) {
-            ("Get", "ss") if text(0) == SETTINGS && text(1) == "version" => {
-                apps.answer(from, m, "v", w().signature("u").u32(2).done());
-            }
-            ("GetAll", "s") if text(0) == SETTINGS => {
-                apps.answer(from, m, "a{sv}", w().array('{', |w| w.entry("version", "u").u32(2)).done());
-            }
             ("ReadOne" | "Read", "ss") if m.interface == SETTINGS => {
                 let look = self.look.get_or_insert_with(Look::load);
                 match look.get(text(1)).filter(|_| text(0) == appearance::NAMESPACE) {
@@ -128,15 +142,18 @@ impl Portal {
             ("Screenshot", "sa{sv}") if [SCREENSHOT, ""].contains(&&*m.interface) => {
                 self.screenshot(apps, bus, from, m)?
             }
-            ("Get", "ss") if (text(0), text(1)) == (SCREENSHOT, "version") => {
-                apps.answer(from, m, "v", w().signature("u").u32(2).done());
+            ("OpenFile" | "SaveFile" | "SaveFiles", "ssa{sv}") if [files::INTERFACE, ""].contains(&&*m.interface) => {
+                self.choose_files(apps, bus, from, m)?
             }
             // Apps look for other portals like this, and do without if there is an error.
-            ("Get", "ss") => apps.fail(from, m, "There is no such property"),
-            ("GetAll", "s") if text(0) == SCREENSHOT => {
-                apps.answer(from, m, "a{sv}", w().array('{', |w| w.entry("version", "u").u32(2)).done());
-            }
-            ("GetAll", "s") => apps.fail(from, m, "There is no such interface"),
+            ("Get", "ss") => match version(text(0)).filter(|_| text(1) == "version") {
+                Some(v) => apps.answer(from, m, "v", w().signature("u").u32(v).done()),
+                None => apps.fail(from, m, "There is no such property"),
+            },
+            ("GetAll", "s") => match version(text(0)) {
+                Some(v) => apps.answer(from, m, "a{sv}", w().array('{', |w| w.entry("version", "u").u32(v)).done()),
+                None => apps.fail(from, m, "There is no such interface"),
+            },
             ("Introspect", "") => apps.answer(from, m, "s", w().string(INTROSPECTION).done()),
             ("Ping", "") => apps.answer(from, m, "", vec![]),
             _ => apps.unknown_method(from, m),
@@ -144,46 +161,90 @@ impl Portal {
         Ok(())
     }
 
-    fn screenshot(&mut self, apps: &mut Apps, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
+    /// Tell the app where the answer will come from. Returns our number for that, unless something is wrong.
+    fn begin(&mut self, apps: &mut Apps, from: u32, m: &Message, options: &Any, files: Option<Files>) -> Option<i64> {
         if self.requests.len() >= MAX_REQUESTS {
             apps.fail(from, m, "There are too many requests");
-            return Ok(());
+            return None;
         }
-        let options = m.argument(1);
-        let option = |name: &str| options.as_ref().map(|o| o.get(name));
         self.last += 1;
         let good =
             |t: &&str| !t.is_empty() && t.len() < 200 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         // The app chooses the end, so that it can listen before it asks.
-        let token = option("handle_token").map(|t| t.text().to_string()).filter(|t| good(&&**t));
-        let token = token.unwrap_or(format!("blackwind{}", self.last));
+        let token = Some(options.get("handle_token").text()).filter(good).map(String::from);
+        let token = token.unwrap_or_else(|| format!("blackwind{}", self.last));
         let path = format!("{PATH}/request/1_{from}/{token}");
         if self.requests.values().any(|r| r.path == path) {
             apps.fail(from, m, "This handle_token is in use");
-            return Ok(());
+            return None;
         }
         apps.answer(from, m, "o", Writer::default().string(&path).done());
-        self.requests.insert(self.last, Request { app: from, path });
-        let choose = option("interactive").and_then(|i| i.number()) == Some(1);
-        let app = name_of(apps.process(from)?);
-        let body = map([("id", self.last.into()), ("app", app.as_str().into()), ("choose", choose.into())]);
-        let watch = map([("program", SHELL.into())]);
-        let asked =
-            bus.call(SYSTEMB, "tell-when-gone", watch, &[]).and_then(|_| bus.call(SHELL, "screenshot", body, &[]));
+        self.requests.insert(self.last, Request { app: from, path, files });
+        Some(self.last)
+    }
+
+    /// Have a program ask the user.
+    fn ask(&mut self, apps: &mut Apps, bus: &mut Bus, id: i64, program: &str, member: &str, body: Value) -> Result<()> {
+        let watch = map([("program", program.into())]);
+        let asked = bus.call(SYSTEMB, "tell-when-gone", watch, &[]).and_then(|_| bus.call(program, member, body, &[]));
         match asked {
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::Other => {
-                eprintln!("xdg: no screenshot for {app}: {e}");
-                self.respond(apps, self.last, None);
+            Ok(_) => Ok(()),
+            // The other one is for a question that is too long.
+            Err(e) if [ErrorKind::Other, ErrorKind::InvalidInput].contains(&e.kind()) => {
+                eprintln!("xdg: can't {member}: {e}");
+                self.refuse(apps, id);
+                Ok(())
             }
-            Err(e) => return Err(e),
+            Err(e) => Err(e),
         }
-        Ok(())
+    }
+
+    fn screenshot(&mut self, apps: &mut Apps, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
+        let options = m.argument(1).unwrap_or(Any::Other);
+        let Some(id) = self.begin(apps, from, m, &options, None) else { return Ok(()) };
+        let choose = options.get("interactive").number() == Some(1);
+        let app = name_of(apps.process(from)?);
+        let body = map([("id", id.into()), ("app", app.as_str().into()), ("choose", choose.into())]);
+        self.ask(apps, bus, id, SHELL, "screenshot", body)
+    }
+
+    fn choose_files(&mut self, apps: &mut Apps, bus: &mut Bus, from: u32, m: &Message) -> Result<()> {
+        let options = m.argument(2).unwrap_or(Any::Other);
+        let files = Files::read(&m.member, &options);
+        let app = name_of(apps.process(from)?);
+        let mut body = files.question(&m.text(1), &app, &options);
+        let Some(id) = self.begin(apps, from, m, &options, Some(files)) else { return Ok(()) };
+        if let Value::Map(b) = &mut body {
+            b.insert("id".into(), id.into());
+        }
+        self.ask(apps, bus, id, files::PROGRAM, "choose-files", body)
     }
 
     fn forget(&mut self, bus: &mut Bus, id: i64) -> Result<()> {
-        self.requests.remove(&id);
-        bus.post(SHELL, "forget-screenshot", map([("id", id.into())]))
+        let body = map([("id", id.into())]);
+        match self.requests.remove(&id) {
+            Some(Request { files: Some(_), .. }) => bus.post(files::PROGRAM, "forget-files", body),
+            _ => bus.post(SHELL, "forget-screenshot", body),
+        }
+    }
+
+    /// The user said no, or can't be asked.
+    fn refuse(&mut self, apps: &mut Apps, id: i64) {
+        match self.requests.get_mut(&id).and_then(|r| r.files.as_mut()) {
+            Some(files) => {
+                // It may have begun to answer.
+                *files = Files::default();
+                self.respond_files(apps, id, &map([]));
+            }
+            None => self.respond(apps, id, None),
+        }
+    }
+
+    fn respond_files(&mut self, apps: &mut Apps, id: i64, answer: &Value) {
+        let Some(r) = self.requests.remove(&id) else { return };
+        if let Some(files) = &r.files {
+            apps.emit_to(r.app, &r.path, (REQUEST, "Response"), "ua{sv}", files.response(answer));
+        }
     }
 
     fn respond(&mut self, apps: &mut Apps, id: i64, path: Option<&str>) {
@@ -199,9 +260,18 @@ impl Portal {
         match (&*call.from, &*call.member) {
             // It has forgotten what it was asked.
             (SYSTEMB, "gone") => {
-                self.listens = false;
-                let all: Vec<i64> = self.requests.keys().copied().collect();
-                all.into_iter().for_each(|id| self.respond(apps, id, None));
+                let is_files = call.body.get("program").and_then(Value::str) == Some(files::PROGRAM);
+                self.listens &= is_files;
+                let lost = self.requests.iter().filter(|(_, r)| r.files.is_some() == is_files);
+                let lost: Vec<i64> = lost.map(|(id, _)| *id).collect();
+                lost.into_iter().for_each(|id| self.refuse(apps, id));
+            }
+            (files::PROGRAM, "files-chosen") => {
+                let id = call.body.get("id").and_then(Value::int).unwrap_or(0);
+                let files = self.requests.get_mut(&id).and_then(|r| r.files.as_mut());
+                if files.is_some_and(|f| f.hear(&call.body)) {
+                    self.respond_files(apps, id, &call.body);
+                }
             }
             (SHELL, "screenshot-done") => {
                 let id = call.body.get("id").and_then(Value::int).unwrap_or(0);

@@ -134,8 +134,9 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications, tray |
 | `shell/settings` | The settings window |
 | `shell/lock` | `bw-lock`, which asks for the password while the screen is locked |
+| `shell/files` | `bw-files`, which has the user choose files and folders, for the settings and other programs |
 | `compat/dbus` | `bw-dbus`, a D-Bus session bus. Starts services that apps call. `messages` in it is `libbw_dbus.so`, which reads and writes D-Bus messages |
-| `compat/xdg` | `bw-xdg`, what Linux apps expect of a desktop: notifications, tray icons, screenshots, and how they should look |
+| `compat/xdg` | `bw-xdg`, what Linux apps expect of a desktop: notifications, tray icons, files that the user chooses, screenshots, and how they should look |
 | `compat/linux-apps` | `bw-linux-apps`, which finds installed Linux apps, and starts them with the front ends if the user wants that |
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
 | `sessions` | The session to use, and the script that starts it |
@@ -313,6 +314,24 @@ windows of workspaces that are shown. An app on another workspace can't take you
 its number lights up instead. It also draws only once a second, to save power.
 
 When a monitor is disconnected, the windows on it move to workspaces of the main one, and back when it returns.
+
+## Choosing files
+
+![Choosing pictures](testing/scenarios/files-two-pictures.png)
+
+The window for opening and saving files is laid out like the classic one of Windows. Type a part of a name to find files,
+or a path such as `~/Music` to go there. `*` and `?` work too. Double click or Enter opens, Backspace goes to the folder
+above, and Ctrl or Shift choose several if the app can take them.
+
+`bw-files` shows it. BlackWind's own programs ask it over the bus, and [its source](shell/files/src/main.rs) says how. Linux
+apps ask through the desktop portal (`org.freedesktop.portal.FileChooser`), which `bw-xdg` answers:
+
+- Those made with Chromium or Electron use the portal by themselves.
+- Firefox does after `widget.use-xdg-desktop-portal.file-picker` is set to 1 in `about:config`.
+- GTK apps have windows of their own. Those with GTK 3 use this one with `GTK_USE_PORTAL=1`, and those with GTK 4 with
+  `GDK_DEBUG=portals`.
+- Flatpak apps can ask, but can only open what their sandbox lets them see. That needs another portal, which isn't
+  there yet.
 
 ## Screenshots
 

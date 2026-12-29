@@ -1,0 +1,38 @@
+/* SPDX-License-Identifier: MIT */
+.page { padding: 12px 14px 14px }
+.label { min-width: 104px }
+.wide { min-width: 96px }
+.places { min-width: 128px; padding: 6px; background: @view_bg; border: 1px solid @line; border-radius: 8px }
+.places button { background: transparent; padding: 5px 8px }
+.places button:hover { background: @control }
+.places button.chosen, .places button:checked { background: alpha(@accent, 0.35) }
+.list { background: @view_bg; border: 1px solid @line; border-radius: 8px }
+.columns { padding: 4px 10px 4px 4px; border-bottom: 1px solid @line }
+.columns button { background: transparent; padding: 3px 8px; font-weight: bold }
+.columns button:hover { background: @control }
+.rows { padding: 4px 10px 4px 4px }
+.rows button { background: transparent; padding: 4px 8px; border-radius: 5px }
+.rows button:hover { background: @control }
+.rows button.chosen { background: @accent; color: @accent_fg }
+.size { min-width: 76px }
+.time { min-width: 138px }
+.rows .size { margin-right: 16px }
+.rows .size, .rows .time { opacity: 0.75 }
+.tile { min-width: 128px }
+.rows button.tile { padding: 6px }
+.tile .picture { min-width: 128px; min-height: 96px; border-radius: 4px }
+.note { padding: 10px 12px; opacity: 0.65 }
+/* A folder with its tab, and a sheet of paper. */
+.icon { min-width: 18px; min-height: 16px }
+.icon .tab { min-width: 8px; min-height: 3px; background: #e8a33d; border-radius: 2px 2px 0 0 }
+.icon .body { min-width: 18px; min-height: 11px; background: #f5c052; border-radius: 0 2px 2px 2px }
+.icon .sheet { min-width: 10px; min-height: 13px; background: #f7f5fc; border: 1px solid #8d87a0; border-radius: 2px }
+.drop { padding: 6px 10px }
+window.menu { background: @view_bg; border-radius: 8px; padding: 4px }
+window.menu button { background: transparent; padding: 6px 9px; border-radius: 5px }
+window.menu button:hover, window.menu button.at { background: @accent; color: @accent_fg }
+/* They stand for the picture there. */
+.tile .icon { min-width: 54px; min-height: 45px }
+.tile .icon .tab { min-width: 24px; min-height: 8px }
+.tile .icon .body { min-width: 54px; min-height: 36px; border-radius: 0 4px 4px 4px }
+.tile .icon .sheet { min-width: 34px; min-height: 44px }

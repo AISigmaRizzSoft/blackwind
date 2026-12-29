@@ -96,6 +96,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bw-files"
+version = "0.1.0"
+dependencies = [
+ "bw-app",
+ "bwbus",
+ "bwos",
+]
+
+[[package]]
 name = "bw-linux-apps"
 version = "0.1.0"
 dependencies = [
@@ -165,6 +174,7 @@ version = "0.1.0"
 dependencies = [
  "bw-app",
  "bwbus",
+ "bwos",
 ]
 
 [[package]]

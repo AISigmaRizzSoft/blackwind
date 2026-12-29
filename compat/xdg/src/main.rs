@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! What Linux apps expect of a desktop, as specified by freedesktop.org (XDG): notifications, tray icons, and the portal
-//! with pictures of the screen and how apps should look.
+//! with files that the user chooses, pictures of the screen and how apps should look.
 //!
 //!     bw-xdg
 //!
@@ -8,6 +8,7 @@
 //! file, and turns calls to them into calls to our shell. The bus itself knows nothing of them.
 mod appearance;
 mod apps;
+mod files;
 mod notifications;
 mod portal;
 mod tray;

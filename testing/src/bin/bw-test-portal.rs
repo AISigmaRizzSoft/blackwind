@@ -10,6 +10,8 @@
 //! `wait` waits for a second. `notify` shows a notification instead. ANSWER is then the
 //! action that the user chooses, or else the number that says why it went away. `look`
 //! reads how apps should look, and `changed` waits for what is different:
+//! `files:METHOD:OPTION,...` asks for files, and ANSWER is their paths with a space between
+//! them, below the folder in `TEST_FILES`, or `no`, and then what else was chosen.
 //! `KEY:NUMBER` or `KEY:COLOR`, with a space between several. `service:NAME` calls a
 //! service twice, and ANSWER is what it says each time, or the end of the error's name.
 //!
@@ -84,6 +86,77 @@ impl App {
         match path.starts_with(PATH) && path.ends_with(token) {
             true => Ok(path),
             false => Err(Error::other(format!("strange path {path}"))),
+        }
+    }
+
+    fn files(&mut self, how: &str, token: &str) -> Result<String> {
+        const CHOOSER: &str = "org.freedesktop.portal.FileChooser";
+        let folder = std::env::var("TEST_FILES").map_err(Error::other)?;
+        let (method, options) = how.split_once(':').unwrap_or((how, ""));
+        let has = |name: &str| options.split(',').any(|o| o == name);
+        let bytes = |w: Writer, text: &str| w.array('y', |w| text.bytes().chain([0]).fold(w, Writer::byte));
+        let filter = |w: Writer, name: &str, all: &[(u32, &str)]| {
+            let w = w.structure().string(name);
+            w.array('(', |w| all.iter().fold(w, |w, (kind, p)| w.structure().u32(*kind).string(p)))
+        };
+        const PICTURES: &[(u32, &str)] = &[(1, "image/png"), (0, "*.[jJ][pP][gG]")];
+        let body = Writer::default().string("").string("Files, please").array('{', |w| {
+            let mut w = w.entry("handle_token", "s").string(token);
+            w = bytes(w.entry("current_folder", "ay"), &folder);
+            for (name, on) in [("multiple", has("many")), ("directory", has("folder"))] {
+                w = w.entry(name, "b").u32(on as u32);
+            }
+            if has("types") {
+                w = w.entry("filters", "a(sa(us))").array('(', |w| {
+                    let w = filter(w, "Text", &[(0, "*.txt")]);
+                    filter(filter(w, "Pictures", PICTURES), "All files", &[(0, "*")])
+                });
+            }
+            if has("pictures") {
+                w = filter(w.entry("current_filter", "(sa(us))"), "Pictures", PICTURES);
+            }
+            if has("options") {
+                w = w.entry("choices", "a(ssa(ss)s)").array('(', |w| {
+                    let w = w.structure().string("encoding").string("Encoding").array('(', |w| {
+                        let w = w.structure().string("utf8").string("Unicode");
+                        w.structure().string("latin1").string("Western")
+                    });
+                    let w = w.string("utf8").structure().string("backup").string("Keep a backup");
+                    w.array('(', |w| w).string("true")
+                });
+            }
+            if has("name") {
+                w = w.entry("current_name", "s").string("letter.txt");
+            }
+            if method == "SaveFiles" {
+                w = w.entry("files", "aay").array('a', |w| bytes(bytes(w, "notes 2.txt"), "new.txt"));
+            }
+            w
+        });
+        self.call(PORTAL, PATH, (CHOOSER, method), ("ssa{sv}", body.done()))?;
+        let path = self.answer()?.text(0);
+        let m = self.response(&path)?;
+        let results = m.argument(1).ok_or_else(|| Error::other("no results"))?;
+        if m.argument(0).and_then(|n| n.number()) == Some(1) {
+            return Ok("no".into());
+        }
+        let start = format!("file://{folder}/");
+        let short = |uri: &str| uri.strip_prefix(&start).unwrap_or(uri).to_string();
+        let mut all: Vec<String> = results.get("uris").list().iter().map(|u| short(u.text())).collect();
+        all.extend(results.get("current_filter").list().first().map(|n| n.text().to_string()));
+        for c in results.get("choices").list() {
+            all.push(c.list().iter().map(|t| t.text()).collect::<Vec<_>>().join(":"));
+        }
+        Ok(all.join(" "))
+    }
+
+    /// The end of a request.
+    fn response(&mut self, path: &str) -> Result<Message> {
+        loop {
+            let m = self.next()?;
+            if m.kind == SIGNAL && m.path == path && m.member == "Response" {
+                return Ok(m);
+            }
         }
     }
 
@@ -215,12 +288,7 @@ impl App {
 
     /// What came of it, in the words of the arguments.
     fn result(&mut self, path: &str) -> Result<String> {
-        let m = loop {
-            let m = self.next()?;
-            if m.kind == SIGNAL && m.path == path && m.member == "Response" {
-                break m;
-            }
-        };
+        let m = self.response(path)?;
         let results = m.argument(1).ok_or_else(|| Error::other("no results"))?;
         let uri = results.get("uri").text();
         match m.argument(0).and_then(|n| n.number()) {
@@ -247,6 +315,13 @@ impl App {
             }
             let (how, expected) = question.split_once('=').unwrap_or((question, ""));
             let service = how.strip_prefix("service:");
+            if let Some(how) = how.strip_prefix("files:") {
+                let got = self.files(how, &format!("question{i}"))?;
+                if got != expected {
+                    return Err(Error::other(format!("question {i} led to {got}, not {expected}")));
+                }
+                continue;
+            }
             if ["notify", "look", "changed"].contains(&how) || service.is_some() {
                 let got = match how {
                     _ if service.is_some() => self.service(service.unwrap())?,

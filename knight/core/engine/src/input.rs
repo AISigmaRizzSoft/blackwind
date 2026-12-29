@@ -68,12 +68,18 @@ pub(crate) fn text_left(area: Rect, lines: &Buffer) -> f32 {
 
 /// How wide the part next to a scroll bar is that belongs to it.
 const BAR: f32 = 12.0;
+/// How short it can be, so that it can be found and grabbed.
+const SHORTEST: f32 = 28.0;
 
 /// Where the bar of something is that shows this part of its content.
 pub(crate) fn scroll_bar(area: Rect, offset: f32, content: f32) -> Option<Rect> {
-    let part = area.h / content;
-    let (y, h) = (area.y + offset * part, area.h * part);
+    let h = bar_height(area, content);
+    let y = area.y + offset / (content - area.h) * (area.h - h);
     (content > area.h).then_some(Rect { x: area.x + area.w - 6.0, y: y + 2.0, w: 4.0, h: h - 4.0 })
+}
+
+fn bar_height(area: Rect, content: f32) -> f32 {
+    (area.h * area.h / content).max(SHORTEST).min(area.h)
 }
 
 /// Room for exactly one line, in the middle of where it goes.
@@ -278,7 +284,8 @@ impl Ui {
     fn drag_bar(&mut self, id: Id, top: f32) {
         let area = self.node(id).content();
         let Kind::Scroll { offset, content } = self.node(id).kind else { return };
-        self.scroll_by(id, (top - 2.0 - area.y) / area.h.max(1.0) * content - offset);
+        let room = (area.h - bar_height(area, content)).max(1.0);
+        self.scroll_by(id, (top - 2.0 - area.y) / room * (content - area.h) - offset);
     }
 
     fn release(&mut self, x: f32, y: f32) {

@@ -1,0 +1,68 @@
+# For files.yaml: an app that wants files, over D-Bus.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["900x640"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: &same
+      KNIGHT_FONTS: testing/fonts
+      XDG_DATA_HOME: testing/apps/none
+      XDG_DATA_DIRS: testing/data
+  files:
+    run: sh
+    args:
+      - -c
+      - |
+        export HOME="$XDG_CONFIG_HOME/home"
+        mkdir -p "$HOME/Documents" "$HOME/Pictures" "$HOME/work/Old letters" "$HOME/work/Empty"
+        cd "$HOME/work"
+        printf 'some text' >"notes 2.txt"
+        head -c 20480 /dev/zero >"notes 10.txt"
+        head -c 3355443 /dev/zero >music.ogg
+        echo >.secret.txt
+        echo >"Old letters/a.txt"
+        touch -d 2026-12-24T09:41 "Old letters/a.txt"
+        cp "$OLDPWD"/testing/pictures/Day.jpg "$OLDPWD"/testing/pictures/Night.png .
+        touch -d 2026-12-24T09:41 *
+        touch -d 2026-11-05T18:00 "notes 2.txt"
+        touch -d 2026-12-24T09:41 .secret.txt "$HOME"/*
+        cd "$OLDPWD"
+        exec bw-files --no-drives --size 700x480
+    after: [compositor]
+    grants: [layer]
+    restart: true
+    env: 
+      KNIGHT_FONTS: testing/fonts
+      TZ: UTC
+  dbus:
+    run: bw-dbus
+    args: [bus]
+  xdg:
+    run: bw-xdg
+    after: [dbus]
+    env: *same
+  asks:
+    run: sh
+    args:
+      - -c
+      - |
+        export TEST_FILES="$XDG_CONFIG_HOME/home/work"
+        exec bw-test-portal bus \
+          "files:OpenFile:types=notes%202.txt All files" \
+          "files:OpenFile:many,types,pictures=Day.jpg Night.png Pictures" \
+          "files:OpenFile:many=Old%20letters/a.txt" \
+          "files:OpenFile:folder=Empty" \
+          "files:SaveFile:types,name,options=Empty/a.txt Text backup:false encoding:latin1" \
+          "files:SaveFile:types,name=notes%202.txt Text" \
+          "files:SaveFiles:=notes%202%20%281%29.txt new.txt" \
+          "files:OpenFile:=no" \
+          "files:OpenFile:types=no" \
+          "files:OpenFile:folder=b" \
+          "files:OpenFile:=no"
+    after: [xdg, files]

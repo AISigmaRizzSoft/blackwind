@@ -29,6 +29,15 @@ macro_rules! session_functions {
         fn answer[&](call: bwbus::abi::Asked, fine: Option<bwbus::Value>, why: str) -> std::io::Result<()>;
         /// See [`Session::open`].
         fn open_window[&mut](title: str, width: u32, height: u32) -> std::io::Result<u32>;
+        /// See [`Session::open_popup`].
+        fn open_popup_window[&mut](parent: u32, x: i32, y: i32, width: u32, height: u32) -> std::io::Result<u32>;
+        /// See [`Session::move_popup`].
+        fn place_popup[&mut](popup: u32, x: i32, y: i32) -> std::io::Result<()>;
+        /// Have a window stay in front of ordinary ones, and never be a tile. For questions that belong to another
+        /// program's window.
+        fn keep_above[&mut](window: u32) -> std::io::Result<()>;
+        /// The modifiers that are down, as in [`crate::keyboard::Keyboard::mask`].
+        fn modifiers[&]() -> u32;
         /// See [`Session::close`].
         fn close_window[&mut](window: u32) -> std::io::Result<()>;
         /// The address of a window's widgets, or 0
@@ -76,7 +85,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 15;
+    const MAJOR: u32 = 16;
 }
 
 pub(crate) fn functions() -> &'static Functions {

@@ -527,25 +527,76 @@ pub fn private_folder() -> Result<PathBuf> {
     }
 }
 
+fn variable(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).filter(|v| !v.is_empty())
+}
+
+pub fn home_folder() -> Option<PathBuf> {
+    variable("HOME").map(PathBuf::from).filter(|h| h.is_absolute())
+}
+
+/// The user's own folder for a purpose, by its English name. They may have given it another name.
+fn own_folder(purpose: &str, home: &Path) -> Option<PathBuf> {
+    let settings = variable("XDG_CONFIG_HOME").map_or(home.join(".config"), PathBuf::from);
+    let named = std::fs::read_to_string(settings.join("user-dirs.dirs")).ok();
+    let own = named.and_then(|t| named_in(&t, purpose, home)).unwrap_or_else(|| home.join(purpose));
+    // Programs say that a folder isn't used by naming all of the user's files.
+    (own != home && own.is_absolute()).then_some(own)
+}
+
 /// Where the user keeps pictures, and where the system has some for the desktop.
 /// Not all of them have to exist.
 pub fn picture_folders() -> Vec<PathBuf> {
-    let var = |n| std::env::var_os(n).filter(|v| !v.is_empty());
-    let home = var("HOME").map(PathBuf::from).unwrap_or_default();
-    let settings = var("XDG_CONFIG_HOME").map_or(home.join(".config"), PathBuf::from);
-    let named = std::fs::read_to_string(settings.join("user-dirs.dirs")).ok();
-    let own = named.and_then(|t| pictures_in(&t, &home)).unwrap_or(home.join("Pictures"));
-    let data = var("XDG_DATA_HOME").map_or(home.join(".local/share"), PathBuf::from);
-    let system = var("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into());
-    // Programs say that a folder isn't used by naming all of the user's files.
-    let own = (own != home).then_some(own);
+    let home = home_folder().unwrap_or_default();
+    let own = own_folder("Pictures", &home);
+    let data = variable("XDG_DATA_HOME").map_or(home.join(".local/share"), PathBuf::from);
+    let system = variable("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into());
     let system = std::iter::once(data).chain(std::env::split_paths(&system)).map(|d| d.join("backgrounds"));
     own.into_iter().chain(system).filter(|f| f.is_absolute()).collect()
 }
 
-/// The folder for pictures in the text of `user-dirs.dirs`.
-fn pictures_in(text: &str, home: &Path) -> Option<PathBuf> {
-    let value = text.lines().rev().find_map(|l| l.trim().strip_prefix("XDG_PICTURES_DIR="))?;
+/// The folders that users keep their files in, as far as they exist. Home comes first.
+pub fn user_folders() -> Vec<PathBuf> {
+    let Some(home) = home_folder() else { return vec![] };
+    let mut all = vec![home.clone()];
+    for purpose in ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"] {
+        all.extend(own_folder(purpose, &home).filter(|f| !all.contains(f) && f.is_dir()));
+    }
+    all
+}
+
+/// Where disks, sticks and shares are that the system doesn't need for itself.
+pub fn drives() -> Vec<PathBuf> {
+    drives_in(&std::fs::read_to_string("/proc/self/mounts").unwrap_or_default())
+}
+
+fn drives_in(mounts: &str) -> Vec<PathBuf> {
+    const SHARES: [&str; 6] = ["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone"];
+    const SYSTEM: [&str; 9] = ["/boot", "/efi", "/etc", "/nix", "/run/host", "/snap", "/usr", "/var", "/tmp"];
+    let mut all: Vec<PathBuf> = vec![];
+    for line in mounts.lines() {
+        let mut words = line.split(' ');
+        let (Some(from), Some(place), Some(kind)) = (words.next(), words.next(), words.next()) else { continue };
+        // Spaces and a few others are written as numbers.
+        let at = ["\\040", "\\011", "\\012", "\\134"].iter().zip([" ", "\t", "\n", "\\"]);
+        let at = at.fold(place.to_string(), |at, (code, real)| at.replace(code, real));
+        let at = PathBuf::from(at);
+        let is_disk = from.starts_with("/dev/") && !from.starts_with("/dev/loop");
+        let is_system =
+            [Path::new("/"), Path::new("/home")].contains(&&*at) || SYSTEM.iter().any(|s| at.starts_with(s));
+        if (is_disk || SHARES.contains(&kind)) && !is_system && !all.contains(&at) {
+            all.push(at);
+        }
+    }
+    all
+}
+
+/// The folder with this purpose in the text of `user-dirs.dirs`.
+fn named_in(text: &str, purpose: &str, home: &Path) -> Option<PathBuf> {
+    // One of them goes by a shorter name.
+    let name = if purpose == "Downloads" { "DOWNLOAD".into() } else { purpose.to_uppercase() };
+    let start = format!("XDG_{name}_DIR=");
+    let value = text.lines().rev().find_map(|l| l.trim().strip_prefix(&*start))?;
     let value = value.trim().trim_matches('"');
     Some(match value.strip_prefix("$HOME") {
         Some(rest) => home.join(rest.trim_matches('/')),
@@ -557,6 +608,7 @@ fn pictures_in(text: &str, home: &Path) -> Option<PathBuf> {
 /// from Sunday.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalTime {
+    pub year: i32,
     pub month: usize,
     pub day: u32,
     pub weekday: usize,
@@ -566,11 +618,19 @@ pub struct LocalTime {
 }
 
 pub fn local_time() -> LocalTime {
-    let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs()) as libc::time_t;
+    local_time_at(std::time::SystemTime::now())
+}
+
+pub fn local_time_at(when: std::time::SystemTime) -> LocalTime {
+    let now = match when.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => after.as_secs() as libc::time_t,
+        Err(before) => -(before.duration().as_secs() as libc::time_t),
+    };
     // All zeros is a valid value, and the call fills it in.
     let mut t: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&now, &mut t) };
     LocalTime {
+        year: t.tm_year + 1900,
         month: t.tm_mon as usize % 12,
         day: t.tm_mday as u32,
         weekday: t.tm_wday as usize % 7,
@@ -711,12 +771,22 @@ mod tests {
 
     #[test]
     fn picture_folder() {
-        let read = |text| pictures_in(text, Path::new("/home/me"));
+        let read = |text| named_in(text, "Pictures", Path::new("/home/me"));
         let text =
             "# XDG_PICTURES_DIR=\"/old\"\nXDG_MUSIC_DIR=\"$HOME/Musik\"\nXDG_PICTURES_DIR=\"$HOME/Meine Bilder\"\n";
         assert_eq!(read(text).unwrap(), Path::new("/home/me/Meine Bilder"));
         assert_eq!(read("XDG_PICTURES_DIR=\"/data/pictures\"").unwrap(), Path::new("/data/pictures"));
         assert_eq!(read("XDG_PICTURES_DIR=\"$HOME/\"").unwrap(), Path::new("/home/me"));
         assert_eq!(read("XDG_MUSIC_DIR=\"$HOME/Musik\""), None);
+    }
+
+    #[test]
+    fn drives_of_the_user() {
+        let mounts = "/dev/sda2 / ext4 rw 0 0\n/dev/sda1 /boot/efi vfat rw 0 0\nproc /proc proc rw 0 0\n\
+            /dev/sda3 /home ext4 rw 0 0\n/dev/sdb1 /run/media/me/My\\040stick vfat rw 0 0\n\
+            /dev/loop3 /mnt/image iso9660 ro 0 0\nnas:/all /mnt/nas nfs4 rw 0 0\n/dev/sdc1 /games ext4 rw 0 0\n\
+            /dev/sdc1 /games ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n";
+        let expected = ["/run/media/me/My stick", "/mnt/nas", "/games"].map(PathBuf::from);
+        assert_eq!(drives_in(mounts), expected);
     }
 }

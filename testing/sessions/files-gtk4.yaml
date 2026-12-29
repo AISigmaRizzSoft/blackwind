@@ -1,0 +1,65 @@
+# For files.yaml: a real app with GTK 4 wants files, and says which it got.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["900x640"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: &same
+      KNIGHT_FONTS: testing/fonts
+      XDG_DATA_HOME: testing/apps/none
+      XDG_DATA_DIRS: testing/data
+  files:
+    run: sh
+    args:
+      - -c
+      - |
+        export HOME="$XDG_CONFIG_HOME/home"
+        mkdir -p "$HOME/Documents" "$HOME/Pictures" "$HOME/work/Old letters" "$HOME/work/Empty"
+        cd "$HOME/work"
+        printf 'some text' >"notes 2.txt"
+        head -c 20480 /dev/zero >"notes 10.txt"
+        head -c 3355443 /dev/zero >music.ogg
+        echo >.secret.txt
+        echo >"Old letters/a.txt"
+        touch -d 2026-12-24T09:41 "Old letters/a.txt"
+        cp "$OLDPWD"/testing/pictures/Day.jpg "$OLDPWD"/testing/pictures/Night.png .
+        touch -d 2026-12-24T09:41 *
+        touch -d 2026-11-05T18:00 "notes 2.txt"
+        touch -d 2026-12-24T09:41 .secret.txt "$HOME"/*
+        cd "$OLDPWD"
+        exec bw-files --no-drives --size 700x480
+    after: [compositor]
+    grants: [layer]
+    restart: true
+    env: 
+      KNIGHT_FONTS: testing/fonts
+      TZ: UTC
+  dbus:
+    run: bw-dbus
+    args: [bus]
+  xdg:
+    run: bw-xdg
+    after: [dbus]
+    env: *same
+  wayland:
+    run: bw-wayland
+    args: [wayland-files]
+    after: [compositor]
+    grants: [layer]
+  zenity:
+    run: sh
+    args:
+      - -c
+      - |
+        export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" WAYLAND_DISPLAY=wayland-files DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" GDK_BACKEND=wayland GDK_DEBUG=portals HOME="$XDG_CONFIG_HOME/home"
+        cd "$HOME/work"
+        said=$(zenity --file-selection --multiple --file-filter='Notes | *.txt' --file-filter='All | *')
+        echo "it said: $said"
+        [ "$said" = "$HOME/work/notes 2.txt|$HOME/work/notes 10.txt" ]
+    after: [xdg, files, wayland]

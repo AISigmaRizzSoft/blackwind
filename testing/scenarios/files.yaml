@@ -1,0 +1,131 @@
+# An app that isn't made for BlackWind has the user choose files. It checks what it gets.
+session: ../sessions/files.yaml
+steps:
+  - pause: 1000
+  - expect-screen: open
+  # The other types are in a menu.
+  - move: [450, 508]
+  - click: left
+  - expect-screen: types
+  - key: 108
+  - key: 108
+  - key: 28
+  - expect-screen: all-files
+  # Sorted by size, and the other way round.
+  - move: [560, 173]
+  - click: left
+  - pause: 500
+  - click: left
+  - expect-screen: by-size
+  - move: [300, 173]
+  - click: left
+  # Back to text, by the mouse. A click elsewhere closes the menu.
+  - move: [450, 508]
+  - click: left
+  - move: [450, 80]
+  - click: left
+  - move: [450, 508]
+  - click: left
+  - move: [300, 420]
+  - click: left
+  # Typing shows what has it in its name, and one that is left is enough.
+  - move: [350, 265]
+  - click: left
+  - expect-screen: chosen
+  - key: 3
+  - expect-screen: found
+  - key: 28
+  # The second question is about pictures. Two of them, with Ctrl.
+  - pause: 1000
+  - expect-screen: pictures
+  - move: [648, 250]
+  - click: left
+  - key-down: 29
+  - move: [360, 390]
+  - click: left
+  - key-up: 29
+  - expect-screen: two-pictures
+  - key: 28
+  # Into a folder and back with the keyboard, and in again with a double click.
+  - pause: 1000
+  - move: [400, 297]
+  - click: left
+  - key: 28
+  - pause: 300
+  - expect-screen: letters
+  - key: 14
+  - pause: 700
+  - expect-screen: back
+  - click: left
+  - click: left
+  - pause: 500
+  - key: 108
+  - key: 28
+  # Only folders. One click chooses it.
+  - pause: 1000
+  - move: [430, 269]
+  - click: left
+  - expect-screen: folder
+  - key: 28
+  # A new file. Its name is there already, and typing replaces all but the ending.
+  - pause: 1000
+  - expect-screen: save
+  - key: 30
+  - expect-screen: save-typed
+  - move: [600, 448]
+  - click: left
+  - key: 108
+  - expect-screen: encodings
+  - key: 28
+  - move: [358, 487]
+  - click: left
+  - move: [430, 269]
+  - click: left
+  - click: left
+  - pause: 500
+  - expect-screen: save-empty
+  - key: 28
+  # A file that is there already.
+  - pause: 1000
+  - move: [430, 325]
+  - click: left
+  - key: 28
+  - pause: 700
+  - expect-screen: replace
+  - key: 28
+  # Several files with names of their own only need a folder.
+  - pause: 1000
+  - key: 28
+  # Escape means no.
+  - pause: 1000
+  - key: 1
+  # Hidden files, and the folder above from the list of where to look.
+  - pause: 1000
+  - move: [173, 418]
+  - click: left
+  - pause: 300
+  - expect-screen: hidden
+  - move: [418, 129]
+  - click: left
+  - key: 103
+  - key: 28
+  - pause: 500
+  - expect-screen: home
+  # The button at the top closes it.
+  - move: [775, 80]
+  - click: left
+  # A new folder.
+  - pause: 1000
+  - move: [762, 161]
+  - click: left
+  - key: 48
+  - expect-screen: new-folder
+  - key: 28
+  - pause: 500
+  - expect-screen: in-new-folder
+  - key: 28
+  # If the program with the window crashes, the app gets an answer too.
+  - pause: 1000
+  - call: {program: systemb, member: kill, name: files}
+  # That was the last question, and the app got what it expected each time.
+  - wait-program: {name: asks, state: exited, code: 0}

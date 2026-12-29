@@ -27,6 +27,12 @@ programs:
     after: [compositor]
     grants: [layer, lock]
     restart: true
+  # Has the user choose files, for whoever asks.
+  files:
+    run: bw-files
+    after: [compositor]
+    grants: [layer]
+    restart: true
   settings:
     run: bw-settings
     launcher: Settings

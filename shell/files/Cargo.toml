@@ -1,0 +1,11 @@
+[package]
+name = "bw-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bwos.workspace = true
+bwbus.workspace = true
+bw-app.workspace = true
