@@ -32,6 +32,7 @@
 //!   `on` puts a mark on it, or shows that there could be one; a dot if `round`.
 //!   With `entries`, it leads to more. Then follows `tray-choose {id, entry}`.
 //! - `settings-changed`: read the settings file again.
+//! - `tell-settings`: call the caller's `settings-changed` after that, each time.
 //! - `apps-changed`: ask systemb for the apps again.
 mod editor;
 mod icons;
@@ -210,6 +211,8 @@ struct Background {
 }
 
 struct Desktop {
+    /// Programs that want to know when the settings change.
+    listeners: Vec<String>,
     /// Says where the keys of a layout are.
     keyboard: Option<bw_app::keyboard::Keyboard>,
     s: Session,
@@ -346,6 +349,7 @@ impl Desktop {
     fn new(s: Session, monitors: Monitors, fixed_clock: Option<String>, memory: Memory) -> Result<Desktop> {
         let screen = Area::from(monitors.main().place());
         let mut d = Desktop {
+            listeners: vec![],
             keyboard: bw_app::keyboard::Keyboard::new().ok(),
             s,
             monitors,
@@ -1064,6 +1068,7 @@ impl Desktop {
         self.tell_habits()?;
         self.show_background()?;
         self.build_panels()?;
+        self.listeners.iter().try_for_each(|l| self.s.post(l, "settings-changed", map([])))?;
         self.show_editor()
     }
 
@@ -1094,7 +1099,7 @@ impl Desktop {
         // Answer first: nobody should wait for us to draw.
         let answer = match call.member.as_str() {
             "notify" if text(&call.body, "title").is_empty() => Err("title must be text".into()),
-            "notify" | "close-notification" | "settings-changed" | "apps-changed" => Ok(map([])),
+            "notify" | "close-notification" | "settings-changed" | "tell-settings" | "apps-changed" => Ok(map([])),
             "tray-set" => tray::check(&call.body).map(|_| map([])),
             "updated" if call.from != "systemb" => Err("only systemb knows that".into()),
             "updated" | "tray-remove" | "tray-menu" | "gone" => Ok(map([])),
@@ -1126,6 +1131,7 @@ impl Desktop {
             "gone" if call.from == "systemb" => {
                 let left = text(&call.body, "program");
                 self.tray_remove(|i| i.owner == left)?;
+                self.listeners.retain(|l| *l != left);
                 self.forget_shot(|s| s.0 == left)
             }
             "screenshot" if good => {
@@ -1140,6 +1146,14 @@ impl Desktop {
             "forget-screenshot" => self.forget_shot(|s| key.as_ref() == Some(s)),
             "updated" if good => self.updated(&call.body),
             "settings-changed" => self.use_settings(Settings::load()),
+            "tell-settings" => {
+                if !self.listeners.contains(&call.from) {
+                    // So that it is forgotten when it goes.
+                    soft(self.s.call("systemb", "tell-when-gone", map([("program", call.from.as_str().into())])))?;
+                    self.listeners.push(call.from);
+                }
+                Ok(())
+            }
             "apps-changed" => {
                 self.stop_dragging()?;
                 self.read_apps()?;

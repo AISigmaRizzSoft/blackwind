@@ -1,0 +1,32 @@
+# For appearance.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  dbus:
+    run: bw-dbus
+    args: [bus]
+  app:
+    run: bw-test-portal
+    args:
+      - bus
+      - "look=color-scheme:1 accent-color:8b6cff contrast:0 reduced-motion:0"
+      - "changed=color-scheme:2"
+      - "changed=accent-color:3b82f6"
+      - "changed=color-scheme:1"
+      - "look=color-scheme:1 accent-color:3b82f6 contrast:0 reduced-motion:0"
+    after: [dbus, shell]
+  settings:
+    run: bw-settings
+    after: [app]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}

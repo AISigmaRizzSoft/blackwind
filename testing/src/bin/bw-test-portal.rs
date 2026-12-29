@@ -8,7 +8,9 @@
 //! part. ANSWER is what has to come of it: `no`, or the size and the color of the
 //! pixel in the middle, such as `800x600:ff0000`. `close` asks, and gives up at once.
 //! `wait` waits for a second. `notify` shows a notification instead. ANSWER is then the
-//! action that the user chooses, or else the number that says why it went away.
+//! action that the user chooses, or else the number that says why it went away. `look`
+//! reads how apps should look, and `changed` waits for what is different:
+//! `KEY:NUMBER` or `KEY:COLOR`, with a space between several.
 #[allow(dead_code)]
 #[path = "../../../compat/dbus/src/wire.rs"]
 mod wire;
@@ -81,6 +83,58 @@ impl App {
         match path.starts_with(PATH) && path.ends_with(token) {
             true => Ok(path),
             false => Err(Error::other(format!("strange path {path}"))),
+        }
+    }
+
+    /// What the message says at its end about a setting, with colors as in style sheets.
+    fn setting(key: &str, number: Option<i64>, m: &Message) -> String {
+        let part = |b: &[u8]| (f64::from_le_bytes(b.try_into().unwrap()) * 255.0).round() as i64;
+        let color = |b: &[u8]| b.chunks(8).map(|c| format!("{:02x}", part(c))).collect::<String>();
+        let text = number.map(|n| n.to_string());
+        format!("{key}:{}", text.unwrap_or_else(|| color(&m.body[m.body.len().saturating_sub(24)..])))
+    }
+
+    fn look(&mut self) -> Result<String> {
+        const SETTINGS: &str = "org.freedesktop.portal.Settings";
+        const LOOK: &str = "org.freedesktop.appearance";
+        let driver = "org.freedesktop.DBus";
+        let rule = Writer::default().string("type='signal',interface='org.freedesktop.portal.Settings'").done();
+        self.call(driver, "/org/freedesktop/DBus", (driver, "AddMatch"), ("s", rule))?;
+        self.answer()?;
+        let mut all = vec![];
+        for key in ["color-scheme", "accent-color", "contrast", "reduced-motion"] {
+            // Old and new apps ask in different ways.
+            let mut same = vec![];
+            for method in ["Read", "ReadOne"] {
+                let w = Writer::default().string(LOOK).string(key).done();
+                self.call(PORTAL, PATH, (SETTINGS, method), ("ss", w))?;
+                let m = self.answer()?;
+                same.push(App::setting(key, m.argument(0).and_then(|v| v.number()), &m));
+            }
+            let w = Writer::default().strings([LOOK].into_iter()).done();
+            self.call(PORTAL, PATH, (SETTINGS, "ReadAll"), ("as", w))?;
+            let answer = self.answer()?.argument(0).ok_or_else(|| Error::other("no values"))?;
+            match answer.get(LOOK).get(key) {
+                v if v.number().is_some() => same.push(format!("{key}:{}", v.number().unwrap())),
+                // The parts of a color aren't read.
+                v if v.list().len() == 3 => {}
+                v => return Err(Error::other(format!("{key} is {v:?}"))),
+            }
+            if same.iter().any(|s| *s != same[0]) {
+                return Err(Error::other(format!("not the same: {same:?}")));
+            }
+            all.push(same.remove(0));
+        }
+        Ok(all.join(" "))
+    }
+
+    fn changed(&mut self) -> Result<String> {
+        loop {
+            let m = self.next()?;
+            if m.kind == SIGNAL && m.member == "SettingChanged" {
+                let key = m.texts().get(1).copied().flatten().unwrap_or_default().to_string();
+                return Ok(App::setting(&key, m.argument(2).and_then(|v| v.number()), &m));
+            }
         }
     }
 
@@ -168,10 +222,14 @@ fn run() -> Result<()> {
             continue;
         }
         let (how, expected) = question.split_once('=').unwrap_or((question, ""));
-        if how == "notify" {
-            let got = app.notify()?;
+        if ["notify", "look", "changed"].contains(&how) {
+            let got = match how {
+                "notify" => app.notify()?,
+                "look" => app.look()?,
+                _ => app.changed()?,
+            };
             if got != expected {
-                return Err(Error::other(format!("notification {i} led to {got}, not {expected}")));
+                return Err(Error::other(format!("question {i} led to {got}, not {expected}")));
             }
             continue;
         }

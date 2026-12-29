@@ -1,0 +1,29 @@
+# Apps hear from the settings portal when the user changes how things look. The app checks it.
+session: ../sessions/appearance.yaml
+steps:
+  - wait-focus: Settings
+  - pause: 300
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 15
+  - key: 57
+  - key: 15
+  # Light
+  - key: 57
+  - pause: 300
+  # Blue
+  - key: 15
+  - key: 106
+  - key: 57
+  - pause: 300
+  - key-down: 42
+  - key: 15
+  - key-up: 42
+  # It is told again after the shell was restarted.
+  - call: {program: systemb, member: kill, name: shell}
+  - pause: 1500
+  - key: 57
+  - wait-program: {name: app, state: exited, code: 0}

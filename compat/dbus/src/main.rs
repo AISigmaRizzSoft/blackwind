@@ -12,6 +12,7 @@
 //!
 //! So far it provides notifications, the tray, and pictures of the screen. It doesn't start services when
 //! they are called.
+mod appearance;
 mod broker;
 mod notifications;
 mod portal;
@@ -252,7 +253,7 @@ impl Server {
                 }
             }
             self.tray.follow(&mut self.broker, bus)?;
-            self.portal.follow(&self.broker, bus)?;
+            self.portal.follow(&mut self.broker, bus)?;
             if self.broker.out.is_empty() {
                 return Ok(());
             }
@@ -348,7 +349,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         if s.apps.len() < MAX_APPS {
             sources.push(Wait::read(&listener));
         }
-        let ready = wait(&sources, s.tray.waits().then_some(RETRY))?;
+        let ready = wait(&sources, (s.tray.waits() || s.portal.waits()).then_some(RETRY))?;
         for (id, _) in ids.iter().zip(&ready[1..]).filter(|(_, r)| **r) {
             let result = s.serve(*id).and_then(|here| {
                 if here {

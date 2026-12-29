@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! What apps can only have if the user agrees (`org.freedesktop.portal`). So far
 //! that is a picture of the screen. The shell asks the user, takes it, and tells us
-//! where the file is.
+//! where the file is. Apps can also read how they should look, see [`appearance`].
 //!
 //! An app gets the path of an object at once, and later a signal from there with the
 //! answer.
+use crate::appearance::{self, Look};
 use crate::broker::Broker;
 use crate::wire::{Message, Writer};
 use bwbus::{map, Bus, Call, Value, SYSTEMB};
@@ -28,6 +29,7 @@ const INTROSPECTION: &str = r#"<node><interface name="org.freedesktop.portal.Scr
 <method name="GetAll"><arg direction="in" type="s"/><arg direction="out" type="a{sv}"/></method>
 </interface><interface name="org.freedesktop.portal.Settings">
 <method name="Read"><arg direction="in" type="s"/><arg direction="in" type="s"/><arg direction="out" type="v"/></method>
+<method name="ReadOne"><arg direction="in" type="s"/><arg direction="in" type="s"/><arg direction="out" type="v"/></method>
 <method name="ReadAll"><arg direction="in" type="as"/><arg direction="out" type="a{sa{sv}}"/></method>
 <property name="version" type="u" access="read"/>
 <signal name="SettingChanged"><arg type="s"/><arg type="s"/><arg type="v"/></signal>
@@ -42,13 +44,20 @@ struct Request {
 }
 
 bw_abi::keep!(struct Request { app, path });
-bw_abi::keep!(struct Portal { requests, last });
+// An older version doesn't know whether apps have read it.
+bw_abi::keep!(struct Portal { requests, last, look = None, is_read = true, listens = false });
 
 #[derive(Default)]
 pub struct Portal {
     /// By the numbers that the shell knows them by.
     requests: BTreeMap<i64, Request>,
     last: i64,
+    /// What apps know.
+    look: Option<Look>,
+    /// Whether any app has asked for that.
+    is_read: bool,
+    /// The shell says when it may be different.
+    listens: bool,
 }
 
 pub fn is_ours(path: &str) -> bool {
@@ -71,29 +80,6 @@ fn name_of(process: u32) -> String {
     let name = file.as_ref().and_then(|f| f.file_name()?.to_str());
     // After an update, the file that runs is gone.
     name.map_or("an app", |n| n.strip_suffix(" (deleted)").unwrap_or(n)).into()
-}
-
-/// The selected accent, as the sRGB triple required by the Settings portal.
-fn accent_rgb(accent: &str) -> (f64, f64, f64) {
-    let hex = bw_app::settings::ACCENTS.iter().find(|(name, _)| *name == accent).map_or_else(
-        || bw_app::settings::custom_accent(accent).unwrap_or_else(|| bw_app::settings::ACCENTS[0].1.into()),
-        |(_, color)| (*color).into(),
-    );
-    let byte = |at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap_or(0) as f64 / 255.0;
-    (byte(1), byte(3), byte(5))
-}
-
-fn write_accent(w: Writer, color: (f64, f64, f64)) -> Writer {
-    w.structure().f64(color.0).f64(color.1).f64(color.2)
-}
-
-fn includes_namespace(requested: &[String], namespace: &str) -> bool {
-    requested.is_empty()
-        || requested.iter().any(|name| {
-            name.strip_suffix(".*").map_or(name == namespace, |prefix| {
-                namespace == prefix || namespace.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('.'))
-            })
-        })
 }
 
 impl Portal {
@@ -121,57 +107,28 @@ impl Portal {
             ("GetAll", "s") if text(0) == SETTINGS => {
                 broker.answer(from, m, "a{sv}", w().array('{', |w| w.entry("version", "u").u32(2)).done());
             }
-            ("ReadOne", "ss") if m.interface == SETTINGS => {
-                let namespace = text(0);
-                let key = text(1);
-                if namespace == "org.freedesktop.appearance" && ["color-scheme", "accent-color"].contains(&key) {
-                    let settings = bw_app::Settings::load();
-                    let value = if key == "color-scheme" {
-                        w().signature("u").u32(if settings.dark { 1 } else { 2 })
-                    } else {
-                        write_accent(w().signature("(ddd)"), accent_rgb(&settings.accent))
-                    };
-                    broker.answer(from, m, "v", value.done());
-                } else {
-                    broker.fail(from, m, "There is no such setting");
-                }
-            }
-            ("Read", "ss") if m.interface == SETTINGS => {
-                let texts = m.texts();
-                let namespace = texts.first().copied().flatten().unwrap_or_default();
-                let key = texts.get(1).copied().flatten().unwrap_or_default();
-                if namespace == "org.freedesktop.appearance" && ["color-scheme", "accent-color"].contains(&key) {
-                    let settings = bw_app::Settings::load();
-                    let value = if key == "color-scheme" {
-                        w().signature("v").signature("u").u32(if settings.dark { 1 } else { 2 })
-                    } else {
-                        write_accent(w().signature("v").signature("(ddd)"), accent_rgb(&settings.accent))
-                    };
-                    broker.answer(from, m, "v", value.done());
-                } else {
-                    broker.fail(from, m, "There is no such setting");
+            ("ReadOne" | "Read", "ss") if m.interface == SETTINGS => {
+                self.is_read = true;
+                let look = self.look.get_or_insert_with(Look::load);
+                match look.get(text(1)).filter(|_| text(0) == appearance::NAMESPACE) {
+                    Some(s) => {
+                        // The older one has it in one more wrapping.
+                        let w = if m.member == "Read" { w().signature("v") } else { w() };
+                        broker.answer(from, m, "v", s.write(w.signature(s.kind())).done());
+                    }
+                    None => broker.fail(from, m, "There is no such setting"),
                 }
             }
             ("ReadAll", "as") if m.interface == SETTINGS => {
-                let namespaces = m
-                    .argument(0)
-                    .map(|a| a.list().iter().map(|n| n.text().to_owned()).collect::<Vec<_>>())
-                    .unwrap_or_default();
-                let selected = includes_namespace(&namespaces, "org.freedesktop.appearance");
-                let settings = bw_app::Settings::load();
-                let body = w()
-                    .array('{', |w| {
-                        if selected {
-                            w.structure().string("org.freedesktop.appearance").array('{', |w| {
-                                let w = w.entry("color-scheme", "u").u32(if settings.dark { 1 } else { 2 });
-                                write_accent(w.entry("accent-color", "(ddd)"), accent_rgb(&settings.accent))
-                            })
-                        } else {
-                            w
-                        }
-                    })
-                    .done();
-                broker.answer(from, m, "a{sa{sv}}", body);
+                self.is_read = true;
+                let look = self.look.get_or_insert_with(Look::load);
+                let names = m.argument(0).map(|a| a.list().iter().map(|n| n.text().to_owned()).collect::<Vec<_>>());
+                let all = |w: Writer| look.all().iter().fold(w, |w, (key, s)| s.write(w.entry(key, s.kind())));
+                let body = w().array('{', |w| match appearance::is_wanted(&names.unwrap_or_default()) {
+                    true => w.structure().string(appearance::NAMESPACE).array('{', all),
+                    false => w,
+                });
+                broker.answer(from, m, "a{sa{sv}}", body.done());
             }
             ("Screenshot", "sa{sv}") if [SCREENSHOT, ""].contains(&&*m.interface) => {
                 self.screenshot(broker, bus, from, m)?
@@ -247,6 +204,7 @@ impl Portal {
         match (&*call.from, &*call.member) {
             // It has forgotten what it was asked.
             (SYSTEMB, "gone") => {
+                self.listens = false;
                 let all: Vec<i64> = self.requests.keys().copied().collect();
                 all.into_iter().for_each(|id| self.respond(broker, id, None));
             }
@@ -255,12 +213,48 @@ impl Portal {
                 let path = call.body.get("path").and_then(Value::str).filter(|p| !p.is_empty());
                 self.respond(broker, id, path);
             }
+            (SHELL, "settings-changed") => self.look_again(broker),
             _ => {}
         }
     }
 
+    fn look_again(&mut self, broker: &mut Broker) {
+        let new = Look::load();
+        let Some(old) = self.look.replace(new.clone()) else { return };
+        for (key, s) in new.changes(&old) {
+            let w = Writer::default().string(appearance::NAMESPACE).string(key).signature(s.kind());
+            broker.emit(PATH, SETTINGS, "SettingChanged", "ssv", s.write(w).done());
+        }
+    }
+
+    /// Whether to try again in a while.
+    pub fn waits(&self) -> bool {
+        self.is_read && !self.listens
+    }
+
+    /// Hear of changes from the shell, again if it was restarted.
+    fn listen(&mut self, broker: &mut Broker, bus: &mut Bus) -> Result<()> {
+        let watch = map([("program", SHELL.into())]);
+        let asked = bus
+            .call(SHELL, "tell-settings", map([]), &[])
+            .and_then(|_| bus.call(SYSTEMB, "tell-when-gone", watch, &[]));
+        match asked {
+            Ok(_) => {
+                self.listens = true;
+                // It may have happened meanwhile.
+                self.look_again(broker);
+                Ok(())
+            }
+            Err(e) if e.kind() == ErrorKind::Other => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Nobody waits for the questions of apps that have left.
-    pub fn follow(&mut self, broker: &Broker, bus: &mut Bus) -> Result<()> {
+    pub fn follow(&mut self, broker: &mut Broker, bus: &mut Bus) -> Result<()> {
+        if self.waits() {
+            self.listen(broker, bus)?;
+        }
         let gone = |(id, r): (&i64, &Request)| (!broker.is_here(r.app)).then_some(*id);
         let gone: Vec<i64> = self.requests.iter().filter_map(gone).collect();
         gone.into_iter().try_for_each(|id| self.forget(bus, id))
@@ -275,15 +269,5 @@ mod tests {
     fn addresses() {
         assert_eq!(address("/run/a b/é%.png"), "file:///run/a%20b/%C3%A9%25.png");
         assert!(is_ours(PATH) && is_ours(&format!("{PATH}/request/1_2/a")) && !is_ours(&format!("{PATH}s")));
-    }
-
-    #[test]
-    fn read_all_namespace_filter() {
-        let appearance = "org.freedesktop.appearance";
-        assert!(includes_namespace(&[], appearance));
-        assert!(includes_namespace(&[appearance.into()], appearance));
-        assert!(includes_namespace(&["org.freedesktop.appearance.*".into()], appearance));
-        assert!(includes_namespace(&["org.freedesktop.*".into()], appearance));
-        assert!(!includes_namespace(&["org.freedesktop.portal.*".into()], appearance));
     }
 }

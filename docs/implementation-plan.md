@@ -132,7 +132,8 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
 - Move XDG-specific compatibility out of `bw-dbus` into its own layer. Keep the D-Bus bus
   implementation focused on D-Bus.
 - Add an XDG file chooser portal and a reusable file chooser popup for BlackWind settings and apps.
-- Expand `org.freedesktop.appearance` support, currently partial.
+- `org.freedesktop.appearance` is complete. Its `contrast` and `reduced-motion` say "no preference"
+  until BlackWind has such settings.
 - Add remaining portals, including screen sharing and file selection, with permission prompts.
 - Build a native screenshot tool, part of the shell and reached by a shortcut. It opens on the monitor
   with the pointer and in front of everything, full-screen windows and panels too, which apps such as
