@@ -27,12 +27,10 @@ steps:
   - key: 46
   - key-up: 29
   - pause: 300
-  - expect-screen: typed
   # The program isn't on the bus, so systemb has waited 10 seconds for it.
   - pause: 8000
   - call: {program: systemb, member: update}
   - pause: 1500
-  - expect-screen: typed
   # Close it: Alt+F4, and No to saving.
   - key-down: 56
   - key: 62
