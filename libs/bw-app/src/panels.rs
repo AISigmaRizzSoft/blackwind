@@ -3,12 +3,15 @@
 //!
 //! ```yaml
 //! panels:
-//!   - {edge: bottom, length: full, parts: [launcher, workspaces, windows, tray, clock, session]}
+//!   - {edge: bottom, length: full, parts: [launcher, workspaces, windows, tray, {clock: time}, quick-settings]}
 //!   - {edge: left, monitor: all, length: fit, hides: true, parts: [{app: foot}, space]}
 //! ```
+use crate::widgets::{Kind, Widget};
+
 /// More than this isn't a desktop but a mistake.
 pub const MAX_PANELS: usize = 8;
-pub const MAX_PARTS: usize = 32;
+/// On a panel, and in the quick settings
+pub const MAX_WIDGETS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
@@ -45,42 +48,6 @@ impl Edge {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Part {
-    /// The button that opens the launcher.
-    Launcher,
-    /// A button for every window that is on this monitor now, and for those on monitors
-    /// without such a list.
-    Windows,
-    Clock,
-    /// Settings, editing the panels, logging out.
-    Session,
-    /// Takes what is left on the panel, to push others apart.
-    Space,
-    /// Small icons of apps that are running, maybe without a window.
-    Tray,
-    /// A number for each workspace of the monitor, to go there.
-    Workspaces,
-    /// Setup-specific PipeWire volume control.
-    Audio,
-    /// Starts an app, by its id.
-    App(String),
-}
-
-impl Part {
-    /// Those that need nothing else, with their names in files.
-    pub const PLAIN: [(&str, Part); 8] = [
-        ("launcher", Part::Launcher),
-        ("windows", Part::Windows),
-        ("clock", Part::Clock),
-        ("session", Part::Session),
-        ("space", Part::Space),
-        ("tray", Part::Tray),
-        ("workspaces", Part::Workspaces),
-        ("audio", Part::Audio),
-    ];
-}
-
 /// Which monitors a panel is on.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum On {
@@ -114,18 +81,18 @@ impl On {
 pub struct Panel {
     pub edge: Edge,
     pub monitor: On,
-    /// Along the whole edge, or only as long as its parts need, in the middle.
+    /// Along the whole edge, or only as long as its widgets need, in the middle.
     pub full: bool,
     /// Only shows while the pointer is at its edge. Windows get its place.
     pub hides: bool,
-    pub parts: Vec<Part>,
+    pub widgets: Vec<Widget>,
 }
 
 /// What a new user gets.
 pub fn standard() -> Vec<Panel> {
-    let parts =
-        vec![Part::Launcher, Part::Workspaces, Part::Windows, Part::Tray, Part::Audio, Part::Clock, Part::Session];
-    vec![Panel { edge: Edge::Bottom, monitor: On::Main, full: true, hides: false, parts }]
+    let kinds = [Kind::Launcher, Kind::Workspaces, Kind::Windows, Kind::Tray, Kind::Audio, Kind::Clock, Kind::Hub];
+    let widgets = kinds.map(Widget::from).into();
+    vec![Panel { edge: Edge::Bottom, monitor: On::Main, full: true, hides: false, widgets }]
 }
 
 pub fn has_room(panels: &[Panel]) -> bool {
@@ -134,6 +101,6 @@ pub fn has_room(panels: &[Panel]) -> bool {
 
 impl Panel {
     pub fn has_room(&self) -> bool {
-        self.parts.len() < MAX_PARTS
+        self.widgets.len() < MAX_WIDGETS
     }
 }

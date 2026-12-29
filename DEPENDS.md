@@ -82,7 +82,7 @@ BlackWind looks for these when it needs them, so they can be installed later. Wi
 | Graphics card support: `libgbm`, and `libEGL` with OpenGL ES 2 | `libgbm1`, `libegl1`, `libgl1-mesa-dri` | `mesa`, `libglvnd` | The processor puts the windows together, and apps can't draw with the graphics card |
 | PAM, with rules for `login` | `libpam0g`, `login` | `pam`, `util-linux` | The screen can't be locked |
 | fontconfig's configuration | `fontconfig-config` | `fontconfig` | Fonts are only found in the usual folders, and the user's choice of them doesn't count |
-| PipeWire with WirePlumber | `pipewire`, `wireplumber` | `pipewire`, `wireplumber` | The panel can't change the volume, and the permissions for the microphone and sound do nothing. Apps can still use another sound service |
+| PipeWire with WirePlumber | `pipewire`, `wireplumber` | `pipewire`, `wireplumber` | The audio widgets can't change the volume, and the permissions for the microphone and sound do nothing. Apps can still use another sound service |
 | PipeWire's stand-in for PulseAudio | `pipewire-pulse` | `pipewire-pulse` | Many apps have no sound, unless PulseAudio runs |
 | A terminal, such as foot or kitty | `foot` | `foot` | Super+Enter has nothing to start |
 | `localectl` | `systemd` | `systemd` | The keyboard is a US one, unless `XKB_DEFAULT_LAYOUT` says otherwise |

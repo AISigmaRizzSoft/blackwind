@@ -12,7 +12,7 @@ programs:
       - |
         mkdir -p "$XDG_CONFIG_HOME/blackwind"
         cat >"$XDG_CONFIG_HOME/blackwind/settings.yaml" <<END
-        version: 3
+        version: 4
         panels:
           - {edge: bottom, length: full, parts: [{app: notes}, {app: shell}, {app: old}, workspaces, windows, session]}
         END

@@ -133,7 +133,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `layers/x11` | `bw-x11`, our own X server and window manager, which X11 apps connect to |
 | `layers/win32` | `bw-win32`, windows as win32 programs know them: owners, styles, frames of their own |
 | `libs/bw32` | `libbw32.so`: how win32 programs talk to `bw-win32`, for Rust and C |
-| `shell/desktop` | `bw-shell`: background, icons, panels and their editor, launcher, menus, Alt+Tab, notifications, tray |
+| `shell/desktop` | `bw-shell`: background, icons, panels, quick settings, their editor, launcher, menus, Alt+Tab, notifications, tray |
 | `shell/settings` | The settings window |
 | `shell/lock` | `bw-lock`, which asks for the password while the screen is locked |
 | `shell/clipboard` | `bw-clipboard`, which remembers what was copied and shows it on Super+C |
@@ -328,9 +328,13 @@ and after `lock-after` minutes without a key or the mouse, if that isn't 0. Some
 
 ![Dragging a clock onto the panel](testing/scenarios/panels-adding.png)
 
-Right click the desktop, or open the ⋮ menu, and choose *Edit panels*. Drag parts onto a panel, between panels,
-or off them. Drag a panel to another edge. Every change can be undone. There can be up to 8 panels, along a
-whole edge or only as long as they need.
+Everything on a panel is a widget. Right click the desktop or a panel and choose *Edit widgets*. Drag widgets onto a
+panel, between panels, or off them. Drag a panel to another edge. Every change can be undone. There can be up to 8
+panels, along a whole edge or only as long as they need.
+
+Click a widget there to choose how it looks. The clock has the time alone, the date with it, or both large; the audio one
+has a slider for the speaker or the microphone, or a button that opens both. *Automatic* goes by the room there is, so
+the clock at the side of the screen has no date.
 
 A panel can also hide until the pointer rests at its edge for a moment. Windows get its place then. It stays while
 one of its menus is open, and the launcher brings it too. Between two monitors, where the pointer doesn't stop, it
@@ -344,16 +348,27 @@ The same as text, where `app` takes an app's id, and `monitor` is `main` (also i
 as `HDMI-A-1`:
 
 ```yaml
-version: 3
+version: 4
 panels:
-  - {edge: top, length: full, parts: [session, space, clock, space, tray]}
+  - {edge: top, length: full, parts: [session, space, {clock: time}, space, tray, quick-settings]}
   - {edge: bottom, monitor: all, length: fit, hides: true, parts: [launcher, workspaces, {app: foot}, windows]}
+quick-settings: [tiling, dark, screenshot, {audio: speaker}, {clock: large}]
 ```
 
-The tray has the icons of apps that go on running without a window. Files without a `version` are from before there
-was one, so it is added next to the clock, and those before `version: 3` get the numbers for workspaces. Any program on systemb's bus can put an icon there, with `tray-set`; apps
-for Linux do it over D-Bus (StatusNotifierItem). Not supported yet are the older way over X11 (XEMBED), icons of
+The tray has the icons of apps that go on running without a window. Any program on systemb's bus can put an icon there,
+with `tray-set`; apps for Linux do it over D-Bus (StatusNotifierItem). Not supported yet are the older way over X11 (XEMBED), icons of
 Windows programs, and icons that exist only as SVG, which show the first letter of the app instead.
+
+A file with an older `version`, or without one, gets what is new since then: the tray, the numbers for workspaces, and
+the quick settings in place of the session menu. That menu is still on the desktop, and a widget to put back.
+
+## Quick settings
+
+![The quick settings](testing/scenarios/quick-settings-open.png)
+
+The button at the right end of the panel opens them. They are made of the same widgets as the panels: small ones three
+across, wide ones in a row of their own. While you edit widgets, click that button, and they open for dragging things in,
+out and around. *Copied before* is what Super+C shows, and *Restart* starts BlackWind again without closing anything.
 
 ## Workspaces
 

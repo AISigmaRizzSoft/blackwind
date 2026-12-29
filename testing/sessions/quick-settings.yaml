@@ -1,0 +1,30 @@
+# For quick-settings.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1000x640"]
+    essential: true
+  shell:
+    run: sh
+    args:
+      - -c
+      - |
+        rm -rf target/volume
+        export PATH="$PWD/testing/stand-ins:$PATH"
+        exec bw-shell --clock "Thu 24 Dec  09:41"
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  one:
+    run: bw-test-window
+    args: [One]
+    after: [shell]
+    grants: [layer]
+  settings:
+    run: bw-settings
+    args: [--size, 520x440]
+    launcher: Settings
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}

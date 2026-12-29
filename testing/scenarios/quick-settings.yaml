@@ -1,0 +1,63 @@
+# The quick settings: what is in them works, and the user chooses what that is.
+session: ../sessions/quick-settings.yaml
+steps:
+  - wait-focus: One
+  - move: [978, 620]
+  - click: left
+  - wait-focus: Quick settings
+  - expect-screen: open
+  # Sliders change what they say, and mute.
+  - move: [850, 513]
+  - click: left
+  - move: [677, 559]
+  - click: left
+  - expect-screen: sound
+  - wait-line: {file: target/volume/@DEFAULT_AUDIO_SOURCE@, line: "0.40 [MUTED]"}
+  # What is on stays open and lights up.
+  - move: [700, 380]
+  - click: left
+  - move: [815, 380]
+  - click: left
+  - move: [500, 100]
+  - expect-screen: light
+  - move: [815, 380]
+  - click: left
+  - move: [700, 380]
+  - click: left
+  # A menu of something in it leaves it open, and Escape closes one after the other.
+  - move: [930, 455]
+  - click: left
+  - wait-focus: Menu
+  - expect-screen: menu
+  - key: 1
+  - wait-no-window: Menu
+  - key: 1
+  - wait-no-window: Quick settings
+  # So does a click elsewhere, or its button.
+  - move: [978, 620]
+  - click: left
+  - wait-focus: Quick settings
+  - move: [500, 300]
+  - click: left
+  - wait-no-window: Quick settings
+  - move: [978, 620]
+  - click: left
+  - wait-window: Quick settings
+  - click: left
+  - wait-no-window: Quick settings
+  # Something that opens closes it.
+  - click: left
+  - wait-focus: Quick settings
+  - move: [700, 455]
+  - click: left
+  - wait-no-window: Quick settings
+  - wait-focus: Settings
+  - close: Settings
+  - wait-no-window: Settings
+  # Both sliders, by the button on the panel.
+  - move: [768, 620]
+  - click: left
+  - wait-focus: Sound
+  - expect-screen: popup
+  - key: 1
+  - wait-no-window: Sound

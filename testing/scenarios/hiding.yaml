@@ -66,11 +66,11 @@ steps:
   - click: left
   - wait-focus: Menu
   - key: 28
-  - wait-focus: Edit panels
+  - wait-focus: Edit widgets
   - expect-screen: editing
-  - move: [593, 401]
+  - move: [603, 458]
   - click: left
   - key: 1
-  - wait-no-window: Edit panels
+  - wait-no-window: Edit widgets
   - pause: 500
   - expect-screen: one-stays

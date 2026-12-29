@@ -6,8 +6,8 @@ steps:
   - wait-focus: Launcher
   - key: 28
   - wait-program: {name: check, state: exited, code: 0}
-  - move: [774, 580]
-  - click: left
+  - move: [500, 60]
+  - click: right
   - wait-window: Menu
   - key: 108
   - key: 108

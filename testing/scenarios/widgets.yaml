@@ -1,0 +1,56 @@
+# Changing the quick settings, and how widgets look.
+session: ../sessions/quick-settings.yaml
+steps:
+  - wait-focus: One
+  - move: [978, 620]
+  - click: left
+  - wait-focus: Quick settings
+  - move: [700, 380]
+  - click: right
+  - wait-focus: Menu
+  - key: 28
+  - wait-window: Edit widgets
+  - move: [500, 20]
+  - expect-screen: editor
+  # A widget there can look different, go elsewhere, and away.
+  - move: [815, 455]
+  - click: left
+  - expect-screen: selected
+  - move: [437, 430]
+  - click: left
+  - move: [700, 455]
+  - press: left
+  - move: [850, 400]
+  - move: [960, 380]
+  - wait-window: Dragged
+  - expect-screen: dragging
+  - release: left
+  - wait-no-window: Dragged
+  - move: [815, 513]
+  - press: left
+  - move: [400, 40]
+  - wait-window: Dragged
+  - release: left
+  - wait-no-window: Dragged
+  - move: [500, 20]
+  - expect-screen: moved
+  # A large clock from the list, after the last one.
+  - move: [334, 276]
+  - press: left
+  - move: [800, 570]
+  - wait-window: Dragged
+  - release: left
+  - wait-no-window: Dragged
+  - move: [500, 20]
+  - expect-screen: clock
+  # On a panel, a widget can look different, too.
+  - move: [768, 620]
+  - click: left
+  - expect-screen: audio
+  - move: [462, 412]
+  - click: left
+  - move: [500, 20]
+  - expect-screen: slider
+  - key: 1
+  - wait-no-window: Edit widgets
+  - expect-screen: done

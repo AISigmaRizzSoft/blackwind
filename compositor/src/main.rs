@@ -34,6 +34,8 @@
 //! - `lock` (needs `shell`, `lock` or `debug`): lock the screen. From then on only the layer of a program with the
 //!   `lock` grant shows and gets input. Fails if there is none. If it ends, the screen stays locked and empty until
 //!   it is back.
+//! - `ask-tool {name}` (needs `shell` or `debug`): do what the keys for `screenshot` or `history` do. Fails if no program
+//!   is running that does it.
 //! - `unlock` (needs `lock`): for that program, after it has checked the password.
 //! - `stay-awake {seconds}` (needs `awake`): don't lock the screen by itself for this long, up to a minute. A program
 //!   that wants more has to ask again in time, and ends it with 0. Then the time until it locks starts again.
@@ -134,8 +136,9 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         desktop.lock()?;
         return Ok((map([]), vec![]));
     }
-    const FOR_SHELL: [&str; 13] = [
+    const FOR_SHELL: [&str; 14] = [
         "session",
+        "ask-tool",
         "restore",
         "tile",
         "lock",
@@ -234,6 +237,12 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             ));
         }
         "lock" => desktop.lock()?,
+        "ask-tool" => {
+            let name = call.body.get("name").and_then(Value::str).ok_or("name must be text")?;
+            if !desktop.ask_tool(name) {
+                return Err(format!("no program is running that does this: {name}"));
+            }
+        }
         "control" => {
             let action = call.body.get("action").and_then(Value::str).ok_or("action must be text")?;
             desktop.control(unsigned("id")?, action)?;

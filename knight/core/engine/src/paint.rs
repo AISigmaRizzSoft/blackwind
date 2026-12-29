@@ -449,7 +449,8 @@ impl Canvas<'_> {
         let r = Rect { x: (area.x + (area.w - w) / 2.0).round(), y: (area.y + (area.h - h) / 2.0).round(), w, h };
         let radius = fit(style.radius.0.map(|v| v * self.scale), &r);
         let round = radius.iter().any(|v| *v > 0.0);
-        if scale == 1.0 && !round {
+        let tint = style.image_color;
+        if scale == 1.0 && !round && tint.is_none() {
             return self.copy(r, r.overlap(&area).overlap(&clip), image);
         }
         // Average over what a pixel covers, or blend neighbors when enlarging.
@@ -471,7 +472,8 @@ impl Canvas<'_> {
             if a == 0.0 {
                 return (Color::TRANSPARENT, 0.0);
             }
-            let color = Color([sum[0] / count / a, sum[1] / count / a, sum[2] / count / a, a].map(|v| v.min(1.0)));
+            let own = Color([sum[0] / count / a, sum[1] / count / a, sum[2] / count / a, a].map(|v| v.min(1.0)));
+            let color = tint.map_or(own, |t| t.fade(a.min(1.0)));
             (color, if round { coverage(distance(&r, &radius, x, y)) } else { 1.0 })
         });
     }
@@ -836,5 +838,10 @@ mod tests {
             &image,
         );
         assert_eq!(pixels, [0xffffffff, 0xffffffff, 0xff7f7fff, 0xffffffff]);
+        // All in one color.
+        let blue = Style { image_color: Some(Color::rgb8(0, 0, 255)), ..Style::default() };
+        let mut canvas = Canvas { pixels: &mut pixels, width: 2, height: 2, scale: 1.0 };
+        canvas.image(Rect { x: 0.0, y: 0.0, w: 2.0, h: 1.0 }, &blue, &image, false, all);
+        assert_eq!(pixels[..2], [0xff0000ff, 0xff7f7fff]);
     }
 }

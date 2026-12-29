@@ -5,6 +5,7 @@
 //! `theme.css` next to it can change anything else about the look, on top of
 //! the theme that was chosen.
 use crate::panels::{self, Panel};
+use crate::widgets::{self, Widget};
 use bwbus::shortcuts::Chosen;
 use std::io::Result;
 use std::path::PathBuf;
@@ -55,6 +56,8 @@ pub struct Settings {
     /// Where those are shown.
     pub desktop_icons: DesktopIcons,
     pub panels: Vec<Panel>,
+    /// What is in the quick settings. The small ones are three across.
+    pub hub: Vec<Widget>,
     /// The theme that was chosen last. Empty for none.
     pub theme: String,
 }
@@ -119,6 +122,7 @@ impl Default for Settings {
             desktop: vec![],
             desktop_icons: DesktopIcons::Main,
             panels: panels::standard(),
+            hub: widgets::standard_hub(),
             theme: String::new(),
         }
     }

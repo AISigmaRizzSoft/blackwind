@@ -177,6 +177,8 @@ pub struct Style {
     pub outline_offset: f32,
     pub outline_color: Option<Color>,
     pub opacity: f32,
+    /// Images are drawn in this color, where they aren't see-through.
+    pub image_color: Option<Color>,
 }
 
 impl Default for Style {
@@ -208,6 +210,7 @@ impl Default for Style {
             outline_offset: 0.0,
             outline_color: None,
             opacity: 1.0,
+            image_color: None,
         }
     }
 }
@@ -560,6 +563,7 @@ impl Values<'_> {
         match name {
             "color" => s.color = color(value)?,
             "caret-color" => s.caret_color = Some(color(value)?),
+            "image-color" => s.image_color = Some(color(value)?),
             "opacity" => match one()? {
                 Token::Number(n, u) if u.is_empty() => s.opacity = n.clamp(0.0, 1.0),
                 _ => return None,
@@ -778,6 +782,7 @@ fn copy(name: &str, from: &Style, to: &mut Style) -> Option<()> {
         "font-family" => to.font_family = from.font_family.clone(),
         "line-height" => to.line_height = from.line_height,
         "opacity" => to.opacity = from.opacity,
+        "image-color" => to.image_color = from.image_color,
         "background-color" => to.background = from.background,
         "background-image" => to.backdrop = from.backdrop.clone(),
         "background" => (to.background, to.backdrop) = (from.background, from.backdrop.clone()),

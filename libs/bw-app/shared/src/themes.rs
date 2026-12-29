@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Themes in files. The interface crate says what they look like.
-use crate::panels;
 use crate::pictures::TYPES;
-use crate::settings::{folder, quote, read_look, theme_css, VERSION};
+use crate::settings::{folder, quote, read_look, theme_css, write_layout, VERSION};
 use interface::Settings;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
@@ -14,14 +13,14 @@ const MAX_TEXT: u64 = 256 << 10;
 
 /// Layouts that come with BlackWind. They leave colors and wallpaper alone.
 const BUILT_IN: [(&str, &str); 3] = [
-    ("Classic", "panels: [{edge: bottom, parts: [launcher, windows, tray, audio, clock, session]}]"),
+    ("Classic", "panels: [{edge: bottom, parts: [launcher, windows, tray, audio, clock, quick-settings]}]"),
     (
         "Dock",
         "panels:
-          - {edge: top, parts: [session, space, clock, space, tray, audio]}
+          - {edge: top, parts: [session, space, clock, space, tray, audio, quick-settings]}
           - {edge: bottom, length: fit, parts: [launcher, windows]}",
     ),
-    ("Sidebar", "panels: [{edge: left, parts: [launcher, windows, tray, audio, clock, session]}]"),
+    ("Sidebar", "panels: [{edge: left, parts: [launcher, windows, tray, audio, clock, quick-settings]}]"),
 ];
 
 fn themes() -> Result<PathBuf> {
@@ -133,12 +132,8 @@ fn save_in(themes: &Path, name: &str, look: &Settings) -> Result<PathBuf> {
     std::fs::create_dir_all(&new)?;
     let write = || -> Result<()> {
         let accent = &look.accent;
-        let text = format!(
-            "version: {VERSION}\ndark: {}\naccent: {}\n{}",
-            look.dark,
-            quote(accent),
-            panels::write(&look.panels)
-        );
+        let text =
+            format!("version: {VERSION}\ndark: {}\naccent: {}\n{}", look.dark, quote(accent), write_layout(look));
         std::fs::write(new.join("theme.yaml"), text)?;
         let css = theme_css(look);
         if !css.is_empty() {

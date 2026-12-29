@@ -17,7 +17,7 @@ const LIGHT: &str = "
 ";
 
 /// 1: before there was a tray. 2: before there were workspaces.
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 const MOST_SHORTCUTS: usize = 500;
 
 /// Unknown or wrong entries are ignored, so that old and new versions can
@@ -76,11 +76,15 @@ pub fn read_look(s: &mut Settings, y: &Yaml) {
         if version < 3 {
             panels::add_workspaces(&mut s.panels);
         }
+        if version < 4 {
+            panels::add_hub(&mut s.panels);
+        }
     }
+    s.hub = panels::parse_widgets(&y["quick-settings"]).unwrap_or(std::mem::take(&mut s.hub));
 }
 
 fn write(s: &Settings) -> String {
-    let Settings { dark, accent, text_size, kana, front_ends, wallpaper, desktop, panels, theme, .. } = s;
+    let Settings { dark, accent, text_size, kana, front_ends, wallpaper, desktop, theme, .. } = s;
     let Settings {
         swap_escape,
         caps_lock,
@@ -117,8 +121,13 @@ fn write(s: &Settings) -> String {
         quote(wallpaper),
         desktop.join(", "),
         quote(theme),
-        panels::write(panels)
+        write_layout(s)
     )
+}
+
+/// The panels and quick settings
+pub(crate) fn write_layout(s: &Settings) -> String {
+    format!("quick-settings: {}\n{}", panels::write_widgets(&s.hub), panels::write(&s.panels))
 }
 
 pub fn load() -> Settings {
@@ -179,7 +188,8 @@ pub(crate) fn folder() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use interface::panels::{Edge, On, Panel, Part};
+    use interface::panels::{Edge, On, Panel};
+    use interface::widgets::{Kind, Widget};
 
     #[test]
     fn files() {
@@ -208,12 +218,15 @@ mod tests {
             ..Default::default()
         };
         let s = Settings { wallpaper: "/a \"b\"\\: é\n#".into(), desktop: vec!["x y".into(), "yes".into()], ..s };
-        let parts = vec![Part::Space, Part::App("a: \"b\"".into()), Part::Session];
+        let app = |id: &str| Widget::from(Kind::App(id.into()));
+        let time = Widget::from(Kind::Clock).with("time");
+        let widgets = vec![Kind::Space.into(), app("a: \"b\""), time.clone(), Kind::Session.into()];
         let panels = vec![
-            Panel { edge: Edge::Left, monitor: On::Only("a: \"b".into()), full: false, hides: true, parts },
-            Panel { edge: Edge::Top, monitor: On::All, full: true, hides: false, parts: vec![] },
+            Panel { edge: Edge::Left, monitor: On::Only("a: \"b".into()), full: false, hides: true, widgets },
+            Panel { edge: Edge::Top, monitor: On::All, full: true, hides: false, widgets: vec![] },
         ];
-        let s = Settings { theme: "My: own".into(), panels, ..s };
+        let hub = vec![Widget::from(Kind::Audio).with("microphone"), Kind::Dark.into()];
+        let s = Settings { theme: "My: own".into(), panels, hub, ..s };
         assert_eq!(parse(&write(&s)), s);
         assert_eq!(
             parse("text-size: 999\nhover-delay: -1\nhover-margin: 61\nlock-after: 61\naccent: [1]\ndesktop-icons: up\nfuture: 1"),
@@ -222,17 +235,27 @@ mod tests {
         for broken in ["", ": : :", "- 1", "\"", "dark: maybe"] {
             assert_eq!(parse(broken), Settings::default(), "{broken}");
         }
-        let none = Settings { panels: vec![], ..Default::default() };
+        let none = Settings { panels: vec![], hub: vec![], ..Default::default() };
         assert_eq!(parse(&write(&none)), none);
-        let some = "version: 3\npanels: [5, {edge: up}, {edge: top, parts: [clock, future, {app: 1}, {app: x}]}]";
-        let parts = vec![Part::Clock, Part::App("x".into())];
-        assert_eq!(parse(some).panels, [Panel { edge: Edge::Top, monitor: On::Main, full: true, hides: false, parts }]);
-        let old = |parts: &str| parse(&format!("panels: [{{edge: left}}, {{edge: top, parts: [{parts}]}}]")).panels;
-        assert_eq!(old("launcher")[1].parts, [Part::Launcher, Part::Workspaces]);
-        assert_eq!(old("clock, session")[0].parts, [Part::Workspaces]);
-        assert_eq!(old("clock, session")[1].parts, [Part::Tray, Part::Clock, Part::Session]);
-        assert_eq!(old("session, tray")[1].parts, [Part::Session, Part::Tray]);
-        assert_eq!((&old("space")[0].parts[..], old("space")[1].parts.len()), (&[Part::Workspaces, Part::Tray][..], 1));
+        let some = "version: 4\npanels: [5, {edge: up}, {edge: top, parts: [{clock: time}, future, {app: 1}, {app: x}, {5: 5}]}]\n\
+                    quick-settings: [{clock: future}, {audio: 1}, {lock: name}]";
+        let widgets = vec![time, app("x")];
+        assert_eq!(
+            parse(some).panels,
+            [Panel { edge: Edge::Top, monitor: On::Main, full: true, hides: false, widgets }]
+        );
+        let hub = [Kind::Clock.into(), Kind::Audio.into(), Widget { kind: Kind::Lock, variant: Some(1) }];
+        assert_eq!(parse(some).hub, hub);
+        let old = |parts: &str| {
+            let all = parse(&format!("panels: [{{edge: left}}, {{edge: top, parts: [{parts}]}}]")).panels;
+            all.into_iter().map(|p| p.widgets.into_iter().map(|w| w.kind).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        assert_eq!(old("launcher")[1], [Kind::Launcher, Kind::Workspaces]);
+        assert_eq!(old("clock, session")[0], [Kind::Workspaces]);
+        assert_eq!(old("clock, session")[1], [Kind::Tray, Kind::Clock, Kind::Hub]);
+        assert_eq!(old("session, tray")[1], [Kind::Hub, Kind::Tray]);
+        assert_eq!(old("session, quick-settings, tray")[1], [Kind::Session, Kind::Hub, Kind::Tray]);
+        assert_eq!((&old("space")[0][..], old("space")[1].len()), (&[Kind::Workspaces, Kind::Tray][..], 1));
         let dir = std::env::temp_dir().join(format!("bw-settings-{}", std::process::id()));
         save_in(&s, &dir).unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);

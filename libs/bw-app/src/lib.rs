@@ -18,6 +18,7 @@ pub mod panels;
 pub mod settings;
 pub mod themes;
 pub mod titlebar;
+pub mod widgets;
 
 pub use bw_native::monitors;
 pub use bw_native::monitors::Monitors;

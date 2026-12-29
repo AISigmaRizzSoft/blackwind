@@ -4,7 +4,7 @@ steps:
   - expect-screen: icons
   # The first one does something of its own when clicked.
   - pause: 1500
-  - move: [513, 580]
+  - move: [496, 580]
   - click: left
   - expect-screen: clicked
   - click: right
@@ -19,7 +19,7 @@ steps:
   - key: 28
   - wait-no-window: Menu
   # The second one has nothing but the menu.
-  - move: [543, 580]
+  - move: [528, 580]
   - click: left
   - wait-focus: Menu
   - key: 108
@@ -38,7 +38,7 @@ steps:
   - pause: 1500
   - expect-screen: attention
   # And everything goes when the app does.
-  - move: [513, 580]
+  - move: [496, 580]
   - click: right
   - wait-focus: Menu
   - key: 103

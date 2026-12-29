@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! What crosses between programs and `libbw_app.so`. Programs use the rest of this crate instead.
 use crate::keyboard::{KeyboardFunctions, Stroke};
-use crate::panels::{Edge, On, Panel, Part};
+use crate::panels::{Edge, On, Panel};
 use crate::settings::{DesktopIcons, SettingsFunctions};
 use crate::themes::ThemeFunctions;
 use crate::titlebar::{Button, TitleBarFunctions, Used};
+use crate::widgets::{Kind, Widget};
 use crate::{News, Session, Settings, SystemEvent};
 use bw_abi::{Lent, Outcome, Wired};
 use knight::abi::{Happened, Picture};
@@ -85,7 +86,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 17;
+    const MAJOR: u32 = 18;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -103,13 +104,15 @@ pub struct NewBar {
 pub struct Item {
     /// The app's id
     text: SString,
-    /// Its place in [`Part::PLAIN`], or how many those are for an app
+    /// Its place in [`Kind::PLAIN`], or how many those are for an app
     kind: u8,
+    /// One more than its place in [`Kind::variants`], or 0
+    variant: u8,
 }
 
 #[stabby::stabby]
 pub struct Bar {
-    parts: SVec<Item>,
+    widgets: SVec<Item>,
     monitor: SString,
     edge: u8,
     full: bool,
@@ -127,6 +130,7 @@ pub struct Chosen {
     /// What for, and which keys, in turn
     shortcuts: SVec<SString>,
     panels: SVec<Bar>,
+    hub: SVec<Item>,
     text_size: i64,
     hover_delay: i64,
     hover_margin: i64,
@@ -148,20 +152,36 @@ pub struct Chosen {
     reopen: bool,
 }
 
+impl Wired for Widget {
+    type Wire = Item;
+    type Kept = Widget;
+    type Rust<'a> = &'a Widget;
+    fn give(v: &Widget) -> Item {
+        let variant = v.variant.map_or(0, |i| i + 1);
+        match &v.kind {
+            Kind::App(id) => Item { text: id.as_str().into(), kind: Kind::PLAIN.len() as u8, variant },
+            plain => {
+                let kind = Kind::PLAIN.iter().position(|(_, k)| k == plain).expect("all are in there");
+                Item { text: SString::new(), kind: kind as u8, variant }
+            }
+        }
+    }
+    fn keep(w: Item) -> Widget {
+        let kind = match Kind::PLAIN.get(w.kind as usize) {
+            Some((_, k)) => k.clone(),
+            None => Kind::App(w.text.to_string()),
+        };
+        Widget { kind, variant: w.variant.checked_sub(1) }
+    }
+}
+
 impl Wired for Panel {
     type Wire = Bar;
     type Kept = Panel;
     type Rust<'a> = &'a Panel;
     fn give(v: &Panel) -> Bar {
-        let item = |p: &Part| match p {
-            Part::App(id) => Item { text: id.as_str().into(), kind: Part::PLAIN.len() as u8 },
-            plain => {
-                let kind = Part::PLAIN.iter().position(|(_, p)| p == plain).expect("all are in there");
-                Item { text: SString::new(), kind: kind as u8 }
-            }
-        };
         Bar {
-            parts: v.parts.iter().map(item).collect(),
+            widgets: v.widgets.iter().map(Widget::give).collect(),
             monitor: v.monitor.name().into(),
             edge: v.edge as u8,
             full: v.full,
@@ -169,17 +189,13 @@ impl Wired for Panel {
         }
     }
     fn keep(w: Bar) -> Panel {
-        let part = |i: &Item| match Part::PLAIN.get(i.kind as usize) {
-            Some((_, p)) => p.clone(),
-            None => Part::App(i.text.to_string()),
-        };
         let edge = Edge::ALL.into_iter().find(|e| *e as u8 == w.edge).expect("a panel from a library has an edge");
         Panel {
             edge,
             monitor: On::named(&w.monitor),
             full: w.full,
             hides: w.hides,
-            parts: w.parts.iter().map(part).collect(),
+            widgets: Vec::<Widget>::keep(w.widgets),
         }
     }
 }
@@ -199,6 +215,7 @@ impl Wired for Settings {
             desktop_icons: DesktopIcons::ALL.iter().position(|(i, _)| *i == v.desktop_icons).expect("all are in there")
                 as u8,
             panels: v.panels.iter().map(Panel::give).collect(),
+            hub: v.hub.iter().map(Widget::give).collect(),
             text_size: v.text_size,
             dark: v.dark,
             kana: v.kana,
@@ -242,6 +259,7 @@ impl Wired for Settings {
             desktop: Vec::<String>::keep(w.desktop),
             desktop_icons: DesktopIcons::ALL.get(w.desktop_icons as usize).map_or(DesktopIcons::Main, |(i, _)| *i),
             panels: Vec::<Panel>::keep(w.panels),
+            hub: Vec::<Widget>::keep(w.hub),
             theme: str::keep(w.theme),
             terminal: str::keep(w.terminal),
             shortcuts: Vec::<String>::keep(w.shortcuts).chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(),

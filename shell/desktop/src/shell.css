@@ -39,8 +39,8 @@ window.panel .workspaces button.attention { background: alpha(@accent, 0.45) }
 .space { min-width: 8px; min-height: 8px }
 
 /* While editing. Everything has to be large enough to take hold of. */
-window.panel.editing { outline: 2px solid alpha(@accent, 0.55); outline-offset: -2px }
-window.panel.editing.selected { outline: 3px solid @accent; outline-offset: -3px }
+window.panel.editing, window.hub.editing { outline: 2px solid alpha(@accent, 0.55); outline-offset: -2px }
+window.panel.editing.selected, window.hub.editing.selected { outline: 3px solid @accent; outline-offset: -3px }
 .editing .part { outline: 1px solid alpha(@window_fg, 0.35); outline-offset: -1px; border-radius: 7px }
 .editing .part:hover { background: alpha(@accent, 0.3) }
 .editing .part.selected { outline: 2px solid @accent; outline-offset: -2px }
@@ -66,8 +66,28 @@ window.launcher button:hover { background: @control }
 window.launcher button.chosen { background: alpha(@accent, 0.38) }
 
 window.menu { padding: 5px; border-radius: 10px }
-window.audio { padding: 14px; border-radius: 12px; min-width: 260px; min-height: 165px }
-window.audio scale { min-width: 220px }
+window.audio { padding: 12px 14px; border-radius: 12px }
+.volume scale { min-width: 110px }
+.volume scale.muted highlight { background: alpha(@window_fg, 0.4) }
+.volume button.mute { background: transparent; padding: 4px }
+.volume button.mute:hover { background: @control }
+.volume .percent { min-width: 44px }
+window.audio .volume scale { min-width: 190px }
+.symbol { image-color: currentColor }
+
+/* Three small widgets in a row, or a wide one. hub.rs knows how wide that is. */
+window.hub { padding: 12px }
+window.hub .small { min-width: 104px; max-width: 104px; min-height: 48px; padding: 9px 8px 7px; border-radius: 10px }
+window.hub .wide { min-width: 328px; padding: 6px 12px; min-height: 30px; border-radius: 10px; background: @control }
+window.hub .space { min-height: 48px; padding: 9px 8px 7px }
+window.hub .on { background: @accent; color: @accent_fg }
+window.hub .large .time { font-size: 30px; font-weight: bold }
+window.hub .empty { min-width: 328px; padding: 14px 12px }
+window.hub .before { border-left: 4px solid @accent }
+window.hub .after { border-right: 4px solid @accent }
+window.panel button.on { color: @accent }
+.large .time { font-weight: bold }
+window.editor .chips { max-width: 540px }
 window.menu button { background: transparent; padding: 6px 12px; outline-offset: -2px }
 window.menu button:hover, window.menu button:focus { background: @control }
 

@@ -8,10 +8,10 @@ steps:
   - expect-screen: desktop-menu
   - key: 108
   - key: 28
-  - wait-focus: Edit panels
+  - wait-focus: Edit widgets
   - expect-screen: editor
   # A second clock, between the button and the windows.
-  - move: [405, 184]
+  - move: [394, 175]
   - press: left
   - move: [300, 500]
   - wait-window: Dragged
@@ -46,15 +46,15 @@ steps:
   - release: left
   - expect-screen: left
   # Undo everything, one after the other.
-  - move: [312, 497]
+  - move: [301, 506]
   - click: left
-  - move: [275, 478]
+  - move: [264, 486]
   - expect-screen: undone
   - click: left
   - click: left
   - expect-screen: undone-all
   # A panel at the top, with parts from the other one.
-  - move: [189, 478]
+  - move: [179, 486]
   - click: left
   - expect-screen: second
   - move: [778, 580]
@@ -63,19 +63,23 @@ steps:
   - release: left
   - move: [700, 300]
   - expect-screen: two
+  - move: [250, 15]
+  - click: left
+  - expect-screen: top
   # Only as long as it needs, in the middle.
-  - move: [484, 350]
+  - move: [494, 406]
   - click: left
   - move: [700, 300]
   - expect-screen: fit
   - key: 1
-  - wait-no-window: Edit panels
-  # Its menu opens below it, and a maximized window ends there.
+  - wait-no-window: Edit widgets
+  # The quick settings open below it, and a maximized window ends there.
   - move: [400, 20]
   - click: left
-  - wait-window: Menu
-  - expect-screen: menu-below
-  - key: 28
+  - wait-window: Quick settings
+  - expect-screen: below
+  - move: [130, 165]
+  - click: left
   - wait-focus: Settings
   - key-down: 125
   - key: 50

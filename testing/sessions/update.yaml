@@ -17,7 +17,7 @@ programs:
       - |
         mkdir -p "$XDG_CONFIG_HOME/blackwind"
         [ -e "$XDG_CONFIG_HOME/blackwind/settings.yaml" ] || cat >"$XDG_CONFIG_HOME/blackwind/settings.yaml" <<END
-        version: 3
+        version: 4
         panels:
           - {edge: bottom, monitor: all, length: full, parts: [workspaces, windows, clock, session]}
           - {edge: left, length: full, parts: [{app: one}, {app: two}, {app: three}, {app: four}, {app: five}]}

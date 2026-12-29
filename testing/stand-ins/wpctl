@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Instead of PipeWire's, for scenarios: remembers how loud things are in target/volume, and does nothing else.
+mkdir -p target/volume
+file="target/volume/$2"
+[ -f "$file" ] || echo "0.40" > "$file"
+read -r volume muted < "$file"
+case "$1" in
+get-volume) echo "Volume: $volume${muted:+ $muted}" ;;
+set-volume) percent=${3%\%}; echo "$((percent / 100)).$(printf %02d $((percent % 100)))${muted:+ $muted}" > "$file" ;;
+set-mute) if [ "$muted" ]; then echo "$volume"; else echo "$volume [MUTED]"; fi > "$file" ;;
+esac

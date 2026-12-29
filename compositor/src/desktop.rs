@@ -1758,10 +1758,18 @@ impl Desktop {
             }
         }
         if !self.focus.as_ref().is_some_and(exists) {
-            if let Some(k) = self.focus.take() {
+            let gone = self.focus.take();
+            if let Some(k) = gone {
                 self.left = Some((k.0, Instant::now()));
             }
-            self.set_focus(self.top());
+            // After a menu of the shell, back to what it was opened from.
+            let is_below = |w: &&Window| {
+                gone.is_some_and(|k| k.0 == w.key.0)
+                    && w.record.shell.is_some_and(|s| s.level == Level::Overlay && s.keyboard)
+                    && self.is_present(w.key.0)
+            };
+            let below = self.windows.iter().rfind(is_below).map(|w| w.key).filter(|_| !self.locked);
+            self.set_focus(below.or_else(|| self.top()));
         }
     }
 

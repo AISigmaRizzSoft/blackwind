@@ -12,14 +12,14 @@ steps:
   - click: left
   - wait-focus: Menu
   - key: 28
-  - wait-focus: Edit panels
+  - wait-focus: Edit widgets
   - pause: 300
   - expect-screen: editing
-  - move: [1286, 401]
+  - move: [1297, 458]
   - click: left
   - pause: 700
   - expect-screen: stays
   - key: 1
-  - wait-no-window: Edit panels
+  - wait-no-window: Edit widgets
   - pause: 900
   - expect-screen: both

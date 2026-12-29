@@ -115,8 +115,8 @@ steps:
   - wait-no-window: Notification
   - expect-screen: notifications-gone
 
-  # The session menu.
-  - move: [778, 580]
-  - click: left
+  # The session menu, on the desktop.
+  - move: [600, 100]
+  - click: right
   - wait-window: Menu
   - expect-screen: session-menu

@@ -17,7 +17,7 @@ programs:
       - |
         mkdir -p "$XDG_CONFIG_HOME/blackwind"
         cat >"$XDG_CONFIG_HOME/blackwind/settings.yaml" <<END
-        version: 3
+        version: 4
         panels:
           - {edge: bottom, monitor: all, length: full, hides: true, parts: [launcher, windows, clock, session]}
           - {edge: left, monitor: HDMI-A-1, length: fit, parts: [clock]}

@@ -41,35 +41,41 @@
 //! - `tell-settings`: call the caller's `settings-changed` after that, each time.
 //! - `apps-changed`: ask systemb for the apps again.
 mod editor;
+mod hub;
 mod icons;
 mod memory;
 mod panels;
 mod questions;
 mod shots;
+mod sound;
+mod symbols;
 mod terminal;
 mod tray;
 mod update;
+mod widgets;
 
-use bw_app::panels::Part;
 use bw_app::settings::DesktopIcons;
+use bw_app::widgets::{Kind, Widget};
 use bw_app::{
     map, Action, Align, Call, Id, Image, Key, Level, Monitors, News, Session, Settings, Shell, SystemEvent, Ui, Value,
     CAPS_LOCK, NUM_LOCK, SCROLL_LOCK,
 };
 use bwbus::shortcuts::{self, Chord, Wanted};
 use editor::Editor;
+use hub::Hub;
 use icons::{Icons, Picture};
 use memory::Memory;
 use panels::{Area, Panel, Spot};
 use questions::{Questions, Said};
 use shots::Shots;
+use sound::Sound;
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Result};
-use std::process::Command;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tray::{Icon, Tray};
 use update::Updates;
+use widgets::{Host, Slider};
 
 const CSS: &str = include_str!("shell.css");
 /// Space between things and the edge of the screen.
@@ -133,13 +139,15 @@ enum Do {
     Pin(String, bool),
     /// Put this app on a panel.
     Place(String),
-    /// Take a part off a panel.
-    Unplace(usize, usize),
-    Edit,
+    /// Take a widget away from where it is in the settings.
+    Unplace(Host, usize),
+    /// Change where widgets are, first here.
+    Edit(Host),
+    /// Have the compositor do what the keys for this do.
+    Tool(&'static str),
     Lock,
     /// Go on as the installed version, without ending the session.
     Update,
-    AudioMute,
     AskToLogOut,
     LogOut,
     /// Tell a program that this entry was chosen in the menu of its icon.
@@ -181,8 +189,7 @@ struct Launcher {
 struct Menu {
     window: u32,
     entries: Vec<(Id, Do)>,
-    volume: Option<Id>,
-    audio_label: Option<Id>,
+    sliders: Vec<Slider>,
 }
 
 struct Switcher {
@@ -251,6 +258,8 @@ struct Desktop {
     /// The same without those that hide, for what must not be behind one.
     clear: Vec<Area>,
     editor: Option<Editor>,
+    hub: Option<Hub>,
+    sound: Sound,
     launcher: Option<Launcher>,
     menu: Option<Menu>,
     /// Where the last one opened.
@@ -275,6 +284,14 @@ fn picture(mut handles: Vec<bwos::Handle>, w: u32, h: u32) -> Result<Option<Imag
     let mut pixels = vec![0; w * h];
     memory.copy_out(0, &mut pixels);
     Ok(Image::new(w, h, pixels))
+}
+
+/// The widgets of a panel, by its place in the settings, or those in the quick settings.
+fn widgets_in(s: &mut Settings, host: Host) -> Option<&mut Vec<Widget>> {
+    match host {
+        Host::Panel(i) => s.panels.get_mut(i).map(|p| &mut p.widgets),
+        Host::Hub => Some(&mut s.hub),
+    }
 }
 
 /// A failed call must not take the desktop down, unless the session is over.
@@ -307,71 +324,6 @@ fn number(v: &Value, key: &str) -> u32 {
 }
 
 impl Desktop {
-    fn audio_status() -> Option<(u8, bool)> {
-        let out = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let line = String::from_utf8_lossy(&out.stdout);
-        let mut words = line.split_whitespace();
-        words.next()?;
-        let volume = (words.next()?.parse::<f64>().ok()? * 100.0).round().clamp(0.0, 150.0) as u8;
-        Some((volume, line.contains("[MUTED]")))
-    }
-
-    fn audio_text(status: Option<(u8, bool)>) -> String {
-        match status {
-            None => "Volume unavailable (wpctl)".into(),
-            Some((_, true)) => "Muted".into(),
-            Some((v, false)) => format!("Volume: {v}%"),
-        }
-    }
-
-    fn audio_set(args: &[&str]) -> Result<()> {
-        match Command::new("wpctl").args(args).status() {
-            Ok(status) if status.success() => Ok(()),
-            Ok(_) => {
-                eprintln!("shell: wpctl failed");
-                Ok(())
-            }
-            Err(e) => {
-                eprintln!("shell: can't run wpctl: {e}");
-                Ok(())
-            }
-        }
-    }
-
-    fn open_audio(&mut self, spot: Spot) -> Result<()> {
-        self.close_menu()?;
-        let status = Self::audio_status();
-        let window = self.s.open("Audio (CRUDE)", 260, 160)?;
-        let ui = self.s.ui(window);
-        ui.set_class(ui.root(), "menu", true);
-        ui.set_class(ui.root(), "audio", true);
-        let page = ui.column(8.0);
-        ui.add(ui.root(), page);
-        let title = ui.text("Audio · CRUDE");
-        ui.add(page, title);
-        let value = Self::audio_text(status);
-        let label = ui.text(&value);
-        ui.add(page, label);
-        let slider = ui.slider(0.0, 150.0, 1.0, status.map_or(50.0, |(v, _)| v as f64));
-        ui.set_label(slider, "Volume");
-        ui.set_enabled(slider, status.is_some());
-        ui.add(page, slider);
-        let row = ui.row(8.0);
-        let mute = ui.button(if status.is_some_and(|(_, m)| m) { "Unmute" } else { "Mute" });
-        ui.set_label(mute, "Toggle mute");
-        ui.add(row, mute);
-        ui.add(page, row);
-        let (_, (w, h)) = ui.wanted_size();
-        let (x, y) = self.centered_corner(spot, (w as i32, h as i32));
-        self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true, hides: 0, held: false })?;
-        self.menu =
-            Some(Menu { window, entries: vec![(mute, Do::AudioMute)], volume: Some(slider), audio_label: Some(label) });
-        self.spot = spot;
-        Ok(())
-    }
     fn new(s: Session, monitors: Monitors, fixed_clock: Option<String>, memory: Memory) -> Result<Desktop> {
         let screen = Area::from(monitors.main().place());
         let mut d = Desktop {
@@ -393,6 +345,8 @@ impl Desktop {
             work: vec![screen],
             clear: vec![screen],
             editor: None,
+            hub: None,
+            sound: Sound::default(),
             launcher: None,
             menu: None,
             spot: Spot::Above(0, 0),
@@ -644,8 +598,8 @@ impl Desktop {
             .iter()
             .enumerate()
             .filter(|(_, p)| p.monitor == monitor)
-            .find_map(|(i, p)| Some((i, p.views.iter().find(|v| v.part == Part::Launcher)?.id)));
-        let by = by.or_else(|| button.map(|(i, id)| self.beside(i, id)));
+            .find_map(|(i, p)| Some((i, p.views.iter().find(|v| v.widget.kind == Kind::Launcher)?.id)));
+        let by = by.or_else(|| button.map(|(i, id)| self.beside(Host::Panel(i), id)));
         let room = by.map_or(self.clear[monitor], |spot| self.clear_at(spot));
         let height = 440.min((room.h - 2 * GAP).max(100) as u32);
         let width = 380.min(room.w as u32);
@@ -674,6 +628,10 @@ impl Desktop {
         self.launcher = Some(Launcher { window, x, y, entry, list, rows: vec![], chosen: 0 });
         self.search();
         Ok(())
+    }
+
+    fn is_hub(&self, window: u32) -> bool {
+        self.hub.as_ref().is_some_and(|h| h.window == window)
     }
 
     fn pointer_monitor(&mut self) -> Result<usize> {
@@ -830,7 +788,7 @@ impl Desktop {
         self.s.resize(window, w as u32, h as u32)?;
         let (x, y) = self.corner(spot, (w as i32, h as i32));
         self.s.place(window, Shell { level: Level::Overlay, x, y, keyboard: true, hides: 0, held: false })?;
-        self.menu = Some(Menu { window, entries: list, volume: None, audio_label: None });
+        self.menu = Some(Menu { window, entries: list, sliders: vec![] });
         self.spot = spot;
         Ok(())
     }
@@ -855,22 +813,25 @@ impl Desktop {
             }),
             Do::Place(id) => self.save_settings(|s| {
                 // After the launcher's button, where it was found.
-                let place = |p: &bw_app::panels::Panel| p.parts.iter().position(|x| *x == Part::Launcher);
+                let place = |p: &bw_app::panels::Panel| p.widgets.iter().position(|w| w.kind == Kind::Launcher);
                 let at = s.panels.iter().enumerate().find_map(|(i, p)| Some((i, place(p)? + 1))).unwrap_or((0, 0));
                 if let Some(p) = s.panels.get_mut(at.0).filter(|p| p.has_room()) {
-                    p.parts.insert(at.1, Part::App(id));
+                    p.widgets.insert(at.1, Kind::App(id).into());
                 }
             }),
-            Do::Unplace(panel, at) => self.save_settings(|s| {
-                if let Some(p) = s.panels.get_mut(panel).filter(|p| matches!(p.parts.get(at), Some(Part::App(_)))) {
-                    p.parts.remove(at);
+            Do::Unplace(host, at) => self.save_settings(|s| {
+                if let Some(widgets) = widgets_in(s, host) {
+                    if matches!(widgets.get(at), Some(Widget { kind: Kind::App(_), .. })) {
+                        widgets.remove(at);
+                    }
                 }
             }),
             Do::Tile(monitor, tiled) => {
                 let body = map([("monitor", (monitor as i64).into()), ("tiled", tiled.into())]);
                 soft(self.s.call("compositor", "tile", body)).map(drop)
             }
-            Do::Edit => self.open_editor(),
+            Do::Edit(place) => self.open_editor(place),
+            Do::Tool(name) => self.ask_tool(name),
             Do::Lock => match self.s.call("compositor", "lock", map([])) {
                 Err(e) if e.kind() == ErrorKind::Other => {
                     eprintln!("shell: can't lock the screen: {e}");
@@ -884,7 +845,6 @@ impl Desktop {
                 self.open_menu(self.spot, entries)
             }
             Do::Update => soft(self.s.call("systemb", "update", map([]))).map(drop),
-            Do::AudioMute => Self::audio_set(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]),
             Do::LogOut => self.log_out(),
             Do::Choose(icon, entry) => {
                 let body = map([("id", icon.id.into()), ("entry", entry.into())]);
@@ -1309,11 +1269,15 @@ impl Desktop {
             SystemEvent::Terminal => self.start_terminal()?,
             SystemEvent::KeysTaken { id, on } => self.tell_keys(id, on)?,
             SystemEvent::Launcher if self.launcher.is_some() => self.close_launcher()?,
-            SystemEvent::Launcher => self.open_launcher(None)?,
+            SystemEvent::Launcher => {
+                self.close_hub()?;
+                self.open_launcher(None)?
+            }
             SystemEvent::Monitor { .. } if self.monitors.hear(&event) => {
                 self.screen = Area::from(self.monitors.main().place());
                 self.close_menu()?;
                 self.close_launcher()?;
+                self.close_hub()?;
                 self.stop_dragging()?;
                 self.place_backgrounds()?;
                 self.show_background()?;
@@ -1338,8 +1302,14 @@ impl Desktop {
         }
         if let Some(panel) = self.panel_of(window) {
             return match self.editor {
-                Some(_) => self.edit_panel(panel, action),
+                Some(_) => self.edit_widgets(Host::Panel(panel), action),
                 None => self.panel_action(panel, action),
+            };
+        }
+        if self.hub.as_ref().is_some_and(|h| h.window == window) {
+            return match self.editor {
+                Some(_) => self.edit_widgets(Host::Hub, action),
+                None => self.hub_action(action),
             };
         }
         if let Some(i) = self.backgrounds.iter().position(|b| b.window == window) {
@@ -1386,37 +1356,19 @@ impl Desktop {
                 _ => {}
             }
         } else if let Some(m) = self.menu.as_ref().filter(|m| m.window == window) {
-            let volume = m.volume;
-            let audio_label = m.audio_label;
-            match action {
-                Action::Changed(id) if Some(id) == volume => {
-                    let value = self.s.ui(window).value(id).round().clamp(0.0, 150.0) as u8;
-                    let target = format!("{value}%");
-                    Self::audio_set(&["set-volume", "@DEFAULT_AUDIO_SINK@", &target])?;
-                    if let Some(label) = audio_label {
-                        // What it really is now, which may still be muted.
-                        self.s.ui(window).set_text(label, &Self::audio_text(Self::audio_status()));
-                    }
-                }
-                Action::Clicked(id) => {
-                    let what = m.entries.iter().find(|e| e.0 == id).map(|e| e.1.clone());
-                    if matches!(&what, Some(Do::AudioMute)) {
-                        Self::audio_set(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])?;
-                        if let Some(label) = audio_label {
-                            let status = Self::audio_status();
-                            let value = Self::audio_text(status);
-                            self.s.ui(window).set_text(label, &value);
-                            self.s
-                                .ui(window)
-                                .set_label(id, if status.is_some_and(|(_, muted)| muted) { "Unmute" } else { "Mute" });
-                        }
-                        return Ok(());
-                    }
-                    self.close_menu()?;
-                    self.close_launcher()?;
-                    self.carry_out(what.unwrap_or(Do::Nothing))?;
-                }
-                _ => {}
+            let what = match &action {
+                Action::Clicked(id) => m.entries.iter().find(|e| e.0 == *id).map(|e| e.1.clone()),
+                _ => None,
+            };
+            let sliders = m.sliders.clone();
+            if self.sound_action(window, sliders, &action)? {
+                return Ok(());
+            }
+            if let Action::Clicked(_) = action {
+                self.close_menu()?;
+                self.close_launcher()?;
+                self.close_hub()?;
+                self.carry_out(what.unwrap_or(Do::Nothing))?;
             }
         } else if let Some(s) = self.switcher.as_ref().filter(|s| s.window == window) {
             if let Action::Clicked(id) = action {
@@ -1482,8 +1434,14 @@ impl Desktop {
                 Key::Up => ui.focus(m.entries.get((at + n - 1) % n).map(|e| e.0)),
                 _ => {}
             }
-        } else if self.editor.as_ref().is_some_and(|e| e.window == window) {
+        } else if self.editor.as_ref().is_some_and(|e| e.window == window)
+            || self.is_hub(window) && self.editor.is_some()
+        {
             self.editor_key(key)?;
+        } else if self.is_hub(window) {
+            if key == Key::Escape {
+                self.close_hub()?;
+            }
         } else if self.shots.window() == Some(window) {
             self.shot_key(key)?;
         } else if self.questions.window() == Some(window) {
@@ -1501,6 +1459,10 @@ impl Desktop {
         if !of_launcher && self.launcher.as_ref().is_some_and(|l| Some(l.window) != pressed_on) {
             self.close_launcher()?;
         }
+        let of_hub = of_launcher || pressed_on.is_some_and(|w| self.is_hub(w));
+        if !of_hub && self.editor.is_none() {
+            self.close_hub()?;
+        }
         if self.menu.as_ref().is_some_and(|m| Some(m.window) != pressed_on) {
             self.close_menu()?;
         }
@@ -1515,8 +1477,9 @@ impl Desktop {
             // Until the next minute, or a notification has been there long enough.
             let minute = Duration::from_secs(60 - bwos::local_time().second.min(59) as u64);
             let clock = self.fixed_clock.is_none().then(|| Instant::now() + minute);
+            let sound = self.sound_due();
             let until = self.toasts.iter().map(|t| t.until).chain(clock).chain(self.shots.due());
-            let until = until.chain(self.memory.due()).chain(self.updates_due()).min();
+            let until = until.chain(self.memory.due()).chain(self.updates_due()).chain(sound).min();
             match self.s.next(until)? {
                 News::Action(w, a) => self.action(w, a)?,
                 News::Key(w, k) => self.key(w, k)?,
@@ -1533,11 +1496,17 @@ impl Desktop {
                         self.close_menu()?;
                         self.close_launcher()?;
                     }
+                    if self.editor.is_none() && (menu == Some(w) || menu.is_none() && self.is_hub(w)) {
+                        self.close_menu()?;
+                        self.close_hub()?;
+                    }
                 }
                 News::Focus(..) => {}
                 News::Close(w) => {
                     if self.launcher.as_ref().is_some_and(|l| l.window == w) {
                         self.close_launcher()?;
+                    } else if self.is_hub(w) {
+                        self.close_hub()?;
                     } else if self.menu.as_ref().is_some_and(|m| m.window == w) {
                         self.close_menu()?;
                     } else if self.editor.as_ref().is_some_and(|e| e.window == w) {
@@ -1558,6 +1527,9 @@ impl Desktop {
             self.look_for_update()?;
             self.show_time();
             let now = Instant::now();
+            if self.sound_due().is_some_and(|due| due <= now) {
+                self.read_sound();
+            }
             if self.toasts.iter().any(|t| t.until <= now) {
                 let (old, kept): (Vec<Toast>, Vec<Toast>) =
                     std::mem::take(&mut self.toasts).into_iter().partition(|t| t.until <= now);

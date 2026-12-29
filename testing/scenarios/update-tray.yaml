@@ -6,7 +6,7 @@ steps:
   - call: {program: systemb, member: update}
   - pause: 2500
   - expect-screen: updated
-  - move: [543, 580]
+  - move: [528, 580]
   - click: left
   - pause: 300
   - click: right

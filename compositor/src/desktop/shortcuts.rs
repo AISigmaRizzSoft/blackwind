@@ -283,6 +283,11 @@ impl Desktop {
         }
     }
 
+    /// The same as with the keys for it. False if nobody is there who could do it.
+    pub fn ask_tool(&mut self, id: &str) -> bool {
+        ["screenshot", "history"].contains(&id) && self.perform(id, 0, false)
+    }
+
     /// False if nobody is there who could do it. Then apps get the key.
     fn perform(&mut self, id: &str, code: u32, back: bool) -> bool {
         let next = key::ON.contains(&code);

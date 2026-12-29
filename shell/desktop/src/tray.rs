@@ -3,7 +3,8 @@
 //! attention. The programs say what is there and get told about clicks. They may
 //! be slow or stuck, so nothing here ever waits for them.
 use crate::icons::read_png;
-use crate::panels::{Kind, Spot};
+use crate::panels::Spot;
+use crate::widgets::{views, Inside};
 use crate::{flag, number, soft, text, Desktop, Do, Entry};
 use bw_app::{map, Align, Call, Image, Press, Value};
 use bwos::{Access, Handle, SharedMemory};
@@ -131,10 +132,10 @@ impl Desktop {
     pub fn show_tray(&mut self) -> Result<()> {
         let editing = self.editor.is_some();
         let items = &self.tray.items;
-        for p in &mut self.panels {
-            let ui = self.s.ui(p.window);
-            for v in &mut p.views {
-                let Kind::Tray(buttons) = &mut v.kind else { continue };
+        for (window, _, _, views) in views!(self) {
+            let ui = self.s.ui(window);
+            for v in views {
+                let Inside::Tray(buttons) = &mut v.inside else { continue };
                 buttons.retain(|(button, icon)| {
                     let keep = items.iter().any(|i| i.icon == *icon);
                     if !keep {
