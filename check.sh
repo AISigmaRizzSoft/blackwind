@@ -36,6 +36,7 @@ need linux-apps foot gdbus
 need xterm xterm xclip
 need locks foot xterm
 need again foot xterm
+need update foot xterm
 need clipboard xterm xclip wl-copy
 need mousepad-copy mousepad
 need flameshot flameshot wl-paste
