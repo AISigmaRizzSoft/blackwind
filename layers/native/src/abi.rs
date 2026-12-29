@@ -60,6 +60,8 @@ macro_rules! display_functions {
         fn pointer[&](shape: bwwm::Shape) -> std::io::Result<()>;
         /// A picture for the pointer, `size.0 * size.1` pixels.
         fn pointer_image[&mut](pixels: [u32], size: (u32, u32), hot: (u32, u32)) -> std::io::Result<()>;
+        /// An icon for a window that was shown. See [`bwwm::Client::icon`].
+        fn icon[&](window: u32, size: (u32, u32), pixels: [u32]) -> std::io::Result<bool>;
         }
     };
 }
@@ -121,7 +123,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_native";
-    const MAJOR: u32 = 4;
+    const MAJOR: u32 = 5;
 }
 
 pub(crate) fn functions() -> &'static Functions {

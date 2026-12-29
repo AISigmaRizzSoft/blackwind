@@ -116,6 +116,13 @@ pub mod wire {
     pub const LEND: u32 = 16;
     /// To the layer, with a handle: the events are in this memory from now on, also those that it hasn't read yet.
     pub const EVENTS_HERE: u32 = 17;
+    /// With a handle, or without one to take the icon away.
+    pub const ICON: u32 = 18;
+
+    /// Where the memory with the events says which of these the compositor knows. Older ones have 0 there, and would drop
+    /// a layer for such a request.
+    pub const KNOWS_AT: usize = 3;
+    pub const KNOWS_ICONS: u32 = 1;
 
     pub fn words(bytes: &[u8]) -> Vec<u32> {
         bytes.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
@@ -256,6 +263,9 @@ impl Shape {
 
 /// Largest side of a picture for the pointer.
 pub const MAX_CURSOR: u32 = 128;
+
+/// Largest side of a window's icon. Layers may have larger ones, which get smaller on the way.
+pub const MAX_ICON: u32 = 64;
 
 /// Where a part of the shell goes, from back to front. Ordinary windows are
 /// above the desktop, and full screen ones above panels.
@@ -846,6 +856,11 @@ pub enum Request {
         window: u32,
         order: Order,
     },
+    /// The app's own icon for this window: a square with this side, 0xAARRGGBB, premultiplied. None is for no icon.
+    Icon {
+        window: u32,
+        icon: Option<(u32, Handle)>,
+    },
 }
 
 /// Somebody wants what this layer has offered.
@@ -888,6 +903,7 @@ impl Request {
             }
             (ACTIVATE, None) => Request::Activate { window: id },
             (ORDER, None) => Request::Order { window: id, order: Order::unpack(arg) },
+            (ICON, memory) => Request::Icon { window: id, icon: memory.map(|m| (arg, m)) },
             _ => return Err(bad()),
         })
     }

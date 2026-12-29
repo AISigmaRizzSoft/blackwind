@@ -38,7 +38,7 @@ use bwwm::output::Picture;
 use bwwm::{
     Area, Event, Record, Request, Server, Slot, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_LENT, MAX_SIZE, MAX_WINDOWS,
 };
-use bwwm::{Kind, Order, Shape, MAX_CURSOR};
+use bwwm::{Kind, Order, Shape, MAX_CURSOR, MAX_ICON};
 use bwwm::{
     Level, BOTTOM, CAPS_LOCK, FULLSCREEN, LEFT, MAXIMIZED, MINIMIZED, NUM_LOCK, RESIZING, RIGHT, SCROLL_LOCK, TILED,
     TOP,
@@ -121,6 +121,14 @@ struct Layer {
     buffers: BTreeMap<u32, Rc<Memory>>,
 }
 
+/// What an app has for one of its windows. A square, premultiplied.
+pub struct Icon {
+    /// Another one for each picture
+    pub number: u32,
+    pub side: u32,
+    pub pixels: Vec<u32>,
+}
+
 pub struct Window {
     key: Key,
     /// Never used again for another window.
@@ -131,6 +139,7 @@ pub struct Window {
     /// The geometry, on screen.
     pub rect: Rect,
     pub record: Record,
+    pub icon: Option<Icon>,
     /// Its workspace. Those that belong to another window are where that one is.
     space: u32,
     /// It wants to be looked at, but is on a workspace that isn't shown.
@@ -316,6 +325,7 @@ pub struct Desktop {
     windows: Vec<Window>,
     placed: i32,
     last_id: u32,
+    last_icon: u32,
     monitors: Monitors,
     /// To know them again: an id for each.
     ids: Vec<u32>,
@@ -754,6 +764,7 @@ impl Desktop {
                 }
             }
             Request::Order { window, order } => self.order((id, window), order),
+            Request::Icon { window, icon } => self.set_icon((id, window), icon)?,
             Request::Offer { kind, source, formats } => self.offer(id, kind, source, formats),
             Request::Paste { offer, format, to } => {
                 let kind = Kind::ALL.into_iter().find(|k| self.sees(id, *k, offer));
@@ -792,6 +803,32 @@ impl Desktop {
                     self.look = Look::Image { size: (w, h), hot, pixels };
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn set_icon(&mut self, key: Key, icon: Option<(u32, Handle)>) -> Result<(), String> {
+        let new = match icon {
+            Some((side, memory)) => {
+                let memory = SharedMemory::open(memory, Access::ReadOnly).map_err(|e| format!("icon: {e}"))?;
+                if side == 0 || side > MAX_ICON || memory.words() < (side * side) as usize {
+                    return Err(format!("icon with side {side}"));
+                }
+                let mut pixels = vec![0; (side * side) as usize];
+                memory.copy_out(0, &mut pixels);
+                Some((side, pixels))
+            }
+            None => None,
+        };
+        // Popups have no use for one, and it may be closed already.
+        let Some(w) = self.windows.iter_mut().find(|w| w.key == key && w.is_ordinary()) else { return Ok(()) };
+        // Some apps say the same again and again.
+        if new.as_ref().map(|(s, p)| (s, p)) != w.icon.as_ref().map(|i| (&i.side, &i.pixels)) {
+            w.icon = new.map(|(side, pixels)| {
+                self.last_icon += 1;
+                Icon { number: self.last_icon, side, pixels }
+            });
+            self.changed = true;
         }
         Ok(())
     }
@@ -1072,6 +1109,7 @@ impl Desktop {
                 minimized: false,
                 rect,
                 record,
+                icon: None,
                 buffer,
                 inlay,
                 presented: None,
@@ -2100,6 +2138,15 @@ impl Desktop {
                 continue;
             }
             if w.strays < STRAYS && since.elapsed() < GIVE_IN_TIME {
+                continue;
+            }
+            if w.strays == 0 {
+                // It may have chosen a size just when it got this one, so say it again first.
+                let w = &mut self.windows[i];
+                (w.strays, w.over) = (1, Some(Instant::now()));
+                (w.want, w.asked) = (Some((tile.w, tile.h)), None);
+                let key = w.key;
+                self.ask(key);
                 continue;
             }
             let monitor = self.spaces.find(self.space_of(w.key)).map_or(0, |(m, _)| m);

@@ -13,7 +13,7 @@
 //!
 //! What the library has read or not sent yet would be lost. It always reads whole requests, since apps send
 //! them that way. If it has something to send that an app doesn't take, there is no update.
-use crate::{clipboard, cursor, gpu, output, positioner, seat, shell, surface};
+use crate::{clipboard, cursor, gpu, icon, output, positioner, seat, shell, surface};
 use crate::{App, Id, State};
 use bw_abi::{field, In, Keep, Out, State as Written};
 use bwos::unix::replace;
@@ -43,6 +43,9 @@ use wayland_protocols::xdg::shell::server::{
     xdg_popup::XdgPopup, xdg_positioner::XdgPositioner, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel,
     xdg_wm_base::XdgWmBase,
 };
+use wayland_protocols::xdg::toplevel_icon::v1::server::{
+    xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, xdg_toplevel_icon_v1::XdgToplevelIconV1,
+};
 use wayland_server::backend::{ClientId, GlobalId, ObjectId};
 use wayland_server::protocol::{
     wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_data_device::WlDataDevice,
@@ -61,8 +64,8 @@ type Res<T> = std::result::Result<T, String>;
 pub type Globals = &'static [(&'static str, fn(&DisplayHandle, usize) -> GlobalId)];
 
 /// Without monitors, which come and go.
-const FIXED: [Globals; 6] =
-    [surface::GLOBALS, shell::GLOBALS, seat::GLOBALS, clipboard::GLOBALS, cursor::GLOBALS, gpu::GLOBALS];
+const FIXED: [Globals; 7] =
+    [surface::GLOBALS, shell::GLOBALS, seat::GLOBALS, clipboard::GLOBALS, cursor::GLOBALS, gpu::GLOBALS, icon::GLOBALS];
 
 pub struct Global {
     name: String,
@@ -250,6 +253,8 @@ kinds! {
     ZwpLinuxBufferParamsV1: Mutex<gpu::Parts>,
     WpCursorShapeManagerV1: (),
     WpCursorShapeDeviceV1: cursor::Device,
+    XdgToplevelIconManagerV1: (),
+    XdgToplevelIconV1: Mutex<icon::Icon>,
 }
 
 /// The first object of each app, which is always there.

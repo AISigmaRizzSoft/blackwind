@@ -103,6 +103,14 @@ fn offers() {
     c.pointer_image(5, (32, 128), (1, 2)).unwrap();
     let r = s.next_request().unwrap();
     assert!(matches!(r, Some(Request::PointerImage { buffer: 5, size: (32, 128), hot: (1, 2) })));
+    assert!(c.icon(3, (2, 2), &[7; 4]).unwrap());
+    let r = s.next_request().unwrap();
+    let Some(Request::Icon { window: 3, icon: Some((2, memory)) }) = r else { panic!() };
+    let mut pixels = [0; 4];
+    bwos::SharedMemory::open(memory, bwos::Access::ReadOnly).unwrap().copy_out(0, &mut pixels);
+    assert_eq!(pixels, [7; 4]);
+    assert!(c.icon(3, (0, 0), &[]).unwrap());
+    assert!(matches!(s.next_request().unwrap(), Some(Request::Icon { window: 3, icon: None })));
 }
 
 #[test]

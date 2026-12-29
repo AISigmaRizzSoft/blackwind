@@ -13,9 +13,10 @@
 //!   the `shell` grant too, the layer may place panels and hears about windows.
 //! - `connect-screen` (needs `screen`): returns a channel as in [`bwwm::output`], and where the pointer is, `x` and `y`,
 //!   if it was used before. One program at a time can have it.
-//! - `windows`, `thumbnail {id, width, height}`, `control {id, action}` (need
+//! - `windows`, `thumbnail {id, width, height}`, `icon {id}`, `control {id, action}` (need
 //!   `shell` or `debug`): list windows from back to front, look at one, and
-//!   `activate`, `minimize`, `maximize` or `close` it, or `float` a tile, or not.
+//!   `activate`, `minimize`, `maximize` or `close` it, or `float` a tile, or not. A window's `icon` in the list is
+//!   another number for each picture, or 0 if the app has none for it.
 //! - `workspaces`, `show-workspace {monitor, workspace}`, `move-to-workspace {id, workspace}` (need `shell` or
 //!   `debug`): for each monitor which one it shows, whether the pointer is there, and what the others are like, go
 //!   to one, and take a window there. Each monitor counts its own from 1.
@@ -97,13 +98,14 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
         desktop.lock()?;
         return Ok((map([]), vec![]));
     }
-    const FOR_SHELL: [&str; 12] = [
+    const FOR_SHELL: [&str; 13] = [
         "session",
         "restore",
         "tile",
         "lock",
         "windows",
         "thumbnail",
+        "icon",
         "control",
         "habits",
         "screenshot",
@@ -142,6 +144,7 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
                     ("width", (w.rect.w as i64).into()),
                     ("height", (w.rect.h as i64).into()),
                     ("focused", focused.into()),
+                    ("icon", w.icon.as_ref().map_or(0, |i| i.number as i64).into()),
                     ("popup", w.record.popup.is_some().into()),
                     ("dragged", desktop.is_dragged(w).into()),
                     ("maximized", (w.state != 0).into()),
@@ -180,6 +183,18 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             memory.copy_in(0, &pixels);
             let handle = memory.handle().map_err(|e| e.to_string())?;
             return Ok((map([("width", (w as i64).into()), ("height", (h as i64).into())]), vec![handle]));
+        }
+        "icon" => {
+            let id = unsigned("id")?;
+            let icon = desktop.windows(true).find(|(w, _)| w.id == id).and_then(|(w, _)| w.icon.as_ref());
+            let icon = icon.ok_or("no icon")?;
+            let memory = SharedMemory::create(icon.pixels.len() * 4).map_err(|e| e.to_string())?;
+            memory.copy_in(0, &icon.pixels);
+            let handle = memory.handle().map_err(|e| e.to_string())?;
+            return Ok((
+                map([("side", (icon.side as i64).into()), ("icon", (icon.number as i64).into())]),
+                vec![handle],
+            ));
         }
         "lock" => desktop.lock()?,
         "control" => {

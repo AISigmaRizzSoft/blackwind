@@ -50,7 +50,7 @@ use bw_app::{
     CAPS_LOCK, NUM_LOCK, SCROLL_LOCK,
 };
 use editor::Editor;
-use icons::Icons;
+use icons::{Icons, Picture};
 use memory::Memory;
 use panels::{Area, Panel, Spot};
 use shots::Shots;
@@ -83,6 +83,8 @@ struct App {
 #[derive(Clone, PartialEq)]
 struct Info {
     id: u32,
+    /// The number of its own icon, or 0
+    icon: u32,
     title: String,
     app: String,
     focused: bool,
@@ -252,6 +254,19 @@ struct Desktop {
     updates: Updates,
 }
 
+/// Pixels that came in answer to a call.
+fn picture(mut handles: Vec<bwos::Handle>, w: u32, h: u32) -> Result<Option<Image>> {
+    let (w, h) = (w as usize, h as usize);
+    let Some(handle) = handles.pop() else { return Ok(None) };
+    let memory = bwos::SharedMemory::open(handle, bwos::Access::ReadOnly)?;
+    if memory.words() < w * h {
+        return Ok(None);
+    }
+    let mut pixels = vec![0; w * h];
+    memory.copy_out(0, &mut pixels);
+    Ok(Image::new(w, h, pixels))
+}
+
 /// A failed call must not take the desktop down, unless the session is over.
 fn soft<T>(r: Result<T>) -> Result<Option<T>> {
     match r {
@@ -416,6 +431,7 @@ impl Desktop {
         self.windows = ordinary
             .map(|w| Info {
                 id: number(w, "id"),
+                icon: number(w, "icon"),
                 title: text(w, "title"),
                 app: text(w, "app"),
                 focused: flag(w, "focused"),
@@ -427,6 +443,7 @@ impl Desktop {
                 shown: flag(w, "shown"),
             })
             .collect();
+        self.read_icons()?;
         let Some((rows, _)) = soft(self.s.call("compositor", "workspaces", map([])))? else { return Ok(()) };
         let one = |s: &Value| (flag(s, "used"), flag(s, "calls"));
         let row = |r: &Value| Spaces {
@@ -438,13 +455,36 @@ impl Desktop {
         Ok(())
     }
 
-    /// Name and icon for a window's app.
-    fn app_of(&self, w: &Info) -> (String, String) {
-        match self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(&w.app)) {
-            Some(a) => (a.name.clone(), a.icon.clone()),
-            None if w.app.is_empty() => (w.title.clone(), String::new()),
-            None => (w.app.clone(), String::new()),
+    /// Get those that windows have of their own, if they are new.
+    fn read_icons(&mut self) -> Result<()> {
+        let all: Vec<(u32, u32)> = self.windows.iter().filter(|w| w.icon != 0).map(|w| (w.id, w.icon)).collect();
+        self.icons.keep(&all.iter().map(|(_, icon)| *icon).collect::<Vec<_>>());
+        for (id, icon) in all {
+            if self.icons.knows(icon) {
+                continue;
+            }
+            // It may be closed by now.
+            let body = map([("id", (id as i64).into())]);
+            let Some((about, handles)) = soft(self.s.call("compositor", "icon", body))? else { continue };
+            let side = number(&about, "side");
+            // Or have another one, which comes with the next change.
+            if let Some(image) = picture(handles, side, side)?.filter(|_| number(&about, "icon") == icon) {
+                self.icons.learn(icon, image);
+            }
         }
+        Ok(())
+    }
+
+    /// Name and icon for a window.
+    fn app_of(&self, w: &Info) -> (String, Picture) {
+        let own = if self.icons.knows(w.icon) { w.icon } else { 0 };
+        let app = self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(&w.app));
+        let name = match app {
+            Some(a) => &a.name,
+            None if w.app.is_empty() => &w.title,
+            None => &w.app,
+        };
+        (name.clone(), Picture { own, path: app.map(|a| a.icon.clone()).unwrap_or_default() })
     }
 
     // The background.
@@ -888,16 +928,8 @@ impl Desktop {
     fn thumbnail(&mut self, id: u32) -> Result<Option<Image>> {
         let size = |v: u32| Value::from(v as i64);
         let body = map([("id", size(id)), ("width", size(THUMBNAIL.0)), ("height", size(THUMBNAIL.1))]);
-        let Some((size, mut handles)) = soft(self.s.call("compositor", "thumbnail", body))? else { return Ok(None) };
-        let (w, h) = (number(&size, "width") as usize, number(&size, "height") as usize);
-        let Some(handle) = handles.pop() else { return Ok(None) };
-        let memory = bwos::SharedMemory::open(handle, bwos::Access::ReadOnly)?;
-        if memory.words() < w * h {
-            return Ok(None);
-        }
-        let mut pixels = vec![0; w * h];
-        memory.copy_out(0, &mut pixels);
-        Ok(Image::new(w, h, pixels))
+        let Some((size, handles)) = soft(self.s.call("compositor", "thumbnail", body))? else { return Ok(None) };
+        picture(handles, number(&size, "width"), number(&size, "height"))
     }
 
     /// Show the page with this window.
@@ -925,7 +957,7 @@ impl Desktop {
                 let tile = ui.empty_button(bw_app::Press::Click);
                 let inside = ui.column(7.0);
                 let title = ui.row(7.0);
-                let icon = self.icons.widget(ui, &name, &icon, 20);
+                let icon = self.icons.of_window(ui, &name, &icon, 20);
                 let label = ui.short_text(if w.title.is_empty() { &name } else { &w.title });
                 ui.set_align(label, Align::Fill, Align::Center);
                 ui.set_max_width(label, THUMBNAIL.0 as f32 - 27.0);

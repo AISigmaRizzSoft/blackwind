@@ -11,8 +11,9 @@ pub use bw_app::titlebar::Look;
 use bw_app::titlebar::{Button, TitleBar, Used};
 use bw_native::{Order, Place, Popup, MAXIMIZED, MAX_SIZE};
 use bwwm::monitors::{self, Monitors};
-use bwwm::{Area, BOTTOM, FULLSCREEN, LEFT, MINIMIZED, RIGHT, TOP};
+use bwwm::{Area, BOTTOM, FULLSCREEN, LEFT, MAX_ICON, MINIMIZED, RIGHT, TOP};
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 use x11rb_protocol::protocol::xproto::*;
@@ -76,13 +77,39 @@ pub struct Top {
     new_inlay: bool,
     /// Whether it was ever shown.
     shown: bool,
+    /// The compositor doesn't know the icon yet.
+    new_icon: bool,
 }
 
 keep!(
     struct Top {
         canvas, slot, parent, owner, extents, state, asked, chose, begins, first, wanted, place, dirty, shown
-    } new { frame: None, told: Told::default(), drawn: false, new_inlay: false }
+    } new { frame: None, told: Told::default(), drawn: false, new_inlay: false, new_icon: true }
 );
+
+/// Which of the pictures in `_NET_WM_ICON` to use: its size, and where its pixels are. Each has its width and height in
+/// front. Large enough for the compositor if there is such a one, but not larger than it has to be.
+fn best_icon(all: &[[u8; 4]]) -> Option<((u32, u32), Range<usize>)> {
+    let number = |i: usize| all.get(i).map(|b| u32::from_le_bytes(*b));
+    let (mut at, mut best) = (0, None::<((u32, u32), _, _)>);
+    while let (Some(w), Some(h)) = (number(at), number(at + 1)) {
+        let end = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_add(at + 2));
+        let Some(end) = end.filter(|e| *e <= all.len() && w != 0 && h != 0) else { break };
+        let side = w.max(h);
+        let rank = if side >= MAX_ICON { (1, u32::MAX - side) } else { (0, side) };
+        if best.as_ref().is_none_or(|(r, ..)| rank > *r) {
+            best = Some((rank, (w, h), at + 2..end));
+        }
+        at = end;
+    }
+    best.map(|(_, size, at)| (size, at))
+}
+
+fn premultiply(p: u32) -> u32 {
+    let alpha = p >> 24;
+    let part = |shift: u32| (((p >> shift & 0xff) * alpha + 127) / 255) << shift;
+    alpha << 24 | part(16) | part(8) | part(0)
+}
 
 impl Top {
     /// What we add around the app's part: left, top, and in total each way.
@@ -453,6 +480,7 @@ impl Server {
             drawn: false,
             new_inlay: false,
             shown: false,
+            new_icon: true,
         };
         top.extents = self.read_extents(id);
         self.windows.get_mut(&id).unwrap().top = Some(top);
@@ -813,6 +841,10 @@ impl Server {
                     self.configure_top(id, width, height, state);
                 }
             }
+            b"_NET_WM_ICON" | b"WM_HINTS" => {
+                self.windows.get_mut(&id).unwrap().top.as_mut().unwrap().new_icon = true;
+                return self.send_icon(id);
+            }
             b"WM_CLASS" | b"WM_NORMAL_HINTS" => {}
             _ => return,
         }
@@ -996,7 +1028,50 @@ impl Server {
         if self.sent(r) == Some(true) {
             let top = self.windows.get_mut(&id).unwrap().top.as_mut().unwrap();
             (top.dirty, top.drawn, top.new_inlay, top.shown) = (false, false, false, true);
+            self.send_icon(id);
         }
+    }
+
+    // Icons.
+
+    /// Tell the compositor, if it has the window and that is new.
+    fn send_icon(&mut self, id: u32) {
+        let w = &self.windows[&id];
+        let due = |t: &&Top| t.new_icon && t.shown && t.parent.is_none() && !w.free;
+        let Some(slot) = w.top.as_ref().filter(due).and_then(|t| t.slot) else { return };
+        let (size, pixels) = self.icon(id).unwrap_or_default();
+        let r = self.display.icon(slot, size, &pixels);
+        if self.sent(r) == Some(true) {
+            self.windows.get_mut(&id).unwrap().top.as_mut().unwrap().new_icon = false;
+        }
+    }
+
+    /// What the app has as the window's icon, with premultiplied colors.
+    fn icon(&mut self, id: u32) -> Option<((u32, u32), Vec<u32>)> {
+        let atom = self.atom("_NET_WM_ICON");
+        let several = self.windows[&id].properties.get(&atom).filter(|p| p.format == 32);
+        if let Some((size, at)) = several.and_then(|p| best_icon(p.data.as_chunks().0)) {
+            let data = &self.windows[&id].properties[&atom].data.as_chunks().0[at];
+            return Some((size, data.iter().map(|b| premultiply(u32::from_le_bytes(*b))).collect()));
+        }
+        // Older apps have a pixmap, and another one that says which parts of it count.
+        const PIXMAP: u32 = 4;
+        const MASK: u32 = 32;
+        let hints = self.numbers(id, "WM_HINTS")?;
+        let get = |bit: u32, i: usize| match self.things.get(hints.get(i)?)? {
+            Thing::Pixmap(p) if hints[0] & bit != 0 => Some(p.borrow()),
+            _ => None,
+        };
+        let p = get(PIXMAP, 3)?;
+        let mask = get(MASK, 7).filter(|m| m.depth == 1 && (m.w, m.h) == (p.w, p.h));
+        let color = |x: usize, y: i32| match (p.row(y)[x], &mask) {
+            (_, Some(m)) if m.row(y)[x] & 1 == 0 => 0,
+            // One bit for each pixel: those that are set are black.
+            (v, _) if p.depth == 1 => 0xff00_0000 | if v & 1 == 0 { 0xff_ffff } else { 0 },
+            (v, _) => v | 0xff00_0000,
+        };
+        let pixels = (0..p.h).flat_map(|y| (0..p.w as usize).map(move |x| (x, y))).map(|(x, y)| color(x, y));
+        Some(((p.w as u32, p.h as u32), pixels.collect()))
     }
 
     // The pointer on what we added.
@@ -1184,5 +1259,34 @@ impl Server {
         let title =
             if self.wants_frame(id) { TitleBar::new(&self.look, "", &Button::ALL, None).height as u32 } else { 0 };
         self.set_numbers(id, "_NET_FRAME_EXTENTS", "CARDINAL", &[0, 0, title, 0]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{best_icon, premultiply};
+
+    #[test]
+    fn the_best_icon_is_found() {
+        let icon = |side: u32| [vec![side, side], vec![7; (side * side) as usize]].concat();
+        let best = |sides: &[u32]| {
+            let all: Vec<[u8; 4]> = sides.iter().flat_map(|s| icon(*s)).map(u32::to_le_bytes).collect();
+            best_icon(&all).map(|(size, at)| (size.0, at.start, at.len()))
+        };
+        assert_eq!(best(&[16, 256, 64, 32]), Some((64, 2 + 256 + 2 + 65536 + 2, 4096)));
+        assert_eq!(best(&[16, 48, 32]), Some((48, 2 + 256 + 2, 2304)));
+        assert_eq!(best(&[]), None);
+        // The rest is missing, or can't be.
+        for (all, there) in
+            [(&[2, 2, 7, 7, 7][..], false), (&[!0, !0, 7], false), (&[0, 9], false), (&[1, 1, 7, 9, 9], true)]
+        {
+            let all: Vec<[u8; 4]> = all.iter().map(|v: &u32| v.to_le_bytes()).collect();
+            assert_eq!(best_icon(&all).is_some(), there);
+        }
+    }
+
+    #[test]
+    fn colors_get_their_alpha() {
+        assert_eq!([0xff12_3456, 0x80ff_0080, 0x00ff_ffff].map(premultiply), [0xff12_3456, 0x8080_0040, 0]);
     }
 }

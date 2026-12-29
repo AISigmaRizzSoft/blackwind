@@ -211,6 +211,14 @@ and count for apps that you open from the launcher afterwards.
   and neither do Super+Enter and the desktop.
 - Apps from Wine bottles aren't there yet.
 
+## Icons of windows
+
+![Windows with icons of their own](testing/scenarios/icons-switcher.png)
+
+Panels and Alt+Tab show the icon that an app has for its window, and otherwise the one from the launcher. X11 apps say it
+with `_NET_WM_ICON`, or with pixmaps in `WM_HINTS`, and Wayland apps with `xdg-toplevel-icon`, as pictures. An icon that is
+only a name counts as none. Windows apps don't say theirs yet.
+
 ## Tiles
 
 ![Windows of all kinds as tiles](testing/scenarios/tiling-layers-all.png)

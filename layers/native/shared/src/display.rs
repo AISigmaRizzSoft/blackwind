@@ -286,6 +286,10 @@ impl Display {
         self.client.detach(self.next_buffer)
     }
 
+    pub fn icon(&self, window: u32, size: (u32, u32), pixels: &[u32]) -> Result<bool> {
+        self.client.icon(window as usize, size, pixels)
+    }
+
     /// Wakes when there may be events.
     pub fn source(&self) -> &dyn Source {
         self.client.source()

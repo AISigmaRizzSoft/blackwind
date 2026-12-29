@@ -17,11 +17,12 @@ impl Keep for Rect {
 
 keep!(struct Layer { name, shell, locker, server, gone, buffers });
 keep!(struct Window {
-    key, id, order, minimized, rect, record, space, calls, buffer, inlay, presented, state, tile, loose, floats, given,
+    key, id, order, minimized, rect, record, icon = None, space, calls, buffer, inlay, presented, state, tile, loose, floats, given,
     given_at = Instant::now(), needs = (0, 0), strays = 0, over = None,
     restore, place, anchor, asked, told, want, shows, turns, seen, slid
 });
 keep!(enum Drag { Move { window, dx, dy }, Resize { window, edges, from, rect, size } });
+keep!(struct Icon { number, side, pixels });
 keep!(struct Offer { layer, source, id, formats });
 keep!(struct Carry { over, action, dropped });
 keep!(enum Look { Shape(shape), Image { size, hot, pixels }, Large { factor, look } });
@@ -30,7 +31,7 @@ keep!(struct Hover { delay, margin });
 keep!(struct Place { order, app, title, space, rect, fixed, maximized, minimized, focused, floats, taken });
 keep!(struct Earlier { places, plans, until });
 keep!(struct Desktop {
-    locked, active, direct, locks, unlocks, locks_begun, layers, next_layer, windows, placed, last_id, monitors, ids, work, changed, told, tapped, focus,
+    locked, active, direct, locks, unlocks, locks_begun, layers, next_layer, windows, placed, last_id, last_icon = 0, monitors, ids, work, changed, told, tapped, focus,
     left, used, last_used, spaces, trees, aside, earlier, restored, unseen, habits, over, selects, pointer, pressed_at,
     hover, grab, pressed_on, drag, buttons, keys, swapped, swallowed, cycle, offers, last_offer, carry, look,
     debug_window = false, shake = None, motion = None

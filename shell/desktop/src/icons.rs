@@ -27,19 +27,57 @@ pub fn read_png(path: &str) -> Option<Image> {
     Image::new(info.width as usize, info.height as usize, pixels)
 }
 
-/// Icons that were read before, by path.
+/// What to show for an app or one of its windows.
+#[derive(Clone, Default, PartialEq)]
+pub struct Picture {
+    /// The window's own, by the compositor's number for it, or 0. It goes first.
+    pub own: u32,
+    /// The file of the app's icon, if there is one.
+    pub path: String,
+}
+
 #[derive(Default)]
-pub struct Icons(BTreeMap<String, Option<Image>>);
+pub struct Icons {
+    /// Those that were read before, by path.
+    files: BTreeMap<String, Option<Image>>,
+    /// Those of windows, by the compositor's numbers.
+    own: BTreeMap<u32, Image>,
+}
+
+fn show(ui: &mut Ui, image: &Image, size: u32) -> Id {
+    let icon = ui.image(image.clone(), size as f32, size as f32);
+    ui.set_align(icon, Align::Center, Align::Center);
+    icon
+}
 
 impl Icons {
+    pub fn knows(&self, own: u32) -> bool {
+        self.own.contains_key(&own)
+    }
+
+    pub fn learn(&mut self, own: u32, image: Image) {
+        self.own.insert(own, image);
+    }
+
+    /// Only these windows' icons are still there.
+    pub fn keep(&mut self, own: &[u32]) {
+        self.own.retain(|n, _| own.contains(n));
+    }
+
+    /// The same as [`Icons::widget`] for a window.
+    pub fn of_window(&mut self, ui: &mut Ui, name: &str, picture: &Picture, size: u32) -> Id {
+        match self.own.get(&picture.own) {
+            Some(image) => show(ui, image, size),
+            None => self.widget(ui, name, &picture.path, size),
+        }
+    }
+
     /// A widget with the icon, or else the first letter of the name on a color.
     /// The size is 20, 32 or 48.
     pub fn widget(&mut self, ui: &mut Ui, name: &str, path: &str, size: u32) -> Id {
         if !path.is_empty() {
-            if let Some(image) = self.0.entry(path.into()).or_insert_with(|| read_png(path)) {
-                let icon = ui.image(image.clone(), size as f32, size as f32);
-                ui.set_align(icon, Align::Center, Align::Center);
-                return icon;
+            if let Some(image) = self.files.entry(path.into()).or_insert_with(|| read_png(path)) {
+                return show(ui, image, size);
             }
         }
         let tile = ui.column(0.0);

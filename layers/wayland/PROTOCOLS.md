@@ -19,6 +19,7 @@ implemented. Source links point to the implementation in this directory.
 | `zwp_primary_selection_device_manager_v1` | 1 | Partial | Middle-button primary selection using the same transfer path as clipboard. |
 | `zwp_linux_dmabuf_v1` | 4 | Partial | Imports supported one-plane, linear GPU buffers and advertises feedback. See [`src/gpu.rs`](src/gpu.rs). |
 | `wp_cursor_shape_manager_v1` | 1 | Partial | Pointer cursor shapes; tablet cursor devices have no tablet capability. See [`src/cursor.rs`](src/cursor.rs). |
+| `xdg_toplevel_icon_manager_v1` | 1 | Partial | Pictures for single windows; names are ignored. See [`src/icon.rs`](src/icon.rs). |
 
 ## Implemented behavior
 
@@ -123,7 +124,8 @@ support is listed for reference; partial support remains tracked in the sections
 - [ ] `xdg_dialog_v1` (`xdg-dialog`) — dialog metadata and modal relationships.
 - [ ] `xdg_system_bell_v1` (`xdg-system-bell`) — system bell requests.
 - [ ] `xdg_toplevel_drag_manager_v1` (`xdg-toplevel-drag`) — dragging toplevels between surfaces.
-- [ ] `xdg_toplevel_icon_manager_v1` (`xdg-toplevel-icon`) — toplevel icons.
+- [x] `xdg_toplevel_icon_manager_v1` (`xdg-toplevel-icon`) — toplevel icons. Pictures only: an icon with just a name
+  shows the one of the app.
 
 #### Legacy unstable
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The panels: what is on them, how large they are, and where they go.
+use crate::icons::Picture;
 use crate::tray::Icon;
 use crate::Spaces;
 use crate::{map, soft, Desktop, Do, Entry, Info, GAP};
@@ -42,7 +43,12 @@ impl Area {
 pub struct Task {
     window: u32,
     button: Id,
+    /// What is on the button: the icon and the title.
+    inside: Id,
+    icon: Id,
     label: Id,
+    /// What the icon shows.
+    picture: Picture,
 }
 
 pub enum Kind {
@@ -360,7 +366,7 @@ impl Desktop {
         // In the order they were opened.
         sorted.sort_by_key(|w| w.order);
         sorted.retain(|w| w.shown);
-        let all: Vec<(Info, (String, String))> = sorted.into_iter().map(|w| (w.clone(), self.app_of(&w))).collect();
+        let all: Vec<(Info, (String, Picture))> = sorted.into_iter().map(|w| (w.clone(), self.app_of(&w))).collect();
         let has_list = |p: &Panel| p.views.iter().any(|v| v.part == Part::Windows);
         let lists: Vec<usize> = self.panels.iter().filter(|p| has_list(p)).map(|p| p.monitor).collect();
         for p in &mut self.panels {
@@ -381,7 +387,7 @@ impl Desktop {
                     }
                     keep
                 });
-                for (i, (w, (name, icon))) in sorted.iter().zip(apps.iter().copied()).enumerate() {
+                for (i, (w, (name, picture))) in sorted.iter().zip(apps.iter().copied()).enumerate() {
                     let title = if w.title.is_empty() { name } else { &w.title };
                     let (button, label) = match tasks.iter().find(|t| t.window == w.id) {
                         Some(t) => (t.button, t.label),
@@ -390,7 +396,7 @@ impl Desktop {
                             ui.set_class(button, "task", true);
                             let inside = ui.row(7.0);
                             ui.set_expand(inside, true, false);
-                            let icon = self.icons.widget(ui, name, icon, 20);
+                            let icon = self.icons.of_window(ui, name, picture, 20);
                             ui.set_expand(icon, p.edge.is_vertical(), false);
                             let label = ui.short_text(title);
                             ui.set_align(label, Align::Fill, Align::Center);
@@ -398,10 +404,19 @@ impl Desktop {
                             ui.add(inside, label);
                             ui.add(button, inside);
                             ui.add_at(v.id, button, i);
-                            tasks.push(Task { window: w.id, button, label });
+                            let picture = picture.clone();
+                            tasks.push(Task { window: w.id, button, inside, icon, label, picture });
                             (button, label)
                         }
                     };
+                    // Apps may change it, and some say only after a while who they are.
+                    if let Some(t) = tasks.iter_mut().find(|t| t.window == w.id && t.picture != *picture) {
+                        ui.remove(t.icon);
+                        t.icon = self.icons.of_window(ui, name, picture, 20);
+                        ui.set_expand(t.icon, p.edge.is_vertical(), false);
+                        ui.add_at(t.inside, t.icon, 0);
+                        t.picture = picture.clone();
+                    }
                     if ui.text_of(label) != title {
                         ui.set_text(label, title);
                     }

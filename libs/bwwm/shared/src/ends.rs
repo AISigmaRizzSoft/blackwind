@@ -5,7 +5,7 @@ use bwos::gpu::Layout;
 use bwos::{Access, Channel, Handle, Received, SharedMemory, Source};
 use interface::abi::Asked;
 use interface::wire::*;
-use interface::{Event, Kind, Order, Paste, Record, Shape, Slot, MAX_CURSOR, MAX_LENT, MAX_WINDOWS, VERSION};
+use interface::{Event, Kind, Order, Paste, Record, Shape, Slot, MAX_CURSOR, MAX_ICON, MAX_LENT, MAX_WINDOWS, VERSION};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind, Result};
 
@@ -50,6 +50,7 @@ impl Server {
             m.store(0, MAGIC);
             m.store(1, VERSION);
         }
+        events.store(KNOWS_AT, KNOWS_ICONS);
         events.restrict_writes()?;
         let (channel, theirs) = Channel::pair()?;
         let handles = vec![records.handle()?, events.handle()?, theirs.into_handle()];
@@ -77,6 +78,7 @@ impl Server {
         old.copy_out(0, &mut words);
         let events = SharedMemory::create(words.len() * 4)?;
         events.copy_in(0, &words);
+        events.store(KNOWS_AT, KNOWS_ICONS);
         events.restrict_writes()?;
         let channel = Channel::from_handle(channel);
         Ok(Server { records, events, channel, head: head as u32, unsent_wake: true, moved: true })
@@ -409,6 +411,20 @@ impl Client {
         self.channel.send(&request_bytes(POINTER_IMAGE, buffer, arg), &[])
     }
 
+    /// See the interface.
+    pub fn icon(&self, window: usize, size: (u32, u32), pixels: &[u32]) -> Result<bool> {
+        if self.events.load(KNOWS_AT) < KNOWS_ICONS {
+            return Ok(false);
+        }
+        let (side, pixels) = square(size, pixels, MAX_ICON);
+        if side == 0 {
+            return self.channel.send(&request_bytes(ICON, window as u32, 0), &[]).map(|()| true);
+        }
+        let memory = SharedMemory::create(pixels.len() * 4)?;
+        memory.copy_in(0, &pixels);
+        self.channel.send(&request_bytes(ICON, window as u32, side), &[&memory.handle()?]).map(|()| true)
+    }
+
     /// Somebody who wants what this layer has offered. Look after each round of
     /// events.
     pub fn next_paste(&mut self) -> Option<Paste> {
@@ -448,5 +464,64 @@ impl Client {
         }
         self.take_back()?;
         Ok(None)
+    }
+}
+
+/// A picture in the middle of a square with at most this side. Each pixel is the average of what it covers.
+fn square((w, h): (u32, u32), pixels: &[u32], most: u32) -> (u32, Vec<u32>) {
+    let all = w.max(h);
+    if w == 0 || h == 0 || pixels.len() as u64 != w as u64 * h as u64 {
+        return (0, vec![]);
+    }
+    let side = all.min(most);
+    if (w, h) == (side, side) {
+        return (side, pixels.to_vec());
+    }
+    // In parts of a pixel, so that all borders are whole numbers.
+    let (all, side, w, h) = (all as u64, side as u64, w as u64, h as u64);
+    let (left, top) = ((all - w) / 2, (all - h) / 2);
+    // Which pixels of one side go into one of the new ones, and how much of each.
+    let parts = |to: u64, before: u64, there: u64| {
+        let (from, until) = (to * all, (to + 1) * all);
+        (from / side..until.div_ceil(side)).filter(move |i| (before..before + there).contains(i)).map(move |i| {
+            let part = until.min((i + 1) * side) - from.max(i * side);
+            ((i - before) as usize, part)
+        })
+    };
+    let columns: Vec<Vec<(usize, u64)>> = (0..side).map(|x| parts(x, left, w).collect()).collect();
+    let mut new = Vec::with_capacity((side * side) as usize);
+    for y in 0..side {
+        let rows: Vec<(usize, u64)> = parts(y, top, h).collect();
+        for column in &columns {
+            let mut sums = [0u64; 4];
+            for (y, high) in &rows {
+                for (x, wide) in column {
+                    let bytes = pixels[y * w as usize + x].to_le_bytes();
+                    sums.iter_mut().zip(bytes).for_each(|(s, b)| *s += b as u64 * high * wide);
+                }
+            }
+            new.push(u32::from_le_bytes(sums.map(|s| ((s + all * all / 2) / (all * all)) as u8)));
+        }
+    }
+    (side as u32, new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::square;
+
+    #[test]
+    fn icons_become_squares() {
+        let (a, b) = (0xff10_2030, 0xff30_4050);
+        assert_eq!(square((2, 2), &[a, b, b, a], 4), (2, vec![a, b, b, a]));
+        // Four become one.
+        assert_eq!(square((4, 4), &[a, b].repeat(8), 2), (2, vec![0xff20_3040; 4]));
+        // Above and below it is nothing.
+        assert_eq!(square((3, 1), &[a; 3], 4), (3, [[0; 3], [a; 3], [0; 3]].concat()));
+        // Not a whole number of pixels, and nothing gets darker.
+        assert_eq!(square((100, 100), &[a; 10_000], 64), (64, vec![a; 4096]));
+        for bad in [square((0, 4), &[], 64), square((2, 2), &[a; 3], 64), square((!0, !0), &[a], 64)] {
+            assert_eq!(bad, (0, vec![]));
+        }
     }
 }

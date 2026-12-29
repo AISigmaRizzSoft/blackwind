@@ -15,6 +15,7 @@ mod clipboard;
 mod cursor;
 mod earlier;
 mod gpu;
+mod icon;
 mod output;
 mod positioner;
 mod seat;

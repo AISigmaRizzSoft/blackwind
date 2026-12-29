@@ -7,6 +7,12 @@
 //! With a size, it wants that one, as apps do that remember it: right after it opens, and whenever it gets another,
 //! this often. Without TIMES, it can't be smaller than that,
 //! but only says so when something is typed.
+//!
+//! With `ICON` set it has one of its own, as `_NET_WM_ICON`, or as pixmaps if that is `old`. Typing changes it.
+#[path = "../icon.rs"]
+mod icon;
+
+use icon::icon;
 use std::error::Error;
 use x11rb::connection::Connection;
 use x11rb::protocol::render::{self, ConnectionExt as _, PictOp, Pointfix};
@@ -84,6 +90,32 @@ impl App {
         c.change_gc(self.gc, &ChangeGCAux::new().foreground(0).background(0xd8d8d8))?;
         c.image_text8(w, self.gc, 12, 24, format!("Keys: {}", self.counts.0).as_bytes())?;
         c.image_text8(w, self.gc, 12, 44, format!("Wheel: {}", self.counts.1).as_bytes())?;
+        Ok(())
+    }
+
+    fn set_icon(&self) -> Res {
+        let Ok(kind) = std::env::var("ICON") else { return Ok(()) };
+        let (c, w, n) = (&self.c, self.window, self.typed.len() as u32);
+        if kind != "old" {
+            let atom = |name: &[u8]| Ok::<_, Box<dyn Error>>(c.intern_atom(false, name)?.reply()?.atom);
+            let one = |side: u32| [vec![side, side], icon(side, n)].concat();
+            // The largest one that is needed isn't the first or the last.
+            let all = [one(16), one(80), one(256)].concat();
+            c.change_property32(PropMode::REPLACE, w, atom(b"_NET_WM_ICON")?, AtomEnum::CARDINAL, &all)?;
+            return Ok(());
+        }
+        let (picture, mask, gc, bits) = (c.generate_id()?, c.generate_id()?, c.generate_id()?, c.generate_id()?);
+        c.create_pixmap(24, picture, w, 40, 40)?;
+        c.create_pixmap(1, mask, w, 40, 40)?;
+        c.create_gc(gc, picture, &CreateGCAux::new().foreground(0x3b82f6 + n * 0x400000))?;
+        c.create_gc(bits, mask, &CreateGCAux::new().foreground(0))?;
+        let all = Rectangle { x: 0, y: 0, width: 40, height: 40 };
+        c.poly_fill_rectangle(picture, gc, &[all])?;
+        c.poly_fill_rectangle(mask, bits, &[all])?;
+        c.change_gc(bits, &ChangeGCAux::new().foreground(1))?;
+        c.poly_fill_arc(mask, bits, &[Arc { x: 0, y: 0, width: 40, height: 40, angle1: 0, angle2: 360 * 64 }])?;
+        let hints = [4 | 32, 0, 0, picture, 0, 0, 0, mask, 0];
+        c.change_property32(PropMode::REPLACE, w, AtomEnum::WM_HINTS, AtomEnum::WM_HINTS, &hints)?;
         Ok(())
     }
 
@@ -184,6 +216,7 @@ impl App {
                 let symbol = self.keys.keysyms[(e.detail as usize - 8) * n + shift];
                 if let Some(c) = u8::try_from(symbol).ok().filter(|c| (32..127).contains(c)) {
                     self.typed.push(c as char);
+                    self.set_icon()?;
                     self.draw()?;
                 }
             }
@@ -247,12 +280,13 @@ fn run() -> Res {
     let mask = vec![XIEventMask::KEY_PRESS | XIEventMask::MOTION];
     c.xinput_xi_select_events(dialog, &[xinput::EventMask { deviceid: 1, mask }])?;
     c.create_gc(gc, window, &CreateGCAux::new().graphics_exposures(0))?;
-    c.map_window(window)?;
     let keys = c.get_keyboard_mapping(8, 248)?.reply()?;
     let format = formats.iter().find(|f| f.depth == 24).ok_or("no format")?.id;
     let (typed, chosen, open, over) = (String::new(), 0, false, None);
     let mut app =
         App { c, window, menu, dialog, counts: (0, 0), gc, size, wants, typed, chosen, open, over, keys, format };
+    app.set_icon()?;
+    app.c.map_window(window)?;
     app.insist()?;
     loop {
         app.c.flush()?;

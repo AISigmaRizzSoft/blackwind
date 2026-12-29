@@ -7,6 +7,11 @@
 //! It has a see-through shadow, a title bar to drag, a corner to resize by, and
 //! a button on a surface of its own. The button opens a menu with two items;
 //! each adds a square in its color, and so does the key A.
+//!
+//! With `ICON` set it has one of its own, which changes with each square.
+#[path = "../icon.rs"]
+mod icon;
+
 use bwos::unix::sealed_file;
 use std::os::fd::AsFd;
 use wayland_client::protocol::{
@@ -29,6 +34,9 @@ use wayland_protocols::xdg::shell::client::{
     xdg_surface::{self, XdgSurface},
     xdg_toplevel::{self, ResizeEdge, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
+};
+use wayland_protocols::xdg::toplevel_icon::v1::client::{
+    xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, xdg_toplevel_icon_v1::XdgToplevelIconV1,
 };
 
 const SHADOW: i32 = 12;
@@ -62,6 +70,7 @@ struct App {
     squares: Vec<u32>,
     pointer: Option<(WlSurface, i32, i32)>,
     done: bool,
+    icons: Option<XdgToplevelIconManagerV1>,
 }
 
 struct Picture {
@@ -83,12 +92,33 @@ impl Picture {
 }
 
 impl App {
-    fn show(&self, surface: &WlSurface, p: Picture, q: &Queue) {
+    fn set_icon(&self, q: &Queue) {
+        let Some(icons) = &self.icons else { return };
+        let icon = icons.create_icon(q, ());
+        for side in [16, 80, 256] {
+            let premultiply = |p: u32| match p >> 24 {
+                0xff => p,
+                a => (0..4).map(|i| ((p >> (8 * i) & 0xff) * if i == 3 { 255 } else { a } / 255) << (8 * i)).sum(),
+            };
+            let pixels = icon::icon(side, self.squares.len() as u32).into_iter().map(premultiply).collect();
+            let buffer = self.buffer(Picture { w: side as i32, h: side as i32, pixels }, q);
+            icon.add_buffer(&buffer, 1);
+        }
+        icons.set_icon(&self.toplevel, Some(&icon));
+        icon.destroy();
+    }
+
+    fn buffer(&self, p: Picture, q: &Queue) -> WlBuffer {
         let bytes: Vec<u8> = p.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
         let file = sealed_file(&bytes).unwrap();
         let pool = self.shm.create_pool(file.as_fd(), bytes.len() as i32, q, ());
         let buffer = pool.create_buffer(0, p.w, p.h, p.w * 4, Format::Argb8888, q, ());
         pool.destroy();
+        buffer
+    }
+
+    fn show(&self, surface: &WlSurface, p: Picture, q: &Queue) {
+        let buffer = self.buffer(p, q);
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
     }
@@ -229,6 +259,7 @@ impl Dispatch<WlKeyboard, ()> for App {
     fn event(a: &mut Self, _: &WlKeyboard, e: wl_keyboard::Event, _: &(), _: &Connection, q: &Queue) {
         if let wl_keyboard::Event::Key { key: 30, state: WEnum::Value(KeyState::Pressed), .. } = e {
             a.squares.push(COLORS[2]);
+            a.set_icon(q);
             a.draw(q);
         }
     }
@@ -254,6 +285,8 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for App {
     }
 }
 
+delegate_noop!(App: ignore XdgToplevelIconManagerV1);
+delegate_noop!(App: XdgToplevelIconV1);
 delegate_noop!(App: ignore WlBuffer);
 delegate_noop!(App: ignore WlSurface);
 delegate_noop!(App: ignore WlSeat);
@@ -298,8 +331,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         squares: vec![],
         pointer: None,
         done: false,
+        icons: std::env::var("ICON").is_ok().then(|| globals.bind(&q, 1..=1, ())).transpose()?,
     };
     app.draw_button(&q);
+    app.set_icon(&q);
     // Qt sets the title long before its first commit, so do the same.
     queue.roundtrip(&mut app)?;
     app.surface.commit();

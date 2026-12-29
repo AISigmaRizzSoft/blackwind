@@ -2,6 +2,7 @@
 //! Windows and popups (xdg-shell), and how they become BlackWind windows.
 use crate::earlier::{object, objects, Globals};
 use crate::gpu::Pixels;
+use crate::icon::Picture;
 use crate::positioner::Placement;
 use crate::surface::{Rect, Role};
 use crate::{output, App, Id, State};
@@ -14,7 +15,7 @@ use bwwm::{
     Area, Popup, Record, FULLSCREEN, MAXIMIZED, MAX_BUFFERS, MAX_BUFFER_WORDS, MAX_WINDOWS, MINIMIZED, RESIZING, TILED,
 };
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::XdgPositioner,
@@ -114,18 +115,26 @@ pub struct Window {
     /// The smallest and largest size. Zero is no limit.
     least: (i32, i32),
     most: (i32, i32),
+    pub icon: Option<Arc<Picture>>,
+    /// The compositor doesn't know that one yet.
+    pub new_icon: bool,
 }
 keep!(
     struct Window {
         resource with object, kind, geometry, next_geometry, configured, agreed, slot, buffers, front, serial, content,
         drawn, fresh, painted, behind, inlaid, presented, changed, redraw, alpha, waiting with objects, area, at, on,
-        least, most,
+        least, most, icon = None, new_icon = false,
     }
 );
 
 const NOWHERE: Rect = Rect { x: 0, y: 0, w: 0, h: 0 };
 
 impl Window {
+    /// Its record, if the compositor has seen that.
+    pub fn shown_slot(&self) -> Option<usize> {
+        self.slot.filter(|_| self.serial > 0).map(|s| s as usize)
+    }
+
     fn new(resource: XdgSurface) -> Window {
         Window {
             resource,
@@ -154,6 +163,8 @@ impl Window {
             on: 0,
             least: (0, 0),
             most: (0, 0),
+            icon: None,
+            new_icon: false,
         }
     }
 
@@ -300,6 +311,7 @@ impl State {
         let Some(slot) = w.slot.take() else { return };
         self.later.append(&mut w.waiting);
         (w.presented, w.changed, w.serial) = (true, false, 0);
+        w.new_icon = w.icon.is_some();
         self.buffer_words -= w.words();
         let old: Vec<u32> = w.buffers.iter_mut().filter_map(Option::take).map(|(n, _)| n).collect();
         if let Some((_, shows)) = self.slots.get_mut(&slot) {
@@ -639,6 +651,7 @@ impl State {
             r = r.and(self.compositor.detach(n));
         }
         self.sent(r);
+        self.send_icon(id);
         if first {
             self.update_keyboard();
         }

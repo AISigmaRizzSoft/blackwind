@@ -1,0 +1,40 @@
+# Windows have icons of their own, and may change them.
+session: ../sessions/icons.yaml
+steps:
+  - wait-focus: X11
+  - wait-focus: Old
+  - wait-focus: Wayland
+  # The last one has none.
+  - wait-focus: None
+  - pause: 500
+  - expect-screen: panel
+  # Back to the one from Wayland with Alt+Tab, which shows them too.
+  - key-down: 56
+  - key: 15
+  - pause: 300
+  - expect-screen: switcher
+  - key-up: 56
+  - wait-focus: Wayland
+  - key: 30
+  - pause: 300
+  - key-down: 56
+  - key: 15
+  - key: 15
+  - key: 15
+  - key-up: 56
+  - wait-focus: X11
+  - key: 30
+  - pause: 500
+  - expect-screen: changed
+  # Everything goes on as another version, and they are still there.
+  - call: {program: systemb, member: update}
+  - pause: 1500
+  - expect-screen: changed
+  - key: 30
+  - key-down: 56
+  - key: 15
+  - key-up: 56
+  - wait-focus: Wayland
+  - key: 30
+  - pause: 500
+  - expect-screen: again

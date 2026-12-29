@@ -321,6 +321,24 @@ impl BufferInfo {
         Ok(Some(r))
     }
 
+    /// Its side if it is a square in shared memory.
+    pub fn square(&self) -> Option<i32> {
+        (self.w == self.h && matches!(self.from, Origin::Pool(..))).then_some(self.w)
+    }
+
+    /// Those of a buffer in shared memory, without giving it back.
+    pub fn pixels(&self) -> std::io::Result<Vec<u32>> {
+        let Origin::Pool(pool, offset, stride) = &self.from else { return Err(std::io::ErrorKind::Unsupported.into()) };
+        let (w, h, stride) = (self.w as usize, self.h as usize, *stride as usize / 4);
+        let mut all = vec![0; stride * (h - 1) + w];
+        pool.memory.read(*offset as u64, &mut all)?;
+        let mut pixels = shrink(all, w, h, stride, 1);
+        if self.opaque {
+            pixels.iter_mut().for_each(|p| *p |= 0xff00_0000);
+        }
+        Ok(pixels)
+    }
+
     /// Shared memory is copied at once, and given back.
     fn read(
         &self,

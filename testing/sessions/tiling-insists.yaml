@@ -35,6 +35,6 @@ programs:
     env: {DISPLAY: ":66"}
   three:
     run: sh
-    args: [-c, "sleep 4; exec bw-test-x11 Insists 900 200 1000"]
+    args: [-c, "sleep 5; exec bw-test-x11 Insists 900 200 1000"]
     after: [shell, x11]
     env: {DISPLAY: ":66"}
