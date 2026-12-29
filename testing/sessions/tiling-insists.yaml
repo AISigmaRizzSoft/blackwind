@@ -1,0 +1,40 @@
+# For tiling-insists.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1280x720"]
+    essential: true
+  shell:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_CONFIG_HOME/blackwind"
+        printf 'version: 3\ntiling: true\n' >"$XDG_CONFIG_HOME/blackwind/settings.yaml"
+        exec bw-shell --clock "Thu 24 Dec  09:41"
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  x11:
+    run: bw-x11
+    args: [":66"]
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  # One after the other, so that they always get the same tiles.
+  one:
+    run: sh
+    args: [-c, "sleep 1; exec bw-test-x11 Calm 800 300"]
+    after: [shell, x11]
+    env: {DISPLAY: ":66"}
+  two:
+    run: sh
+    args: [-c, "sleep 2; exec bw-test-x11 Remembers 900 500 2"]
+    after: [shell, x11]
+    env: {DISPLAY: ":66"}
+  three:
+    run: sh
+    args: [-c, "sleep 4; exec bw-test-x11 Insists 900 200 1000"]
+    after: [shell, x11]
+    env: {DISPLAY: ":66"}

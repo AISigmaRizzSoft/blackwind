@@ -221,6 +221,7 @@ above. So does any other with Super+G. When tiling ends, all of them are as larg
 
 The space between tiles resizes them, and Super with the right button from anywhere on one. Dragging a tile shows where
 it would go: the others make room there. A tile is never smaller than its app allows, as long as there is enough room.
+Some apps don't say what they need, and just won't be smaller. They get that room as well, after a moment.
 
 With `tiling: true` in the settings, workspaces have tiles from their first window on.
 

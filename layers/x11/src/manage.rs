@@ -813,7 +813,7 @@ impl Server {
                     self.configure_top(id, width, height, state);
                 }
             }
-            b"WM_CLASS" => {}
+            b"WM_CLASS" | b"WM_NORMAL_HINTS" => {}
             _ => return,
         }
         self.mark(id);

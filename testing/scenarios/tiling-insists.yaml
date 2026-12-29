@@ -1,0 +1,26 @@
+# Apps that choose a size themselves although they have a tile.
+session: ../sessions/tiling-insists.yaml
+steps:
+  - wait-focus: Calm
+  # It asks for the size that it had the last time, but takes the one of its tile.
+  - wait-focus: Remembers
+  - pause: 1000
+  - expect-screen: remembers
+  # This one never gives in, so it can't be smaller. The others make room.
+  - wait-focus: Insists
+  - pause: 1500
+  - expect-screen: insists
+  - close: Insists
+  - wait-no-window: Insists
+  - move: [300, 400]
+  - press: left
+  - release: left
+  - wait-focus: Calm
+  # The first click opened its menu, and this one closes that.
+  - press: left
+  - release: left
+  - pause: 400
+  # It says only now how small it can be.
+  - key: 50
+  - pause: 500
+  - expect-screen: limit

@@ -2,7 +2,11 @@
 //! A small X11 app for tests: shows what was typed and chosen, and has a menu.
 //! The right button opens a dialog that takes its input through XInput 2.
 //!
-//!     bw-test-x11 TITLE
+//!     bw-test-x11 TITLE [WIDTH HEIGHT TIMES]
+//!
+//! With a size, it wants that one, as apps do that remember it: right after it opens, and whenever it gets another,
+//! this often. Without TIMES, it can't be smaller than that,
+//! but only says so when something is typed.
 use std::error::Error;
 use x11rb::connection::Connection;
 use x11rb::protocol::render::{self, ConnectionExt as _, PictOp, Pointfix};
@@ -27,6 +31,8 @@ struct App {
     counts: (u32, i32),
     gc: u32,
     size: (u16, u16),
+    /// The size that it wants, and how often it still says so.
+    wants: ((u16, u16), u32),
     typed: String,
     chosen: usize,
     open: bool,
@@ -81,6 +87,15 @@ impl App {
         Ok(())
     }
 
+    fn insist(&mut self) -> Res {
+        let ((w, h), times) = self.wants;
+        if times > 0 && self.size != (w, h) {
+            self.wants.1 -= 1;
+            self.c.configure_window(self.window, &ConfigureWindowAux::new().width(w as u32).height(h as u32))?;
+        }
+        Ok(())
+    }
+
     fn close_menu(&mut self) -> Res {
         self.open = false;
         self.c.ungrab_pointer(x11rb::CURRENT_TIME)?;
@@ -102,6 +117,7 @@ impl App {
             Event::ConfigureNotify(e) if e.window == self.window => {
                 if self.size != (e.width, e.height) {
                     self.size = (e.width, e.height);
+                    self.insist()?;
                     self.draw()?;
                 }
             }
@@ -155,6 +171,14 @@ impl App {
                 self.draw_menu()?;
             }
             Event::KeyPress(e) => {
+                if let ((w @ 1.., h), 0) = self.wants {
+                    let mut hints = [0; 18];
+                    (hints[0], hints[5], hints[6]) = (16, w as u32, h as u32);
+                    let (hint, kind) = (AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS);
+                    self.c.change_property32(PropMode::REPLACE, self.window, hint, kind, &hints)?;
+                    // Nothing else changes, and nothing is drawn.
+                    return Ok(true);
+                }
                 let n = self.keys.keysyms_per_keycode as usize;
                 let shift = e.state.contains(KeyButMask::SHIFT) as usize;
                 let symbol = self.keys.keysyms[(e.detail as usize - 8) * n + shift];
@@ -176,6 +200,8 @@ impl App {
 
 fn run() -> Res {
     let title = std::env::args().nth(1).unwrap_or_default();
+    let number = |n| std::env::args().nth(n).and_then(|a| a.parse::<u32>().ok()).unwrap_or(0);
+    let wants = ((number(2) as u16, number(3) as u16), number(4));
     let (c, n) = x11rb::connect(None)?;
     let screen = c.setup().roots[n].clone();
     let atom = |name: &str| Ok::<_, Box<dyn Error>>(c.intern_atom(false, name.as_bytes())?.reply()?.atom);
@@ -225,7 +251,9 @@ fn run() -> Res {
     let keys = c.get_keyboard_mapping(8, 248)?.reply()?;
     let format = formats.iter().find(|f| f.depth == 24).ok_or("no format")?.id;
     let (typed, chosen, open, over) = (String::new(), 0, false, None);
-    let mut app = App { c, window, menu, dialog, counts: (0, 0), gc, size, typed, chosen, open, over, keys, format };
+    let mut app =
+        App { c, window, menu, dialog, counts: (0, 0), gc, size, wants, typed, chosen, open, over, keys, format };
+    app.insist()?;
     loop {
         app.c.flush()?;
         let event = app.c.wait_for_event()?;

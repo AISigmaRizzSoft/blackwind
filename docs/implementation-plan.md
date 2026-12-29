@@ -120,7 +120,6 @@ The local issue tracker is `/home/giygas/bw_bugs.md`; it is the live source for 
 bugs. Keep its `[DONE]` markings in sync when fixes land.
 
 - Stop test-framework environment variables from leaking into the launched session.
-- Make initial tiling handle Steam's requested minimum size consistently.
 - Resolve windows reported as maximized while still using normal position and size.
 - Update the audio popup's label when its slider changes.
 

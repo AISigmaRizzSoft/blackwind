@@ -68,6 +68,11 @@ const SLIDE_TIME: Duration = Duration::from_millis(140);
 const SLIDE_STEP: Duration = Duration::from_millis(8);
 /// An app that hasn't changed size by now probably won't.
 const RESIZE_TIME: Duration = Duration::from_millis(200);
+/// An app that is still larger than its tile by now can't be smaller, whatever it says.
+const GIVE_IN_TIME: Duration = Duration::from_millis(500);
+/// How often an app may leave the size of its tile before that is what it needs. Many try once, with the size that they
+/// had the last time.
+const STRAYS: u32 = 2;
 /// How long panels stay without a shell. It usually starts again by then.
 const LEFT_TIME: Duration = Duration::from_secs(3);
 /// Apps on workspaces that nobody sees go on this slowly.
@@ -143,6 +148,12 @@ pub struct Window {
     floats: Option<bool>,
     /// The last size that it was given as a tile.
     given: (i32, i32),
+    given_at: Instant,
+    /// What it turned out to need as a tile, more than it says. How often it made itself larger than its tile, and since
+    /// when it is.
+    needs: (i32, i32),
+    strays: u32,
+    over: Option<Instant>,
     /// Where to go back to from maximized or full screen.
     restore: Option<Rect>,
     /// Position to take once the window has its new size.
@@ -381,7 +392,30 @@ impl Window {
     /// How small it can be.
     fn least(&self) -> (i32, i32) {
         let side = |v: u32| (v.min(MAX_SIZE) as i32).max(MIN_SIZE);
-        (side(self.record.least.0), side(self.record.least.1))
+        (side(self.record.least.0).max(self.needs.0), side(self.record.least.1).max(self.needs.1))
+    }
+
+    /// It has another size now. Those that don't fit into their tile get more room if they insist.
+    fn weigh(&mut self, before: (i32, i32)) {
+        let Some(tile) = self.tile.filter(|_| self.state == 0) else {
+            self.over = None;
+            return;
+        };
+        // It got what it needed, and does with less after all.
+        let kept = |needs: i32, tile: i32, size: i32| if tile >= needs && size < needs { 0 } else { needs };
+        self.needs = (kept(self.needs.0, tile.w, self.rect.w), kept(self.needs.1, tile.h, self.rect.h));
+        if self.rect.w <= tile.w && self.rect.h <= tile.h {
+            self.over = None;
+        } else {
+            self.over = self.over.or(Some(Instant::now()));
+            // Shortly after a change, this may still be about the tile before.
+            let settled = self.given_at.elapsed() >= RESIZE_TIME;
+            self.strays += (settled && before == (tile.w, tile.h)) as u32;
+        }
+    }
+
+    fn forget_needs(&mut self) {
+        (self.needs, self.strays, self.over) = ((0, 0), 0, None);
     }
 
     fn is_fixed(&self) -> bool {
@@ -1046,6 +1080,10 @@ impl Desktop {
                 loose: None,
                 floats: None,
                 given: (0, 0),
+                given_at: Instant::now(),
+                needs: (0, 0),
+                strays: 0,
+                over: None,
                 restore: None,
                 place: None,
                 anchor: None,
@@ -1081,6 +1119,9 @@ impl Desktop {
             window.buffer = buffer;
             window.inlay = inlay;
             window.asked = None;
+            if !resizing {
+                window.weigh((before_this.w, before_this.h));
+            }
             let mut to = window.place.take().unwrap_or((window.rect.x, window.rect.y));
             if window.tile.is_some() && place.is_some() {
                 // It has to hear that it isn't there.
@@ -1969,6 +2010,7 @@ impl Desktop {
 
     fn arrange_tiles(&mut self) {
         self.settle_spaces();
+        self.learn_needs();
         let mut all: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
         for w in self.windows.iter().filter(|w| w.is_listed() && self.is_tiled(w.space)) {
             let keys = all.entry(w.space).or_default();
@@ -2027,6 +2069,7 @@ impl Desktop {
         for key in others {
             let Some(w) = self.find_mut(key) else { continue };
             changed |= w.tile.take().is_some();
+            w.forget_needs();
             // A minimized one gets it when it's back.
             if !w.minimized && Some(key) != dragged {
                 self.let_loose(key);
@@ -2035,6 +2078,37 @@ impl Desktop {
         if changed {
             // Only now, so that they stay in the same order.
             self.restack();
+        }
+    }
+
+    /// When an app that is larger than its tile has had enough time.
+    pub fn gives_in_at(&self) -> Option<Instant> {
+        self.windows.iter().filter_map(|w| w.over).min().map(|t| t + GIVE_IN_TIME)
+    }
+
+    /// Whoever doesn't take the size of its tile gets the one that it wants, if there is room at all.
+    fn learn_needs(&mut self) {
+        for i in 0..self.windows.len() {
+            let w = &self.windows[i];
+            let Some((tile, since)) = w.tile.filter(|_| w.state == 0).zip(w.over) else {
+                self.windows[i].over = None;
+                continue;
+            };
+            // The size isn't for good yet, or the app has no reason to draw it.
+            if self.drag.is_some() || self.is_elsewhere(w) {
+                self.windows[i].over = Some(Instant::now());
+                continue;
+            }
+            if w.strays < STRAYS && since.elapsed() < GIVE_IN_TIME {
+                continue;
+            }
+            let monitor = self.spaces.find(self.space_of(w.key)).map_or(0, |(m, _)| m);
+            let area = self.tiles_area(monitor);
+            let more =
+                |needs: i32, size: i32, tile: i32, all: i32| if size > tile && size <= all { size } else { needs };
+            let w = &mut self.windows[i];
+            w.needs = (more(w.needs.0, w.rect.w, tile.w, area.w), more(w.needs.1, w.rect.h, tile.h, area.h));
+            w.over = None;
         }
     }
 
@@ -2054,7 +2128,8 @@ impl Desktop {
             } else {
                 w.place = Some((tile.x, tile.y));
                 if new || w.given != size {
-                    (w.want, w.given) = (Some(size), size);
+                    (w.want, w.given, w.given_at) = (Some(size), size, Instant::now());
+                    w.over = w.over.and(Some(w.given_at));
                     // While the user drags, an app gets the next one when it's done.
                     if new || !resizing {
                         w.asked = None;
@@ -2104,6 +2179,7 @@ impl Desktop {
     fn pull_out(&mut self, key: Key) {
         let Some(w) = self.find_mut(key) else { return };
         let (Some(tile), Some(r)) = (w.tile.take(), w.loose) else { return };
+        w.forget_needs();
         (w.want, w.asked, w.place) = (Some((r.w, r.h)), None, None);
         self.ask(key);
         if let Some(Drag::Move { dx, dy, .. }) = &mut self.drag {

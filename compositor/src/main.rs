@@ -420,6 +420,7 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
             .chain(desktop.unseen_at())
             .chain(desktop.locks_at())
             .chain(desktop.shrinks_at())
+            .chain(desktop.gives_in_at())
             .min();
         let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));
         let (ids, mut waits): (Vec<u32>, Vec<Wait>) = desktop.sources().map(|(id, s)| (id, Wait::read(s))).unzip();
