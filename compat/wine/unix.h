@@ -26,6 +26,9 @@
 
 #include "bw32.h"
 
+/* Wine 9.0 has version 83 of the interface for drivers, and 11.23 has 110. */
+#define BW_NEW_WINE (WINE_GDI_DRIVER_VERSION >= 110)
+
 /* Posted to windows, for what has to happen in their own thread. */
 enum
 {
@@ -66,18 +69,27 @@ static inline UINT color_to_layer( COLORREF c )
 }
 
 /* window.c */
+#if BW_NEW_WINE
+BOOL BW_WindowPosChanging( HWND, UINT, BOOL, const struct window_rects * );
+BOOL BW_CreateWindowSurface( HWND, BOOL, const RECT *, struct window_surface ** );
+void BW_WindowPosChanged( HWND, HWND, HWND, UINT, const struct window_rects *, struct window_surface * );
+void BW_ActivateWindow( HWND, HWND );
+void BW_UpdateLayeredWindow( HWND, BYTE, UINT );
+LRESULT BW_SysCommand( HWND, WPARAM, LPARAM, const POINT * );
+#else
 BOOL BW_WindowPosChanging( HWND, HWND, UINT, const RECT *, const RECT *, RECT *, struct window_surface ** );
 void BW_WindowPosChanged( HWND, HWND, UINT, const RECT *, const RECT *, const RECT *, const RECT *,
                           struct window_surface * );
+void BW_SetFocus( HWND );
+BOOL BW_UpdateLayeredWindow( HWND, const UPDATELAYEREDWINDOWINFO *, const RECT * );
+LRESULT BW_SysCommand( HWND, WPARAM, LPARAM );
+#endif
 void BW_DestroyWindow( HWND );
 void BW_SetWindowStyle( HWND, INT, STYLESTRUCT * );
 void BW_SetWindowText( HWND, LPCWSTR );
 void BW_SetWindowRgn( HWND, HRGN, BOOL );
 void BW_SetParent( HWND, HWND, HWND );
-void BW_SetFocus( HWND );
 void BW_SetLayeredWindowAttributes( HWND, COLORREF, BYTE, DWORD );
-BOOL BW_UpdateLayeredWindow( HWND, const UPDATELAYEREDWINDOWINFO *, const RECT * );
-LRESULT BW_SysCommand( HWND, WPARAM, LPARAM );
 LRESULT BW_WindowMessage( HWND, UINT, WPARAM, LPARAM );
 void on_configure( const struct bw32_notice * );
 void on_focus( const struct bw32_notice * );
@@ -86,7 +98,11 @@ void on_shown( HWND );
 /* screen.c */
 void BW_SetDesktopWindow( HWND );
 LRESULT BW_DesktopWindowProc( HWND, UINT, WPARAM, LPARAM );
+#if BW_NEW_WINE
+UINT BW_UpdateDisplayDevices( const struct gdi_device_manager *, void * );
+#else
 BOOL BW_UpdateDisplayDevices( const struct gdi_device_manager *, BOOL, void * );
+#endif
 LONG BW_ChangeDisplaySettings( LPDEVMODEW, LPCWSTR, HWND, DWORD, LPVOID );
 UINT64 session_of_desktop(void);
 void on_screen( const struct bw32_notice * );

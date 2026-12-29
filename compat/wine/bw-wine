@@ -26,9 +26,9 @@ if [ "${0##*/}" = wine ]; then
     [ -n "$WIN32_DISPLAY" ] || exec "$wine" "$@"
     # Wine's interface for drivers is another one in each version.
     case $(env -u TMPDIR "$wine" --version 2>/dev/null) in
-    wine-9.0 | "wine-9.0 "*) ;;
+    wine-9.0 | "wine-9.0 "* | wine-11.23 | "wine-11.23 "*) ;;
     *)
-        echo "wine: BlackWind's driver is for Wine 9.0 only, so this uses X11" >&2
+        echo "wine: BlackWind's driver is for Wine 9.0 and 11.23 only, so this uses X11" >&2
         exec "$wine" "$@"
         ;;
     esac

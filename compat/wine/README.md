@@ -4,8 +4,8 @@
 [Wine](https://www.winehq.org) and [`bw-win32`](../../layers/win32), our layer for win32 windows. Windows
 programs then run in a session that has neither X11 nor Wayland.
 
-It is LGPL-2.1-or-later like Wine, whose internal headers it needs. Three that Ubuntu doesn't package are in
-`include`, unchanged. See [LICENSING.md](../../LICENSING.md).
+It is LGPL-2.1-or-later like Wine, whose internal headers it needs. Those that systems don't install are in
+`include`, a folder for each version. See [LICENSING.md](../../LICENSING.md).
 
 ## Use
 
@@ -25,12 +25,21 @@ WIN32_DISPLAY=win32-0 compat/wine/bw-wine notepad
 Wine prefix, before X11 and Wayland, so the same prefix still works on other desktops.
 
 The launcher does it with `bin/wine`, the same script, in front of the real Wine in `PATH`. It leaves other versions than
-9.0 alone.
+9.0 and 11.23 alone.
 
 ## What it needs
 
-**Wine 9.0 and no other**, since the interface for drivers is internal and changes with every release. On
-Ubuntu 24.04:
+**Wine 9.0 or 11.23**, since the interface for drivers is internal and changes between releases. Another
+version needs its headers in `include`, a line in `build.sh` and `bw-wine`, and probably changes to the code:
+`BW_NEW_WINE` marks where the two differ.
+
+On Arch, with Wine 11.23, which runs 32-bit programs without any 32-bit files for Linux:
+
+```bash
+sudo pacman -S wine mingw-w64-gcc
+```
+
+On Ubuntu 24.04, with Wine 9.0:
 
 ```bash
 sudo apt install wine wine64 wine64-tools libwine-dev gcc-mingw-w64-x86-64

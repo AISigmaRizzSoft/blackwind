@@ -439,7 +439,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, has: &dyn Fn(&str) -> bool) -
     let is_here = has("wine-driver");
     let switch = ui.switch(false);
     let mut about = vec![
-        ("Windows programs in Wine 9.0 use BlackWind's own driver instead of X11.", "dim"),
+        ("Windows programs in Wine 9.0 or 11.23 use BlackWind's own driver instead of X11.", "dim"),
         ("It has no Direct3D, OpenGL or Vulkan yet, which most games need.", "dim"),
     ];
     about.extend((!is_here).then_some(("Not installed", "dim")));

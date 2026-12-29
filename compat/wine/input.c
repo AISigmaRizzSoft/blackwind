@@ -5,6 +5,15 @@
 /* Where the pointer was last. Only the thread that reads notices uses it. */
 static POINT last;
 
+static void send_input( HWND hwnd, const INPUT *input )
+{
+#if BW_NEW_WINE
+    NtUserSendHardwareInput( hwnd, 0, input, 0 );
+#else
+    __wine_send_input( hwnd, input, NULL );
+#endif
+}
+
 static void send_mouse( HWND hwnd, int x, int y, DWORD flags, DWORD data )
 {
     INPUT input = { .type = INPUT_MOUSE };
@@ -13,7 +22,7 @@ static void send_mouse( HWND hwnd, int x, int y, DWORD flags, DWORD data )
     input.mi.dy = y;
     input.mi.mouseData = data;
     input.mi.dwFlags = flags;
-    __wine_send_input( hwnd, &input, NULL );
+    send_input( hwnd, &input );
 }
 
 static void on_leave( HWND hwnd )
@@ -24,7 +33,11 @@ static void on_leave( HWND hwnd )
 
     /* Programs that want to know when the pointer leaves are told once it is
      * elsewhere. So it goes just outside the closest edge. */
+#if BW_NEW_WINE
+    if (!NtUserGetWindowRect( hwnd, &r, NtUserGetDpiForWindow( hwnd ) ) || is_empty( &r )) return;
+#else
     if (!NtUserGetWindowRect( hwnd, &r ) || is_empty( &r )) return;
+#endif
     sides[0].distance = last.x - r.left;
     sides[0].x = r.left - 1;
     sides[0].y = last.y;
@@ -83,7 +96,7 @@ void on_input( const struct bw32_notice *notice )
         input.ki.wVk = notice->number;
         if (notice->scan >> 8 == 0xe0) input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
         if (!notice->on) input.ki.dwFlags |= KEYEVENTF_KEYUP;
-        __wine_send_input( hwnd, &input, NULL );
+        send_input( hwnd, &input );
         break;
     }
 }

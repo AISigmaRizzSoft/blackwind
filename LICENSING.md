@@ -17,8 +17,9 @@ The replacements are rewrites, not forks. Their authors may read and reuse the L
 **in those libraries**. Engine code must be designed on its own: if something was worked out from GTK or Qt
 source, it belongs in the replacement library.
 
-The same goes for Wine. Its driver uses Wine's internal headers, and three of them are copied into
-`compat/wine/include`, unchanged. The layer it talks to, `layers/win32`, and the protocol between them,
+The same goes for Wine. Its driver uses Wine's internal headers, and those that systems don't install are
+copied into `compat/wine/include`, unchanged, a folder per version of Wine. `vulkan.h` there is our own stand-in
+for Wine's, with the one type that is needed. The layer it talks to, `layers/win32`, and the protocol between them,
 `libs/bw32`, are MIT, use the terms of the win32 API, and contain nothing from Wine.
 
 ## Rules that keep the split intact

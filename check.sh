@@ -87,7 +87,7 @@ if testing/apps/windows.sh --prepare; then
         [ -z "$wine" ] || need fullscreen-x11
         [ -z "$wine" ] || need monitors-x11
     fi
-    [ ! -f target/wine-driver/i386-unix/winebw.so ] || [ ! -f target/windows/windows-i686.exe ] || need windows-32bit
+    [ ! -f target/wine-driver/i386-windows/winebw.drv ] || [ ! -f target/windows/windows-i686.exe ] || need windows-32bit
 else
     echo "skipped testing/apps/windows*.yaml, update-wine.yaml and fullscreen*.yaml: compat/wine/README.md says what they need"
 fi

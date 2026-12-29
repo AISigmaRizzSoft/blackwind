@@ -141,7 +141,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `compat/nested` | `bw-nested`, a window on another X11 or Wayland desktop |
 | `sessions` | The session to use, and the script that starts it |
 | `install` | What `install.sh` needs |
-| `compat/wine` | [The driver for Wine 9.0](compat/wine/README.md) |
+| `compat/wine` | [The driver for Wine](compat/wine/README.md) |
 | `testing` | `bwtest`, its scenarios, and programs for it to run |
 
 | Shortcut | Action |
@@ -205,7 +205,7 @@ and count for apps that you open from the launcher afterwards.
 - "Unify user interface", or `front-ends: true`, gives apps BlackWind's look. It is experimental: they get our stand-in
   for their toolkit, so far for GTK 4. Flatpak apps bring their own GTK and stay as they are.
 - "Wine integration", or `wine-driver: true`, has Windows programs talk to BlackWind directly instead of through X11.
-  It is for Wine 9.0; other versions, and Steam's Proton, stay as they are. There is no Direct3D, OpenGL or Vulkan yet.
+  It is for Wine 9.0 and 11.23; other versions, and Steam's Proton, stay as they are. There is no Direct3D, OpenGL or Vulkan yet.
   Close all programs of a Wine prefix for it to change over.
 - "XDG", or `xdg-apps: false`, is about the apps that are installed on Linux. Without it, the launcher has none of them,
   and neither do Super+Enter and the desktop.

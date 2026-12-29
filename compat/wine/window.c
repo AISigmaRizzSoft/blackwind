@@ -2,19 +2,39 @@
 /* Windows: what they are like, and what is in them. */
 #include "unix.h"
 
+/* The window's pixels. Wine 9.0 lets the driver make and keep them. A newer
+ * Wine keeps them itself, larger than the window, and hands them over to be
+ * copied here. */
 struct surface
 {
+#if BW_NEW_WINE
+    LONG ref;
+#else
     struct window_surface header;
+#endif
     HWND hwnd;
     pthread_mutex_t mutex;
     /* The layer knows the window, and this is what it has. */
     BOOL current;
     /* Nothing of it was shown so far. */
     BOOL fresh;
+    int width, height;
     RECT bounds;
+#if !BW_NEW_WINE
     BITMAPINFO info;
+#endif
     UINT *bits;
 };
+
+#if BW_NEW_WINE
+/* What Wine knows of a window's pixels. */
+struct wine_surface
+{
+    struct window_surface header;
+    /* The window has said how it is layered with its pixels. */
+    BOOL own_pixels;
+};
+#endif
 
 struct window
 {
@@ -60,9 +80,102 @@ static BOOL is_top_level( HWND hwnd )
  *           Pixels
  */
 
+static void reset_bounds( struct surface *s )
+{
+    SetRect( &s->bounds, INT_MAX, INT_MAX, INT_MIN, INT_MIN );
+}
+
+static void add_bounds( struct surface *s, const RECT *r )
+{
+    s->bounds.left = min( s->bounds.left, r->left );
+    s->bounds.top = min( s->bounds.top, r->top );
+    s->bounds.right = max( s->bounds.right, r->right );
+    s->bounds.bottom = max( s->bounds.bottom, r->bottom );
+}
+
+/* Shows what has changed. The caller holds the surface's mutex. */
+static void show( struct surface *s )
+{
+    RECT whole, r;
+
+    SetRect( &whole, 0, 0, s->width, s->height );
+    r = s->fresh ? whole : s->bounds;
+    /* If the layer is still busy, on_shown comes back here. */
+    if (s->current && !is_empty( &s->bounds ) &&
+        bw32_show( layer, number( s->hwnd ), s->bits, s->width, s->height, rect_to_layer( &r )) == 1)
+    {
+        s->fresh = FALSE;
+        reset_bounds( s );
+    }
+}
+
+static struct surface *alloc_surface( HWND hwnd, int width, int height )
+{
+    pthread_mutexattr_t attr;
+    struct surface *s;
+
+    if (width < 1 || height < 1 || width > 32767 || height > 32767) return NULL;
+    if (!(s = calloc( 1, sizeof(*s) ))) return NULL;
+    if (!(s->bits = calloc( (size_t)width * height, 4 )))
+    {
+        free( s );
+        return NULL;
+    }
+    pthread_mutexattr_init( &attr );
+    pthread_mutexattr_settype( &attr, PTHREAD_MUTEX_RECURSIVE );
+    pthread_mutex_init( &s->mutex, &attr );
+    pthread_mutexattr_destroy( &attr );
+
+    s->hwnd = hwnd;
+    s->width = width;
+    s->height = height;
+    s->fresh = TRUE;
+    reset_bounds( s );
+    return s;
+}
+
+static void free_surface( struct surface *s )
+{
+    pthread_mutex_destroy( &s->mutex );
+    free( s->bits );
+    free( s );
+}
+
+#if BW_NEW_WINE
+
+static void add_ref( struct surface *s )
+{
+    InterlockedIncrement( &s->ref );
+}
+
+static void release( struct surface *s )
+{
+    if (!InterlockedDecrement( &s->ref )) free_surface( s );
+}
+
+static struct surface *create_surface( HWND hwnd, int width, int height )
+{
+    struct surface *s = alloc_surface( hwnd, width, height );
+
+    if (s) s->ref = 1;
+    return s;
+}
+
+#else
+
 static struct surface *from_header( struct window_surface *header )
 {
     return CONTAINING_RECORD( header, struct surface, header );
+}
+
+static void add_ref( struct surface *s )
+{
+    window_surface_add_ref( &s->header );
+}
+
+static void release( struct surface *s )
+{
+    window_surface_release( &s->header );
 }
 
 static void surface_lock( struct window_surface *header )
@@ -94,36 +207,18 @@ static void surface_set_region( struct window_surface *header, HRGN region )
     /* For windows of OpenGL and the like, which this doesn't have. */
 }
 
-static void reset_bounds( struct surface *s )
-{
-    SetRect( &s->bounds, INT_MAX, INT_MAX, INT_MIN, INT_MIN );
-}
-
 static void surface_flush( struct window_surface *header )
 {
     struct surface *s = from_header( header );
-    RECT r;
 
     pthread_mutex_lock( &s->mutex );
-    r = s->fresh ? header->rect : s->bounds;
-    /* If the layer is still busy, on_shown comes back here. */
-    if (s->current && !is_empty( &s->bounds ) &&
-        bw32_show( layer, number( s->hwnd ), s->bits, header->rect.right, header->rect.bottom,
-                   rect_to_layer( &r )) == 1)
-    {
-        s->fresh = FALSE;
-        reset_bounds( s );
-    }
+    show( s );
     pthread_mutex_unlock( &s->mutex );
 }
 
 static void surface_destroy( struct window_surface *header )
 {
-    struct surface *s = from_header( header );
-
-    pthread_mutex_destroy( &s->mutex );
-    free( s->bits );
-    free( s );
+    free_surface( from_header( header ));
 }
 
 static const struct window_surface_funcs surface_funcs =
@@ -134,27 +229,12 @@ static const struct window_surface_funcs surface_funcs =
 
 static struct surface *create_surface( HWND hwnd, int width, int height )
 {
-    pthread_mutexattr_t attr;
-    struct surface *s;
+    struct surface *s = alloc_surface( hwnd, width, height );
 
-    if (width < 1 || height < 1 || width > 32767 || height > 32767) return NULL;
-    if (!(s = calloc( 1, sizeof(*s) ))) return NULL;
-    if (!(s->bits = calloc( (size_t)width * height, 4 )))
-    {
-        free( s );
-        return NULL;
-    }
-    pthread_mutexattr_init( &attr );
-    pthread_mutexattr_settype( &attr, PTHREAD_MUTEX_RECURSIVE );
-    pthread_mutex_init( &s->mutex, &attr );
-    pthread_mutexattr_destroy( &attr );
-
+    if (!s) return NULL;
     s->header.funcs = &surface_funcs;
     s->header.ref = 1;
     SetRect( &s->header.rect, 0, 0, width, height );
-    s->hwnd = hwnd;
-    s->fresh = TRUE;
-    reset_bounds( s );
     s->info.bmiHeader.biSize = sizeof(s->info.bmiHeader);
     s->info.bmiHeader.biWidth = width;
     s->info.bmiHeader.biHeight = -height;
@@ -164,6 +244,8 @@ static struct surface *create_surface( HWND hwnd, int width, int height )
     s->info.bmiHeader.biSizeImage = width * height * 4;
     return s;
 }
+
+#endif
 
 static void set_current( struct surface *s, BOOL current )
 {
@@ -180,7 +262,7 @@ static void replace_surface( struct window *w, struct surface *s )
     w->surface = s;
     if (!old) return;
     if (old != s) set_current( old, FALSE );
-    window_surface_release( &old->header );
+    release( old );
 }
 
 void on_shown( HWND hwnd )
@@ -189,11 +271,13 @@ void on_shown( HWND hwnd )
     struct window *w;
 
     pthread_mutex_lock( &mutex );
-    if ((w = find( hwnd )) && (s = w->surface)) window_surface_add_ref( &s->header );
+    if ((w = find( hwnd )) && (s = w->surface)) add_ref( s );
     pthread_mutex_unlock( &mutex );
     if (!s) return;
-    surface_flush( &s->header );
-    window_surface_release( &s->header );
+    pthread_mutex_lock( &s->mutex );
+    show( s );
+    pthread_mutex_unlock( &s->mutex );
+    release( s );
 }
 
 /***********************************************************************
@@ -278,7 +362,7 @@ static void forget( HWND hwnd )
     if (focused == hwnd) focused = 0;
     pthread_mutex_unlock( &mutex );
     if (told) bw32_destroy( layer, number( hwnd ));
-    if (s) window_surface_release( &s->header );
+    if (s) release( s );
     free( w );
 }
 
@@ -333,6 +417,192 @@ static void tell( HWND hwnd )
  *           What Wine calls
  */
 
+/* Says where a window is now, and shows its pixels. Takes over a reference. */
+static void show_window( HWND hwnd, HWND after, UINT flags, struct surface *s, BOOL own_pixels )
+{
+    tell( hwnd );
+    if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_VISIBLE)
+    {
+        /* One that appears without being activated says nothing about its place. */
+        if ((!(flags & SWP_NOZORDER) || flags & SWP_SHOWWINDOW) && !quiet)
+            bw32_stack( layer, number( hwnd ), after == HWND_BOTTOM ? 1 : place_of( hwnd ));
+        if (s)
+        {
+            pthread_mutex_lock( &s->mutex );
+            if (!s->current && own_pixels) SetRect( &s->bounds, 0, 0, s->width, s->height );
+            s->current = TRUE;
+            pthread_mutex_unlock( &s->mutex );
+            /* A newer Wine may have handed over pixels before it was visible. */
+            if (own_pixels || BW_NEW_WINE)
+            {
+                pthread_mutex_lock( &s->mutex );
+                show( s );
+                pthread_mutex_unlock( &s->mutex );
+            }
+        }
+    }
+    else if (s) set_current( s, FALSE );
+    if (s) release( s );
+}
+
+#if BW_NEW_WINE
+
+/* The window's size, cut off where Wine cuts off its pixels. */
+static void size_of( const struct window_rects *rects, const struct window_surface *surface, int *width, int *height )
+{
+    *width = min( rects->visible.right - rects->visible.left, surface->rect.right );
+    *height = min( rects->visible.bottom - rects->visible.top, surface->rect.bottom );
+}
+
+static BOOL surface_flush( struct window_surface *header, const RECT *rect, const RECT *dirty,
+                           const BITMAPINFO *color_info, const void *color_bits, BOOL shape_changed,
+                           const BITMAPINFO *shape_info, const void *shape_bits )
+{
+    struct wine_surface *wine = CONTAINING_RECORD( header, struct wine_surface, header );
+    INT64 key = header->color_key == CLR_INVALID ? -1 : header->color_key;
+    int stride = color_info->bmiHeader.biWidth, rows = abs( color_info->bmiHeader.biHeight ), y;
+    struct surface *s = NULL;
+    struct window *w;
+    RECT r, whole;
+
+    pthread_mutex_lock( &mutex );
+    if ((w = find( header->hwnd )) && (s = w->surface))
+    {
+        add_ref( s );
+        /* Those that bring their pixels say their color key only here. */
+        if (wine->own_pixels && w->key != key)
+        {
+            w->key = key;
+            if (w->told) bw32_layered( layer, number( header->hwnd ), w->alpha, key, w->has_alpha );
+        }
+    }
+    pthread_mutex_unlock( &mutex );
+    /* Not placed yet: keep it as changed. */
+    if (!s) return FALSE;
+
+    pthread_mutex_lock( &s->mutex );
+    SetRect( &whole, 0, 0, min( s->width, stride ), min( s->height, rows ));
+    r = *dirty;
+    OffsetRect( &r, header->rect.left, header->rect.top );
+    /* What is new here needs all of it. */
+    if (s->fresh) r = whole;
+    r.left = max( r.left, whole.left );
+    r.top = max( r.top, whole.top );
+    r.right = min( r.right, whole.right );
+    r.bottom = min( r.bottom, whole.bottom );
+    if (!is_empty( &r ))
+    {
+        for (y = r.top; y < r.bottom; y++)
+            memcpy( s->bits + (size_t)y * s->width + r.left, (const UINT *)color_bits + (size_t)y * stride + r.left,
+                    (r.right - r.left) * 4 );
+        add_bounds( s, &r );
+    }
+    show( s );
+    pthread_mutex_unlock( &s->mutex );
+    release( s );
+    return TRUE;
+}
+
+static void surface_set_clip( struct window_surface *header, const RECT *rects, UINT count )
+{
+    /* For windows of OpenGL and the like, which this doesn't have. */
+}
+
+static void surface_destroy( struct window_surface *header )
+{
+}
+
+static const struct window_surface_funcs surface_funcs =
+{
+    sizeof(struct wine_surface), surface_set_clip, surface_flush, surface_destroy
+};
+
+BOOL BW_WindowPosChanging( HWND hwnd, UINT flags, BOOL shaped, const struct window_rects *rects )
+{
+    struct window *w;
+
+    if (!is_top_level( hwnd )) return FALSE;
+
+    pthread_mutex_lock( &mutex );
+    if (!(w = find( hwnd )) && (w = calloc( 1, sizeof(*w) )))
+    {
+        w->hwnd = hwnd;
+        w->window = rects->window;
+        w->client = rects->client;
+        w->key = -1;
+        list_add_head( &windows, &w->entry );
+    }
+    pthread_mutex_unlock( &mutex );
+    return w != NULL;
+}
+
+/* Wine only asks for those that are visible or bring their pixels. */
+BOOL BW_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_rect, struct window_surface **surface )
+{
+    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
+    BITMAPINFO *info = (BITMAPINFO *)buffer;
+    struct window_surface *previous = *surface, *header;
+
+    if (!is_top_level( hwnd ) || NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MINIMIZE) return TRUE;
+    if (previous && previous->funcs == &surface_funcs)
+    {
+        if (layered) CONTAINING_RECORD( previous, struct wine_surface, header )->own_pixels = TRUE;
+        return TRUE;
+    }
+
+    memset( buffer, 0, sizeof(buffer) );
+    info->bmiHeader.biSize = sizeof(info->bmiHeader);
+    info->bmiHeader.biWidth = surface_rect->right;
+    info->bmiHeader.biHeight = -surface_rect->bottom;
+    info->bmiHeader.biPlanes = 1;
+    info->bmiHeader.biBitCount = 32;
+    info->bmiHeader.biCompression = BI_RGB;
+    info->bmiHeader.biSizeImage = surface_rect->right * surface_rect->bottom * 4;
+    if (!(header = window_surface_create( &surface_funcs, hwnd, surface_rect, info, 0 ))) return TRUE;
+    CONTAINING_RECORD( header, struct wine_surface, header )->own_pixels = layered;
+    if (previous) window_surface_release( previous );
+    *surface = header;
+    return TRUE;
+}
+
+void BW_WindowPosChanged( HWND hwnd, HWND after, HWND owner_hint, UINT flags, const struct window_rects *rects,
+                          struct window_surface *surface )
+{
+    struct surface *s = NULL;
+    struct window *w;
+    BOOL own_pixels, is_new = FALSE;
+    int width, height;
+
+    if (!is_top_level( hwnd )) return;
+    if (surface && surface->funcs != &surface_funcs) surface = NULL;
+
+    pthread_mutex_lock( &mutex );
+    if (!(w = find( hwnd )))
+    {
+        pthread_mutex_unlock( &mutex );
+        return;
+    }
+    w->window = rects->window;
+    w->client = rects->client;
+    own_pixels = w->own_pixels;
+    if (surface && !(NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MINIMIZE))
+    {
+        size_of( rects, surface, &width, &height );
+        if ((s = w->surface) && s->width == width && s->height == height) add_ref( s );
+        else is_new = (s = create_surface( hwnd, width, height )) != NULL;
+    }
+    replace_surface( w, s );
+    if (s) add_ref( s );
+    pthread_mutex_unlock( &mutex );
+
+    show_window( hwnd, after, flags, s, own_pixels );
+    /* A new one has nothing yet, and Wine only hands over what gets painted. */
+    if (is_new && !own_pixels)
+        NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN );
+}
+
+#else
+
 BOOL BW_WindowPosChanging( HWND hwnd, HWND after, UINT flags, const RECT *window_rect, const RECT *client_rect,
                            RECT *visible_rect, struct window_surface **surface )
 {
@@ -359,8 +629,8 @@ BOOL BW_WindowPosChanging( HWND hwnd, HWND after, UINT flags, const RECT *window
     /* Those that bring their pixels do it only once, and often before they are visible. */
     if (w && (visible || w->own_pixels) && !(style & WS_MINIMIZE))
     {
-        if ((s = w->surface) && s->header.rect.right == width && s->header.rect.bottom == height)
-            window_surface_add_ref( &s->header );
+        if ((s = w->surface) && s->width == width && s->height == height)
+            add_ref( s );
         else s = create_surface( hwnd, width, height );
     }
     pthread_mutex_unlock( &mutex );
@@ -389,30 +659,16 @@ void BW_WindowPosChanged( HWND hwnd, HWND after, UINT flags, const RECT *window_
     if (surface && surface->funcs == &surface_funcs)
     {
         s = from_header( surface );
-        window_surface_add_ref( &s->header );
+        add_ref( s );
     }
     replace_surface( w, s );
-    if (s) window_surface_add_ref( &s->header );
+    if (s) add_ref( s );
     pthread_mutex_unlock( &mutex );
 
-    tell( hwnd );
-    if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_VISIBLE)
-    {
-        /* One that appears without being activated says nothing about its place. */
-        if ((!(flags & SWP_NOZORDER) || flags & SWP_SHOWWINDOW) && !quiet)
-            bw32_stack( layer, number( hwnd ), after == HWND_BOTTOM ? 1 : place_of( hwnd ));
-        if (s)
-        {
-            pthread_mutex_lock( &s->mutex );
-            if (!s->current && own_pixels) SetRect( &s->bounds, 0, 0, s->header.rect.right, s->header.rect.bottom );
-            s->current = TRUE;
-            pthread_mutex_unlock( &s->mutex );
-            if (own_pixels) surface_flush( &s->header );
-        }
-    }
-    else if (s) set_current( s, FALSE );
-    if (s) window_surface_release( &s->header );
+    show_window( hwnd, after, flags, s, own_pixels );
 }
+
+#endif
 
 void BW_DestroyWindow( HWND hwnd )
 {
@@ -460,7 +716,7 @@ void BW_SetWindowRgn( HWND hwnd, HRGN region, BOOL redraw )
     if (is_told( hwnd )) tell_region( hwnd, region );
 }
 
-void BW_SetFocus( HWND hwnd )
+static void give_focus( HWND hwnd )
 {
     hwnd = NtUserGetAncestor( hwnd, GA_ROOT );
     if (quiet || hwnd == focused || hwnd != NtUserGetForegroundWindow() || !is_told( hwnd )) return;
@@ -468,6 +724,18 @@ void BW_SetFocus( HWND hwnd )
     if (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_NOACTIVATE) return;
     bw32_foreground( layer, number( hwnd ));
 }
+
+#if BW_NEW_WINE
+void BW_ActivateWindow( HWND hwnd, HWND previous )
+{
+    give_focus( hwnd );
+}
+#else
+void BW_SetFocus( HWND hwnd )
+{
+    give_focus( hwnd );
+}
+#endif
 
 /* Keep it for when the window is told, or tell it now. */
 static void set_layered( HWND hwnd, BYTE alpha, INT64 key, BOOL own_pixels, BOOL has_alpha )
@@ -495,6 +763,20 @@ void BW_SetLayeredWindowAttributes( HWND hwnd, COLORREF key, BYTE alpha, DWORD f
                  FALSE );
 }
 
+#if BW_NEW_WINE
+/* Wine puts the pixels where surface_flush gets them. */
+void BW_UpdateLayeredWindow( HWND hwnd, BYTE alpha, UINT flags )
+{
+    struct window *w;
+    INT64 key = -1;
+
+    pthread_mutex_lock( &mutex );
+    if ((w = find( hwnd ))) key = w->key;
+    pthread_mutex_unlock( &mutex );
+    set_layered( hwnd, flags & ULW_ALPHA ? alpha : 255, flags & ULW_COLORKEY ? key : -1, TRUE,
+                 !!(flags & ULW_ALPHA) );
+}
+#else
 BOOL BW_UpdateLayeredWindow( HWND hwnd, const UPDATELAYEREDWINDOWINFO *info, const RECT *window_rect )
 {
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, 0 };
@@ -513,22 +795,22 @@ BOOL BW_UpdateLayeredWindow( HWND hwnd, const UPDATELAYEREDWINDOWINFO *info, con
     if ((w = find( hwnd )))
     {
         s = w->surface;
-        if (!s || s->header.rect.right != width || s->header.rect.bottom != height)
+        if (!s || s->width != width || s->height != height)
         {
             if ((s = create_surface( hwnd, width, height ))) replace_surface( w, s );
         }
-        if (s) window_surface_add_ref( &s->header );
+        if (s) add_ref( s );
     }
     pthread_mutex_unlock( &mutex );
     if (!s) return FALSE;
     if (!info->hdcSrc)
     {
-        window_surface_release( &s->header );
+        release( s );
         return TRUE;
     }
 
     /* Copy or blend it onto nothing. */
-    r = s->header.rect;
+    SetRect( &r, 0, 0, s->width, s->height );
     if (!(dib = NtGdiCreateDIBSection( info->hdcDst, NULL, 0, &s->info, DIB_RGB_COLORS, 0, 0, 0, &bits ))) goto done;
     if (!(hdc = NtGdiCreateCompatibleDC( 0 ))) goto done;
     NtGdiSelectBitmap( hdc, dib );
@@ -552,20 +834,18 @@ BOOL BW_UpdateLayeredWindow( HWND hwnd, const UPDATELAYEREDWINDOWINFO *info, con
     if (ret && !is_empty( &r ))
     {
         memcpy( s->bits, bits, s->info.bmiHeader.biSizeImage );
-        s->bounds.left = min( s->bounds.left, r.left );
-        s->bounds.top = min( s->bounds.top, r.top );
-        s->bounds.right = max( s->bounds.right, r.right );
-        s->bounds.bottom = max( s->bounds.bottom, r.bottom );
+        add_bounds( s, &r );
     }
     if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_VISIBLE && is_told( hwnd )) s->current = TRUE;
+    show( s );
     pthread_mutex_unlock( &s->mutex );
-    surface_flush( &s->header );
 done:
     if (hdc) NtGdiDeleteObjectApp( hdc );
     if (dib) NtGdiDeleteObjectApp( dib );
-    window_surface_release( &s->header );
+    release( s );
     return ret;
 }
+#endif
 
 /* The edges a WMSZ_ value stands for, from left, right, top and bottom of the layer. */
 static const BYTE edges[] =
@@ -574,7 +854,7 @@ static const BYTE edges[] =
     BW32_BOTTOM | BW32_LEFT, BW32_BOTTOM | BW32_RIGHT
 };
 
-LRESULT BW_SysCommand( HWND hwnd, WPARAM wparam, LPARAM lparam )
+static LRESULT sys_command( HWND hwnd, WPARAM wparam )
 {
     UINT how = wparam & 0xf;
 
@@ -592,6 +872,18 @@ LRESULT BW_SysCommand( HWND hwnd, WPARAM wparam, LPARAM lparam )
     }
     return -1;
 }
+
+#if BW_NEW_WINE
+LRESULT BW_SysCommand( HWND hwnd, WPARAM wparam, LPARAM lparam, const POINT *pos )
+{
+    return sys_command( hwnd, wparam );
+}
+#else
+LRESULT BW_SysCommand( HWND hwnd, WPARAM wparam, LPARAM lparam )
+{
+    return sys_command( hwnd, wparam );
+}
+#endif
 
 /***********************************************************************
  *           What the layer wants

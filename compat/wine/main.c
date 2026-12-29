@@ -23,7 +23,12 @@ static const struct user_driver_funcs funcs =
     .pDesktopWindowProc = BW_DesktopWindowProc,
     .pDestroyWindow = BW_DestroyWindow,
     .pSetDesktopWindow = BW_SetDesktopWindow,
+#if BW_NEW_WINE
+    .pActivateWindow = BW_ActivateWindow,
+    .pCreateWindowSurface = BW_CreateWindowSurface,
+#else
     .pSetFocus = BW_SetFocus,
+#endif
     .pSetLayeredWindowAttributes = BW_SetLayeredWindowAttributes,
     .pSetParent = BW_SetParent,
     .pSetWindowRgn = BW_SetWindowRgn,

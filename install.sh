@@ -64,7 +64,7 @@ if command -v wine >/dev/null; then
     else
         rm -rf target/release/wine-driver
         echo "That didn't work, so Windows programs will use X11. target/wine-driver.log says why."
-        echo "It needs Wine 9.0 and some files for developers, see compat/wine/README.md."
+        echo "It needs Wine 9.0 or 11.23 and some files for developers, see compat/wine/README.md."
     fi
 fi
 
