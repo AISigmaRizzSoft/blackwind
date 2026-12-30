@@ -1,0 +1,77 @@
+# Shift makes squares, circles, and lines at neat angles, and keeps proportions afterwards.
+session: ../sessions/screenshot-tools.yaml
+steps:
+  - wait-window: One
+  - wait-window: Two
+  - pause: 1200
+  - key: 99
+  - wait-window: Screenshot
+  - pause: 300
+  - move: [100, 60]
+  - press: left
+  - move: [860, 530]
+  - release: left
+  # A square. Shift comes after the button.
+  - move: [72, 341]
+  - click: left
+  - move: [150, 100]
+  - press: left
+  - move: [270, 160]
+  - pause: 100
+  - expect-screen: free
+  - key-down: 42
+  - pause: 100
+  - expect-screen: square
+  - release: left
+  # A circle, up and to the left. Shift is still down.
+  - move: [72, 341]
+  - click: left
+  - move: [450, 220]
+  - press: left
+  - move: [330, 180]
+  - release: left
+  # An arrow that is nearly flat, and one at 45 degrees
+  - move: [72, 341]
+  - click: left
+  - move: [150, 300]
+  - press: left
+  - move: [300, 312]
+  - release: left
+  - move: [340, 300]
+  - press: left
+  - move: [440, 408]
+  - release: left
+  # Letting go of Shift goes back to where the pointer is.
+  - move: [480, 300]
+  - press: left
+  - move: [600, 312]
+  - pause: 100
+  - key-up: 42
+  - pause: 100
+  - release: left
+  - move: [640, 480]
+  - pause: 100
+  - expect-screen: made
+  # The square by a corner, and the circle by a side: both stay what they are.
+  - move: [72, 203]
+  - click: left
+  - move: [150, 150]
+  - click: left
+  - key-down: 42
+  - move: [276, 226]
+  - press: left
+  - move: [236, 236]
+  - release: left
+  - pause: 100
+  - expect-screen: corner
+  - key-up: 42
+  - move: [390, 100]
+  - click: left
+  - move: [456, 160]
+  - press: left
+  - move: [496, 170]
+  - key-down: 42
+  - release: left
+  - key-up: 42
+  - pause: 100
+  - expect-screen: side

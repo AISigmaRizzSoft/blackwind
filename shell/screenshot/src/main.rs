@@ -254,6 +254,8 @@ struct Open {
     /// The button that went down, until it goes up.
     pressed: Option<Button>,
     pointer: (i32, i32),
+    /// Shift is down: squares are square, circles round, and lines at neat angles.
+    neat: bool,
     /// Not [`Button::Save`] or [`Button::Copy`].
     tool: Button,
     /// The pointer moved since the last mark was drawn. Once for each picture is enough.
@@ -295,7 +297,7 @@ impl Open {
             let is_click = by.0.abs() < STILL && by.1.abs() < STILL;
             let new = match grip {
                 _ if is_click => mark.clone(),
-                Some(grip) => Rc::new(mark.reshaped(*grip, by)),
+                Some(grip) => Rc::new(mark.reshaped(*grip, by, self.neat)),
                 None => Rc::new(mark.moved(by)),
             };
             self.shot.replace(at, new);
@@ -306,11 +308,7 @@ impl Open {
             self.edit(|t| t.go_to(here, true));
             return;
         }
-        self.shot.change(|m| {
-            if let Mark::Shape { to, .. } | Mark::Pixels { to, .. } = m {
-                *to = here;
-            }
-        });
+        self.shot.change(|m| m.end_at(here, self.neat));
         self.changed();
     }
 
@@ -669,6 +667,7 @@ impl Tool {
             hold,
             pressed,
             pointer,
+            neat: false,
             tool,
             lags: false,
             writes: None,
@@ -1106,10 +1105,23 @@ impl Tool {
         }
     }
 
+    fn has_shift(&mut self) -> bool {
+        // Every key knows which others are down.
+        self.keyboard.stroke(LEFT_SHIFT).modifiers.shift
+    }
+
+    /// A shape that is on its way changes right when Shift goes down or up.
+    fn heed_shift(&mut self) {
+        let neat = self.has_shift();
+        if let Some(open) = self.open.as_mut().filter(|o| o.neat != neat) {
+            open.neat = neat;
+            open.lags |= open.hold.is_some() || open.moves.is_some();
+        }
+    }
+
     /// The text that a press here with Shift takes along.
     fn movable_text(&mut self, open: &Open, buttons: &[(Button, Rect)]) -> Option<usize> {
-        // Every key knows which others are down.
-        if !self.keyboard.stroke(LEFT_SHIFT).modifiers.shift || buttons.iter().any(|(_, r)| r.has(open.pointer)) {
+        if !self.has_shift() || buttons.iter().any(|(_, r)| r.has(open.pointer)) {
             return None;
         }
         let written = open.writes.as_ref().map(|w| w.at).filter(|_| open.writes_here());
@@ -1675,8 +1687,14 @@ impl Tool {
                 }
             }
             Event::Scroll { window, y, .. } if self.is_ours(window) => self.turn(y)?,
-            Event::Key { window, code, pressed } => self.key(window, code, pressed)?,
-            Event::Held { code, .. } => self.keyboard.update(code, true),
+            Event::Key { window, code, pressed } => {
+                self.key(window, code, pressed)?;
+                self.heed_shift();
+            }
+            Event::Held { code, .. } => {
+                self.keyboard.update(code, true);
+                self.heed_shift();
+            }
             Event::Locks { on } => {
                 self.locks = on;
                 self.keyboard.set_locks(on);
@@ -1687,6 +1705,7 @@ impl Tool {
                 if let Some(open) = &mut self.open {
                     open.held = None;
                 }
+                self.heed_shift();
             }
             Event::Close { window } if self.is_ours(window) => {
                 self.close()?;

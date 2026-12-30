@@ -373,6 +373,28 @@ fn away((x, y): Point, (ax, ay): Point, (bx, by): Point) -> f32 {
     (px - along * dx).hypot(py - along * dy)
 }
 
+fn scaled(v: i32, by: i32, of: i32) -> i32 {
+    (v as f32 * by as f32 / of as f32).round() as i32
+}
+
+/// The corner of what has these proportions, begins at the first point, and reaches as far as the second one.
+fn in_shape(from: Point, to: Point, (w, h): Point) -> Point {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let (x, y) = (dx.abs(), dy.abs());
+    let is_wide = i64::from(x) * i64::from(h) >= i64::from(y) * i64::from(w);
+    let (x, y) = if is_wide { (x, scaled(h, x, w)) } else { (scaled(w, y, h), y) };
+    (from.0 + if dx < 0 { -x } else { x }, from.1 + if dy < 0 { -y } else { y })
+}
+
+/// The point nearest to the second one that is at a multiple of 15 degrees from the first one.
+fn at_neat_angle(from: Point, to: Point) -> Point {
+    const STEP: f32 = std::f32::consts::PI / 12.0;
+    let (dx, dy) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32);
+    let (sin, cos) = ((dy.atan2(dx) / STEP).round() * STEP).sin_cos();
+    let long = dx * cos + dy * sin;
+    (from.0 + (long * cos).round() as i32, from.1 + (long * sin).round() as i32)
+}
+
 /// Make this part of a picture new after marks changed there. Returns what is new, which can be more of it.
 pub fn put_again(p: &mut Picture, clean: &Picture, marks: &[Rc<Mark>], part: Rect) -> Rect {
     // All that lies on each other there has to be put on it again in the same order.
@@ -455,20 +477,47 @@ impl Mark {
         all.filter(|(_, g)| g.x.is_some() || g.y.is_some()).collect()
     }
 
-    /// The same with what this grip holds this far away.
-    pub fn reshaped(&self, grip: Grip, (dx, dy): Point) -> Mark {
+    /// What is being made ends here now. If it is `neat`, squares are square, circles round, and lines at neat angles.
+    pub fn end_at(&mut self, at: Point, neat: bool) {
+        let is_line = self.is_line();
+        if let Mark::Shape { from, to, .. } | Mark::Pixels { from, to, .. } = self {
+            *to = match neat {
+                true if is_line => at_neat_angle(*from, at),
+                true => in_shape(*from, at, (1, 1)),
+                false => at,
+            };
+        }
+    }
+
+    /// The same with what this grip holds this far away. If it is `neat`, lines are at neat angles, and everything else
+    /// keeps its proportions.
+    pub fn reshaped(&self, grip: Grip, (dx, dy): Point, neat: bool) -> Mark {
+        let is_line = self.is_line();
         let mut new = self.clone();
-        if let Mark::Shape { from, to, .. } | Mark::Pixels { from, to, .. } = &mut new {
-            match grip.x {
-                Some(End::From) => from.0 += dx,
-                Some(End::To) => to.0 += dx,
-                None => {}
-            }
-            match grip.y {
-                Some(End::From) => from.1 += dy,
-                Some(End::To) => to.1 += dy,
-                None => {}
-            }
+        let (Mark::Shape { from, to, .. } | Mark::Pixels { from, to, .. }) = &mut new else { return new };
+        let (w, h) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
+        // The one that is held, and the one that stays.
+        let (x, stays_x) = if grip.x == Some(End::From) { (&mut from.0, &mut to.0) } else { (&mut to.0, &mut from.0) };
+        let (y, stays_y) = if grip.y == Some(End::From) { (&mut from.1, &mut to.1) } else { (&mut to.1, &mut from.1) };
+        let there = (*x + if grip.x.is_some() { dx } else { 0 }, *y + if grip.y.is_some() { dy } else { 0 });
+        let stays = (*stays_x, *stays_y);
+        // What has no width or height has no proportions either.
+        let keeps = neat && w > 0 && h > 0;
+        (*x, *y) = match (grip.x, grip.y) {
+            _ if neat && is_line => at_neat_angle(stays, there),
+            (Some(_), Some(_)) if keeps => in_shape(stays, there, (w, h)),
+            _ => there,
+        };
+        // From a side, it grows to both sides of the middle.
+        let around = |a: &mut i32, b: &mut i32, long: i32| {
+            let (low, high) = if a <= b { (a, b) } else { (b, a) };
+            *low = (*low + *high - long).div_euclid(2);
+            *high = *low + long;
+        };
+        match (grip.x, grip.y) {
+            (Some(_), None) if keeps => around(y, stays_y, scaled(h, (*x - stays.0).abs(), w)),
+            (None, Some(_)) if keeps => around(x, stays_x, scaled(w, (*y - stays.1).abs(), h)),
+            _ => {}
         }
         new
     }
@@ -727,17 +776,17 @@ mod tests {
         let ((x, y), corner) = grips[0];
         assert!((x, y) == (r.outline().x, r.outline().y) && r.edges(corner) == LEFT | TOP);
         // It goes past the other corner, and is another one then.
-        let new = r.reshaped(corner, (150, 10));
+        let new = r.reshaped(corner, (150, 10), false);
         assert_eq!(new.outline(), Rect::between((120, 30), (170, 100)).grown(6));
         assert_eq!(new.edges(corner), RIGHT | TOP);
         // Sides move only in one direction.
         let (_, side) = grips.iter().find(|(_, g)| r.edges(*g) == BOTTOM).unwrap();
-        assert_eq!(r.reshaped(*side, (99, 9)).outline(), Rect::between((20, 20), (120, 109)).grown(6));
+        assert_eq!(r.reshaped(*side, (99, 9), false).outline(), Rect::between((20, 20), (120, 109)).grown(6));
         // A small one has only corners, a line has ends, and a text nothing.
         assert_eq!(shape(Kind::Ellipse, (0, 0), (30, 30)).grips().len(), 4);
         let line = shape(Kind::Arrow, (0, 0), (90, 50));
         assert_eq!(line.grips().iter().map(|g| g.0).collect::<Vec<_>>(), [(0, 0), (90, 50)]);
-        assert_eq!(line.reshaped(line.grips()[1].1, (-9, 5)).grips()[1].0, (81, 55));
+        assert_eq!(line.reshaped(line.grips()[1].1, (-9, 5), false).grips()[1].0, (81, 55));
         assert!(Mark::Text(Text::new(&Fonts::built_in(), 20, WHITE, (0, 0))).grips().is_empty());
     }
 
@@ -804,5 +853,48 @@ mod tests {
         t.write("");
         t.choose_word();
         assert!(t.is_empty() && t.chosen().text().is_empty());
+    }
+
+    /// With Shift
+    #[test]
+    fn neatly() {
+        let shape = |kind, to| Mark::Shape { kind, width: 2, color: WHITE, from: (100, 100), to };
+        let ends = |m: &Mark| match m {
+            Mark::Shape { from, to, .. } | Mark::Pixels { from, to, .. } => (*from, *to),
+            _ => unreachable!(),
+        };
+        let made = |mut m: Mark, at| {
+            m.end_at(at, true);
+            ends(&m).1
+        };
+        // The longer side counts, in all four directions.
+        let square = |at| made(shape(Kind::Ellipse, (0, 0)), at);
+        assert_eq!(
+            [(150, 120), (80, 130), (30, 95), (140, 60)].map(square),
+            [(150, 150), (70, 130), (30, 30), (140, 60)]
+        );
+        assert_eq!(made(Mark::Pixels { side: 8, from: (100, 100), to: (0, 0) }, (100, 60)), (140, 60));
+        let line = |at| made(shape(Kind::Arrow, (0, 0)), at);
+        assert_eq!(
+            [(200, 104), (97, 20), (150, 146), (100, 100)].map(line),
+            [(200, 100), (100, 20), (148, 148), (100, 100)]
+        );
+        assert_eq!(line((187, 150)), (187, 150), "30 degrees");
+
+        // By a corner, a side, and past the other side: always twice as wide as high.
+        let wide = shape(Kind::Rectangle, (180, 140));
+        let grip = |x, y| Grip { x, y };
+        let (low, right) = (grip(Some(End::To), Some(End::To)), grip(Some(End::To), None));
+        assert_eq!(ends(&wide.reshaped(low, (20, 1), true)), ((100, 100), (200, 150)));
+        assert_eq!(ends(&wide.reshaped(low, (-100, 0), true)), ((100, 100), (20, 140)));
+        assert_eq!(ends(&wide.reshaped(right, (40, 77), true)), ((100, 90), (220, 150)));
+        let up = grip(Some(End::From), Some(End::From));
+        assert_eq!(ends(&wide.reshaped(up, (0, -20), true)), ((60, 80), (180, 140)));
+        // A flat one has no proportions to keep.
+        let flat = shape(Kind::Rectangle, (180, 100));
+        assert_eq!(ends(&flat.reshaped(low, (5, 9), true)).1, (185, 109));
+        let slope = shape(Kind::Line, (150, 150));
+        let start = grip(Some(End::From), Some(End::From));
+        assert_eq!(ends(&slope.reshaped(start, (0, 47), true)), ((100, 150), (150, 150)));
     }
 }
