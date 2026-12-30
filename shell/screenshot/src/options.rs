@@ -2,6 +2,7 @@
 //! What the tools make things with: a color and a size, right of the part. Positions are on the screen.
 use crate::label::{Labels, BUTTON};
 use crate::view::{Picture, Rect};
+use bw_app::symbols::Symbol;
 use std::ops::RangeInclusive;
 
 /// What the user can take hold of or click
@@ -9,12 +10,16 @@ use std::ops::RangeInclusive;
 pub enum Choice {
     /// Shows the color, and opens the picker.
     Color,
+    /// Picks a color from the screen.
+    Eyedropper,
+    /// Shows the size, and opens the slider.
     Size,
+    Slider,
     /// The colors of one hue: more of it to the right, and lighter to the top
     Shades,
     Hues,
     Swatch(usize),
-    /// What is under the last three
+    /// What is under the fields and swatches
     Picker,
 }
 
@@ -98,10 +103,19 @@ impl Hsv {
     }
 }
 
-/// Where everything is, what is in front first. The column is right of the part if it can be, and not on the other
-/// buttons: the row below the part and the tools.
-pub fn place(part: Rect, area: Rect, row: Rect, tools: Rect, color: bool, picks: bool) -> Vec<(Choice, Rect)> {
-    let high = SLIDER + if color { BUTTON + GAP } else { 0 };
+/// What opens next to the buttons
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Popup {
+    /// With what is in it
+    Picker(Hsv),
+    Slider,
+}
+
+/// Where everything is, what is in front first. The buttons are right of the part if they can be, and not on the
+/// others: the row below the part and the tools.
+pub fn place(part: Rect, area: Rect, row: Rect, tools: Rect, color: bool, popup: Option<Popup>) -> Vec<(Choice, Rect)> {
+    let buttons = if color { &[Choice::Color, Choice::Eyedropper, Choice::Size][..] } else { &[Choice::Size] };
+    let high = buttons.len() as i32 * (BUTTON + GAP) - GAP;
     let y = (part.y + (part.h - high) / 2).clamp(area.y, (area.bottom() - high).max(area.y));
     let column = |x: i32| Rect { x, y, w: BUTTON, h: high };
     let is_in = |r: &Rect| area.overlap(*r) == Some(*r);
@@ -112,28 +126,33 @@ pub fn place(part: Rect, area: Rect, row: Rect, tools: Rect, color: bool, picks:
     let is_free = |r: &Rect| is_in(r) && r.overlap(row).is_none() && r.overlap(tools).is_none();
     let column = all.into_iter().find(is_free).unwrap_or(Rect { x: area.right() - BUTTON, ..outside });
 
-    let mut places = vec![];
-    if color && picks {
-        let w = 2 * EDGE + SHADES + GAP + HUES;
-        let h = 2 * EDGE + SHADES + GAP + 2 * SWATCH + 8;
+    // Next to the buttons, with its middle there if it can be.
+    let beside = |w: i32, h: i32, middle: i32| {
         let right = column.right() + GAP;
         let x = if right + w <= area.right() { right } else { (column.x - GAP - w).max(area.x) };
-        let panel = Rect { x, y: column.y.min(area.bottom() - h).max(area.y), w, h };
-        let shades = Rect { x: x + EDGE, y: panel.y + EDGE, w: SHADES, h: SHADES };
-        places.push((Choice::Shades, shades));
-        places.push((Choice::Hues, Rect { x: shades.right() + GAP, w: HUES, ..shades }));
-        let step = (w - 2 * EDGE - SWATCH) / (COLUMNS as i32 - 1);
-        places.extend((0..=SWATCHES.len()).map(|i| {
-            let (along, down) = ((i % COLUMNS) as i32, (i / COLUMNS) as i32);
-            let (x, y) = (shades.x + along * step, shades.bottom() + GAP + down * (SWATCH + 8));
-            (Choice::Swatch(i), Rect { x, y, w: SWATCH, h: SWATCH })
-        }));
-        places.push((Choice::Picker, panel));
+        Rect { x, y: (middle - h / 2).min(area.bottom() - h).max(area.y), w, h }
+    };
+    let mut places = vec![];
+    match popup {
+        Some(Popup::Picker(_)) if color => {
+            let (w, h) = (2 * EDGE + SHADES + GAP + HUES, 2 * EDGE + SHADES + GAP + 2 * SWATCH + 8);
+            let panel = beside(w, h, column.y + high / 2);
+            let shades = Rect { x: panel.x + EDGE, y: panel.y + EDGE, w: SHADES, h: SHADES };
+            places.push((Choice::Shades, shades));
+            places.push((Choice::Hues, Rect { x: shades.right() + GAP, w: HUES, ..shades }));
+            let step = (w - 2 * EDGE - SWATCH) / (COLUMNS as i32 - 1);
+            places.extend((0..=SWATCHES.len()).map(|i| {
+                let (along, down) = ((i % COLUMNS) as i32, (i / COLUMNS) as i32);
+                let (x, y) = (shades.x + along * step, shades.bottom() + GAP + down * (SWATCH + 8));
+                (Choice::Swatch(i), Rect { x, y, w: SWATCH, h: SWATCH })
+            }));
+            places.push((Choice::Picker, panel));
+        }
+        Some(Popup::Slider) => places.push((Choice::Slider, beside(BUTTON, SLIDER, column.bottom() - BUTTON / 2))),
+        _ => {}
     }
-    if color {
-        places.push((Choice::Color, Rect { h: BUTTON, ..column }));
-    }
-    places.push((Choice::Size, Rect { y: column.bottom() - SLIDER, h: SLIDER, ..column }));
+    let at = |i: usize| Rect { y: column.y + i as i32 * (BUTTON + GAP), h: BUTTON, ..column };
+    places.extend(buttons.iter().enumerate().map(|(i, button)| (*button, at(i))));
     places
 }
 
@@ -167,19 +186,22 @@ pub struct Shown {
     pub choice: Choice,
     pub at: Rect,
     pub color: u32,
+    /// What it opens is there.
+    pub is_open: bool,
     pub hsv: Hsv,
     pub size: u32,
     pub sizes: RangeInclusive<u32>,
 }
 
 impl Shown {
-    pub fn draw(&self, frame: &mut Picture, labels: &mut Labels, accent: u32) {
+    pub fn draw(&self, frame: &mut Picture, labels: &mut Labels, accent: u32, bright: u32) {
         let r = self.at;
         let middle = (r.x + (r.w - 1) / 2, r.y + (r.h - 1) / 2);
+        let back = if self.is_open { bright } else { accent };
         let mut disc = |at, width, color| frame.line(at, at, width, color);
         match self.choice {
             Choice::Color => {
-                disc(middle, 35, accent);
+                disc(middle, 35, back);
                 disc(middle, 25, WHITE);
                 disc(middle, 21, self.color);
             }
@@ -190,7 +212,13 @@ impl Shown {
                 disc(middle, SWATCH as u32 + if color == self.color { 4 } else { 0 }, ring);
                 disc(middle, SWATCH as u32 - 2, color);
             }
+            Choice::Eyedropper => frame.put(labels.button(Symbol::Eyedropper, back), (r.x, r.y)),
             Choice::Size => {
+                disc(middle, 35, back);
+                let number = labels.number(self.size);
+                frame.put(number, (middle.0 - (number.w - 1) / 2, middle.1 - (number.h - 1) / 2));
+            }
+            Choice::Slider => {
                 let ((top, bottom), x) = (ends(r), middle.0);
                 let y = knob(r, self.size, &self.sizes);
                 frame.line((x, top), (x, bottom), BUTTON as u32 - 1, PANEL);
@@ -261,9 +289,14 @@ mod tests {
     fn placing() {
         let area = Rect { x: 0, y: 0, w: 900, h: 600 };
         let column = |part, row, tools| {
-            let all = place(part, area, row, tools, true, true);
-            assert!(all.iter().all(|(_, r)| area.overlap(*r) == Some(*r)), "{all:?}");
-            let (color, size) = (all[all.len() - 2], all[all.len() - 1]);
+            for popup in [Popup::Picker(Hsv(0.0, 0.0, 0.0)), Popup::Slider] {
+                let all = place(part, area, row, tools, true, Some(popup));
+                assert!(all.iter().all(|(_, r)| area.overlap(*r) == Some(*r)), "{all:?}");
+            }
+            // Pixels have no color, and only the size is there.
+            assert_eq!(place(part, area, row, tools, false, None).len(), 1);
+            let all = place(part, area, row, tools, true, None);
+            let [color, _, size] = all[..] else { panic!("{all:?}") };
             assert!(color.0 == Choice::Color && size.0 == Choice::Size && color.1.x == size.1.x);
             size.1.x
         };

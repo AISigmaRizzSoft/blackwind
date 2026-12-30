@@ -13,29 +13,31 @@ steps:
   - release: left
   - move: [72, 234]
   - click: left
-  - move: [729, 273]
+  - move: [729, 326]
   - pause: 150
   - expect-screen: draw
   # Red, and thicker
-  - move: [729, 185]
+  - move: [729, 234]
   - click: left
-  - move: [652, 378]
+  - move: [652, 361]
   - click: left
   - pause: 150
   - expect-screen: picker
-  - move: [729, 185]
+  - move: [729, 326]
   - click: left
-  - move: [729, 313]
+  - move: [775, 372]
   - press: left
-  - move: [729, 293]
+  - move: [775, 315]
   - pause: 150
   - expect-screen: thicker
   - release: left
+  - move: [729, 326]
+  - click: left
   - move: [130, 100]
   - press: left
   - move: [250, 130]
   - release: left
-  # A text with letters of different colors: hello, with the two in the middle blue, and what is after it yellow
+  # A text with letters of different colors: hello, with the end blue, and what is after it yellow
   - move: [72, 280]
   - click: left
   - move: [130, 200]
@@ -50,21 +52,21 @@ steps:
   - key: 105
   - key: 105
   - key-up: 42
-  - move: [729, 185]
+  - move: [729, 234]
   - click: left
-  - move: [598, 405]
+  - move: [598, 388]
   - click: left
   - pause: 150
   - key: 106
-  - move: [490, 405]
+  - move: [490, 388]
   - click: left
   - key: 17
   - key: 24
-  - move: [729, 185]
+  - move: [729, 234]
   - click: left
   - pause: 150
   - expect-screen: letters
-  # The first letters and those of the next text
+  # All of it in the next text
   - key-down: 29
   - key: 30
   - key-up: 29
@@ -91,22 +93,22 @@ steps:
   - click: left
   - move: [130, 420]
   - click: left
-  - move: [729, 185]
+  - move: [729, 234]
   - click: left
-  - move: [680, 190]
+  - move: [680, 170]
   - press: left
-  - move: [680, 260]
+  - move: [680, 243]
   - release: left
   - move: [600, 300]
   - press: left
-  - move: [650, 200]
+  - move: [650, 183]
   - pause: 150
   - expect-screen: shades
   - release: left
   # Esc puts it back, and closes the picker after that.
-  - move: [500, 340]
+  - move: [500, 320]
   - press: left
-  - move: [490, 350]
+  - move: [490, 330]
   - key: 1
   - release: left
   - pause: 150
@@ -114,10 +116,36 @@ steps:
   - key: 1
   - pause: 150
   - expect-screen: closed
-  # Its thickness is one step, and the colors are others.
-  - move: [729, 273]
+  # A color from the picture, also where it is darker. Esc and other keys take none.
+  - move: [729, 280]
+  - click: left
+  - move: [450, 340]
+  - pause: 200
+  - expect-pointer: sample
+  - key: 30
+  - key: 1
+  - move: [729, 280]
+  - click: left
+  - move: [500, 280]
   - press: left
-  - move: [729, 283]
+  - move: [450, 280]
+  - pause: 150
+  - expect-screen: sampling
+  - release: left
+  - pause: 150
+  - expect-screen: sampled
+  - move: [729, 280]
+  - click: left
+  - move: [230, 580]
+  - pause: 200
+  - expect-pointer: sample-outside
+  - key: 1
+  # Its thickness is one step, and the colors are others.
+  - move: [729, 326]
+  - click: left
+  - move: [775, 300]
+  - press: left
+  - move: [775, 290]
   - release: left
   - move: [400, 529]
   - click: left
@@ -135,3 +163,21 @@ steps:
   - move: [400, 120]
   - pause: 150
   - expect-screen: pixels
+  # A color for some letters of the text that is being written
+  - move: [400, 529]
+  - click: left
+  - key: 1
+  - move: [72, 280]
+  - click: left
+  - move: [231, 200]
+  - click: left
+  - key-down: 42
+  - key: 105
+  - key-up: 42
+  - move: [729, 280]
+  - click: left
+  - move: [482, 340]
+  - click: left
+  - key: 106
+  - pause: 150
+  - expect-screen: letter

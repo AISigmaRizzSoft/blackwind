@@ -314,6 +314,36 @@ impl Picture {
         Self::outline(half, color, |x, y| (x.abs().max(y.abs()) - half).abs())
     }
 
+    /// A cross with a ring around it: this color above, and the one that it would be instead of below. The gray around
+    /// both makes them look the same on anything.
+    pub fn sample(new: u32, old: u32) -> (Picture, (u32, u32)) {
+        const MIDDLE: i32 = 60;
+        let mut picture = Picture::empty(2 * MIDDLE + 1, 2 * MIDDLE + 1);
+        for (i, p) in picture.pixels.iter_mut().enumerate() {
+            let (x, y) = ((i as i32 % picture.w - MIDDLE) as f32, (i as i32 / picture.w - MIDDLE) as f32);
+            let far = x.hypot(y);
+            // The picked pixel itself has to be seen.
+            let (across, along) = (x.abs().min(y.abs()), x.abs().max(y.abs()));
+            let layers = [
+                (far - 46.5).abs() - 12.5,
+                (far - 46.5).abs() - 11.5,
+                (far - 42.5).abs() - 6.5,
+                (across - 1.5).max((along - 8.0).abs() - 5.0),
+                (across - 0.5).max((along - 8.0).abs() - 4.0),
+            ];
+            let color = if y < 0.0 { new } else { old };
+            for (off, color) in layers.into_iter().zip([0xff20_2020, 0xff80_8080, color, 0xff00_0000, 0xffff_ffff]) {
+                let cover = (0.5 - off).clamp(0.0, 1.0);
+                let mix = |shift: u32| {
+                    let (new, old) = ((color >> shift & 0xff) as f32, (*p >> shift & 0xff) as f32);
+                    ((new * cover + old * (1.0 - cover)).round() as u32) << shift
+                };
+                *p = mix(24) | mix(16) | mix(8) | mix(0);
+            }
+        }
+        (picture, (MIDDLE as u32, MIDDLE as u32))
+    }
+
     /// A line as high as letters, with ends like that of an I.
     pub fn bar(height: u32, color: u32) -> (Picture, (u32, u32)) {
         let half = height as f32 / 2.0;
@@ -397,6 +427,15 @@ impl Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampling() {
+        let (p, (x, y)) = Picture::sample(0xffff_0000, 0xff00_00ff);
+        let at = |dx: i32, dy: i32| p.pixels[((y as i32 + dy) * p.w + x as i32 + dx) as usize];
+        assert_eq!((at(0, -42), at(0, 42), at(55, 0)), (0xffff_0000, 0xff00_00ff, 0xff80_8080));
+        // Nothing is on the pixel in the middle, and a pointer can't be larger than that.
+        assert!(at(0, 0) == 0 && at(20, 20) == 0 && p.w <= 128);
+    }
 
     #[test]
     fn holding() {

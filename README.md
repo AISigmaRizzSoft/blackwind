@@ -466,12 +466,15 @@ The buttons on the left are for changing the picture, also outside of the chosen
 
 ![Picking a color](testing/scenarios/screenshot-options-shades.png)
 
-On the right are a color and a slider for the thickness or size. They are for what is selected, or else for what you make next. While you
+On the right are a color, an eyedropper, and the thickness or size. They are for what is selected, or else for what you make next. While you
 write, a color is for the letters that you have chosen, or for the next ones, so every letter of a text can have its own. A click on the
-color opens and closes the color picker. The first of the small colors is your accent color, which everything has until you pick another
-one.
+color or the size opens and closes the color picker or a slider. The first of the small colors is your accent color, which everything has
+until you pick another one.
 
-Esc ends a text or unselects something before it cancels the screenshot, and closes the color picker before that.
+The eyedropper takes a color from anywhere on the screen. The ring around the pointer shows it in its upper half, and the color that you
+have now in the lower one. Everything else is out of the way until you click, or press Esc.
+
+Esc ends a text or unselects something before it cancels the screenshot, and closes the color picker or slider before that.
 
 ![The list of steps](testing/scenarios/screenshot-steps-list.png)
 

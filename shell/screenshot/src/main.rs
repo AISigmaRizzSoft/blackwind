@@ -23,7 +23,7 @@ use bwos::{Access, SharedMemory};
 use history::{Deed, Item, Look, Steps};
 use label::{Labels, BUTTON};
 use marks::{Go, Grip, Kind as Figure, Mark, Piece, Text};
-use options::{Choice, Hsv, Shown};
+use options::{Choice, Hsv, Popup, Shown};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, Result};
 use std::path::PathBuf;
@@ -166,6 +166,12 @@ impl Shot {
         self.shade(part);
     }
 
+    /// As bright as it will be, also where the screen is darker.
+    fn color_at(&self, (x, y): (i32, i32)) -> u32 {
+        let (x, y) = (x.clamp(0, self.whole.w - 1), y.clamp(0, self.whole.h - 1));
+        0xff00_0000 | self.whole.pixels[(y * self.whole.w + x) as usize]
+    }
+
     /// The one in front here.
     fn mark_at(&self, at: (i32, i32)) -> Option<usize> {
         self.marks.iter().rposition(|m| m.has(at))
@@ -266,8 +272,9 @@ struct Open {
     moves: Option<Moving>,
     /// The button went down here on the text that is written, and what the pointer goes over is chosen once it moves.
     chooses: Option<((i32, i32), bool)>,
-    /// The color picker is there, with this in it.
-    picks: Option<Hsv>,
+    popup: Option<Popup>,
+    /// The next click picks a color from the picture. True once the button went down.
+    samples: Option<bool>,
     slides: Option<Slide>,
 }
 
@@ -338,6 +345,23 @@ impl Open {
         match self.subject() {
             Some(at) => self.shot.marks[at].color().is_some(),
             None => matches!(self.tool, Button::Draw | Button::Shape | Button::Text),
+        }
+    }
+
+    /// What the picker has, if it is open.
+    fn hsv(&self) -> Option<Hsv> {
+        match self.popup {
+            Some(Popup::Picker(hsv)) => Some(hsv),
+            _ => None,
+        }
+    }
+
+    /// Something is open that can be seen now.
+    fn has_popup(&self) -> bool {
+        match self.popup {
+            Some(Popup::Picker(_)) => self.has_color(),
+            Some(Popup::Slider) => self.sizes().is_some(),
+            None => false,
         }
     }
 
@@ -493,6 +517,8 @@ enum Pointer {
     /// With a color
     Ring(u32, u32),
     Bar(u32, u32),
+    /// The color here, and the one that it would be instead of
+    Sample(u32, u32),
     Square(u32),
 }
 
@@ -656,7 +682,8 @@ impl Tool {
             selected: None,
             moves: None,
             chooses: None,
-            picks: None,
+            popup: None,
+            samples: None,
             slides: None,
         });
         Ok(())
@@ -713,7 +740,7 @@ impl Tool {
         if open.sizes().is_some() {
             let row = Rect { x: buttons[0].1.x, ..row };
             let area = on((p.right() - 1, p.y + p.h / 2));
-            let options = options::place(p, area, row, tools, open.has_color(), open.picks.is_some());
+            let options = options::place(p, area, row, tools, open.has_color(), open.popup);
             // The picker can be on others.
             buttons.splice(..0, options.into_iter().map(|(choice, at)| (Button::Choice(choice), at)));
         }
@@ -727,8 +754,11 @@ impl Tool {
         let area = open.shot.monitors.iter().map(|m| m.area).find(|a| a.has(open.pointer))?;
         let name = match button {
             _ if open.slides.is_some() => return None,
-            Button::Choice(Choice::Color) if open.picks.is_none() => "Color",
-            Button::Choice(Choice::Size) if open.picks.is_none() => {
+            // They could be on what is open.
+            Button::Choice(_) if open.popup.is_some() => return None,
+            Button::Choice(Choice::Color) => "Color",
+            Button::Choice(Choice::Eyedropper) => "Pick from the picture",
+            Button::Choice(Choice::Size) => {
                 if open.sizes() == Some(WIDTHS) {
                     "Thickness"
                 } else {
@@ -813,16 +843,27 @@ impl Tool {
         let Some(open) = &self.open else { return Ok(()) };
         let mark = open.subject().map(|i| (i, open.shot.marks[i].clone()));
         let (color, size, y) = (self.color(open), self.size(open), open.pointer.1);
-        let knob = open.sizes().filter(|_| choice == Choice::Size).and_then(|s| options::on_knob(at, size, &s, y));
+        let knob = open.sizes().filter(|_| choice == Choice::Slider).and_then(|s| options::on_knob(at, size, &s, y));
         let sizes = self.sizes;
         let Some(open) = &mut self.open else { return Ok(()) };
         (open.held, open.chooses, open.clicked, open.pressed) = (None, None, None, None);
         match choice {
             Choice::Picker => return Ok(()),
             Choice::Color => {
-                open.picks = if open.picks.is_some() { None } else { Some(Hsv::of(color, None)) };
+                let is_open = matches!(open.popup, Some(Popup::Picker(_)));
+                open.popup = (!is_open).then(|| Popup::Picker(Hsv::of(color, None)));
                 open.changed();
                 return Ok(());
+            }
+            Choice::Size => {
+                open.popup = if open.popup == Some(Popup::Slider) { None } else { Some(Popup::Slider) };
+                open.changed();
+                return Ok(());
+            }
+            Choice::Eyedropper => {
+                open.samples = Some(false);
+                open.changed();
+                return self.show_pointer();
             }
             _ => {}
         }
@@ -846,12 +887,12 @@ impl Tool {
         let Some(open) = &self.open else { return };
         let Some(Slide { choice, at, off, .. }) = open.slides else { return };
         match (choice, open.sizes()) {
-            (Choice::Size, Some(sizes)) => self.set_size(options::size_at(at, here.1 - off, &sizes)),
+            (Choice::Slider, Some(sizes)) => self.set_size(options::size_at(at, here.1 - off, &sizes)),
             (Choice::Shades | Choice::Hues, _) => {
-                let hsv = Hsv::of(self.color(open), open.picks).at(choice, at, here);
+                let hsv = Hsv::of(self.color(open), open.hsv()).at(choice, at, here);
                 self.set_color(hsv.color());
                 if let Some(open) = &mut self.open {
-                    open.picks = Some(hsv);
+                    open.popup = Some(Popup::Picker(hsv));
                 }
             }
             _ => {}
@@ -871,34 +912,61 @@ impl Tool {
         } else if let Some((at, was)) = mark {
             // For a text that is being written, it is part of that step.
             if open.writes.is_none() && !Rc::ptr_eq(&was, &open.shot.marks[at]) {
-                open.shot.did(if choice == Choice::Size { Deed::Resized } else { Deed::Colored }, at);
+                open.shot.did(if choice == Choice::Slider { Deed::Resized } else { Deed::Colored }, at);
             }
         }
         open.changed();
         self.show_pointer()
     }
 
+    /// Take the color that is at the pointer.
+    fn sample(&mut self) -> Result<()> {
+        let Some(open) = &mut self.open else { return Ok(()) };
+        open.samples = None;
+        let color = open.shot.color_at(open.pointer);
+        let mark = open.subject().map(|i| (i, open.shot.marks[i].clone()));
+        let at = Rect::between(open.pointer, open.pointer);
+        // As if it was one of the swatches.
+        open.lags = false;
+        open.slides = Some(Slide { choice: Choice::Eyedropper, at, off: 0, sizes: self.sizes, mark });
+        self.set_color(color);
+        self.stop_sliding(false)
+    }
+
     fn draw(&mut self) -> Result<()> {
         self.slide();
+        // Once for each picture is enough.
+        if self.open.as_mut().is_some_and(|o| o.samples.is_some() && std::mem::take(&mut o.lags)) {
+            self.show_pointer()?;
+        }
         let Some(mut open) = self.open.take() else { return Ok(()) };
         open.catch_up();
-        // They would be in the way while the part changes.
-        let is_free = open.hold.is_none() && open.moves.is_none();
+        // They would be in the way while the part changes, or over a color that the user wants.
+        let samples = open.samples.is_some();
+        let is_free = open.hold.is_none() && open.moves.is_none() && !samples;
         let buttons = if is_free { Self::buttons(&open) } else { vec![] };
-        open.history = self.history(&open, &buttons);
+        open.history = if samples { vec![] } else { self.history(&open, &buttons) };
         let name = self.name(&open, &buttons);
         // Without a part, the one that a click would choose. Only the move tool takes hold of it.
-        let part = open.shot.part.map(|p| (p, true, open.tool == Button::Move));
+        let part = open.shot.part.map(|p| (p, true, open.tool == Button::Move && !samples));
         let part = part.or(open.target().map(|(t, is_window)| (t, is_window, false)));
         let written = open.writes.as_ref().and_then(|w| match &*open.shot.marks[w.at] {
             Mark::Text(t) => Some(t),
             _ => None,
         });
         let (color, size, sizes) = (self.color(&open), self.size(&open), open.sizes().unwrap_or(WIDTHS));
-        let hsv = Hsv::of(color, open.picks);
+        let hsv = Hsv::of(color, open.hsv());
+        let popup = open.popup;
         // What is in front is the last to be drawn.
         let options = buttons.iter().rev().filter_map(|(button, at)| match *button {
-            Button::Choice(choice) => Some(Shown { choice, at: *at, color, hsv, size, sizes: sizes.clone() }),
+            Button::Choice(choice) => {
+                let is_open = match popup {
+                    Some(Popup::Picker(_)) => choice == Choice::Color,
+                    Some(Popup::Slider) => choice == Choice::Size,
+                    None => false,
+                };
+                Some(Shown { choice, at: *at, color, is_open, hsv, size, sizes: sizes.clone() })
+            }
             _ => None,
         });
         let options = options.collect::<Vec<_>>();
@@ -962,7 +1030,8 @@ impl Tool {
             for (symbol, color, at) in &shows.buttons {
                 frame.put(self.labels.button(*symbol, *color), (at.x, at.y));
             }
-            shows.options.iter().for_each(|o| o.draw(&mut frame, &mut self.labels, self.accent));
+            let bright = selected(self.accent);
+            shows.options.iter().for_each(|o| o.draw(&mut frame, &mut self.labels, self.accent, bright));
             for Item { look, at, .. } in &shows.history {
                 match look {
                     Look::Back => frame.put(self.labels.back(at.w, at.h), (at.x, at.y)),
@@ -1053,10 +1122,12 @@ impl Tool {
             || self.movable_text(&open, &buttons).is_some();
         let hold = open.hold.or_else(|| (!on_button).then(|| Self::hold_at(&open)));
         let (tool, color) = (open.tool, self.color(&open));
+        let sample = open.samples.map(|_| open.shot.color_at(open.pointer));
         // Of the text here, or of the next one
         let letters = if on_text { self.size(&open) } else { self.sizes.letters };
         self.open = Some(open);
         let pointer = match hold {
+            _ if sample.is_some() => Pointer::Sample(sample.unwrap_or(color), color),
             _ if edges.is_some_and(|e| e != 0) => Pointer::Shape(Shape::for_edges(edges.unwrap_or(0))),
             _ if edges.is_some() => Pointer::Shape(Shape::Cross),
             _ if on_edit => Pointer::Shape(Shape::Move),
@@ -1074,6 +1145,7 @@ impl Tool {
                 Pointer::Shape(shape) => return self.display.pointer(shape),
                 Pointer::Ring(width, color) => Picture::ring(width, color),
                 Pointer::Bar(height, color) => Picture::bar(height, color),
+                Pointer::Sample(new, old) => Picture::sample(new, old),
                 Pointer::Square(side) => Picture::square(side, self.accent),
             };
             self.display.pointer_image(&picture.pixels, (picture.w as u32, picture.h as u32), middle)?;
@@ -1084,7 +1156,7 @@ impl Tool {
     /// The pointer moved.
     fn point(&mut self) -> Result<()> {
         let Some(open) = &mut self.open else { return Ok(()) };
-        if open.slides.is_some() {
+        if open.slides.is_some() || open.samples.is_some() {
             open.lags = true;
             return Ok(());
         }
@@ -1124,6 +1196,11 @@ impl Tool {
     fn press(&mut self, pressed: bool) -> Result<()> {
         if !pressed && self.open.as_ref().is_some_and(|o| o.slides.is_some()) {
             return self.stop_sliding(false);
+        }
+        if let Some(down) = self.open.as_mut().and_then(|o| o.samples.as_mut()) {
+            // The button that began it goes up too.
+            let was = std::mem::replace(down, pressed);
+            return if was && !pressed { self.sample() } else { Ok(()) };
         }
         let Some(mut open) = self.open.take() else { return Ok(()) };
         let buttons = Self::buttons(&open);
@@ -1276,7 +1353,7 @@ impl Tool {
             open.go(open.shot.steps.now().saturating_add_signed(notches as isize));
             return Ok(());
         }
-        if open.moves.is_some() || open.slides.is_some() {
+        if open.moves.is_some() || open.slides.is_some() || open.samples.is_some() {
             return Ok(());
         }
         let Some(sizes) = open.sizes() else { return Ok(()) };
@@ -1427,8 +1504,16 @@ impl Tool {
             self.keyboard.update(code, true);
             return if escapes { self.stop_sliding(true) } else { Ok(()) };
         }
-        if let Some(open) = self.open.as_mut().filter(|o| escapes && o.picks.is_some() && o.has_color()) {
-            open.picks = None;
+        if let Some(open) = self.open.as_mut().filter(|o| o.samples.is_some()) {
+            if escapes {
+                open.samples = None;
+                open.changed();
+            }
+            self.keyboard.update(code, true);
+            return self.show_pointer();
+        }
+        if let Some(open) = self.open.as_mut().filter(|o| escapes && o.has_popup()) {
+            open.popup = None;
             open.changed();
             self.keyboard.update(code, true);
             return self.show_pointer();
