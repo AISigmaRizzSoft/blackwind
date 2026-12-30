@@ -82,7 +82,7 @@ A global theme is a pack of themes to be registered together. An environment may
 
 Each embedded theme must be a directory containing a manifest.yml file at the top level. Each directory must be named after the theme's identifier. Loading rules apply. A global theme must not contain more than one theme of the same kind.
 
-A global theme must not contain anything other than its manifest file and the embedded themes. Its `theme_thumbnail` may be a file in one of those.
+A global theme must not contain anything other than its manifest file, its thumbnail and the embedded themes. The thumbnail is the file that `theme_thumbnail` names, and must be at the top level.
 
 A global theme has one color scheme. Other color schemes of the same design, such as a dark one, must be global themes of their own. Accent colors are not part of a theme, but a global theme may suggest one with this manifest field:
 * `theme_suggested_accent`(string): The color as `"#RRGGBB"`, in hexadecimal digits. It must be quoted, because `#` begins a comment in YAML.
