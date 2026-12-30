@@ -10,7 +10,6 @@ pub fn without(setting: &str, s: &Settings) -> Settings {
     let (mut s, first) = (s.clone(), Settings::default());
     match setting {
         "accent" => s.accent = first.accent,
-        "caps-lock" => s.caps_lock = first.caps_lock,
         "dark" => s.dark = first.dark,
         "desktop-icons" => s.desktop_icons = first.desktop_icons,
         "front-ends" => s.front_ends = first.front_ends,
@@ -20,9 +19,9 @@ pub fn without(setting: &str, s: &Settings) -> Settings {
         "kana" => s.kana = first.kana,
         "lock-after" => s.lock_after = first.lock_after,
         "lock-asleep" => s.lock_asleep = first.lock_asleep,
-        "num-lock" => s.num_lock = first.num_lock,
+        // These are next to each other, with one button.
+        "lock-keys" => (s.caps_lock, s.num_lock, s.scroll_lock) = (first.caps_lock, first.num_lock, first.scroll_lock),
         "reopen" => s.reopen = first.reopen,
-        "scroll-lock" => s.scroll_lock = first.scroll_lock,
         // Those that start an app are the user's own.
         "shortcuts" => s.shortcuts.retain(|what, _| what.starts_with(START)),
         "swap-escape" => s.swap_escape = first.swap_escape,
@@ -160,7 +159,8 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(without("dark", &changed), Settings { dark: true, ..changed.clone() });
-        assert!(without("caps-lock", &changed) == changed);
+        assert_eq!(without("lock-keys", &changed), Settings { num_lock: false, ..changed.clone() });
+        assert!(without("hover", &changed) == changed);
         assert!(without("shortcuts", &changed).shortcuts.keys().eq([&format!("{START}term")]));
     }
 }

@@ -33,7 +33,7 @@ pub const UNITS: [(&str, &str); 18] = [
     ("desktop", "Desktop icons"),
     ("layouts", "Layouts"),
     ("lock", "Locking"),
-    ("lock-keys", "After logging in"),
+    ("lock-keys", "Lock modifier startup state"),
     ("lock-widgets", "Widgets"),
     ("login", "Login"),
     ("monitors", "Monitors"),
@@ -544,8 +544,8 @@ mod tests {
         // Two are links to subpages, and three are groups.
         assert_eq!(all.len(), UNITS.len() + 5);
         assert_eq!(titles(&all, &Page::Sub("blackwind/lock-screen".into())), ["Locking", "Widgets"]);
-        assert_eq!(titles(&all, &Page::Tag("input")), ["After logging in", "Typing"]);
-        assert!(titles(&all, &Page::Tag("session")).contains(&"After logging in"));
+        assert_eq!(titles(&all, &Page::Tag("input")), ["Lock modifier startup state", "Typing"]);
+        assert!(titles(&all, &Page::Tag("session")).contains(&"Lock modifier startup state"));
         assert!(titles(&all, &Page::Tag(OTHER)).is_empty());
         assert!(TAGS[1..].is_sorted_by_key(|t| t.1) && UNITS.is_sorted_by_key(|u| u.0));
     }
@@ -567,7 +567,7 @@ mod tests {
         let all = all(&[&own, &system]);
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(all.len(), UNITS.len() + 6);
-        assert_eq!(titles(&all, &Page::Tag("input")), ["After logging in"]);
+        assert_eq!(titles(&all, &Page::Tag("input")), ["Lock modifier startup state"]);
         assert_eq!(titles(&all, &Page::Tag(OTHER)), ["b.yaml", "Mine", "Typing"]);
         assert!(!all.iter().any(|s| s.id == "blackwind/lock-screen"));
         assert!(all.iter().any(|s| s.id == "blackwind/wallpaper"));

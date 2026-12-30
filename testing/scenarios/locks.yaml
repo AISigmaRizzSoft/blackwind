@@ -8,3 +8,9 @@ steps:
   - key: 57
   - pause: 300
   - expect-screen: num
+  # One button resets them all.
+  - key: 15
+  - key: 15
+  - key: 57
+  - pause: 300
+  - expect-screen: reset

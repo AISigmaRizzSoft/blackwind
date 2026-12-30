@@ -404,15 +404,23 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     can_reset(ui, row, "swap-escape");
 
     let locks = unit(ui, &pages, "lock-keys");
-    let [caps_lock, num_lock, scroll_lock] =
-        [("Caps Lock", "caps-lock"), ("Num Lock", "num-lock"), ("Scroll Lock", "scroll-lock")].map(
-            |(name, setting)| {
-                let on = ui.switch(false);
-                let row = line(ui, locks, name, "", on);
-                can_reset(ui, row, setting);
-                on
-            },
-        );
+    // Next to each other, or in several rows where there is little room
+    let lock_row = ui.row(16.0);
+    let switches = ui.flow(24.0);
+    ui.set_expand(switches, true, false);
+    ui.add(lock_row, switches);
+    ui.add(locks, lock_row);
+    let [caps_lock, num_lock, scroll_lock] = ["Caps Lock", "Num Lock", "Scroll Lock"].map(|name| {
+        let (both, text, on) = (ui.row(10.0), ui.text(name), ui.switch(false));
+        ui.set_align(text, Align::Start, Align::Center);
+        ui.set_label(on, name);
+        ui.add(both, text);
+        ui.add(both, on);
+        ui.add(switches, both);
+        search::note(both, name, "After logging in");
+        on
+    });
+    let undo_locks = Undo::new(ui, lock_row, "lock modifiers");
 
     let row = ui.row(8.0);
     ui.set_align(row, Align::End, Align::Center);
@@ -577,6 +585,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
 
     let apps = apps::Card::new(ui, &pages);
     undos.push(("accent", undo_accent));
+    undos.push(("lock-keys", undo_locks));
 
     let footer = ui.row(8.0);
     ui.set_class(footer, "footer", true);

@@ -28,5 +28,6 @@ Example: the current "lock key state after logging in" panel would be a section 
 - Search looks in the names and descriptions of settings, and in the titles of sections and pages, on all pages.
 - Sections whose title says no more than the page or the group they begin have `header: false`, and show it only
   elsewhere, such as on the main page.
-- Each setting that differs from its default has a "Reset" button in its line. Only the shortcuts can also be reset all
-  at once, after a question, and that leaves alone those that start apps.
+- Each setting that differs from its default has a "Reset" button in its line. The switches for the lock keys share a
+  line and its button. Only the shortcuts can also be reset all at once, after a question, and that leaves alone those
+  that start apps.

@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(rank("si", "Text size", "", "Style"), Some(1));
         assert_eq!(rank("ext", "Text size", "", "Style"), Some(2));
         assert_eq!(rank("enter", "Kana input", "Enter accepts", "Typing"), Some(3));
-        assert_eq!(rank("caps logging", "Caps Lock", "", "After logging in"), Some(3));
+        assert_eq!(rank("caps logging", "Caps Lock", "After logging in", "Lock modifier startup state"), Some(3));
         assert_eq!(rank("style", "Text size", "", "Style"), None);
         assert_eq!(rank("text color", "Text size", "", "Style"), None);
         assert_eq!(rank("über", "Über", "", ""), Some(0));
