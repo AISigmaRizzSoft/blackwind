@@ -210,8 +210,9 @@ impl Ui {
         let n = self.node(id);
         let Kind::Label { text, wrap, cut, .. } = &n.kind else { return };
         let cut = cut.then_some(width);
-        // Rounding must not break a line that just fits.
-        let width = (*wrap || cut.is_some()).then_some(width.ceil());
+        // It gets whole pixels in the end, which can be less than this. The height has to be right for those too, but
+        // rounding must not break a line that just fits.
+        let width = (*wrap || cut.is_some()).then_some((width + 0.01).floor());
         if n.lines.as_ref().is_some_and(|(w, _)| *w == width) {
             return;
         }

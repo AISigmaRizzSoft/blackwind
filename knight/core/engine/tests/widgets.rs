@@ -302,6 +302,26 @@ fn text_wraps_to_the_width() {
 }
 
 #[test]
+fn wrapped_text_fits_its_box() {
+    let mut ui = ui();
+    let (row, texts) = (ui.row(6.0), ui.column(0.0));
+    let p = ui.paragraph("Several words that need more than one line in a narrow window");
+    let (e, below) = (ui.entry("", ""), ui.text("Below"));
+    ui.set_expand(texts, true, false);
+    ui.add(texts, p);
+    ui.add(row, texts);
+    ui.add(row, e);
+    ui.add(ui.root(), row);
+    ui.add(ui.root(), below);
+    // Sharing the width with the entry gives both parts of pixels.
+    for width in 150..400 {
+        ui.layout(width as f32, 900.0);
+        let text = ui.rect(p);
+        assert!(text.y + text.h <= ui.rect(below).y + 0.5, "at {width}: {}", ui.dump());
+    }
+}
+
+#[test]
 fn accessibility() {
     let mut ui = ui();
     let (s, v, e) = (ui.switch(true), ui.slider(0.0, 4.0, 1.0, 1.0), ui.entry("text", ""));
