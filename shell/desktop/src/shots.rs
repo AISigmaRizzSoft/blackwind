@@ -2,10 +2,12 @@
 //! Pictures of the screen for other programs. Unless the user has decided about the
 //! app before, they are asked and see what it would get. The picture is from before the question, so
 //! the question isn't on it, and what shows can't change until the answer.
+//!
+//! If the user can choose the part, the screenshot tool does all that. Without one, there is a simple question here too.
 use crate::panels::Area;
 use crate::questions::{readable, Buttons, Said, Subject};
-use crate::{number, soft, Desktop};
-use bw_app::{map, Action, Align, Id, Image, Key};
+use crate::{flag, number, soft, Desktop};
+use bw_app::{map, Action, Align, Id, Image, Key, Value};
 use bwos::{Access, SharedMemory};
 use std::collections::VecDeque;
 use std::io::{BufWriter, Error, Result};
@@ -13,6 +15,8 @@ use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// The program with the screenshot tool
+pub const TOOL: &str = "screenshot";
 /// The preview is at most this large.
 const PREVIEW: (i32, i32) = (720, 400);
 /// In pixels of the preview. Anything less was a click.
@@ -48,9 +52,18 @@ struct Shot {
     since: Instant,
 }
 
+/// The screenshot tool has the question.
+struct AtTool {
+    asker: Asker,
+    id: i64,
+    /// Where the picture will be
+    path: PathBuf,
+}
+
 #[derive(Default)]
 pub struct Shots {
     open: Option<Shot>,
+    at_tool: Option<AtTool>,
     saving: Vec<(Asker, JoinHandle<Result<PathBuf>>)>,
     saved: VecDeque<PathBuf>,
     count: u32,
@@ -60,6 +73,11 @@ impl Shots {
     /// When to look again, if there is something to wait for.
     pub fn due(&self) -> Option<Instant> {
         (!self.saving.is_empty()).then(|| Instant::now() + LOOK)
+    }
+
+    /// The user is being asked.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some() || self.at_tool.is_some()
     }
 
     pub fn window(&self) -> Option<u32> {
@@ -127,11 +145,19 @@ impl Desktop {
                 None => self.tell_asker(&asker, None),
             };
         }
-        if self.shots.open.is_some() || self.questions.window().is_some() {
+        if self.shots.is_open() || self.questions.window().is_some() {
             // One question at a time.
             return self.tell_asker(&asker, None);
         }
         let app = readable(subject.as_ref().map_or(&app, |s| &s.name));
+        if choose {
+            match self.ask_with_tool(&asker, &app)? {
+                Some(true) => return Ok(()),
+                // The user is busy with it.
+                Some(false) => return self.tell_asker(&asker, None),
+                None => {}
+            }
+        }
         let Some(whole) = soft(self.take_shot())? else { return self.tell_asker(&asker, None) };
         let (w, h) = (whole.width() as i32, whole.height() as i32);
         let room = self.clear[0];
@@ -190,6 +216,41 @@ impl Desktop {
         });
         self.show_part();
         self.place_question(window)
+    }
+
+    /// Have the screenshot tool ask. None if there is no such tool.
+    fn ask_with_tool(&mut self, asker: &Asker, app: &str) -> Result<Option<bool>> {
+        // Whoever asked has to hear of it if the tool crashes. This fails if it isn't running.
+        let watch = map([("program", TOOL.into())]);
+        if soft(self.s.call("systemb", "tell-when-gone", watch))?.is_none() {
+            return Ok(None);
+        }
+        let Some(path) = self.new_path()? else { return Ok(Some(false)) };
+        let id = i64::from(self.shots.count);
+        let place = path.to_str().unwrap_or_default();
+        let body = map([("id", id.into()), ("app", app.into()), ("path", place.into())]);
+        let Some((answer, _)) = soft(self.s.call(TOOL, "choose-shot", body))? else { return Ok(None) };
+        let taken = flag(&answer, "taken");
+        if taken {
+            self.shots.at_tool = Some(AtTool { asker: asker.clone(), id, path });
+        }
+        Ok(Some(taken))
+    }
+
+    /// The user is done with the tool.
+    pub fn shot_chosen(&mut self, body: &Value) -> Result<()> {
+        let id = body.get("id").and_then(Value::int);
+        let Some(t) = self.shots.at_tool.take_if(|t| Some(t.id) == id) else { return Ok(()) };
+        let path = flag(body, "given").then_some(t.path);
+        self.hand_over(&t.asker, path)?;
+        self.next_question()
+    }
+
+    /// The tool crashed.
+    pub fn tool_left(&mut self) -> Result<()> {
+        let Some(t) = self.shots.at_tool.take() else { return Ok(()) };
+        self.tell_asker(&t.asker, None)?;
+        self.next_question()
     }
 
     fn take_shot(&mut self) -> Result<Image> {
@@ -273,9 +334,12 @@ impl Desktop {
 
     /// The program doesn't want it any more.
     pub fn forget_shot(&mut self, gone: impl Fn(&Asker) -> bool) -> Result<()> {
-        match self.shots.open.take_if(|s| gone(&s.asker)) {
-            Some(s) => self.s.close(s.window)?,
-            None => return Ok(()),
+        if let Some(s) = self.shots.open.take_if(|s| gone(&s.asker)) {
+            self.s.close(s.window)?;
+        } else if let Some(t) = self.shots.at_tool.take_if(|t| gone(&t.asker)) {
+            self.s.post(TOOL, "forget-shot", map([("id", t.id.into())]))?;
+        } else {
+            return Ok(());
         }
         self.next_question()
     }
@@ -293,10 +357,15 @@ impl Desktop {
         self.next_question()
     }
 
-    fn save_shot(&mut self, asker: Asker, whole: &Image, part: Option<Area>) -> Result<()> {
-        let Some(folder) = soft(bwos::private_folder())? else { return self.tell_asker(&asker, None) };
+    /// For the next picture.
+    fn new_path(&mut self) -> Result<Option<PathBuf>> {
+        let Some(folder) = soft(bwos::private_folder())? else { return Ok(None) };
         self.shots.count += 1;
-        let path = folder.join(format!("screenshot-{}-{}.png", std::process::id(), self.shots.count));
+        Ok(Some(folder.join(format!("screenshot-{}-{}.png", std::process::id(), self.shots.count))))
+    }
+
+    fn save_shot(&mut self, asker: Asker, whole: &Image, part: Option<Area>) -> Result<()> {
+        let Some(path) = self.new_path()? else { return self.tell_asker(&asker, None) };
         let picture = cut(whole, part);
         // Large ones take a moment, and nothing else should wait for that.
         self.shots.saving.push((asker, std::thread::spawn(move || save(picture, path))));
@@ -311,11 +380,16 @@ impl Desktop {
         for (asker, thread) in done {
             let path = thread.join().unwrap_or_else(|_| Err(Error::other("saving a screenshot failed")));
             let path = soft(path.map_err(Error::other))?;
-            self.tell_asker(&asker, path.as_ref())?;
-            self.shots.saved.extend(path);
-            if self.shots.saved.len() > KEEP {
-                let _ = std::fs::remove_file(self.shots.saved.pop_front().expect("there are some"));
-            }
+            self.hand_over(&asker, path)?;
+        }
+        Ok(())
+    }
+
+    fn hand_over(&mut self, asker: &Asker, path: Option<PathBuf>) -> Result<()> {
+        self.tell_asker(asker, path.as_ref())?;
+        self.shots.saved.extend(path);
+        if self.shots.saved.len() > KEEP {
+            let _ = std::fs::remove_file(self.shots.saved.pop_front().expect("there are some"));
         }
         Ok(())
     }

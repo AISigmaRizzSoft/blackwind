@@ -166,7 +166,7 @@ impl Desktop {
 
     /// One at a time, and none on top of one about a picture.
     pub fn next_question(&mut self) -> Result<()> {
-        while self.questions.open.is_none() && self.shots.window().is_none() {
+        while self.questions.open.is_none() && !self.shots.is_open() {
             let Some(asked) = self.questions.waiting.pop_front() else { break };
             // The last answer may have been for this one, too.
             match self.may(asked.process, &asked.what)? {

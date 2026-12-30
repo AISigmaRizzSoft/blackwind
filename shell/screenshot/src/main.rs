@@ -6,6 +6,12 @@
 //! It is always there, but has windows only while it is used. The compositor says when the user wants a picture, which
 //! needs the `screenshot` grant. The screen stands still then, on every monitor, and the user chooses a part
 //! to save or copy, which can go from one monitor to the next, or a window. Saving asks `bw-files` where to.
+//!
+//! The shell has it do the same for apps that want a picture that the user chooses:
+//!
+//! - `choose-shot {id, app, path}`: `app` is what the user knows it by. If the answer's `taken` is true, the user is
+//!   asked. The picture is then written to `path`, and the shell is told: `shot-chosen {id, given}`.
+//! - `forget-shot {id}` when nobody wants it any more.
 mod history;
 mod label;
 mod marks;
@@ -25,7 +31,7 @@ use label::{Labels, BUTTON};
 use marks::{Go, Grip, Kind as Figure, Mark, Piece, Text};
 use options::{Choice, Picker, Popup, Shown};
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{Error, Result};
+use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -55,6 +61,7 @@ const PASTE_TIME: Duration = Duration::from_secs(2);
 const LEFT_SHIFT: u32 = 42;
 const LEFT_BUTTON: u32 = 1;
 const PNG: &str = "image/png";
+const SHELL: &str = "shell";
 
 /// A monitor, and what it showed, darker.
 struct Monitor {
@@ -213,7 +220,7 @@ struct Shows {
     version: u32,
     buttons: Vec<(Symbol, u32, Rect)>,
     /// The name of a button
-    name: Option<(&'static str, Rect)>,
+    name: Option<(String, Rect)>,
     /// The color and size of what the tool makes
     options: Vec<Shown>,
     /// And its color
@@ -248,6 +255,8 @@ type Moving = ((i32, i32), Rc<Mark>, Option<Grip>);
 
 struct Open {
     shot: Shot,
+    /// Set if the picture is for an app.
+    asker: Option<Asker>,
     /// One for each monitor, in the same order.
     windows: Vec<Window>,
     hold: Option<Hold>,
@@ -281,6 +290,14 @@ struct Open {
 }
 
 impl Open {
+    fn commons(&self) -> [Button; 5] {
+        if self.asker.is_some() {
+            FOR_APP
+        } else {
+            COMMONS
+        }
+    }
+
     fn changed(&mut self) {
         self.windows.iter_mut().for_each(|w| w.stale = true);
     }
@@ -472,6 +489,9 @@ enum Button {
     History,
     Save,
     Copy,
+    /// Let the app have it, or not.
+    Give,
+    Refuse,
     Choice(Choice),
 }
 
@@ -480,6 +500,19 @@ const TOOLS: [Button; 5] = [Button::Move, Button::Draw, Button::Text, Button::Sh
 
 /// The common controls, from left to right.
 const COMMONS: [Button; 5] = [Button::Undo, Button::Redo, Button::History, Button::Save, Button::Copy];
+
+/// The same for a picture that an app gets.
+const FOR_APP: [Button; 5] = [Button::Undo, Button::Redo, Button::History, Button::Refuse, Button::Give];
+
+/// An app that wants the picture
+struct Asker {
+    /// What the shell calls it
+    id: i64,
+    /// What the user knows it by
+    app: String,
+    /// Where the picture has to go
+    path: PathBuf,
+}
 
 impl Button {
     /// With what the shape tool draws.
@@ -495,6 +528,8 @@ impl Button {
             Button::History => (Symbol::History, "History"),
             Button::Save => (Symbol::Save, "Save"),
             Button::Copy => (Symbol::Clipboard, "Copy"),
+            Button::Give => (Symbol::Check, "Give"),
+            Button::Refuse => (Symbol::Cross, "Give nothing"),
             Button::Choice(_) => return None,
         })
     }
@@ -646,7 +681,7 @@ impl Tool {
         })
     }
 
-    fn open(&mut self, shot: Shot) -> Result<()> {
+    fn open(&mut self, shot: Shot, asker: Option<Asker>) -> Result<()> {
         let accent = accent(&Settings::load());
         if std::mem::replace(&mut self.accent, accent) != accent {
             self.picker = Picker::new(&self.labels.fonts, accent);
@@ -663,6 +698,7 @@ impl Tool {
         let (hold, pressed, held, tool) = (None, None, None, Button::Move);
         self.open = Some(Open {
             shot,
+            asker,
             windows,
             hold,
             pressed,
@@ -688,12 +724,26 @@ impl Tool {
         let Some(mut open) = self.open.take() else { return Ok(None) };
         open.stop_writing();
         open.shot.pointer = open.pointer;
+        if let Some(asker) = &open.asker {
+            self.tell_shell(asker.id, false)?;
+        }
         for w in &open.windows {
             self.display.destroy(w.id)?;
         }
         self.shape = Pointer::Shape(Shape::Arrow);
         self.turned = 0;
         Ok(Some(open.shot))
+    }
+
+    fn tell_shell(&mut self, id: i64, given: bool) -> Result<()> {
+        self.bus.post(SHELL, "shot-chosen", map([("id", id.into()), ("given", given.into())]))
+    }
+
+    /// Let the app have the picture.
+    fn give(&mut self) -> Result<()> {
+        let Some(asker) = self.open.as_mut().and_then(|o| o.asker.take()) else { return Ok(()) };
+        let given = self.close()?.is_some_and(|shot| write(&shot, asker.path));
+        self.tell_shell(asker.id, given)
     }
 
     /// Where the buttons are: the common controls below the part, the tools left of it. Inside of it if there is no room.
@@ -716,7 +766,7 @@ impl Tool {
         let below = p.bottom() + GAP;
         let y = if below + BUTTON <= area.bottom() { below } else { (p.bottom() - GAP - BUTTON).max(area.y) };
         let at = |x, y| Rect { x, y, w: BUTTON, h: BUTTON };
-        let common = COMMONS.iter().enumerate().map(|(i, b)| (*b, at(x + i as i32 * (BUTTON + GAP), y)));
+        let common = open.commons().into_iter().enumerate().map(|(i, b)| (b, at(x + i as i32 * (BUTTON + GAP), y)));
         let mut buttons = common.collect::<Vec<_>>();
         let row = Rect { w: long(COMMONS.len()), ..at(x, y) };
 
@@ -743,10 +793,13 @@ impl Tool {
     }
 
     /// The name of the button under the pointer, and where to show it: away from the part if there is room.
-    fn name(&mut self, open: &Open, buttons: &[(Button, Rect)]) -> Option<(&'static str, Rect)> {
+    fn name(&mut self, open: &Open, buttons: &[(Button, Rect)]) -> Option<(String, Rect)> {
         const GAP: i32 = 8;
-        let (button, r) = buttons.iter().find(|(_, r)| r.has(open.pointer))?;
-        let area = open.shot.monitors.iter().map(|m| m.area).find(|a| a.has(open.pointer))?;
+        let hovered = buttons.iter().find(|(_, r)| r.has(open.pointer));
+        // Who gets the picture shows all the time, unless something else is there.
+        let give = buttons.iter().find(|(b, _)| *b == Button::Give).filter(|_| !open.has_popup() && !self.lists);
+        let (button, r) = hovered.or(give)?;
+        let area = open.shot.monitors.iter().map(|m| m.area).find(|a| a.overlap(*r).is_some())?;
         let name = match button {
             _ if open.slides.is_some() => return None,
             // They could be on what is open.
@@ -762,7 +815,11 @@ impl Tool {
             }
             _ => button.look(self.sizes.figure)?.1,
         };
-        let (w, h) = { (self.labels.name(name).w, self.labels.name(name).h) };
+        let name = match &open.asker {
+            Some(asker) if *button == Button::Give => format!("Give to {}", asker.app),
+            _ => name.to_string(),
+        };
+        let (w, h) = { (self.labels.name(&name).w, self.labels.name(&name).h) };
         let (x, y) = if TOOLS.contains(button) {
             let left = r.x - GAP - w;
             (if left >= area.x { left } else { r.right() + GAP }, r.y + (r.h - h) / 2)
@@ -999,7 +1056,10 @@ impl Tool {
                     .map(|(p, b, h)| (p.from(corner), b, h)),
                 version: m.version,
                 buttons: buttons.collect(),
-                name: name.filter(|(_, at)| m.area.overlap(*at).is_some()).map(|(n, at)| (n, at.from(corner))),
+                name: name
+                    .as_ref()
+                    .filter(|(_, at)| m.area.overlap(*at).is_some())
+                    .map(|(n, at)| (n.clone(), at.from(corner))),
                 options: (options.iter().filter(|o| m.area.overlap(o.at).is_some()))
                     .map(|o| Shown { at: o.at.from(corner), ..o.clone() })
                     .collect(),
@@ -1050,11 +1110,18 @@ impl Tool {
                     Look::Around(_) | Look::Handle => {}
                 }
             }
-            if let Some((name, at)) = shows.name {
+            if let Some((name, at)) = &shows.name {
                 frame.put(self.labels.name(name), (at.x, at.y));
             }
             if hint {
-                let hint = self.labels.hint("Click a window, or drag over an area\nEsc to cancel");
+                let hint = match &open.asker {
+                    Some(asker) => format!(
+                        "Give {} a picture of the screen?\nClick a window, or drag over an area\nEsc to give it nothing",
+                        asker.app
+                    ),
+                    None => "Click a window, or drag over an area\nEsc to cancel".into(),
+                };
+                let hint = self.labels.hint(&hint);
                 frame.put(hint, ((frame.w - hint.w) / 2, (frame.h - hint.h) / 2));
             }
             w.stale = !self.display.draw(w.id, &frame.pixels)?;
@@ -1086,7 +1153,7 @@ impl Tool {
         });
         let items = hovered.into_iter().chain(selected).chain(handles).map(|(look, at)| Item { look, at, step: None });
         let mut items = items.collect::<Vec<_>>();
-        let mut commons = buttons.iter().filter(|(b, _)| COMMONS.contains(b)).map(|(_, r)| *r);
+        let mut commons = buttons.iter().filter(|(b, _)| open.commons().contains(b)).map(|(_, r)| *r);
         if let (true, Some(first)) = (self.lists, commons.next()) {
             let monitors = &open.shot.monitors;
             let area = monitors.iter().map(|m| m.area).find(|a| a.has((first.x, first.y)));
@@ -1356,6 +1423,8 @@ impl Tool {
         match clicked {
             Some(Button::Copy) => self.copy(),
             Some(Button::Save) => self.save(),
+            Some(Button::Give) => self.give(),
+            Some(Button::Refuse) => self.close().map(drop),
             _ => self.show_pointer(),
         }
     }
@@ -1647,20 +1716,63 @@ impl Tool {
     }
 
     fn call(&mut self, call: Call) -> Result<()> {
-        if call.from != "files" || call.member != "files-chosen" {
-            return self.bus.reply(&call, Err("no such method".into()));
+        match (call.from.as_str(), call.member.as_str()) {
+            ("files", "files-chosen") => {}
+            (SHELL, "choose-shot") => return self.choose_shot(call),
+            (SHELL, "forget-shot") => {
+                self.bus.reply(&call, Ok((map([]), vec![])))?;
+                let id = call.body.get("id").and_then(Value::int);
+                let is_this = |o: &Open| o.asker.as_ref().is_some_and(|a| Some(a.id) == id);
+                return if self.open.as_ref().is_some_and(is_this) { self.close().map(drop) } else { Ok(()) };
+            }
+            ("systemb", "gone") => {
+                self.bus.reply(&call, Ok((map([]), vec![])))?;
+                // Without the shell, nobody waits for the picture.
+                let shell_left = call.body.get("program").and_then(Value::str) == Some(SHELL);
+                if shell_left && self.open.as_ref().is_some_and(|o| o.asker.is_some()) {
+                    self.close()?;
+                }
+                return Ok(());
+            }
+            _ => return self.bus.reply(&call, Err("no such method".into())),
         }
         self.bus.reply(&call, Ok((map([]), vec![])))?;
         let id = call.body.get("id").and_then(Value::int).unwrap_or(0);
         let Some(shot) = self.saving.remove(&id) else { return Ok(()) };
         let path = call.body.get("paths").and_then(Value::list).and_then(|p| p.first()).and_then(Value::str);
         match path {
-            Some(path) => write(&shot, path.into()),
+            Some(path) => drop(write(&shot, path.into())),
             // Not saved after all. It is still there, unless another one is by now.
-            None if self.open.is_none() => self.open(shot)?,
+            None if self.open.is_none() => self.open(shot, None)?,
             None => {}
         }
         Ok(())
+    }
+
+    /// An app wants a picture. The shell knows that it may ask.
+    fn choose_shot(&mut self, call: Call) -> Result<()> {
+        let one = |key: &str| call.body.get(key).and_then(Value::str).filter(|v| !v.is_empty()).map(String::from);
+        let id = call.body.get("id").and_then(Value::int);
+        let (Some(id), Some(app), Some(path)) = (id, one("app"), one("path")) else {
+            return self.bus.reply(&call, Err("it needs id, app and path".into()));
+        };
+        // The user may be making one already.
+        let taken = self.open.is_none();
+        self.bus.reply(&call, Ok((map([("taken", taken.into())]), vec![])))?;
+        if !taken {
+            return Ok(());
+        }
+        match self.bus.call("systemb", "tell-when-gone", map([("program", SHELL.into())]), &[]) {
+            Err(e) if e.kind() != ErrorKind::Other => return Err(e),
+            _ => {}
+        }
+        match self.take() {
+            Ok(shot) => self.open(shot, Some(Asker { id, app, path: path.into() })),
+            Err(e) => {
+                eprintln!("bw-screenshot: {e}");
+                self.tell_shell(id, false)
+            }
+        }
     }
 
     fn event(&mut self, event: Event) -> Result<()> {
@@ -1671,7 +1783,7 @@ impl Tool {
         }
         match event {
             Event::Screenshot if self.open.is_none() => match self.take() {
-                Ok(shot) => self.open(shot)?,
+                Ok(shot) => self.open(shot, None)?,
                 Err(e) => eprintln!("bw-screenshot: {e}"),
             },
             Event::PointerMove { window, x, y } => {
@@ -1765,11 +1877,13 @@ fn folder() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into())).join("Pictures/Screenshots")
 }
 
-fn write(shot: &Shot, path: PathBuf) {
-    let Some(part) = shot.part else { return };
+fn write(shot: &Shot, path: PathBuf) -> bool {
+    let Some(part) = shot.part else { return false };
     if let Err(e) = shot.whole.cut(part).png().and_then(|png| std::fs::write(&path, png)) {
         eprintln!("bw-screenshot: can't save {}: {e}", path.display());
+        return false;
     }
+    true
 }
 
 fn start() -> Result<()> {

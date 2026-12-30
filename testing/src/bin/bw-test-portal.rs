@@ -447,8 +447,8 @@ impl App {
                 }
                 continue;
             }
-            let path = self.ask(how == "choose", &format!("question{i}"))?;
-            if how == "close" {
+            let path = self.ask(how.ends_with("choose"), &format!("question{i}"))?;
+            if how.starts_with("close") {
                 self.call(PORTAL, &path, ("org.freedesktop.portal.Request", "Close"), ("", vec![]))?;
                 self.answer()?;
                 continue;

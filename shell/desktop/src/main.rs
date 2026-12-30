@@ -24,7 +24,7 @@
 //!   systemb's `may` says to ask about. `id` is a number of the caller's choice, which is told what came of it:
 //!   `permission-answer {id, allow}`. With `clipboard`, `keys`, `awake` and `notifications` as `what`.
 //! - `screenshot {id, process, choose}`: a picture of the screen for the app of this process, if the user allows it.
-//!   With `choose`, they choose the part. Then comes `screenshot-done {id, path}`, without a path if there is none.
+//!   With `choose`, they choose the part, in the screenshot tool if that runs. Then comes `screenshot-done {id, path}`, without a path if there is none.
 //!   `forget-screenshot {id}` when it isn't wanted any more.
 //! - `tray-set {id, title, attention, icon, width, height}`: show an icon in the
 //!   tray, or change it. `id` is a number of the caller's choice. `icon` is the
@@ -1186,7 +1186,8 @@ impl Desktop {
             | "ask-permission"
             | "permissions-changed" => Ok(map([])),
             "screenshot" if call.body.get("id").and_then(Value::int).is_none() => Err("id must be a number".into()),
-            "screenshot" | "forget-screenshot" => Ok(map([])),
+            "shot-chosen" if call.from != shots::TOOL => Err("only the screenshot tool knows that".into()),
+            "screenshot" | "forget-screenshot" | "shot-chosen" => Ok(map([])),
             m => Err(format!("shell has no method {m}")),
         };
         let good = answer.is_ok();
@@ -1215,6 +1216,9 @@ impl Desktop {
                 self.tray_remove(|i| i.owner == left)?;
                 self.listeners.retain(|l| *l != left);
                 self.forget_questions(&left)?;
+                if left == shots::TOOL {
+                    self.tool_left()?;
+                }
                 self.forget_shot(|s| s.0 == left)
             }
             "screenshot" if good => {
@@ -1232,6 +1236,7 @@ impl Desktop {
                 self.ask_permission(call.from, &call.body)
             }
             "permissions-changed" if call.from == "systemb" => self.check_question(),
+            "shot-chosen" if good => self.shot_chosen(&call.body),
             "forget-screenshot" => self.forget_shot(|s| key.as_ref() == Some(s)),
             "shortcut" if good => self.start_by_keys(&call.body),
             "updated" if good => self.updated(&call.body),

@@ -1,0 +1,63 @@
+# An app lets the user choose a picture, which they do in the screenshot tool. It checks what it gets.
+session: ../sessions/portal-tool.yaml
+steps:
+  # The app gave up on the first one at once. This is the second.
+  - pause: 2500
+  - wait-window: Screenshot
+  - pause: 300
+  - move: [700, 540]
+  - pause: 100
+  - expect-screen: asked
+  # A part of it, with a line through its middle
+  - move: [80, 230]
+  - press: left
+  - move: [280, 380]
+  - release: left
+  - pause: 100
+  - expect-screen: chosen
+  - move: [52, 242]
+  - click: left
+  - move: [150, 305]
+  - press: left
+  - move: [220, 305]
+  - release: left
+  - move: [273, 409]
+  - pause: 100
+  - expect-screen: drawn
+  - click: left
+  - wait-no-window: Screenshot
+  # Nothing, by the button, and by Escape
+  - wait-window: Screenshot
+  - pause: 300
+  - move: [80, 230]
+  - press: left
+  - move: [280, 380]
+  - release: left
+  - move: [227, 409]
+  - pause: 100
+  - expect-screen: refuse
+  - click: left
+  - wait-no-window: Screenshot
+  - wait-window: Screenshot
+  - pause: 300
+  - key: 1
+  - wait-no-window: Screenshot
+  # The tool crashes, and then the shell.
+  - wait-window: Screenshot
+  - pause: 300
+  - call: {program: systemb, member: kill, name: screenshot}
+  - wait-no-window: Screenshot
+  - wait-window: Screenshot
+  - pause: 300
+  - call: {program: systemb, member: kill, name: shell}
+  - wait-no-window: Screenshot
+  # All of it still works afterwards. This time, a click takes the window.
+  - wait-window: Screenshot
+  - pause: 300
+  - move: [100, 250]
+  - click: left
+  - pause: 100
+  - expect-screen: window
+  - move: [292, 398]
+  - click: left
+  - wait-program: {name: asks, state: exited, code: 0}
