@@ -30,6 +30,7 @@ Installing or loading a theme must check the following criteria in exact order, 
     - The theme's manifest file must be valid YAML and must not contain any duplicate keys, anchors or aliases.
 * The theme must have an integer `theme_format` field, and that format version must be known by the implementer.
 * The theme must have all required fields and all fields must have the same types as described in section 1.
+    - `theme_name`, `theme_author` and `theme_intended_product` must each be at most 128 characters long.
 * The theme's kind must be known by the implementer.
     - Themes failing this may have a `theme_intended_product`, the environment must display it if found.
 * The theme's identifier must only contain lowercase letters, digits, dots and dashes.
@@ -44,17 +45,23 @@ Installing or loading a theme must check the following criteria in exact order, 
 
 Other projects may define their own kinds. Those must be named after the project, followed by a dot and the name of the kind, for example `blackwind.sounds`.
 
+If themes of a kind can contain code, such as shaders or live wallpapers, the document that describes the kind must also describe how to run it safely.
+
 ### 1.3 On-disk layout
 All implementations must read themes in the following formats:
 * raw directory
 * a ZIP file that conforms to ISO/IEC 21320-1
 * a TAR archive in the POSIX ustar, pax or GNU format, either uncompressed or compressed with gzip (RFC 1952)
 
-Every installed global theme shall be registered as a theme search path. The root search path is implementation defined. Theme search paths always have higher priority than the root search path.
+Every installed global theme is a search path of its own, for the themes embedded in it. All other themes, including the global themes themselves, are in the root search path, which is implementation defined.
+
+Themes for an applied global theme must only be looked up in that global theme, never in another one or in the root search path. What it does not contain is implementation defined.
 
 ### 1.4 File formats
 For the file types below, support for the following common formats is mandatory:
 * Image: PNG, JPEG, WebP, SVG and GIF. Animated files only show the first frame unless stated otherwise.
+    - Images must not be wider or higher than 8192 pixels. An implementation must check this before it decodes the image.
+    - SVG files must be sandboxed: an implementation must not run scripts in them, load anything from outside the file, or expand entities that the file defines.
 
 Other documents may also mandate format support, that shall be interpreted as in addition to the ones described above.
 
@@ -75,4 +82,6 @@ A global theme is a pack of themes to be registered together. An environment may
 
 Each embedded theme must be a directory containing a manifest.yml file at the top level. Each directory must be named after the theme's identifier. Loading rules apply. A global theme must not contain more than one theme of the same kind.
 
-A global theme has one color scheme. Other color schemes of the same design, such as a dark one, must be global themes of their own.
+A global theme must not contain anything other than its manifest file and the embedded themes. Its `theme_thumbnail` may be a file in one of those.
+
+A global theme has one color scheme. Other color schemes of the same design, such as a dark one, must be global themes of their own. Accent colors are not part of a theme.
