@@ -57,6 +57,17 @@ impl Permits {
     /// Whether an app may do something. `app` is the caller's number for it, for which an answer of the user holds, and
     /// `process` one of its processes.
     pub fn may(&mut self, bus: &mut Bus, app: u32, process: u32, what: &str) -> Result<May> {
+        Ok(self.decide(bus, app, process, what, true)?.unwrap_or(May::Wait))
+    }
+
+    /// The same without asking the user. None if that is needed, or going on.
+    pub fn is_decided(&mut self, bus: &mut Bus, app: u32, process: u32, what: &str) -> Result<Option<bool>> {
+        let may = self.decide(bus, app, process, what, false)?;
+        Ok(may.filter(|m| *m != May::Wait).map(|m| m == May::Yes))
+    }
+
+    /// None if the user would have to be asked, but shouldn't be.
+    fn decide(&mut self, bus: &mut Bus, app: u32, process: u32, what: &str, asks: bool) -> Result<Option<May>> {
         if !self.listens {
             self.listens = soft(bus.call(SYSTEMB, "tell-permissions", map([]), &[]))?.is_some();
         }
@@ -65,16 +76,16 @@ impl Permits {
         }
         let k = self.known.entry((app, what.into())).or_default();
         if k.asked.is_some() {
-            return Ok(May::Wait);
+            return Ok(Some(May::Wait));
         }
-        if std::mem::take(&mut k.is_lost) {
-            return Ok(May::No);
+        if asks && std::mem::take(&mut k.is_lost) {
+            return Ok(Some(May::No));
         }
         if k.is_old || k.once.or(k.rule).is_none() {
             let about = || map([("process", i64::from(process).into()), ("what", what.into())]);
             let Some(answer) = soft(bus.call(SYSTEMB, "may", about(), &[]))? else {
                 // It doesn't know this, so nobody can have allowed it.
-                return Ok(May::No);
+                return Ok(Some(May::No));
             };
             k.is_old = false;
             k.rule = match answer.get("answer").and_then(Value::str) {
@@ -84,6 +95,8 @@ impl Permits {
             };
             if k.rule.is_some() {
                 k.once = None;
+            } else if k.once.is_none() && !asks {
+                return Ok(None);
             } else if k.once.is_none() {
                 self.last += 1;
                 let id = self.last;
@@ -95,15 +108,15 @@ impl Permits {
                 let is_there = soft(bus.call(SYSTEMB, "tell-when-gone", watch, &[]))?.is_some();
                 if !is_there {
                     // Nobody can be asked now. The next time may be different.
-                    return Ok(May::No);
+                    return Ok(Some(May::No));
                 }
                 // All apps would have to wait with us for an answer.
                 bus.post(SHELL, "ask-permission", body)?;
                 k.asked = Some(id);
-                return Ok(May::Wait);
+                return Ok(Some(May::Wait));
             }
         }
-        Ok(if k.rule.or(k.once) == Some(true) { May::Yes } else { May::No })
+        Ok(Some(if k.rule.or(k.once) == Some(true) { May::Yes } else { May::No }))
     }
 
     /// An app is gone, and its number will be for another.

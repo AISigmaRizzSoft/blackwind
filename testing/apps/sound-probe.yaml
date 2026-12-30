@@ -1,0 +1,9 @@
+# A program that only looks what kind of microphone there is doesn't make BlackWind ask, and one that may not use it can go
+# on: its streams begin, and are silent. Needs the same as sound.yaml, and Python.
+session: ../sessions/sound-probe.yaml
+steps:
+  - call: {program: systemb, member: set-permission, kind: app, of: denied, what: microphone, answer: deny}
+  - wait-program: {name: game, state: exited, code: 0}
+  - wait-program: {name: denied, state: exited, code: 0}
+  - pause: 1000
+  - wait-no-window: Permission

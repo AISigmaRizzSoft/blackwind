@@ -501,7 +501,9 @@ in the launcher, alone or with all that it starts, for a program or all programs
 by the name of its file. If several rules fit, the most exact one counts: program, Windows program, app, folder, and then whatever started it.
 
 An app that may not use the microphone or play sound doesn't notice: it hears silence, and nobody hears it. The same goes for as long as
-you are being asked about it. This needs PipeWire with WirePlumber, and `bw-pipewire` in the session file. In a window on another desktop, that desktop's apps
+you are being asked about it. BlackWind only asks once an app has recorded for half a second: many games open the microphone for a moment
+without listening, because Wine looks what kind it is. While an app is held back, lists of speakers also show the one that nobody hears, "Silence, for apps that may not use sound".
+This needs PipeWire with WirePlumber, and `bw-pipewire` in the session file. In a window on another desktop, that desktop's apps
 stay as they are. Recording what the computer plays is no use of the microphone, and isn't asked about.
 
 For a Flatpak, BlackWind also puts what you decide into Flatpak's own permission store, so it

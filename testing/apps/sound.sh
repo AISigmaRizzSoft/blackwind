@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # For sound.yaml: `sound.sh serve` is PipeWire with a speaker and a microphone that aren't real, `sound.sh start` an app,
-# and `sound.sh check` looks at what is connected.
+# `sound.sh check` looks at what is connected, and `sound.sh probe` is for sound-probe.yaml.
 export XDG_CONFIG_HOME=/tmp/bw-test-sound/config XDG_STATE_HOME=/tmp/bw-test-sound/state
 export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
 case $1 in
@@ -35,6 +35,15 @@ start)
     until [ -e "$XDG_RUNTIME_DIR/$first" ]; do sleep 0.1; done
     shift
     exec "$@" >/dev/null
+    ;;
+probe)
+    # A program that tries the microphone, and with "denied" one that then listens to it, too
+    until [ -e "$XDG_RUNTIME_DIR/sound-is-there" ]; do sleep 0.1; done
+    python3 testing/apps/sound-probe.py || exit
+    [ "$2" = denied ] || exit 0
+    # It gets as much as from a microphone, but only silence.
+    timeout 5 parec | head -c 50000 >/tmp/bw-test-sound/heard
+    head -c 50000 /dev/zero | cmp - /tmp/bw-test-sound/heard || exit
     ;;
 check)
     # Which app is connected to which device.

@@ -47,6 +47,7 @@ need mousepad-settings mousepad gsettings
 need flameshot flameshot wl-paste
 need flatpak flatpak /usr/libexec/xdg-permission-store
 need sound pipewire pipewire-pulse wireplumber pw-link parec dbus-daemon
+need sound-probe pipewire pipewire-pulse wireplumber parec dbus-daemon python3
 need x11-compare Xvfb
 if cc -O2 -Wall -Werror -o target/apps/hidden testing/apps/hidden.c -lX11 2>/dev/null; then
     need hidden

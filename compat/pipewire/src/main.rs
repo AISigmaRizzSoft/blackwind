@@ -14,8 +14,8 @@ mod wire;
 
 use bwbus::{map, until_session_ends, Bus, Call, May, Permits, Value, HAND_OVER, SYSTEMB};
 use bwos::{wait, Wait};
-use graph::{Client, Graph};
-use std::collections::BTreeMap;
+use graph::{Client, Graph, Need};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Result};
 use std::time::{Duration, Instant};
 use wire::Wire;
@@ -32,6 +32,8 @@ struct Keeper {
     permits: Permits,
     /// What was decided for a process, or None as long as the user is being asked
     decided: BTreeMap<(u32, String), Option<bool>>,
+    /// Where the user would have to be asked, but there is no need yet
+    open: BTreeSet<(u32, String)>,
     /// A number for each process that an answer of the user is for. The system uses its own again.
     numbers: BTreeMap<u32, u32>,
     last: u32,
@@ -47,7 +49,7 @@ struct Whole {
     keeper: Keeper,
 }
 
-bw_abi::keep!(struct Keeper { wire, graph, permits, decided, numbers, last, look = None });
+bw_abi::keep!(struct Keeper { wire, graph, permits, decided, open = BTreeSet::new(), numbers, last, look = None });
 bw_abi::keep!(struct Whole { bus, call, keeper });
 
 /// The process that a client is for. Apps that were made for PulseAudio reach PipeWire through a program that speaks for
@@ -80,12 +82,13 @@ impl Keeper {
 
     /// Answers for processes that have ended aren't for others that get their numbers.
     fn forget_ended(&mut self) {
-        let Keeper { permits, decided, numbers, .. } = self;
+        let Keeper { permits, decided, open, numbers, .. } = self;
         numbers.retain(|process, number| {
             let is_there = bwos::program_of(*process).is_some();
             if !is_there {
                 permits.forget(*number);
                 decided.retain(|(p, _), _| p != process);
+                open.retain(|(p, _)| p != process);
             }
             is_there
         });
@@ -115,19 +118,31 @@ impl Keeper {
         let Some(wire) = &mut self.wire else { return Ok(()) };
         let clients: Vec<(u32, u32)> = self.graph.clients.iter().filter_map(|(n, c)| Some((*n, c.process?))).collect();
         let mut denied = BTreeMap::new();
+        self.graph.watch();
         for (client, process) in clients {
             let needs = self.graph.needs(client);
-            for (what, _) in needs.iter().filter(|(_, is_certain)| **is_certain) {
+            for (what, need) in &needs {
                 let key = (process, what.to_string());
                 if !self.decided.contains_key(&key) {
+                    if *need < Need::Lasts && self.open.contains(&key) {
+                        continue;
+                    }
                     let number = *self.numbers.entry(process).or_insert_with(|| {
                         self.last += 1;
                         self.last
                     });
-                    let may = match self.permits.may(bus, number, process, what)? {
-                        May::Yes => Some(true),
-                        May::No => Some(false),
-                        May::Wait => None,
+                    let may = if *need < Need::Lasts {
+                        let Some(may) = self.permits.is_decided(bus, number, process, what)? else {
+                            self.open.insert(key);
+                            continue;
+                        };
+                        Some(may)
+                    } else {
+                        match self.permits.may(bus, number, process, what)? {
+                            May::Yes => Some(true),
+                            May::No => Some(false),
+                            May::Wait => None,
+                        }
                     };
                     self.decided.insert(key, may);
                 }
@@ -135,7 +150,7 @@ impl Keeper {
             // What was denied once stays hidden, so that the next stream doesn't get anything at first.
             let holds = |what: &&str| match self.decided.get(&(process, what.to_string())) {
                 Some(may) => *may != Some(true),
-                None => needs.contains_key(*what),
+                None => needs.get(*what).is_some_and(|n| *n >= Need::Began),
             };
             let list: Vec<&str> = [graph::MICROPHONE, graph::SOUND].into_iter().filter(holds).collect();
             self.graph.hold_back(wire, client, &list);
@@ -173,12 +188,14 @@ impl Keeper {
     }
 
     fn patience(&self) -> Option<Duration> {
-        self.look.map(|l| l.saturating_duration_since(Instant::now()))
+        let next = self.look.into_iter().chain(self.graph.next_look()).min();
+        next.map(|l| l.saturating_duration_since(Instant::now()))
     }
 
     fn told(&mut self, call: &Call) {
         if self.permits.told(call) {
             self.decided.clear();
+            self.open.clear();
         }
     }
 }

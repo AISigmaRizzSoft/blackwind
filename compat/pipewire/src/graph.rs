@@ -8,6 +8,7 @@
 use crate::pod::{Dict, Pod, Writer};
 use crate::wire::{Event, Wire, BIND, CORE, REGISTRY};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 pub const MICROPHONE: &str = "microphone";
 pub const SOUND: &str = "sound";
@@ -38,6 +39,12 @@ const ALL: u32 = 0o710;
 /// How often to look whether a stream is connected
 const TRIES: u32 = 6;
 
+/// The state of a node that something flows through
+const RUNNING: u32 = 3;
+/// How long an app has to record before it counts. Wine, for example, opens each microphone for a moment to see what kind
+/// it is, for any program that plays sound.
+const LASTS: Duration = Duration::from_millis(500);
+
 /// The wish for where a stream goes
 const TARGET: &str = "target.object";
 
@@ -48,6 +55,17 @@ enum Object {
     Node(u32),
     Metadata(u32),
     Silence,
+}
+
+/// How sure it is that a client does something
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Need {
+    /// It has a stream for it, or for something else that looks alike.
+    Maybe,
+    /// It did it at least for a moment.
+    Began,
+    /// It means it.
+    Lasts,
 }
 
 #[derive(Default)]
@@ -68,6 +86,10 @@ struct Node {
     serial: String,
     /// Whether it listens to what the computer plays, not to a microphone. Only for those that record.
     hears_sound: Option<bool>,
+    /// The rest is only known for streams that record, too. Whether it does so now, and since when, and if it ever did.
+    runs: bool,
+    since: Option<Instant>,
+    has_run: bool,
 }
 
 #[derive(Default)]
@@ -91,7 +113,7 @@ pub struct Graph {
 }
 
 bw_abi::keep!(struct Client { object, about, process, permissions, hidden });
-bw_abi::keep!(struct Node { class, client, serial, hears_sound });
+bw_abi::keep!(struct Node { class, client, serial, hears_sound, runs = true, since = None, has_run = true });
 bw_abi::keep!(struct Graph { objects, clients, nodes, links, wishes, targets, moved, unsettled = BTreeMap::new(), asked_for_silence, silence, fresh });
 
 impl Object {
@@ -133,9 +155,22 @@ impl Node {
         }
     }
 
+    fn records(&self) -> bool {
+        self.class == "Stream/Input/Audio"
+    }
+
     /// That is, not whether it will turn out to listen to what the computer plays.
     fn is_certain(&self) -> bool {
-        self.class != "Stream/Input/Audio" || self.hears_sound.is_some()
+        !self.records() || self.hears_sound.is_some()
+    }
+
+    fn need(&self) -> Need {
+        match self.since {
+            _ if !self.records() => Need::Lasts,
+            _ if !self.is_certain() || !self.has_run => Need::Maybe,
+            Some(since) if since.elapsed() >= LASTS => Need::Lasts,
+            _ => Need::Began,
+        }
     }
 }
 
@@ -170,8 +205,11 @@ impl Graph {
                 (Some(Object::Client(n)), PERMISSIONS) => self.permitted(n, body.counted(1)),
                 (Some(Object::Node(n)), 0) => {
                     let about = body.at(8).dict();
-                    if let Some(node) = self.nodes.get_mut(&n).filter(|_| !about.is_empty()) {
-                        node.hears_sound = Some(about.get("stream.capture.sink").is_some_and(|v| v == "true"));
+                    if let Some(node) = self.nodes.get_mut(&n) {
+                        node.runs = body.at(6).id() == Some(RUNNING);
+                        if !about.is_empty() {
+                            node.hears_sound = Some(about.get("stream.capture.sink").is_some_and(|v| v == "true"));
+                        }
                     }
                 }
                 (Some(Object::Metadata(_)), 0) => self.wished(body),
@@ -195,9 +233,9 @@ impl Graph {
                     class: text("media.class"),
                     client: number("client.id"),
                     serial: text("object.serial"),
-                    hears_sound: None,
+                    ..Default::default()
                 };
-                if !node.is_certain() {
+                if node.records() {
                     self.bind(wire, n, kind, Object::Node(n));
                 }
                 if node.needs().is_some() {
@@ -279,12 +317,29 @@ impl Graph {
         };
     }
 
-    /// What a client does that the user may not want. False if that isn't certain yet.
-    pub fn needs(&self, client: u32) -> BTreeMap<&'static str, bool> {
+    /// Look at what runs now. What only did so between two looks doesn't count.
+    pub fn watch(&mut self) {
+        for node in self.nodes.values_mut().filter(|n| n.records()) {
+            node.since = node.runs.then(|| node.since.unwrap_or_else(Instant::now));
+            node.has_run |= node.runs;
+        }
+    }
+
+    /// When a stream will have run for long enough to count
+    pub fn next_look(&self) -> Option<Instant> {
+        self.nodes.values().filter(|n| n.need() == Need::Began).filter_map(|n| n.since).min().map(|s| s + LASTS)
+    }
+
+    /// What a client does that the user may not want.
+    pub fn needs(&self, client: u32) -> BTreeMap<&'static str, Need> {
         let mut all = BTreeMap::new();
+        let mut add = |what, need: Need| {
+            let n = all.entry(what).or_insert(need);
+            *n = need.max(*n);
+        };
         for node in self.nodes.values().filter(|n| n.client == Some(client)) {
             if let Some(what) = node.needs() {
-                *all.entry(what).or_insert(false) |= node.is_certain();
+                add(what, node.need());
             }
         }
         // Some connect without a stream, or say something else about it than what it does.
@@ -292,10 +347,10 @@ impl Graph {
         let is_device = |n: &u32, what| Some(*n) != self.silence && self.nodes.get(n).is_some_and(|n| n.is_for(what));
         for (from, to) in self.links.values() {
             if is_its(to) && is_device(from, MICROPHONE) {
-                all.insert(MICROPHONE, true);
+                add(MICROPHONE, self.nodes[to].need());
             }
             if is_its(from) && is_device(to, SOUND) {
-                all.insert(SOUND, true);
+                add(SOUND, Need::Lasts);
             }
         }
         all
@@ -384,11 +439,12 @@ impl Graph {
             ("factory.name", "support.null-audio-sink"),
             ("node.name", "blackwind.silence"),
             ("node.description", "Silence, for apps that may not use sound"),
-            // One that isn't in lists of devices
-            ("media.class", "Audio/Sink/Internal"),
+            // Not one that is left out of lists of devices: apps that were made for PulseAudio would wait forever for
+            // their stream to begin.
+            ("media.class", "Audio/Sink"),
             ("audio.position", "[ FL FR ]"),
             // Nobody should get to it by being the best one left.
-            ("priority.session", "0"),
+            ("priority.session", "-10000"),
         ];
         let body = Writer::default().text("adapter").text(NODE).number(VERSION).dict(&about).number(object);
         wire.send(CORE, CREATE_OBJECT, body);

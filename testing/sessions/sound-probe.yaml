@@ -1,0 +1,28 @@
+# For testing/apps/sound-probe.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1100x800"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  service:
+    run: testing/apps/sound.sh
+    args: [serve]
+  pipewire:
+    run: bw-pipewire
+    after: [shell]
+    restart: true
+  game:
+    run: testing/apps/sound.sh
+    args: [probe]
+    after: [pipewire]
+  denied:
+    run: testing/apps/sound.sh
+    args: [probe, denied]
+    after: [pipewire]
