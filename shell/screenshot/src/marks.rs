@@ -2,7 +2,7 @@
 //! What the user puts on a picture. Positions are on the picture.
 use crate::view::{Picture, Rect};
 use bw_native::{BOTTOM, LEFT, RIGHT, TOP};
-use bwtext::{Fit, Font, Fonts, Ink, Motion};
+use bwtext::{Fit, Font, Fonts, Ink, Motion, Span};
 use std::rc::Rc;
 
 type Point = (i32, i32);
@@ -68,7 +68,10 @@ pub enum Mark {
 pub struct Text {
     fonts: Fonts,
     text: String,
+    /// Of each byte of the text. All bytes of a letter have the same one.
+    colors: Vec<u32>,
     size: f32,
+    /// Of the next letter
     color: u32,
     /// Its corner
     at: Point,
@@ -77,6 +80,19 @@ pub struct Text {
     next: usize,
     /// The other end of what is chosen, if something is
     other: usize,
+}
+
+/// Letters with their colors, to put into a text
+#[derive(Clone, Default)]
+pub struct Piece {
+    text: String,
+    colors: Vec<u32>,
+}
+
+impl Piece {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// Where the cursor of a text can go.
@@ -96,10 +112,11 @@ pub enum Go {
 impl Text {
     /// The first line will be in the middle of this height.
     pub fn new(fonts: &Fonts, size: u32, color: u32, (x, y): Point) -> Text {
-        let laid = lay_out(fonts, "", size as f32);
+        let laid = lay_out(fonts, "", &[], size as f32);
         let mut t = Text {
             fonts: fonts.clone(),
             text: String::new(),
+            colors: vec![],
             size: size as f32,
             color,
             at: (x, y),
@@ -115,16 +132,12 @@ impl Text {
         self.text.trim().is_empty()
     }
 
-    pub fn size(&self) -> u32 {
-        self.size as u32
-    }
-
     pub fn text(&self) -> &str {
         &self.text
     }
 
     fn lay_out(&mut self) {
-        self.laid = lay_out(&self.fonts, &self.text, self.size);
+        self.laid = lay_out(&self.fonts, &self.text, &self.colors, self.size);
     }
 
     /// What is chosen, which can be nothing.
@@ -132,34 +145,71 @@ impl Text {
         self.next.min(self.other)..self.next.max(self.other)
     }
 
-    pub fn chosen(&self) -> &str {
-        &self.text[self.range()]
+    pub fn chosen(&self) -> Piece {
+        Piece { text: self.text[self.range()].into(), colors: self.colors[self.range()].into() }
+    }
+
+    /// Of what is chosen, or of the next letter.
+    pub fn color(&self) -> u32 {
+        self.colors[self.range()].first().copied().unwrap_or(self.color)
+    }
+
+    /// Color what is chosen, or else the next letters. True if something was chosen.
+    pub fn paint(&mut self, color: u32) -> bool {
+        let range = self.range();
+        self.color = color;
+        self.colors[range.clone()].fill(color);
+        self.lay_out();
+        !range.is_empty()
+    }
+
+    fn paint_all(&mut self, color: u32) {
+        self.color = color;
+        self.colors.fill(color);
+        self.lay_out();
+    }
+
+    /// The next letter is like the one before it.
+    fn take_color(&mut self) {
+        let near = self.next.saturating_sub(1);
+        self.color = self.colors.get(near).copied().unwrap_or(self.color);
     }
 
     /// Write this where the cursor is, instead of what is chosen.
     pub fn write(&mut self, more: &str) {
+        self.put(&Piece { text: more.into(), colors: vec![self.color(); more.len()] });
+    }
+
+    /// The same with colors of its own.
+    pub fn put(&mut self, more: &Piece) {
+        self.color = self.color();
         let range = self.range();
-        self.next = range.start + more.len();
+        self.next = range.start + more.text.len();
         self.other = self.next;
-        self.text.replace_range(range, more);
+        self.text.replace_range(range.clone(), &more.text);
+        self.colors.splice(range, more.colors.iter().copied());
         self.lay_out();
     }
 
     /// Remove what is chosen, or the letter before the cursor.
     pub fn take_back(&mut self) {
+        let color = self.color();
         if self.next == self.other {
             let last = self.text[..self.next].chars().next_back();
             self.other = self.next - last.map_or(0, char::len_utf8);
         }
         self.write("");
+        self.color = color;
     }
 
     /// Remove what is chosen, or the letter after the cursor.
     pub fn delete(&mut self) {
+        let color = self.color();
         if self.next == self.other {
             self.step(Go::Right);
         }
         self.write("");
+        self.color = color;
     }
 
     pub fn choose_all(&mut self) {
@@ -187,7 +237,7 @@ impl Text {
         for (i, line) in self.text.split('\n').enumerate() {
             let end = start + line.len();
             let (from, to) = (range.start.max(start), range.end.min(end));
-            let laid = lay_out(&self.fonts, line, self.size);
+            let laid = lay_out(&self.fonts, line, &self.colors[start..end], self.size);
             let mut parts = if from < to { laid.between(from - start, to - start) } else { vec![] };
             if range.start <= end && range.end > end {
                 // The end of the line is chosen too.
@@ -223,13 +273,14 @@ impl Text {
         if !chooses {
             self.other = self.next;
         }
+        self.take_color();
     }
 
     fn step(&mut self, to: Go) {
         let (number, start, line) = self.line();
         let (end, at) = (start + line.len(), self.next - start);
         let along = |motion| {
-            let there = start + lay_out(&self.fonts, line, self.size).moved(at, motion);
+            let there = start + lay_out(&self.fonts, line, &self.colors[start..end], self.size).moved(at, motion);
             // Past an end of the line is the next one.
             match motion {
                 Motion::Left | Motion::LeftWord if self.next == start => start.saturating_sub(1),
@@ -262,11 +313,12 @@ impl Text {
         if !chooses {
             self.other = self.next;
         }
+        self.take_color();
     }
 
     /// It says the same, looks the same and is in the same place.
     pub fn is_same(&self, other: &Text) -> bool {
-        self.text == other.text && self.size == other.size && self.at == other.at
+        self.text == other.text && self.colors == other.colors && self.size == other.size && self.at == other.at
     }
 
     pub fn resize(&mut self, size: u32) {
@@ -281,7 +333,8 @@ impl Text {
     /// Where the next letter goes: a thin line.
     pub fn cursor(&self) -> Rect {
         let (number, start, line) = self.line();
-        let x = lay_out(&self.fonts, line, self.size).cursor(self.next - start);
+        let colors = &self.colors[start..start + line.len()];
+        let x = lay_out(&self.fonts, line, colors, self.size).cursor(self.next - start);
         let (above, high) = (number as f32, self.line_height());
         Rect { x: self.at.0 + x.round() as i32, y: self.at.1 + (above * high) as i32, w: 2, h: high.ceil() as i32 }
     }
@@ -291,8 +344,13 @@ fn font(size: f32) -> Font {
     Font { size, weight: 700, ..Font::default() }
 }
 
-fn lay_out(fonts: &Fonts, text: &str, size: f32) -> bwtext::Text {
-    fonts.lay_out(text, &[], &font(size), None, Fit::default())
+fn lay_out(fonts: &Fonts, text: &str, colors: &[u32], size: f32) -> bwtext::Text {
+    let mut start = 0;
+    let runs = colors.chunk_by(|a, b| a == b).map(|run| {
+        start += run.len();
+        Span { range: start - run.len()..start, color: Some(run[0]), ..Span::default() }
+    });
+    fonts.lay_out(text, &runs.collect::<Vec<_>>(), &font(size), None, Fit::default())
 }
 
 /// The two ends of an arrow's head, next to its tip.
@@ -436,6 +494,23 @@ impl Mark {
         }
     }
 
+    /// A text can have others too.
+    pub fn color(&self) -> Option<u32> {
+        match self {
+            Mark::Pen { color, .. } | Mark::Shape { color, .. } => Some(*color),
+            Mark::Pixels { .. } => None,
+            Mark::Text(t) => Some(t.colors.first().copied().unwrap_or(t.color)),
+        }
+    }
+
+    pub fn paint(&mut self, new: u32) {
+        match self {
+            Mark::Pen { color, .. } | Mark::Shape { color, .. } => *color = new,
+            Mark::Pixels { .. } => {}
+            Mark::Text(t) => t.paint_all(new),
+        }
+    }
+
     pub fn resize(&mut self, size: u32) {
         match self {
             Mark::Pen { width, .. } | Mark::Shape { width, .. } => *width = size,
@@ -506,8 +581,8 @@ impl Mark {
             },
             Mark::Pixels { side, from, to } => p.pixelate(Rect::between(*from, *to), *side as i32),
             Mark::Text(t) => {
-                let color = [16, 8, 0, 24].map(|s| (t.color >> s & 255) as f32 / 255.0);
-                let ink = Ink { x: t.at.0 as f32, y: t.at.1 as f32, color, ..Ink::default() };
+                // All letters have a color of their own.
+                let ink = Ink { x: t.at.0 as f32, y: t.at.1 as f32, ..Ink::default() };
                 let width = p.w as usize;
                 t.laid.draw(&mut p.pixels, width, &ink, &[]);
             }
@@ -667,18 +742,47 @@ mod tests {
     }
 
     #[test]
+    fn coloring() {
+        const RED: u32 = 0xffff_0000;
+        const BLUE: u32 = 0xff00_00ff;
+        let mut t = Text::new(&Fonts::built_in(), 20, WHITE, (0, 0));
+        t.write("añb");
+        // Only the one in the middle, which has two bytes.
+        t.go(Go::Left, false);
+        t.go(Go::Left, true);
+        assert!(t.paint(RED) && t.color() == RED);
+        assert_eq!(t.colors, [WHITE, RED, RED, WHITE]);
+        let red = t.chosen();
+        // What is written next is like what is before it, unless the user wants something else.
+        t.go(Go::Right, false);
+        t.write("1");
+        assert!(!t.paint(BLUE));
+        t.take_back();
+        t.write("2");
+        assert_eq!((t.text(), &t.colors[..]), ("añ2b", &[WHITE, RED, RED, BLUE, WHITE][..]));
+        // Pieces keep their colors, and all of it can have one.
+        t.go(Go::End, false);
+        t.put(&red);
+        t.write("c");
+        assert_eq!((t.text(), &t.colors[5..]), ("añ2bñc", &[RED, RED, WHITE][..]));
+        let mut mark = Mark::Text(t);
+        mark.paint(BLUE);
+        assert!(mark.color() == Some(BLUE) && matches!(&mark, Mark::Text(t) if t.colors == [BLUE; 8]));
+    }
+
+    #[test]
     fn choosing() {
         let mut t = Text::new(&Fonts::built_in(), 20, WHITE, (10, 50));
         t.write("one two\nfä");
-        assert!(t.chosen().is_empty() && t.boxes().is_empty());
+        assert!(t.chosen().text().is_empty() && t.boxes().is_empty());
         t.go(Go::Left, true);
-        assert_eq!(t.chosen(), "ä");
+        assert_eq!(t.chosen().text(), "ä");
         t.write("ed");
         // Over the end of a line, which is chosen as well
         [Go::Home, Go::Left, Go::Left].iter().for_each(|to| t.go(*to, *to != Go::Home));
-        assert_eq!((t.chosen(), t.boxes().len()), ("o\n", 2));
+        assert_eq!((t.chosen().text(), t.boxes().len()), ("o\n", 2));
         t.go(Go::Right, false);
-        assert_eq!((t.chosen(), t.cursor().x), ("", 10));
+        assert_eq!((t.chosen().text(), t.cursor().x), ("", 10));
         t.go(Go::Up, false);
         t.go(Go::RightWord, true);
         t.go(Go::Left, false);
@@ -687,18 +791,18 @@ mod tests {
 
         t.go_to((900, 50), false);
         t.choose_word();
-        assert_eq!(t.chosen(), "two");
+        assert_eq!(t.chosen().text(), "two");
         let all = t.boxes();
         assert!(all.len() == 1 && all[0].x > 10 && all[0].right() - t.cursor().x <= 1, "{all:?}");
         t.take_back();
         t.choose_word();
-        assert_eq!(t.chosen(), " ");
+        assert_eq!(t.chosen().text(), " ");
         t.delete();
         t.go_to((900, 50), true);
         t.choose_all();
-        assert_eq!((t.chosen(), t.boxes().len()), (".one\nfed", 3));
+        assert_eq!((t.chosen().text(), t.boxes().len()), (".one\nfed", 3));
         t.write("");
         t.choose_word();
-        assert!(t.is_empty() && t.chosen().is_empty());
+        assert!(t.is_empty() && t.chosen().text().is_empty());
     }
 }

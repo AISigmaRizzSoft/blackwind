@@ -1,0 +1,137 @@
+# The options right of the area: a color and a size, for what is selected or for what comes next.
+session: ../sessions/screenshot-tools.yaml
+steps:
+  - wait-window: One
+  - wait-window: Two
+  - pause: 1200
+  - key: 99
+  - wait-window: Screenshot
+  - pause: 300
+  - move: [100, 60]
+  - press: left
+  - move: [700, 500]
+  - release: left
+  - move: [72, 234]
+  - click: left
+  - move: [729, 273]
+  - pause: 150
+  - expect-screen: draw
+  # Red, and thicker
+  - move: [729, 185]
+  - click: left
+  - move: [652, 378]
+  - click: left
+  - pause: 150
+  - expect-screen: picker
+  - move: [729, 185]
+  - click: left
+  - move: [729, 313]
+  - press: left
+  - move: [729, 293]
+  - pause: 150
+  - expect-screen: thicker
+  - release: left
+  - move: [130, 100]
+  - press: left
+  - move: [250, 130]
+  - release: left
+  # A text with letters of different colors: hello, with the two in the middle blue, and what is after it yellow
+  - move: [72, 280]
+  - click: left
+  - move: [130, 200]
+  - click: left
+  - key: 35
+  - key: 18
+  - key: 38
+  - key: 38
+  - key: 24
+  - key-down: 42
+  - key: 105
+  - key: 105
+  - key: 105
+  - key-up: 42
+  - move: [729, 185]
+  - click: left
+  - move: [598, 405]
+  - click: left
+  - pause: 150
+  - key: 106
+  - move: [490, 405]
+  - click: left
+  - key: 17
+  - key: 24
+  - move: [729, 185]
+  - click: left
+  - pause: 150
+  - expect-screen: letters
+  # The first letters and those of the next text
+  - key-down: 29
+  - key: 30
+  - key-up: 29
+  - key-down: 29
+  - key: 46
+  - key-up: 29
+  - key: 1
+  - move: [130, 300]
+  - click: left
+  - key-down: 29
+  - key: 47
+  - key-up: 29
+  - pause: 150
+  - expect-screen: pasted
+  - key: 1
+  # A shape with the last color, and then with one from the field
+  - move: [72, 326]
+  - click: left
+  - move: [130, 380]
+  - press: left
+  - move: [300, 460]
+  - release: left
+  - move: [72, 188]
+  - click: left
+  - move: [130, 420]
+  - click: left
+  - move: [729, 185]
+  - click: left
+  - move: [680, 190]
+  - press: left
+  - move: [680, 260]
+  - release: left
+  - move: [600, 300]
+  - press: left
+  - move: [650, 200]
+  - pause: 150
+  - expect-screen: shades
+  - release: left
+  # Esc puts it back, and closes the picker after that.
+  - move: [500, 340]
+  - press: left
+  - move: [490, 350]
+  - key: 1
+  - release: left
+  - pause: 150
+  - expect-screen: back
+  - key: 1
+  - pause: 150
+  - expect-screen: closed
+  # Its thickness is one step, and the colors are others.
+  - move: [729, 273]
+  - press: left
+  - move: [729, 283]
+  - release: left
+  - move: [400, 529]
+  - click: left
+  - pause: 150
+  - expect-screen: sized
+  - key-down: 29
+  - key: 44
+  - key: 44
+  - key-up: 29
+  - pause: 150
+  - expect-screen: undone
+  # Pixels have no color.
+  - move: [72, 372]
+  - click: left
+  - move: [400, 120]
+  - pause: 150
+  - expect-screen: pixels

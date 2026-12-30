@@ -40,6 +40,11 @@ impl Labels {
         self.lines(text, 1, "window { background: rgba(0, 0, 0, 0.8); padding: 4px 10px; border-radius: 8px }")
     }
 
+    /// A size, on something else.
+    pub fn number(&mut self, number: u32) -> &Picture {
+        self.lines(&number.to_string(), 3, "window { background: rgba(0, 0, 0, 0); padding: 0px; font-size: 13px }")
+    }
+
     /// What is under the list of steps.
     pub fn back(&mut self, w: i32, h: i32) -> &Picture {
         let css = "window { background: rgba(42, 39, 54, 0.96); border-radius: 12px }";

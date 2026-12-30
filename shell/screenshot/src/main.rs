@@ -9,6 +9,7 @@
 mod history;
 mod label;
 mod marks;
+mod options;
 mod view;
 
 use bw_app::keyboard::Keyboard;
@@ -21,7 +22,8 @@ use bwbus::{Bus, Call};
 use bwos::{Access, SharedMemory};
 use history::{Deed, Item, Look, Steps};
 use label::{Labels, BUTTON};
-use marks::{Go, Grip, Kind as Figure, Mark, Text};
+use marks::{Go, Grip, Kind as Figure, Mark, Piece, Text};
+use options::{Choice, Hsv, Shown};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, Result};
 use std::path::PathBuf;
@@ -206,7 +208,10 @@ struct Shows {
     buttons: Vec<(Symbol, u32, Rect)>,
     /// The name of a button
     name: Option<(&'static str, Rect)>,
-    cursor: Option<Rect>,
+    /// The color and size of what the tool makes
+    options: Vec<Shown>,
+    /// And its color
+    cursor: Option<(Rect, u32)>,
     /// Chosen text
     chosen: Vec<Rect>,
     history: Vec<Item>,
@@ -218,6 +223,18 @@ struct Writing {
     at: usize,
     /// What it was before, if it isn't new.
     was: Option<Rc<Mark>>,
+}
+
+/// The button went down on something that sets the color or size.
+struct Slide {
+    choice: Choice,
+    /// The place of that
+    at: Rect,
+    /// How far below the middle of the knob the pointer is
+    off: i32,
+    /// How everything was before
+    sizes: Sizes,
+    mark: Option<(usize, Rc<Mark>)>,
 }
 
 /// Where the pointer took a mark, what that was like, and which part of it, if not all
@@ -249,6 +266,9 @@ struct Open {
     moves: Option<Moving>,
     /// The button went down here on the text that is written, and what the pointer goes over is chosen once it moves.
     chooses: Option<((i32, i32), bool)>,
+    /// The color picker is there, with this in it.
+    picks: Option<Hsv>,
+    slides: Option<Slide>,
 }
 
 impl Open {
@@ -291,6 +311,34 @@ impl Open {
     fn target(&self) -> Option<(Rect, bool)> {
         let is_free = self.shot.part.is_none() && self.hold.is_none();
         is_free.then(|| self.shot.target(self.pointer)).flatten()
+    }
+
+    /// The mark that the color and size are for, if they aren't for the next one.
+    fn subject(&self) -> Option<usize> {
+        self.writes.as_ref().map(|w| w.at).or(self.selected).filter(|at| *at < self.shot.marks.len())
+    }
+
+    /// The sizes that it can have. None if the tool makes nothing.
+    fn sizes(&self) -> Option<std::ops::RangeInclusive<u32>> {
+        match self.subject().map(|at| &*self.shot.marks[at]) {
+            Some(Mark::Pen { .. } | Mark::Shape { .. }) => Some(WIDTHS),
+            Some(Mark::Pixels { .. }) => Some(SQUARES),
+            Some(Mark::Text(_)) => Some(LETTERS),
+            None => match self.tool {
+                Button::Draw | Button::Shape => Some(WIDTHS),
+                Button::Text => Some(LETTERS),
+                Button::Pixelate => Some(SQUARES),
+                _ => None,
+            },
+        }
+    }
+
+    /// Whether it has a color.
+    fn has_color(&self) -> bool {
+        match self.subject() {
+            Some(at) => self.shot.marks[at].color().is_some(),
+            None => matches!(self.tool, Button::Draw | Button::Shape | Button::Text),
+        }
     }
 
     /// Undo or redo until this step.
@@ -410,6 +458,7 @@ enum Button {
     History,
     Save,
     Copy,
+    Choice(Choice),
 }
 
 /// From top to bottom.
@@ -420,8 +469,8 @@ const COMMONS: [Button; 5] = [Button::Undo, Button::Redo, Button::History, Butto
 
 impl Button {
     /// With what the shape tool draws.
-    fn look(self, figure: Figure) -> (Symbol, &'static str) {
-        match self {
+    fn look(self, figure: Figure) -> Option<(Symbol, &'static str)> {
+        Some(match self {
             Button::Move => (Symbol::Move, "Select and move"),
             Button::Draw => (Symbol::Pencil, "Draw"),
             Button::Text => (Symbol::Text, "Text"),
@@ -432,7 +481,8 @@ impl Button {
             Button::History => (Symbol::History, "History"),
             Button::Save => (Symbol::Save, "Save"),
             Button::Copy => (Symbol::Clipboard, "Copy"),
-        }
+            Button::Choice(_) => return None,
+        })
     }
 }
 
@@ -440,13 +490,17 @@ impl Button {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pointer {
     Shape(Shape),
-    Ring(u32),
-    Bar(u32),
+    /// With a color
+    Ring(u32, u32),
+    Bar(u32, u32),
     Square(u32),
 }
 
-/// What the tools do, which the wheel and further clicks on them change.
+/// What the tools do, which the options, the wheel and further clicks on them change.
+#[derive(Clone, Copy)]
 struct Sizes {
+    /// The accent color if there is none
+    color: Option<u32>,
     /// Of lines
     width: u32,
     letters: u32,
@@ -477,7 +531,7 @@ struct Tool {
     copied: (u32, Rc<Vec<u8>>),
     outgoing: Outgoing,
     /// The same, if it is a text and nobody has copied something since.
-    ours: Option<String>,
+    ours: Option<Piece>,
     /// What can be pasted: the offer and its format.
     offered: Option<(u32, &'static str)>,
     /// What is being pasted, and when we stop waiting for it.
@@ -602,6 +656,8 @@ impl Tool {
             selected: None,
             moves: None,
             chooses: None,
+            picks: None,
+            slides: None,
         });
         Ok(())
     }
@@ -619,7 +675,8 @@ impl Tool {
     }
 
     /// Where the buttons are: the common controls below the part, the tools left of it. Inside of it if there is no room.
-    fn buttons(shot: &Shot) -> Vec<(Button, Rect)> {
+    fn buttons(open: &Open) -> Vec<(Button, Rect)> {
+        let shot = &open.shot;
         const GAP: i32 = 10;
         let Some(p) = shot.part else { return vec![] };
         // The monitor that has this point of the part.
@@ -653,6 +710,13 @@ impl Tool {
             let by = both.w + GAP;
             buttons[..COMMONS.len()].iter_mut().for_each(|(_, r)| r.x += by);
         }
+        if open.sizes().is_some() {
+            let row = Rect { x: buttons[0].1.x, ..row };
+            let area = on((p.right() - 1, p.y + p.h / 2));
+            let options = options::place(p, area, row, tools, open.has_color(), open.picks.is_some());
+            // The picker can be on others.
+            buttons.splice(..0, options.into_iter().map(|(choice, at)| (Button::Choice(choice), at)));
+        }
         buttons
     }
 
@@ -661,11 +725,25 @@ impl Tool {
         const GAP: i32 = 8;
         let (button, r) = buttons.iter().find(|(_, r)| r.has(open.pointer))?;
         let area = open.shot.monitors.iter().map(|m| m.area).find(|a| a.has(open.pointer))?;
-        let name = button.look(self.sizes.figure).1;
+        let name = match button {
+            _ if open.slides.is_some() => return None,
+            Button::Choice(Choice::Color) if open.picks.is_none() => "Color",
+            Button::Choice(Choice::Size) if open.picks.is_none() => {
+                if open.sizes() == Some(WIDTHS) {
+                    "Thickness"
+                } else {
+                    "Size"
+                }
+            }
+            _ => button.look(self.sizes.figure)?.1,
+        };
         let (w, h) = { (self.labels.name(name).w, self.labels.name(name).h) };
         let (x, y) = if TOOLS.contains(button) {
             let left = r.x - GAP - w;
             (if left >= area.x { left } else { r.right() + GAP }, r.y + (r.h - h) / 2)
+        } else if matches!(button, Button::Choice(_)) {
+            let right = r.right() + GAP;
+            (if right + w <= area.right() { right } else { r.x - GAP - w }, r.y + (r.h - h) / 2)
         } else {
             let below = r.bottom() + GAP;
             (r.x + (r.w - w) / 2, if below + h <= area.bottom() { below } else { r.y - GAP - h })
@@ -673,12 +751,140 @@ impl Tool {
         Some((name, Rect { x: x.clamp(area.x, (area.right() - w).max(area.x)), y, w, h }))
     }
 
+    /// The color of what is selected, or of what the tool makes.
+    fn color(&self, open: &Open) -> u32 {
+        let own = open.subject().and_then(|at| match &*open.shot.marks[at] {
+            Mark::Text(t) if open.writes.is_some() => Some(t.color()),
+            mark => mark.color(),
+        });
+        own.or(self.sizes.color).unwrap_or(self.accent)
+    }
+
+    fn size(&self, open: &Open) -> u32 {
+        match (open.subject(), open.tool) {
+            (Some(at), _) => open.shot.marks[at].size(),
+            (_, Button::Text) => self.sizes.letters,
+            (_, Button::Pixelate) => self.sizes.squares,
+            _ => self.sizes.width,
+        }
+    }
+
+    fn set_color(&mut self, color: u32) {
+        let Some(open) = &mut self.open else { return };
+        let mut is_next = open.subject().is_none();
+        if open.writes.is_some() {
+            open.edit(|t| is_next = !t.paint(color));
+        } else if let Some(at) = open.subject().filter(|at| open.shot.marks[*at].color() != Some(color)) {
+            let mut mark = Mark::clone(&open.shot.marks[at]);
+            mark.paint(color);
+            open.shot.replace(at, Rc::new(mark));
+        }
+        if is_next {
+            // It goes on following the setting then.
+            self.sizes.color = Some(color).filter(|c| *c != self.accent);
+        }
+        open.changed();
+    }
+
+    fn set_size(&mut self, size: u32) {
+        let Some(open) = &mut self.open else { return };
+        if open.writes.is_some() {
+            open.edit(|t| t.resize(size));
+            self.sizes.letters = size;
+        } else if let Some(at) = open.subject() {
+            if open.shot.marks[at].size() != size {
+                let mut mark = Mark::clone(&open.shot.marks[at]);
+                mark.resize(size);
+                open.shot.replace(at, Rc::new(mark));
+            }
+        } else {
+            match open.tool {
+                Button::Draw | Button::Shape => self.sizes.width = size,
+                Button::Text => self.sizes.letters = size,
+                Button::Pixelate => self.sizes.squares = size,
+                _ => {}
+            }
+        }
+        open.changed();
+    }
+
+    /// The button went down on one of the options.
+    fn choose(&mut self, choice: Choice, at: Rect) -> Result<()> {
+        let Some(open) = &self.open else { return Ok(()) };
+        let mark = open.subject().map(|i| (i, open.shot.marks[i].clone()));
+        let (color, size, y) = (self.color(open), self.size(open), open.pointer.1);
+        let knob = open.sizes().filter(|_| choice == Choice::Size).and_then(|s| options::on_knob(at, size, &s, y));
+        let sizes = self.sizes;
+        let Some(open) = &mut self.open else { return Ok(()) };
+        (open.held, open.chooses, open.clicked, open.pressed) = (None, None, None, None);
+        match choice {
+            Choice::Picker => return Ok(()),
+            Choice::Color => {
+                open.picks = if open.picks.is_some() { None } else { Some(Hsv::of(color, None)) };
+                open.changed();
+                return Ok(());
+            }
+            _ => {}
+        }
+        // What is taken by its knob stays until the pointer moves.
+        open.lags = knob.is_none();
+        open.slides = Some(Slide { choice, at, off: knob.unwrap_or(0), sizes, mark });
+        if let Choice::Swatch(i) = choice {
+            self.set_color(options::swatch(i, self.accent));
+        }
+        self.slide();
+        Ok(())
+    }
+
+    /// Set what the pointer is at, if it holds a slider.
+    fn slide(&mut self) {
+        let Some(open) = self.open.as_mut().filter(|o| o.slides.is_some()) else { return };
+        if !std::mem::take(&mut open.lags) {
+            return;
+        }
+        let here = open.pointer;
+        let Some(open) = &self.open else { return };
+        let Some(Slide { choice, at, off, .. }) = open.slides else { return };
+        match (choice, open.sizes()) {
+            (Choice::Size, Some(sizes)) => self.set_size(options::size_at(at, here.1 - off, &sizes)),
+            (Choice::Shades | Choice::Hues, _) => {
+                let hsv = Hsv::of(self.color(open), open.picks).at(choice, at, here);
+                self.set_color(hsv.color());
+                if let Some(open) = &mut self.open {
+                    open.picks = Some(hsv);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The button went up again, or Esc puts all back.
+    fn stop_sliding(&mut self, back: bool) -> Result<()> {
+        self.slide();
+        let Some(open) = &mut self.open else { return Ok(()) };
+        let Some(Slide { choice, sizes, mark, .. }) = open.slides.take() else { return Ok(()) };
+        if back {
+            self.sizes = sizes;
+            if let Some((at, was)) = mark {
+                open.shot.replace(at, was);
+            }
+        } else if let Some((at, was)) = mark {
+            // For a text that is being written, it is part of that step.
+            if open.writes.is_none() && !Rc::ptr_eq(&was, &open.shot.marks[at]) {
+                open.shot.did(if choice == Choice::Size { Deed::Resized } else { Deed::Colored }, at);
+            }
+        }
+        open.changed();
+        self.show_pointer()
+    }
+
     fn draw(&mut self) -> Result<()> {
+        self.slide();
         let Some(mut open) = self.open.take() else { return Ok(()) };
         open.catch_up();
         // They would be in the way while the part changes.
         let is_free = open.hold.is_none() && open.moves.is_none();
-        let buttons = if is_free { Self::buttons(&open.shot) } else { vec![] };
+        let buttons = if is_free { Self::buttons(&open) } else { vec![] };
         open.history = self.history(&open, &buttons);
         let name = self.name(&open, &buttons);
         // Without a part, the one that a click would choose. Only the move tool takes hold of it.
@@ -688,13 +894,21 @@ impl Tool {
             Mark::Text(t) => Some(t),
             _ => None,
         });
+        let (color, size, sizes) = (self.color(&open), self.size(&open), open.sizes().unwrap_or(WIDTHS));
+        let hsv = Hsv::of(color, open.picks);
+        // What is in front is the last to be drawn.
+        let options = buttons.iter().rev().filter_map(|(button, at)| match *button {
+            Button::Choice(choice) => Some(Shown { choice, at: *at, color, hsv, size, sizes: sizes.clone() }),
+            _ => None,
+        });
+        let options = options.collect::<Vec<_>>();
         let (cursor, chosen) = (written.map(Text::cursor), written.map(Text::boxes).unwrap_or_default());
         for (i, (w, m)) in open.windows.iter_mut().zip(&open.shot.monitors).enumerate() {
             if !w.stale {
                 continue;
             }
             let corner = (m.area.x, m.area.y);
-            let buttons = buttons.iter().filter(|(_, at)| m.area.overlap(*at).is_some()).map(|(button, at)| {
+            let buttons = buttons.iter().filter(|(_, at)| m.area.overlap(*at).is_some()).filter_map(|(button, at)| {
                 let color = match button {
                     Button::Undo if !open.shot.steps.can_undo() && open.writes.is_none() => OFF,
                     Button::Redo if !open.shot.steps.can_redo() => OFF,
@@ -702,7 +916,7 @@ impl Tool {
                     _ if *button == open.tool => selected(self.accent),
                     _ => self.accent,
                 };
-                (button.look(self.sizes.figure).0, color, at.from(corner))
+                Some((button.look(self.sizes.figure)?.0, color, at.from(corner)))
             });
             let shows = Shows {
                 // With room for the handles.
@@ -712,7 +926,10 @@ impl Tool {
                 version: m.version,
                 buttons: buttons.collect(),
                 name: name.filter(|(_, at)| m.area.overlap(*at).is_some()).map(|(n, at)| (n, at.from(corner))),
-                cursor: cursor.map(|c| c.from(corner)),
+                options: (options.iter().filter(|o| m.area.overlap(o.at).is_some()))
+                    .map(|o| Shown { at: o.at.from(corner), ..o.clone() })
+                    .collect(),
+                cursor: cursor.map(|c| (c.from(corner), color)),
                 chosen: chosen.iter().map(|r| r.from(corner)).collect(),
                 history: (open.history.iter().filter(|i| m.area.overlap(i.at).is_some()))
                     .map(|i| Item { at: i.at.from(corner), ..i.clone() })
@@ -732,20 +949,27 @@ impl Tool {
                 frame.frame(part, self.accent, handles);
             }
             shows.chosen.iter().for_each(|r| frame.tint(*r));
-            if let Some(cursor) = shows.cursor {
-                frame.fill(cursor, self.accent);
+            if let Some((cursor, color)) = shows.cursor {
+                frame.fill(cursor, color);
+            }
+            for Item { look, at, .. } in &shows.history {
+                match look {
+                    Look::Around(color) => frame.frame(*at, *color, false),
+                    Look::Handle => frame.dot((at.x + at.w / 2, at.y + at.h / 2), 0xffff_ffff),
+                    _ => {}
+                }
             }
             for (symbol, color, at) in &shows.buttons {
                 frame.put(self.labels.button(*symbol, *color), (at.x, at.y));
             }
+            shows.options.iter().for_each(|o| o.draw(&mut frame, &mut self.labels, self.accent));
             for Item { look, at, .. } in &shows.history {
                 match look {
                     Look::Back => frame.put(self.labels.back(at.w, at.h), (at.x, at.y)),
                     Look::Row(symbol, text, state) => {
                         frame.put(self.labels.row(*symbol, text, *state, self.accent, (at.w, at.h)), (at.x, at.y));
                     }
-                    Look::Around(color) => frame.frame(*at, *color, false),
-                    Look::Handle => frame.dot((at.x + at.w / 2, at.y + at.h / 2), 0xffff_ffff),
+                    Look::Around(_) | Look::Handle => {}
                 }
             }
             if let Some((name, at)) = shows.name {
@@ -815,9 +1039,11 @@ impl Tool {
 
     /// Make the pointer look like what a press would do.
     fn show_pointer(&mut self) -> Result<()> {
-        let Some(open) = self.open.take() else { return Ok(()) };
-        let buttons = Self::buttons(&open.shot);
-        let on_text = open.writes_here() && open.hold.is_none();
+        // It stays the same while something else follows it.
+        let Some(open) = self.open.take_if(|o| o.slides.is_none()) else { return Ok(()) };
+        let buttons = Self::buttons(&open);
+        let on_button = buttons.iter().any(|(_, r)| r.has(open.pointer)) || open.on_history().is_some();
+        let on_text = open.writes_here() && open.hold.is_none() && !on_button;
         // The shape of the mark can have turned around on the way.
         let grip = open.moves.as_ref().and_then(|m| m.2).or_else(|| open.grip_at(&buttons));
         let mark = open.selected.and_then(|i| open.shot.marks.get(i));
@@ -825,21 +1051,20 @@ impl Tool {
         let on_edit = open.moves.is_some()
             || open.tool == Button::Move && open.edit_at(&buttons).is_some()
             || self.movable_text(&open, &buttons).is_some();
-        let hold = open.hold.or_else(|| {
-            let on_button = buttons.iter().any(|(_, r)| r.has(open.pointer)) || open.on_history().is_some();
-            (!on_button).then(|| Self::hold_at(&open))
-        });
-        let tool = open.tool;
+        let hold = open.hold.or_else(|| (!on_button).then(|| Self::hold_at(&open)));
+        let (tool, color) = (open.tool, self.color(&open));
+        // Of the text here, or of the next one
+        let letters = if on_text { self.size(&open) } else { self.sizes.letters };
         self.open = Some(open);
         let pointer = match hold {
             _ if edges.is_some_and(|e| e != 0) => Pointer::Shape(Shape::for_edges(edges.unwrap_or(0))),
             _ if edges.is_some() => Pointer::Shape(Shape::Cross),
             _ if on_edit => Pointer::Shape(Shape::Move),
-            _ if on_text => Pointer::Bar(self.sizes.letters),
+            _ if on_text => Pointer::Bar(letters, color),
             Some(Hold::Draw) => match tool {
-                Button::Text => Pointer::Bar(self.sizes.letters),
+                Button::Text => Pointer::Bar(letters, color),
                 Button::Pixelate => Pointer::Square(self.sizes.squares),
-                _ => Pointer::Ring(self.sizes.width),
+                _ => Pointer::Ring(self.sizes.width, color),
             },
             Some(hold) => Pointer::Shape(hold.shape()),
             None => Pointer::Shape(Shape::Arrow),
@@ -847,8 +1072,8 @@ impl Tool {
         if std::mem::replace(&mut self.shape, pointer) != pointer {
             let (picture, middle) = match pointer {
                 Pointer::Shape(shape) => return self.display.pointer(shape),
-                Pointer::Ring(width) => Picture::ring(width, self.accent),
-                Pointer::Bar(height) => Picture::bar(height, self.accent),
+                Pointer::Ring(width, color) => Picture::ring(width, color),
+                Pointer::Bar(height, color) => Picture::bar(height, color),
                 Pointer::Square(side) => Picture::square(side, self.accent),
             };
             self.display.pointer_image(&picture.pixels, (picture.w as u32, picture.h as u32), middle)?;
@@ -859,6 +1084,10 @@ impl Tool {
     /// The pointer moved.
     fn point(&mut self) -> Result<()> {
         let Some(open) = &mut self.open else { return Ok(()) };
+        if open.slides.is_some() {
+            open.lags = true;
+            return Ok(());
+        }
         if open.moves.is_some() {
             open.lags = true;
             return self.show_pointer();
@@ -893,8 +1122,11 @@ impl Tool {
     }
 
     fn press(&mut self, pressed: bool) -> Result<()> {
+        if !pressed && self.open.as_ref().is_some_and(|o| o.slides.is_some()) {
+            return self.stop_sliding(false);
+        }
         let Some(mut open) = self.open.take() else { return Ok(()) };
-        let buttons = Self::buttons(&open.shot);
+        let buttons = Self::buttons(&open);
         if let Some(step) = open.on_history().filter(|_| pressed) {
             if let Some(step) = step {
                 open.go(step);
@@ -903,6 +1135,11 @@ impl Tool {
             return self.show_pointer();
         }
         let on = buttons.iter().find(|(_, r)| r.has(open.pointer)).map(|(b, _)| *b);
+        if let (true, Some(Button::Choice(choice))) = (pressed, on) {
+            let at = buttons.iter().find(|(b, _)| Some(*b) == on).map(|(_, r)| *r);
+            self.open = Some(open);
+            return at.map_or(Ok(()), |at| self.choose(choice, at));
+        }
         if pressed {
             open.pressed = on;
             // Only if the last click was on the same one.
@@ -939,7 +1176,8 @@ impl Tool {
                     _ => open.moves = Some((open.pointer, open.shot.marks[at].clone(), None)),
                 }
             } else if on.is_none() && open.tool == Button::Text {
-                let text = Text::new(&self.labels.fonts, self.sizes.letters, self.accent, open.pointer);
+                let color = self.sizes.color.unwrap_or(self.accent);
+                let text = Text::new(&self.labels.fonts, self.sizes.letters, color, open.pointer);
                 open.selected = None;
                 open.shot.put(Mark::Text(text), false);
                 open.writes = Some(Writing { at: open.shot.marks.len() - 1, was: None });
@@ -956,7 +1194,7 @@ impl Tool {
                     Hold::New(..) => open.shot.part = None,
                     Hold::Draw => {
                         let (from, to) = (open.pointer, open.pointer);
-                        let (width, color) = (self.sizes.width, self.accent);
+                        let (width, color) = (self.sizes.width, self.sizes.color.unwrap_or(self.accent));
                         let mark = match open.tool {
                             Button::Shape => Mark::Shape { kind: self.sizes.figure, width, color, from, to },
                             Button::Pixelate => Mark::Pixels { side: self.sizes.squares, from, to },
@@ -1038,43 +1276,19 @@ impl Tool {
             open.go(open.shot.steps.now().saturating_add_signed(notches as isize));
             return Ok(());
         }
-        if open.moves.is_some() {
+        if open.moves.is_some() || open.slides.is_some() {
             return Ok(());
         }
-        if open.writes.is_some() {
-            let mut size = self.sizes.letters;
-            open.edit(|t| {
-                size = resized(t.size(), notches, LETTERS);
-                t.resize(size);
-            });
-            self.sizes.letters = size;
-            return self.show_pointer();
-        }
-        if let (Button::Move, None, Some(at)) = (open.tool, &open.moves, open.selected) {
-            let mut mark = Mark::clone(&open.shot.marks[at]);
-            let range = match mark {
-                Mark::Pen { .. } | Mark::Shape { .. } => WIDTHS,
-                Mark::Pixels { .. } => SQUARES,
-                Mark::Text(_) => LETTERS,
-            };
-            mark.resize(resized(mark.size(), notches, range));
-            open.shot.replace(at, Rc::new(mark));
+        let Some(sizes) = open.sizes() else { return Ok(()) };
+        let subject = open.subject().filter(|_| open.writes.is_none());
+        let new = resized(self.open.as_ref().map_or(0, |o| self.size(o)), notches, sizes);
+        self.set_size(new);
+        let Some(open) = &mut self.open else { return Ok(()) };
+        if let Some(at) = subject {
             open.shot.did(Deed::Resized, at);
-            open.changed();
-            return Ok(());
-        }
-        let (size, range) = match open.tool {
-            Button::Draw | Button::Shape => (&mut self.sizes.width, WIDTHS),
-            Button::Text => (&mut self.sizes.letters, LETTERS),
-            Button::Pixelate => (&mut self.sizes.squares, SQUARES),
-            _ => return Ok(()),
-        };
-        *size = resized(*size, notches, range);
-        let new = *size;
-        // Also what is being made just now.
-        if open.shot.before.is_some() {
+        } else if open.shot.before.is_some() {
+            // Also what is being made just now.
             open.shot.change(|m| m.resize(new));
-            open.changed();
         }
         self.show_pointer()
     }
@@ -1136,21 +1350,21 @@ impl Tool {
         match letter {
             'a' => open.edit(Text::choose_all),
             'c' | 'x' => {
-                let mut text = String::new();
+                let mut piece = Piece::default();
                 open.edit(|t| {
-                    text = t.chosen().to_string();
-                    if letter == 'x' && !text.is_empty() {
+                    piece = t.chosen();
+                    if letter == 'x' && !piece.text().is_empty() {
                         t.write("");
                     }
                 });
-                if !text.is_empty() {
-                    self.offer(text.clone().into_bytes(), &TEXT)?;
-                    self.ours = Some(text);
+                if !piece.text().is_empty() {
+                    self.offer(piece.text().into(), &TEXT)?;
+                    self.ours = Some(piece);
                 }
             }
             'v' => {
-                if let Some(text) = &self.ours {
-                    open.edit(|t| t.write(text));
+                if let Some(piece) = &self.ours {
+                    open.edit(|t| t.put(piece));
                 } else if let Some((offer, format)) = self.offered {
                     let (text, to) = Incoming::new(MAX_PASTE)?;
                     self.display.paste(offer, format, &to)?;
@@ -1207,6 +1421,17 @@ impl Tool {
                 open.held.take_if(|h| h.0 == code);
             }
             return Ok(());
+        }
+        let escapes = self.keyboard.stroke(code).key == Some(Key::Escape);
+        if self.open.as_ref().is_some_and(|o| o.slides.is_some()) {
+            self.keyboard.update(code, true);
+            return if escapes { self.stop_sliding(true) } else { Ok(()) };
+        }
+        if let Some(open) = self.open.as_mut().filter(|o| escapes && o.picks.is_some() && o.has_color()) {
+            open.picks = None;
+            open.changed();
+            self.keyboard.update(code, true);
+            return self.show_pointer();
         }
         if self.is_ours(window) && self.clip(code)? {
             self.keyboard.update(code, true);
@@ -1445,7 +1670,7 @@ fn start() -> Result<()> {
         open: None,
         shape: Pointer::Shape(Shape::Arrow),
         keyboard: Keyboard::new()?,
-        sizes: Sizes { width: 4, letters: 24, squares: 12, figure: Figure::Rectangle },
+        sizes: Sizes { color: None, width: 4, letters: 24, squares: 12, figure: Figure::Rectangle },
         locks: 0,
         turned: 0,
         saving: BTreeMap::new(),

@@ -464,7 +464,14 @@ The buttons on the left are for changing the picture, also outside of the chosen
 | Shape | Drag from one corner or end to the other. Another click on the button changes from rectangle to ellipse, arrow and line | How thick |
 | Pixelate | Drag over what nobody should see. For a password, use large squares or draw over it: small ones can sometimes be guessed | How large the squares are |
 
-All of it is in your accent color. Esc ends a text or unselects something before it cancels the screenshot.
+![Picking a color](testing/scenarios/screenshot-options-shades.png)
+
+On the right are a color and a slider for the thickness or size. They are for what is selected, or else for what you make next. While you
+write, a color is for the letters that you have chosen, or for the next ones, so every letter of a text can have its own. A click on the
+color opens and closes the color picker. The first of the small colors is your accent color, which everything has until you pick another
+one.
+
+Esc ends a text or unselects something before it cancels the screenshot, and closes the color picker before that.
 
 ![The list of steps](testing/scenarios/screenshot-steps-list.png)
 
@@ -472,7 +479,7 @@ Text that you write can be chosen, copied, cut and pasted as in any text field, 
 text instead, so with Shift only keys choose something.
 
 The buttons below the area are undo, redo, the list of steps, save and copy. In the list, a click on a step goes back or forward to it, the wheel
-goes one by one, and pointing at a step shows what it was about. Moving, resizing and deleting are steps too. Ctrl+Z is undo, and Ctrl+Y or
+goes one by one, and pointing at a step shows what it was about. Moving, resizing, coloring and deleting are steps too. Ctrl+Z is undo, and Ctrl+Y or
 Ctrl+Shift+Z is redo.
 
 The tool doesn't ask for permission, because it is part of BlackWind: the session grants it `screenshot`, which lets a program take pictures,
