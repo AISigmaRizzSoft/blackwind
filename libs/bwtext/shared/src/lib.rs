@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! `libbwtext.so`: the only file that reads fonts. Programs use it through the crate `bwtext`.
 mod draw;
-mod fixed;
+mod fallback;
 mod fonts;
+mod truetype;
 
 use bw_abi::export;
 use fonts::{Fonts, Text};

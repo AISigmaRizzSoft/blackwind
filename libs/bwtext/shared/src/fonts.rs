@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Fonts, and turning text into lines of glyphs.
-use crate::fixed;
+use crate::{fallback, truetype};
 use cosmic_text::{
     fontdb, Attrs, Buffer, Cursor, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping, SwashCache,
     TextDecoration, UnderlineStyle, Weight, Wrap,
@@ -54,10 +54,10 @@ fn some(mut system: FontSystem) -> Fonts {
     let built_in = system.db().is_empty();
     if built_in {
         let mut db = fontdb::Database::new();
-        db.load_font_data(fixed::font());
-        db.set_sans_serif_family(fixed::NAME);
-        db.set_serif_family(fixed::NAME);
-        db.set_monospace_family(fixed::NAME);
+        db.load_font_data(truetype::font());
+        db.set_sans_serif_family(fallback::NAME);
+        db.set_serif_family(fallback::NAME);
+        db.set_monospace_family(fallback::NAME);
         system = with(db);
     }
     Arc::new(Mutex::new(Loaded { system, glyphs: SwashCache::new(), around: HashMap::new(), built_in }))
@@ -100,10 +100,14 @@ impl Loaded {
         }
     }
 
-    /// The size that letters get instead of this one. Pixels are only sharp if they are whole ones.
+    /// The size that letters get instead of this one. Pixels are only sharp if they are whole ones, unless that would
+    /// make letters far too large.
     fn letters(&self) -> impl Fn(f32) -> f32 {
-        let (built_in, own) = (self.built_in, fixed::SIZE);
-        move |size| if built_in { (size / own).round().max(1.0) * own } else { size }
+        let (built_in, own) = (self.built_in, truetype::SIZE);
+        move |size| match (size / own).round() {
+            times if built_in && times > 0.0 => times * own,
+            _ => size,
+        }
     }
 
     /// How far the letters of a font go up and down, for a size of 1.
@@ -330,15 +334,16 @@ mod tests {
     fn there_is_always_a_font() {
         for fonts in [built_in(), in_folder(Path::new("/nonexistent"))] {
             let mut f = lock(&fonts);
+            let (own, wide) = (truetype::SIZE, fallback::WIDTH as f32);
             let names = ["Whatever".to_string(), "monospace".into()];
             for font in [
-                Font { size: 15.0, ..Font::default() },
-                Font { size: 9.0, weight: 700, italic: true, family: names.into(), ..Font::default() },
+                Font { size: own * 1.2, ..Font::default() },
+                Font { size: own * 0.7, weight: 700, italic: true, family: names.into(), ..Font::default() },
             ] {
-                let b = f.lay_out("Őrült írás, Привет", &[], &font, None, Fit::default());
+                let b = f.lay_out("Some letters, 0-9", &[], &font, None, Fit::default());
                 let run = b.layout_runs().next().unwrap();
-                assert!(run.glyphs.iter().all(|g| g.glyph_id != 0 && g.w == 6.0), "{:?}", run.glyphs);
-                assert_eq!((run.line_w, run.line_height), (18.0 * 6.0, 13.0));
+                assert!(run.glyphs.iter().all(|g| g.glyph_id != 0 && g.w == wide), "{:?}", run.glyphs);
+                assert_eq!((run.line_w, run.line_height), (17.0 * wide, truetype::SIZE));
             }
         }
     }

@@ -104,6 +104,8 @@ list of packages for Ubuntu.
 - **Tools:** xclip, wl-clipboard, waycopy and waypaste, Xvfb, `gdbus` and `gsettings`, Python 3 with GTK 3, SDL 2
 - **Sound:** PipeWire with `pipewire-pulse`, WirePlumber, `pw-link`, `parec`, `dbus-daemon`
 
+`libs/bwtext/psf2rust.py`, which changes the font for systems without any, needs Python 3.
+
 `testing/vm/screen.py` needs QEMU for x86-64 with `qemu-img`, Python 3 and the network, and is much faster with `/dev/kvm`.
 
 ## Keeping this up to date

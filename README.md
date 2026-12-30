@@ -120,7 +120,7 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `libs/bw-abi` | Finds and loads our shared libraries, and checks that they fit |
 | `libs/bwbus` | Messages and client for systemb's bus. `shared` in it is the library itself, `libbwbus.so` |
 | `libs/bwwm` | Shared memory protocol between compositor and interface layers: `libbwwm.so`. The other libraries below consist of an interface and `shared` too |
-| `libs/bwtext` | `libbwtext.so`: fonts, laying text out and drawing it, for libknight and the compositor's debug window. It brings a font for systems without any |
+| `libs/bwtext` | `libbwtext.so`: fonts, laying text out and drawing it, for libknight and the compositor's debug window. It brings a font for systems without any, and `psf2rust.py` there makes any PSF2 console font that one |
 | `libs/bw-app` | `libbw_app.so`: connects the engine to a window, the keyboard and the user's settings |
 | `knight/core` | libknight for our own programs. `engine` in it has the widgets, CSS, layout, drawing, input and accessibility, and `shared` makes `libknight.so` of it |
 | `knight/layers/c` | The part of `libknight.so` for toolkits in other languages: plain C functions that check everything |

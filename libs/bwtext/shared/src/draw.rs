@@ -108,11 +108,12 @@ fn blend(p: &mut u32, [r, g, b, a]: [f32; 4], cover: f32) {
 
 #[cfg(test)]
 mod tests {
+    use crate::fallback::{ASCENT, CHARACTERS, HEIGHT, PIXELS, WIDTH};
     use crate::fonts::{built_in, lock, Text};
     use interface::{Fit, Font, Ink, Shape, Span, Underline};
 
     fn text(what: &str, spans: &[Span]) -> Text {
-        let (fonts, font) = (built_in(), Font { size: 13.0, ..Font::default() });
+        let (fonts, font) = (built_in(), Font { size: HEIGHT as f32, ..Font::default() });
         let buffer = lock(&fonts).lay_out(what, spans, &font, None, Fit::default());
         Text::new(buffer, fonts)
     }
@@ -120,18 +121,24 @@ mod tests {
     /// At its own size, the font has exactly the pixels it was made from.
     #[test]
     fn letters_are_sharp() {
-        let mut pixels = vec![0xffffffff_u32; 12 * 13];
-        text("Li", &[]).draw(&mut pixels, 12, &Ink::default(), &[]);
-        let rows = pixels.chunks(12).map(|r| r.iter().map(|p| if *p == 0xff000000 { '#' } else { '.' }).collect());
-        assert!(pixels.iter().all(|p| [0xff000000, 0xffffffff].contains(p)));
-        let rows: Vec<String> = rows.collect();
-        let l = [".", ".", "#", "#", "#", "#", "#", "#", "#", "#", "#####", ".", "."];
-        rows.iter().zip(l).for_each(|(r, l)| assert_eq!(r[..5].trim_end_matches('.'), l.trim_end_matches('.')));
+        let (what, row) = ("Quick fox, LAZY dog: 0123456789", WIDTH.div_ceil(8));
+        let width = what.len() * WIDTH;
+        let mut pixels = vec![0xffffffff_u32; width * HEIGHT];
+        text(what, &[]).draw(&mut pixels, width, &Ink::default(), &[]);
+        for (i, c) in what.chars().enumerate() {
+            let [first, _, glyph] = CHARACTERS.iter().find(|g| (g[0]..=g[1]).contains(&(c as u32))).unwrap();
+            let glyph = &PIXELS[(glyph + c as u32 - first) as usize * row * HEIGHT..][..row * HEIGHT];
+            for (x, y) in (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))) {
+                let set = glyph[y * row + x / 8] << (x % 8) & 0x80 != 0;
+                let want = if set { 0xff000000 } else { 0xffffffff };
+                assert_eq!(pixels[y * width + i * WIDTH + x], want, "{c} at {x}, {y}");
+            }
+        }
         // Not outside of where it may, or of the pixels.
-        let mut pixels = vec![0; 12 * 13];
-        let ink = Ink { x: 1.0, y: -2.0, scale: 2.0, clip: [2.0, 0.0, 4.0, 99.0], ..Ink::default() };
-        text("LLLL", &[]).draw(&mut pixels, 12, &ink, &[]);
-        assert!(pixels.iter().enumerate().all(|(i, p)| *p == 0 || (2..4).contains(&(i % 12))));
+        let mut pixels = vec![0; width * HEIGHT];
+        let ink = Ink { x: 1.0, y: -2.0, scale: 2.0, clip: [2.0, 0.0, 9.0, 999.0], ..Ink::default() };
+        text(what, &[]).draw(&mut pixels, width, &ink, &[]);
+        assert!(pixels.iter().enumerate().all(|(i, p)| *p == 0 || (2..9).contains(&(i % width))));
         assert!(pixels.iter().any(|p| *p != 0));
     }
 
@@ -141,11 +148,10 @@ mod tests {
         let more = Span { range: 1..3, strike: true, background: Some(7), color: Some(9), ..Span::default() };
         let marks = text("abcd", &[low, more]).marks();
         let found: Vec<_> = marks.iter().map(|m| (m.shape, m.x, m.w, m.color)).collect();
-        assert_eq!(
-            found,
-            [(Shape::Area, 6.0, 12.0, Some(7)), (Shape::Line, 0.0, 6.0, None), (Shape::Line, 6.0, 12.0, Some(9))]
-        );
+        let w = WIDTH as f32;
+        let (low, strike) = ((Shape::Line, 0.0, w, None), (Shape::Line, w, 2.0 * w, Some(9)));
+        assert_eq!(found, [(Shape::Area, w, 2.0 * w, Some(7)), low, strike]);
         // Below what hangs down
-        assert!(marks[1].y >= 11.0);
+        assert!(marks[1].y >= ASCENT as f32);
     }
 }

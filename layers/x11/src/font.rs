@@ -18,7 +18,7 @@ pub struct Glyphs(HashMap<u16, [u8; ROWS]>);
 
 impl Glyphs {
     pub fn load() -> Glyphs {
-        let entries = include_bytes!("../../../libs/bwtext/shared/src/fixed.bin").as_chunks::<{ ROWS + 2 }>().0;
+        let entries = include_bytes!("fixed.bin").as_chunks::<{ ROWS + 2 }>().0;
         Glyphs(entries.iter().map(|e| (u16::from_le_bytes([e[0], e[1]]), e[2..].try_into().unwrap())).collect())
     }
 
