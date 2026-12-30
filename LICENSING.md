@@ -51,7 +51,7 @@ Neither does the driver for Wine. What they load, `libknight.so` and `libbw32.so
 `layers/x11/src/fixed.bin` is the 6x13 `fixed` font that X servers have always had, for apps that let the server draw text.
 It is in the public domain. Text falls back to the same font on systems without any, in
 `libs/bwtext/shared/src/fallback.rs`. [`libs/bwtext/psf2rust.py`](libs/bwtext/psf2rust.py) can put another one there,
-which brings its own license.
+which brings its own license. [CREDITS.md](CREDITS.md) says who made the fonts.
 
 ## Fonts for tests
 

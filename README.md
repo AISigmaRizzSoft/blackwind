@@ -539,5 +539,6 @@ input method for Japanese kana, which is there to test input methods with. It ca
 - [Experiment 1](experiments/tasklet-roundtrip/README.md): a working tasklet, with measurements
 - [Experiment 2](experiments/button-impersonation/README.md): one GTK4 and one Qt6 app on a shared engine
 - [Experiment 3](experiments/lazy-window/README.md): a window the compositor draws from its layout
+- [Credits](CREDITS.md): the fonts by others
 - [Licensing](LICENSING.md): MIT, except the LGPL toolkit replacements and Wine driver
 - [`tools/abi_census.py`](tools/abi_census.py): measures how much of GTK4, libadwaita and Qt6 real apps import

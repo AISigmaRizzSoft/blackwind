@@ -7,7 +7,7 @@
 It writes the Rust module libs/bwtext/shared/src/fallback.rs, or another one. The font becomes a part of
 libbwtext.so, so its license has to allow that. LICENSE is its SPDX identifier, such as OFL-1.1.
 
-Afterwards, update the pictures of testing/scenarios/no-fonts.yaml, and LICENSING.md.
+Afterwards, update the pictures of testing/scenarios/no-fonts.yaml, CREDITS.md and LICENSING.md.
 """
 import gzip
 import re
