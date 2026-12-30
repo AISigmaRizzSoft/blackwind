@@ -458,18 +458,19 @@ The buttons on the left are for changing the picture, also outside of the chosen
 
 | Tool | What it does | Scroll wheel |
 |---|---|---|
-| Move | Moves the area and its edges | |
+| Select and move | Moves the area and its edges. Click something that you put on the picture to select it, drag it to move it, and press Delete to remove it. Of shapes, that means their lines | How thick or large the selected one is |
 | Draw | Draws freely | How thick |
 | Text | Click where to write. Enter begins another line, and Esc or a click elsewhere ends the text | How large |
 | Shape | Drag from one corner or end to the other. Another click on the button changes from rectangle to ellipse, arrow and line | How thick |
 | Pixelate | Drag over what nobody should see. For a password, use large squares or draw over it: small ones can sometimes be guessed | How large the squares are |
 
-All of it is in your accent color. Ctrl+Z takes the last thing back, and Ctrl+Y or Ctrl+Shift+Z brings it
-again.
+All of it is in your accent color. Esc ends a text or unselects something before it cancels the screenshot.
 
-F1 to F5 are an experiment, and one of them will stay: different ways to show the history, all in or at the row below the area. F1 has only
-buttons for undo and redo, F2 a list of the steps, F3 a timeline to drag along, F4 small pictures of the steps, and F5 a list of what is on the
-picture, to hide any of it. The wheel goes through the steps while the pointer is there. The same key again shows none of it.
+![The list of steps](testing/scenarios/screenshot-steps-list.png)
+
+The buttons below the area are undo, redo, the list of steps, save and copy. In the list, a click on a step goes back or forward to it, the wheel
+goes one by one, and pointing at a step shows what it was about. Moving, resizing and deleting are steps too. Ctrl+Z is undo, and Ctrl+Y or
+Ctrl+Shift+Z is redo.
 
 The tool doesn't ask for permission, because it is part of BlackWind: the session grants it `screenshot`, which lets a program take pictures,
 know where windows are, and cover the screen, and nothing more. A window is chosen as it is on the screen, with what covers it.

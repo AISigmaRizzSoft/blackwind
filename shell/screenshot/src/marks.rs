@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! What the user puts on a picture. Positions are on the picture.
 use crate::view::{Picture, Rect};
-use bw_app::symbols::Symbol;
 use bwtext::{Fit, Font, Fonts, Ink};
+use std::rc::Rc;
 
 type Point = (i32, i32);
 
@@ -23,17 +23,9 @@ impl Kind {
             Kind::Line => Kind::Rectangle,
         }
     }
-
-    pub fn look(self) -> (Symbol, &'static str) {
-        match self {
-            Kind::Rectangle => (Symbol::Rectangle, "Rectangle"),
-            Kind::Ellipse => (Symbol::Ellipse, "Ellipse"),
-            Kind::Arrow => (Symbol::Arrow, "Arrow"),
-            Kind::Line => (Symbol::Line, "Line"),
-        }
-    }
 }
 
+#[derive(Clone)]
 pub enum Mark {
     /// What the pen drew in one go
     Pen {
@@ -57,6 +49,7 @@ pub enum Mark {
     Text(Text),
 }
 
+#[derive(Clone)]
 pub struct Text {
     fonts: Fonts,
     text: String,
@@ -132,7 +125,107 @@ fn head((ax, ay): Point, (bx, by): Point, width: u32) -> [Point; 2] {
     })
 }
 
+/// How far this is from the line between two points.
+fn away((x, y): Point, (ax, ay): Point, (bx, by): Point) -> f32 {
+    let (dx, dy) = ((bx - ax) as f32, (by - ay) as f32);
+    let (px, py) = ((x - ax) as f32, (y - ay) as f32);
+    let along = ((px * dx + py * dy) / (dx * dx + dy * dy).max(1.0)).clamp(0.0, 1.0);
+    (px - along * dx).hypot(py - along * dy)
+}
+
+/// Make this part of a picture new after marks changed there. Returns what is new, which can be more of it.
+pub fn put_again(p: &mut Picture, clean: &Picture, marks: &[Rc<Mark>], part: Rect) -> Rect {
+    // All that lies on each other there has to be put on it again in the same order.
+    let mut all = part;
+    loop {
+        let more = marks.iter().map(|m| m.reach()).filter(|r| r.overlap(all).is_some()).fold(all, |a, r| a.with(r));
+        if more == all {
+            break;
+        }
+        all = more;
+    }
+    p.show(clean, all, (0, 0));
+    marks.iter().filter(|m| m.reach().overlap(all).is_some()).for_each(|m| m.put_on(p));
+    all
+}
+
 impl Mark {
+    /// Is this on it? Only on the line of shapes, as there is something else inside.
+    pub fn has(&self, at: Point) -> bool {
+        const REACH: f32 = 6.0;
+        let near = |width: u32, points: &[Point]| {
+            points.windows(2).any(|p| away(at, p[0], p[1]) <= width as f32 / 2.0 + REACH)
+        };
+        match self {
+            Mark::Pen { width, points, .. } => near(*width, points),
+            Mark::Shape { kind, width, from, to, .. } => match kind {
+                Kind::Line | Kind::Arrow => near(*width, &[*from, *to]),
+                Kind::Rectangle => near(*width, &[*from, (to.0, from.1), *to, (from.0, to.1), *from]),
+                Kind::Ellipse => {
+                    // Enough points of it for any size.
+                    let middle = ((from.0 + to.0) as f32 / 2.0, (from.1 + to.1) as f32 / 2.0);
+                    let (a, b) = ((from.0 - to.0) as f32 / 2.0, (from.1 - to.1) as f32 / 2.0);
+                    let point = |i: i32| {
+                        let (sin, cos) = (i as f32 / 64.0 * std::f32::consts::TAU).sin_cos();
+                        ((middle.0 + a * cos).round() as i32, (middle.1 + b * sin).round() as i32)
+                    };
+                    near(*width, &(0..=64).map(point).collect::<Vec<_>>())
+                }
+            },
+            Mark::Pixels { .. } | Mark::Text(_) => self.outline().has(at),
+        }
+    }
+
+    /// The same, this far away.
+    pub fn moved(&self, (dx, dy): Point) -> Mark {
+        let by = |p: &mut Point| *p = (p.0 + dx, p.1 + dy);
+        let mut new = self.clone();
+        match &mut new {
+            Mark::Pen { points, .. } => points.iter_mut().for_each(by),
+            Mark::Shape { from, to, .. } | Mark::Pixels { from, to, .. } => [from, to].into_iter().for_each(by),
+            Mark::Text(t) => by(&mut t.at),
+        }
+        new
+    }
+
+    /// How thick its lines are, or how large its letters or squares.
+    pub fn size(&self) -> u32 {
+        match self {
+            Mark::Pen { width, .. } | Mark::Shape { width, .. } => *width,
+            Mark::Pixels { side, .. } => *side,
+            Mark::Text(t) => t.size as u32,
+        }
+    }
+
+    pub fn resize(&mut self, size: u32) {
+        match self {
+            Mark::Pen { width, .. } | Mark::Shape { width, .. } => *width = size,
+            Mark::Pixels { side, .. } => *side = size,
+            Mark::Text(t) => t.resize(size),
+        }
+    }
+
+    /// What to show around it.
+    pub fn outline(&self) -> Rect {
+        match self {
+            Mark::Shape { width, from, to, .. } => Rect::between(*from, *to).grown(*width as i32 / 2 + 4),
+            Mark::Text(t) => {
+                let (w, h) = t.laid.size();
+                Rect { x: t.at.0, y: t.at.1, w: w.ceil() as i32, h: h.ceil() as i32 }.grown(3)
+            }
+            _ => self.bounds(),
+        }
+    }
+
+    /// All that it may change or depends on.
+    fn reach(&self) -> Rect {
+        match self {
+            // It is about all of the squares that it cuts.
+            Mark::Pixels { side, .. } => self.bounds().grown(*side as i32),
+            _ => self.bounds(),
+        }
+    }
+
     /// All that it may change.
     pub fn bounds(&self) -> Rect {
         match self {
@@ -213,6 +306,57 @@ mod tests {
             let places: Vec<_> = changed.map(|(i, _)| (i as i32 % w, i as i32 / w)).collect();
             assert!(places.len() > 20 && places.iter().all(|at| bounds.has(*at)), "mark {i}: {}", places.len());
         }
+    }
+
+    /// It has to look as if all were put on the picture from the start.
+    #[test]
+    fn changing_a_mark_under_others() {
+        let mut clean = Picture::empty(200, 160);
+        clean
+            .pixels
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, p)| *p = 0xff00_0000 | (i as u32).wrapping_mul(0x9e37_79b9) >> 8);
+        let shape = |kind, from, to| Mark::Shape { kind, width: 5, color: WHITE, from, to };
+        let mut marks = [
+            shape(Kind::Ellipse, (20, 20), (90, 80)),
+            Mark::Pixels { side: 12, from: (60, 30), to: (121, 71) },
+            shape(Kind::Line, (110, 60), (150, 90)),
+            shape(Kind::Rectangle, (170, 130), (190, 150)),
+            Mark::Pixels { side: 9, from: (140, 80), to: (160, 100) },
+        ]
+        .map(Rc::new)
+        .to_vec();
+        let all = |marks: &[Rc<Mark>]| {
+            let mut p = clean.clone();
+            marks.iter().for_each(|m| m.put_on(&mut p));
+            p.pixels
+        };
+        let mut p = clean.clone();
+        put_again(&mut p, &clean, &marks, clean.whole());
+        assert!(p.pixels == all(&marks));
+        for i in 0..marks.len() {
+            let old = marks[i].bounds();
+            marks[i] = Rc::new(marks[i].moved((-7, 11)));
+            let part = old.with(marks[i].bounds());
+            put_again(&mut p, &clean, &marks, part);
+            assert!(p.pixels == all(&marks), "mark {i}");
+        }
+        let old = marks.remove(1);
+        put_again(&mut p, &clean, &marks, old.bounds());
+        assert!(p.pixels == all(&marks));
+    }
+
+    #[test]
+    fn pointing_at_marks() {
+        let shape = |kind| Mark::Shape { kind, width: 4, color: WHITE, from: (20, 20), to: (120, 80) };
+        for kind in [Kind::Rectangle, Kind::Ellipse] {
+            assert!(shape(kind).has((70, 20)) && shape(kind).has((121, 50)) && !shape(kind).has((70, 50)));
+        }
+        assert!(shape(Kind::Rectangle).has((20, 20)) && !shape(Kind::Ellipse).has((20, 20)));
+        assert!(shape(Kind::Line).has((70, 52)) && !shape(Kind::Line).has((20, 80)));
+        assert!(Mark::Pixels { side: 8, from: (20, 20), to: (120, 80) }.has((70, 50)));
+        assert!(shape(Kind::Line).moved((100, 0)).has((170, 52)));
     }
 
     #[test]

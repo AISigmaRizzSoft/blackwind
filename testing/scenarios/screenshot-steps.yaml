@@ -1,0 +1,101 @@
+# What is on a screenshot can be selected, moved, resized and deleted, and the list of steps goes back and forth.
+session: ../sessions/screenshot-tools.yaml
+steps:
+  - wait-window: One
+  - wait-window: Two
+  - pause: 1200
+  - key: 99
+  - wait-window: Screenshot
+  - pause: 300
+  - move: [200, 120]
+  - press: left
+  - move: [700, 430]
+  - release: left
+  - move: [172, 318]
+  - click: left
+  - move: [230, 140]
+  - press: left
+  - move: [320, 200]
+  - release: left
+  - move: [172, 318]
+  - click: left
+  - move: [350, 140]
+  - press: left
+  - move: [440, 200]
+  - release: left
+  - move: [172, 318]
+  - click: left
+  - move: [400, 170]
+  - press: left
+  - move: [560, 140]
+  - release: left
+  - move: [172, 364]
+  - click: left
+  - move: [390, 310]
+  - press: left
+  - move: [570, 360]
+  - release: left
+  - move: [172, 272]
+  - click: left
+  - move: [240, 380]
+  - click: left
+  - key: 35
+  - key: 23
+  - key: 1
+  # The ellipse, which is under the arrow. Pointing at it shows what a click would select.
+  - move: [172, 180]
+  - click: left
+  - move: [351, 170]
+  - expect-screen: hovered
+  - press: left
+  - move: [381, 220]
+  - expect-screen: moving
+  - release: left
+  # Several notches are one step.
+  - scroll: [0, -2]
+  - scroll: [0, -2]
+  - move: [480, 335]
+  - click: left
+  - key: 111
+  - move: [640, 250]
+  - expect-screen: changed
+  # The list
+  - move: [450, 459]
+  - click: left
+  - pause: 200
+  - move: [640, 250]
+  - expect-screen: list
+  # Before the ellipse moved. The list says where it was after a step.
+  - move: [450, 299]
+  - click: left
+  - pause: 200
+  - expect-screen: back
+  # Something else than before: what was undone is gone. A click in the middle of the rectangle isn't on it.
+  - move: [450, 459]
+  - click: left
+  - move: [230, 170]
+  - press: left
+  - move: [260, 180]
+  - release: left
+  - key: 1
+  - move: [275, 180]
+  - pause: 100
+  - move: [450, 459]
+  - click: left
+  - pause: 200
+  - move: [640, 250]
+  - expect-screen: other
+  # Esc while something moves puts it back, and it isn't a step.
+  - move: [260, 180]
+  - press: left
+  - move: [600, 200]
+  - key: 1
+  - release: left
+  - expect-screen: kept
+  - key-down: 29
+  - key: 44
+  - key-up: 29
+  - expect-screen: undone
+  - key: 1
+  - pause: 500
+  - wait-no-window: Screenshot

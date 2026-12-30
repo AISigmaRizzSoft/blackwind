@@ -13,8 +13,7 @@ The design is in [design/screenshot-tool.png](design/screenshot-tool.png).
 - [ ] "Magic" operations such as window isolation, above the selection (to be designed)
 - [x] Window selector
 - [x] Icons for the tools and for Save and Copy
-- [ ] Undo, redo and history: choose one of the five experiments (F1 to F5), and remove the others with `history.rs`'s
-      switcher
+- [x] Undo, redo and a list of the steps. The move tool also selects, moves, resizes and deletes what is on the picture
 - [ ] Use the same interface for the portal's question to Linux apps
 
 ## Flexible widgets
