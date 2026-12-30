@@ -20,10 +20,11 @@ pub const TAGS: [(&str, &str); 9] = [
 const OTHER: &str = "apps";
 
 /// The sections that this program has in its code, with their titles
-pub const UNITS: [(&str, &str); 16] = [
+pub const UNITS: [(&str, &str); 17] = [
     ("accent", "Custom accent"),
     ("app-list", "App list"),
     ("desktop", "Desktop"),
+    ("layouts", "Layouts"),
     ("lock", "Lock screen"),
     ("lock-keys", "After logging in"),
     ("lock-widgets", "On the lock screen"),
@@ -33,7 +34,7 @@ pub const UNITS: [(&str, &str); 16] = [
     ("permissions", "Permissions"),
     ("shortcuts", "Shortcuts"),
     ("style", "Style"),
-    ("themes", "Themes"),
+    ("themes", "Global theme"),
     ("typing", "Typing"),
     ("wallpaper", "Wallpaper"),
     ("windows", "Window behavior"),

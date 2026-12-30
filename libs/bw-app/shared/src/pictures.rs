@@ -87,7 +87,7 @@ fn work(todo: Receiver<Job>, tell: Sender<Done>, wake: Pipe) {
             }
         };
         let done = match job {
-            Job::Find => Done::Found(find(bwos::picture_folders())),
+            Job::Find => Done::Found(find(bwos::wallpaper_folders())),
             Job::Read(path, size) => {
                 let (file, most) = match path.starts_with('/') {
                     true => (path.clone(), MAX_SIDE),

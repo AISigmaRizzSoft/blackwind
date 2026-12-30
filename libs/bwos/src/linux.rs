@@ -692,12 +692,17 @@ fn own_folder(purpose: &str, home: &Path) -> Option<PathBuf> {
 /// Where the user keeps pictures, and where the system has some for the desktop.
 /// Not all of them have to exist.
 pub fn picture_folders() -> Vec<PathBuf> {
+    let own = own_folder("Pictures", &home_folder().unwrap_or_default());
+    own.into_iter().chain(wallpaper_folders()).filter(|f| f.is_absolute()).collect()
+}
+
+/// Where the system has pictures for the desktop. Not all of them have to exist.
+pub fn wallpaper_folders() -> Vec<PathBuf> {
     let home = home_folder().unwrap_or_default();
-    let own = own_folder("Pictures", &home);
     let data = variable("XDG_DATA_HOME").map_or(home.join(".local/share"), PathBuf::from);
     let system = variable("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into());
-    let system = std::iter::once(data).chain(std::env::split_paths(&system)).map(|d| d.join("backgrounds"));
-    own.into_iter().chain(system).filter(|f| f.is_absolute()).collect()
+    let all = std::iter::once(data).chain(std::env::split_paths(&system)).map(|d| d.join("backgrounds"));
+    all.filter(|f| f.is_absolute()).collect()
 }
 
 /// The folders that users keep their files in, as far as they exist. Home comes first.

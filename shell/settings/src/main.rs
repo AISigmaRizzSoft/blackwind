@@ -61,13 +61,17 @@ const CSS: &str = "
 .monitor.chosen { outline: 2px solid @accent }
 .monitor.off { opacity: 0.45 }
 .place { min-width: 4px; border-radius: 2px; background: @accent }
-.pictures { padding: 12px 0 }
+.origin { padding: 6px 2px 0; min-height: 32px }
+.pictures { padding: 3px 0 9px }
 .pictures.many { min-height: 169px }
-.pictures button { padding: 0; min-width: 142px; min-height: 80px; border-radius: 8px }
-.pictures button.chosen { outline: 3px solid @accent }
+.looks { padding: 12px 0 }
+.looks > box > box { min-width: 142px; max-width: 142px }
+.pictures button, .looks button { padding: 0; min-width: 142px; min-height: 80px; border-radius: 8px }
+.pictures button.chosen, .looks button.chosen { outline: 3px solid @accent }
 .pictures button .short { margin: 0 8px }
-#lock-map {
-    border-radius: 6px; outline: 1px solid alpha(@window_fg, 0.2);
+#lock-map { border-radius: 6px; outline: 1px solid alpha(@window_fg, 0.2) }
+.plus { font-size: 26px }
+#lock-map, .looks .plain {
     background: linear-gradient(160deg, mix(@window_bg, @accent, 0.34), @window_bg 60%, mix(@window_bg, black, 0.16));
 }
 .tile { padding: 0; border-radius: 6px; background: @control; outline: 1px solid alpha(@window_fg, 0.2) }
@@ -415,7 +419,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     }
     line(ui, desktop, "Icons", "", choices);
 
-    let theme = unit(ui, &pages, "themes");
+    let theme = unit(ui, &pages, "layouts");
     let list = ui.column(6.0);
     ui.set_class(list, "themes", true);
     ui.add(theme, list);
@@ -427,7 +431,8 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     ui.add(saving, save);
     line(ui, theme, "Save the current look", "Colors, panels, wallpaper and style sheet", saving);
     ui.set_label(name, "Name of the theme");
-    let packs = packs::Card::new(ui, theme);
+    let packs = unit(ui, &pages, "themes");
+    let packs = packs::Card::new(ui, packs);
 
     let permissions = permissions::Card::new(ui, pages.holder("permissions"));
 
@@ -625,7 +630,9 @@ fn run() -> std::io::Result<()> {
     w.wallpaper.show(app.ui(), &settings.wallpaper);
     picker_css(app.ui(), &w, &settings);
     w.wallpaper.list(&mut app)?;
+    app.session.find_pictures()?;
     w.packs.list(app.ui());
+    w.packs.show(&mut app, &settings.wallpaper)?;
     loop {
         let (mut picture, mut recorded) = (None, None);
         let news = match w.packs.is_busy() {
@@ -643,6 +650,10 @@ fn run() -> std::io::Result<()> {
                 let Some(result) = w.wallpaper.arrived(app.ui(), path, image) else { continue };
                 picture = Some(result);
                 Action::Clicked(app.ui().root())
+            }
+            News::Pictures(paths) => {
+                w.wallpaper.found(&mut app, paths)?;
+                continue;
             }
             News::Call(call) => {
                 if call.member == "show" {
@@ -717,6 +728,7 @@ fn run() -> std::io::Result<()> {
                     }
                     w.wallpaper.show(app.ui(), &s.wallpaper);
                     w.wallpaper.list(&mut app)?;
+                    w.packs.show(&mut app, &s.wallpaper)?;
                     // The page may have become longer.
                     w.packs.reveal(&mut app);
                     if let Action::Toggled(id, _) = action {
@@ -854,6 +866,9 @@ fn run() -> std::io::Result<()> {
             }
             show(app.ui(), &w, &s);
             w.wallpaper.show(app.ui(), &s.wallpaper);
+            if s.wallpaper != old.wallpaper {
+                w.packs.show(&mut app, &s.wallpaper)?;
+            }
             app.session.apply(s)?;
             let applied = app.session.settings().clone();
             picker_css(app.ui(), &w, &applied);

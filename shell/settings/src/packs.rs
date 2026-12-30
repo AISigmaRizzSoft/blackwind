@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
-//! Themes in the Cliché format: installing, using and removing them.
+//! Global themes to choose from, and installing and removing any in the Cliché format.
 use crate::{line, wallpaper::FILES};
-use bw_app::{map, Action, Align, App, Id, Image, Ui, Value};
+use bw_app::{map, Action, Align, App, Id, Image, Press, Ui, Value};
 use cliche::{Checked, Pack, Theme, GLOBAL, WALLPAPERS};
+use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 /// Of the image that stands for a theme, in pixels
 const SIZE: (u32, u32) = (142, 80);
+const COLUMNS: usize = 3;
 /// Other pages ask for files too, with smaller numbers.
 const FIRST_QUESTION: i64 = 1 << 32;
 
@@ -34,7 +36,6 @@ enum Asked {
 /// One that is installed, with its buttons
 struct Row {
     id: String,
-    choose: Option<Id>,
     /// Shows its parts.
     change: Option<Id>,
     remove: Id,
@@ -49,7 +50,27 @@ pub struct Change {
     pub themes: bool,
 }
 
+/// A global theme to choose
+#[derive(Clone, PartialEq)]
+enum Choice {
+    /// Parts of different ones, or something that isn't from a theme. It is there while it is in use.
+    Custom,
+    /// BlackWind without any
+    BlackWind,
+    /// One that is installed, by its id
+    Theme(String),
+}
+
 pub struct Card {
+    /// Holds the global themes.
+    grid: Id,
+    choices: Vec<(Id, Choice)>,
+    /// Their images' places and paths, and those that were read
+    images: Vec<(Id, String)>,
+    read: BTreeMap<String, Image>,
+    /// The wallpaper in use, as the settings call it
+    wallpaper: String,
+    /// The last tile, which installs a file
     file: Id,
     folder: Id,
     /// Holds the question.
@@ -96,12 +117,9 @@ fn about(theme: &Theme) -> String {
 
 impl Card {
     pub fn new(ui: &mut Ui, card: Id) -> Card {
-        let from = ui.row(6.0);
-        ui.set_align(from, Align::End, Align::Center);
-        let [file, folder] = ["File…", "Folder…"].map(|n| ui.button(n));
-        ui.add(from, file);
-        ui.add(from, folder);
-        line(ui, card, "Install a theme", "Cliché format, as ZIP, TAR or folder", from);
+        let grid = ui.column(9.0);
+        ui.set_class(grid, "looks", true);
+        ui.add(card, grid);
         let question = ui.column(9.0);
         ui.set_class(question, "question", true);
         ui.set_visible(question, false);
@@ -109,10 +127,18 @@ impl Card {
         let list = ui.column(0.0);
         ui.set_class(list, "rules", true);
         ui.add(card, list);
+        let folder = ui.button("Folder…");
+        ui.set_align(folder, Align::End, Align::Center);
+        line(ui, card, "Install from a folder", "For themes that aren't in a ZIP or TAR file", folder);
         // Never clicked before there is a question
         let none = question;
         Card {
-            file,
+            grid,
+            choices: vec![],
+            images: vec![],
+            read: BTreeMap::new(),
+            wallpaper: String::new(),
+            file: none,
             folder,
             question,
             yes: none,
@@ -128,8 +154,82 @@ impl Card {
         }
     }
 
+    /// The global theme that all parts in use are from. So far, wallpapers are the only kind that can be used.
+    fn current(&self, packs: &[Pack]) -> Choice {
+        let id = self.wallpaper.split('/').next().unwrap_or_default();
+        match packs.iter().any(|p| p.theme.id == id && p.theme.kind == GLOBAL) {
+            _ if self.wallpaper.is_empty() => Choice::BlackWind,
+            true => Choice::Theme(id.into()),
+            false => Choice::Custom,
+        }
+    }
+
+    /// Show the global themes with the one that goes with this wallpaper.
+    pub fn show(&mut self, app: &mut App, wallpaper: &str) -> Result<()> {
+        self.wallpaper = wallpaper.into();
+        let packs = cliche::installed();
+        let current = self.current(&packs);
+        let mut all = vec![];
+        if current == Choice::Custom {
+            all.push((Choice::Custom, "Custom".to_string(), wallpaper.to_string()));
+        }
+        all.push((Choice::BlackWind, "BlackWind".into(), String::new()));
+        for Pack { theme, .. } in packs {
+            if theme.kind == GLOBAL && theme.problem.is_empty() {
+                all.push((Choice::Theme(theme.id), theme.name, theme.thumbnail));
+            }
+        }
+        let ui = app.ui();
+        ui.clear(self.grid);
+        self.choices.clear();
+        self.images.clear();
+        let mut tiles = vec![];
+        for (choice, name, image) in all {
+            let button = ui.empty_button(Press::Click);
+            ui.set_label(button, &name);
+            ui.set_class(button, "chosen", choice == current);
+            // Until there is an image
+            ui.set_class(button, "plain", true);
+            if let Some(read) = self.read.get(&image) {
+                ui.set_backdrop(button, Some(read.clone()));
+            }
+            self.choices.push((button, choice));
+            if !image.is_empty() {
+                self.images.push((button, image));
+            }
+            tiles.push((button, name));
+        }
+        self.file = ui.empty_button(Press::Click);
+        ui.set_label(self.file, "Install a theme");
+        ui.set_enabled(self.file, self.checking.is_none());
+        let plus = ui.text("+");
+        ui.set_class(plus, "plus", true);
+        ui.set_expand(plus, true, true);
+        ui.set_align(plus, Align::Center, Align::Center);
+        ui.add(self.file, plus);
+        tiles.push((self.file, "Install…".into()));
+        for some in tiles.chunks(COLUMNS) {
+            let row = ui.row(9.0);
+            for (button, name) in some {
+                let tile = ui.column(6.0);
+                let name = ui.short_text(name);
+                ui.set_align(name, Align::Center, Align::Center);
+                ui.add(tile, *button);
+                ui.add(tile, name);
+                ui.add(row, tile);
+            }
+            ui.add(self.grid, row);
+        }
+        for (_, path) in self.images.iter().filter(|i| !self.read.contains_key(&i.1)) {
+            app.session.read_picture(path, SIZE.0, SIZE.1)?;
+        }
+        Ok(())
+    }
+
     /// Show what is installed.
     pub fn list(&mut self, ui: &mut Ui) {
+        // An update may have changed them.
+        self.read.clear();
         ui.clear(self.list);
         self.rows.clear();
         self.parts.clear();
@@ -137,13 +237,6 @@ impl Card {
             let buttons = ui.row(6.0);
             ui.set_align(buttons, Align::End, Align::Center);
             let is_fine = theme.problem.is_empty();
-            // Others have nothing to use as a whole.
-            let choose = (is_fine && theme.kind == GLOBAL).then(|| {
-                let b = ui.button("Use…");
-                ui.set_label(b, &format!("Use {}", theme.name));
-                ui.add(buttons, b);
-                b
-            });
             let is_open = self.unfolded.as_ref() == Some(&theme.id);
             let change = (!parts.is_empty()).then(|| {
                 let says = if is_open { "Close" } else { "Change" };
@@ -158,7 +251,7 @@ impl Card {
             let says = if is_fine { about(&theme) } else { format!("Can't be used: {}", theme.problem) };
             line(ui, self.list, &theme.name, &says, buttons);
             ui.set_label(buttons, "");
-            self.rows.push(Row { id: theme.id, choose, change, remove });
+            self.rows.push(Row { id: theme.id, change, remove });
             if !is_open {
                 continue;
             }
@@ -396,7 +489,13 @@ impl Card {
     }
 
     /// An image was read. It may be for someone else.
-    pub fn arrived(&self, ui: &mut Ui, path: &str, image: &Option<Image>) {
+    pub fn arrived(&mut self, ui: &mut Ui, path: &str, image: &Option<Image>) {
+        for (button, _) in self.images.iter().filter(|i| i.1 == path) {
+            ui.set_backdrop(*button, image.clone());
+            if let Some(image) = image {
+                self.read.insert(path.into(), image.clone());
+            }
+        }
         if let Some((id, _)) = self.image.as_ref().filter(|i| i.1 == path) {
             ui.set_backdrop(*id, image.clone());
             ui.set_visible(*id, image.is_some());
@@ -439,11 +538,17 @@ impl Card {
             ui.focus(self.rows.iter().find(|r| r.id == theme).and_then(|r| r.change));
             return Ok(nothing(Ok(())));
         }
-        let Some(row) = self.rows.iter().find(|r| r.remove == id || r.choose == Some(id)) else { return Ok(None) };
-        let (theme, removes) = (row.id.clone(), row.remove == id);
-        if !removes {
-            return self.ask_use(app, &theme).map(nothing);
+        if let Some((_, choice)) = self.choices.iter().find(|c| c.0 == id) {
+            return match choice.clone() {
+                Choice::Theme(theme) => self.ask_use(app, &theme).map(nothing),
+                Choice::Custom => Ok(nothing(Ok(()))),
+                Choice::BlackWind => {
+                    self.close(app.ui());
+                    Ok(Some(Ok(Change { wallpaper: Some(String::new()), ..Default::default() })))
+                }
+            };
         }
+        let Some(theme) = self.rows.iter().find(|r| r.remove == id).map(|r| r.id.clone()) else { return Ok(None) };
         self.close(app.ui());
         let gone = cliche::remove(&theme).map_err(|e| format!("Can't remove it: {e}"));
         self.list(app.ui());

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! The picture behind everything, chosen from the user's saved picks and installed themes.
+//! The picture behind everything, chosen from the user's saved picks, installed themes and the system's. They are
+//! grouped by where they are from.
 use crate::{card, line};
 use bw_app::{map, Action, Align, App, Id, Image, Press, Ui, Value};
-use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 
@@ -14,18 +14,100 @@ const PER_PAGE: usize = 2 * COLUMNS;
 pub const FILES: &str = "files";
 const MAX_RECENT: usize = 24;
 
-pub struct Card {
+const OWN: &str = "Your pictures";
+const INSTALLED: &str = "Installed";
+const SYSTEM: &str = "System";
+
+/// Something to choose
+struct Picture {
+    /// What the settings call it
+    path: String,
+    name: String,
+}
+
+impl Picture {
+    fn file(path: &str) -> Picture {
+        Picture { path: path.into(), name: path.rsplit('/').next().unwrap_or(path).into() }
+    }
+}
+
+/// Those with the same origin
+struct Group {
+    title: String,
+    all: Vec<Picture>,
+    page: usize,
     /// Holds the pictures of one page.
     grid: Id,
-    all: Vec<String>,
-    page: usize,
     shown: Vec<(Id, String)>,
-    /// What those of themes are called
-    names: BTreeMap<String, String>,
     back: Id,
     /// Says which page this is.
     place: Id,
     on: Id,
+}
+
+impl Group {
+    fn new(ui: &mut Ui, to: Id, title: &str, all: Vec<Picture>) -> Group {
+        let head = ui.row(6.0);
+        ui.set_class(head, "origin", true);
+        let name = ui.short_text(title);
+        ui.set_class(name, "dim", true);
+        ui.set_expand(name, true, false);
+        ui.set_align(name, Align::Fill, Align::Center);
+        let back = ui.button("‹");
+        ui.set_label(back, &format!("{title}: earlier pictures"));
+        let place = ui.text("");
+        ui.set_align(place, Align::Fill, Align::Center);
+        let on = ui.button("›");
+        ui.set_label(on, &format!("{title}: more pictures"));
+        for id in [name, back, place, on] {
+            ui.add(head, id);
+        }
+        ui.add(to, head);
+        let grid = ui.column(9.0);
+        ui.set_class(grid, "pictures", true);
+        ui.add(to, grid);
+        Group { title: title.into(), all, page: 0, grid, shown: vec![], back, place, on }
+    }
+
+    /// Show the pictures of this page, empty at first.
+    fn turn(&mut self, app: &mut App, used: &str) -> Result<()> {
+        let ui = app.ui();
+        ui.clear(self.grid);
+        self.shown.clear();
+        let pages = self.all.len().div_ceil(PER_PAGE);
+        let on_page: Vec<_> = self.all.iter().skip(self.page * PER_PAGE).take(PER_PAGE).collect();
+        for pictures in on_page.chunks(COLUMNS) {
+            let row = ui.row(9.0);
+            for picture in pictures {
+                let button = ui.empty_button(Press::Click);
+                ui.set_label(button, &picture.name);
+                ui.set_class(button, "chosen", picture.path == used);
+                ui.add(row, button);
+                self.shown.push((button, picture.path.clone()));
+            }
+            ui.add(self.grid, row);
+        }
+        for id in [self.back, self.place, self.on] {
+            ui.set_visible(id, pages > 1);
+        }
+        // What is below stays where it is on the last page.
+        ui.set_class(self.grid, "many", pages > 1);
+        ui.set_text(self.place, &format!("{} of {pages}", self.page + 1));
+        ui.set_enabled(self.back, self.page > 0);
+        ui.set_enabled(self.on, self.page + 1 < pages);
+        for (_, path) in &self.shown {
+            app.session.read_picture(path, SIZE.0, SIZE.1)?;
+        }
+        Ok(())
+    }
+}
+
+pub struct Card {
+    /// Holds the groups.
+    list: Id,
+    groups: Vec<Group>,
+    /// Those that the system has
+    system: Vec<String>,
     none: Id,
     path: Id,
     choose: Id,
@@ -82,28 +164,16 @@ fn save_recent(paths: &[String]) -> Result<()> {
 impl Card {
     pub fn new(ui: &mut Ui, page: Id) -> Card {
         let card = card(ui, page, "Wallpaper");
-        let grid = ui.column(9.0);
-        ui.set_class(grid, "pictures", true);
-        let looking = ui.text("Looking for pictures…");
-        ui.set_class(looking, "dim", true);
-        ui.add(grid, looking);
-        ui.add(card, grid);
-
-        let pages = ui.row(6.0);
-        ui.set_class(pages, "moves", true);
-        let back = ui.button("‹");
-        ui.set_label(back, "Earlier pictures");
-        let place = ui.text("");
-        ui.set_align(place, Align::Fill, Align::Center);
-        let on = ui.button("›");
-        ui.set_label(on, "More pictures");
+        let list = ui.column(0.0);
+        ui.add(card, list);
+        let below = ui.row(0.0);
+        ui.set_class(below, "moves", true);
         let space = ui.row(0.0);
         ui.set_expand(space, true, false);
         let none = ui.button("No picture");
-        for id in [back, place, on, space, none] {
-            ui.add(pages, id);
-        }
-        ui.add(card, pages);
+        ui.add(below, space);
+        ui.add(below, none);
+        ui.add(card, below);
 
         let file = ui.row(6.0);
         ui.set_align(file, Align::Fill, Align::Center);
@@ -116,116 +186,95 @@ impl Card {
         line(ui, card, "Another file", "PNG, JPEG, WebP, GIF or SVG", file);
         ui.set_label(path, "Path of a picture");
 
-        let (all, shown, used) = (vec![], vec![], String::new());
-        let card = Card {
-            grid,
-            all,
-            page: 0,
-            shown,
-            names: BTreeMap::new(),
-            back,
-            place,
-            on,
-            none,
-            path,
-            choose,
-            browse,
-            questions: 0,
-            asked: None,
-            used,
-        };
-        card.show_pages(ui);
-        card
-    }
-
-    fn show_pages(&self, ui: &mut Ui) {
-        let pages = self.all.len().div_ceil(PER_PAGE);
-        for id in [self.back, self.place, self.on] {
-            ui.set_visible(id, pages > 1);
-        }
-        // The buttons below stay where they are on the last page.
-        ui.set_class(self.grid, "many", pages > 1);
-        let place = if pages == 0 { String::new() } else { format!("{} of {pages}", self.page + 1) };
-        ui.set_text(self.place, &place);
-        ui.set_enabled(self.back, self.page > 0);
-        ui.set_enabled(self.on, self.page + 1 < pages);
+        let (groups, system, used) = (vec![], vec![], String::new());
+        Card { list, groups, system, none, path, choose, browse, questions: 0, asked: None, used }
     }
 
     /// Mark the one in use.
     pub fn show(&mut self, ui: &mut Ui, used: &str) {
         self.used = used.into();
-        for (id, path) in &self.shown {
+        for (id, path) in self.groups.iter().flat_map(|g| &g.shown) {
             ui.set_class(*id, "chosen", path == used);
         }
         ui.set_enabled(self.none, !used.is_empty());
     }
 
+    /// The user's own among these
+    fn own(&self, paths: Vec<String>) -> Vec<String> {
+        paths.into_iter().filter(|p| !self.system.contains(p)).collect()
+    }
+
     /// Keep a newly chosen picture in the recent list.
     pub fn remember(&mut self, app: &mut App, path: &str, previous: &str) -> Result<()> {
-        let mut all = recent(previous);
-        // Those of themes have their own place.
-        let is_own = path.starts_with('/');
+        // Those of themes and the system have their own place.
+        let mut all = self.own(recent(previous));
+        let is_own = path.starts_with('/') && !self.system.iter().any(|p| p == path);
         if is_own {
             all.retain(|old| old != path);
             all.insert(0, path.into());
         }
         all.truncate(MAX_RECENT);
         save_recent(&all)?;
-        if !is_own {
+        self.used = path.into();
+        match self.groups.iter_mut().find(|g| g.title == OWN) {
+            _ if !is_own => Ok(()),
+            Some(group) => {
+                group.all = all.iter().map(|p| Picture::file(p)).collect();
+                group.page = 0;
+                group.turn(app, path)
+            }
+            None => self.list(app),
+        }
+    }
+
+    /// The system's were found.
+    pub fn found(&mut self, app: &mut App, system: Vec<String>) -> Result<()> {
+        if system == self.system {
             return Ok(());
         }
-        self.page = 0;
-        self.all = self.with_themes(all);
-        self.turn(app)
-    }
-
-    /// The user's own, and then those of installed themes
-    fn with_themes(&mut self, mut own: Vec<String>) -> Vec<String> {
-        let themes = cliche::wallpapers();
-        own.extend(themes.iter().map(|w| w.reference.clone()));
-        self.names = themes.into_iter().map(|w| (w.reference, format!("{}, by {}", w.name, w.author))).collect();
-        own
-    }
-
-    fn name(&self, path: &str) -> String {
-        self.names.get(path).cloned().unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).into())
+        self.system = system;
+        self.list(app)
     }
 
     /// Show all there are, beginning where the one in use is.
     pub fn list(&mut self, app: &mut App) -> Result<()> {
-        let all = self.with_themes(recent(&self.used));
-        self.page = all.iter().position(|p| *p == self.used).unwrap_or(0) / PER_PAGE;
-        self.all = all;
-        self.turn(app)
-    }
-
-    /// Show the pictures of this page, empty at first.
-    fn turn(&mut self, app: &mut App) -> Result<()> {
-        let ui = app.ui();
-        ui.clear(self.grid);
-        self.shown.clear();
-        if self.all.is_empty() {
-            let text = ui.paragraph("No saved wallpapers yet. Use Browse to choose one.");
-            ui.set_class(text, "dim", true);
-            ui.add(self.grid, text);
-        }
-        let on_page = self.all.iter().skip(self.page * PER_PAGE).take(PER_PAGE);
-        for paths in on_page.collect::<Vec<_>>().chunks(COLUMNS) {
-            let row = ui.row(9.0);
-            for path in paths {
-                let button = ui.empty_button(Press::Click);
-                ui.set_label(button, &self.name(path));
-                ui.add(row, button);
-                self.shown.push((button, path.to_string()));
+        let mut all = vec![(OWN.to_string(), vec![])];
+        all[0].1 = self.own(recent(&self.used)).iter().map(|p| Picture::file(p)).collect();
+        all.push((INSTALLED.into(), vec![]));
+        let mut wallpapers = cliche::wallpapers();
+        for pack in cliche::installed() {
+            let start = format!("{}/", pack.theme.id);
+            let (of_it, others) = wallpapers.into_iter().partition(|w| w.reference.starts_with(&start));
+            wallpapers = others;
+            let of_it = Vec::into_iter(of_it).map(|w: cliche::Wallpaper| Picture {
+                name: format!("{}, by {}", w.name, w.author),
+                path: w.reference,
+            });
+            match &*pack.theme.kind {
+                cliche::GLOBAL => all.push((pack.theme.name, of_it.collect())),
+                _ => all[1].1.extend(of_it),
             }
-            ui.add(self.grid, row);
         }
-        self.show_pages(ui);
+        all.push((SYSTEM.into(), self.system.iter().map(|p| Picture::file(p)).collect()));
+        all.retain(|g| !g.1.is_empty());
+
+        let ui = app.ui();
+        ui.clear(self.list);
+        self.groups.clear();
+        if all.is_empty() {
+            let text = ui.paragraph("No wallpapers yet. Use Browse to choose one.");
+            ui.set_class(text, "dim", true);
+            ui.set_class(text, "none", true);
+            ui.add(self.list, text);
+        }
+        for (title, pictures) in all {
+            let mut group = Group::new(app.ui(), self.list, &title, pictures);
+            group.page = group.all.iter().position(|p| p.path == self.used).unwrap_or(0) / PER_PAGE;
+            group.turn(app, &self.used)?;
+            self.groups.push(group);
+        }
         let used = self.used.clone();
-        self.show(ui, &used);
-        for (_, path) in &self.shown {
-            app.session.read_picture(path, SIZE.0, SIZE.1)?;
-        }
+        self.show(app.ui(), &used);
         Ok(())
     }
 
@@ -270,12 +319,17 @@ impl Card {
         path: String,
         image: Option<Image>,
     ) -> Option<std::result::Result<String, String>> {
-        if let Some((button, _)) = self.shown.iter().find(|s| s.1 == path) {
+        for (group, button) in self.groups.iter().flat_map(|g| g.shown.iter().map(move |s| (g, s))) {
+            if button.1 != path {
+                continue;
+            }
+            let button = &button.0;
             ui.clear(*button);
             match &image {
                 Some(_) => ui.set_backdrop(*button, image.clone()),
                 None => {
-                    let name = ui.short_text(&self.name(&path));
+                    let name = group.all.iter().find(|p| p.path == path).map_or("", |p| &p.name);
+                    let name = ui.short_text(name);
                     ui.set_class(name, "short", true);
                     ui.set_align(name, Align::Center, Align::Center);
                     ui.set_expand(name, false, true);
@@ -308,10 +362,10 @@ impl Card {
             }
             app.session.read_picture(&path, SIZE.0, SIZE.1)?;
             self.asked = Some(path);
-        } else if id == self.back || id == self.on {
-            self.page = if id == self.on { self.page + 1 } else { self.page.saturating_sub(1) };
-            self.turn(app)?;
+        } else if let Some(group) = self.groups.iter_mut().find(|g| g.back == id || g.on == id) {
+            group.page = if id == group.on { group.page + 1 } else { group.page.saturating_sub(1) };
+            group.turn(app, &self.used)?;
         }
-        Ok(self.shown.iter().find(|s| s.0 == id).map(|s| Ok(s.1.clone())))
+        Ok(self.groups.iter().flat_map(|g| &g.shown).find(|s| s.0 == id).map(|s| Ok(s.1.clone())))
     }
 }

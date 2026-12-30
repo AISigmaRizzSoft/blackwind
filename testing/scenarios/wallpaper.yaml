@@ -5,34 +5,31 @@ steps:
   - move: [450, 300]
   - call: {program: settings, member: show, section: wallpaper}
   - pause: 400
-  # Day was taken with the camera on its side. Broken isn't a picture.
+  # They are in groups by where they are from. Day was taken with the camera on its side. Broken isn't a picture.
   - expect-screen: list
-  - move: [448, 302]
+  - move: [448, 325]
   - click: left
   # On both monitors, in the shape of each.
   - expect-screen: day
-  # The next page has only Dusk, from the system's folder.
-  - move: [333, 449]
-  - click: left
-  - expect-screen: more
-  - move: [297, 275]
+  # The system has only Dusk.
+  - scroll: [0, 6]
+  - pause: 200
+  - expect-screen: system
+  - move: [297, 248]
   - click: left
   - pause: 300
   - expect-screen: dusk
-  - scroll: [0, 2]
-  - pause: 200
-  - expect-screen: entry
   # Type a path. The first is no picture, so everything stays.
-  - move: [446, 430]
+  - move: [446, 399]
   - click: left
   - key: 53
   - key: 45
   - key: 28
-  - move: [645, 430]
+  - move: [645, 399]
   - click: left
   - expect-screen: wrong
   # This one is, whatever it's called.
-  - move: [446, 430]
+  - move: [446, 399]
   - click: left
   - key-down: 29
   - key: 30
@@ -50,11 +47,11 @@ steps:
   - key: 18
   - key: 19
   - key: 18
-  - move: [645, 430]
+  - move: [645, 399]
   - click: left
   - expect-screen: by-path
   # Or choose it in a window that begins where the last one was.
-  - move: [562, 430]
+  - move: [562, 399]
   - click: left
   - pause: 700
   - expect-screen: browse
@@ -72,6 +69,6 @@ steps:
   - call: {program: systemb, member: kill, name: shell}
   - pause: 500
   - expect-screen: again
-  - move: [621, 364]
+  - move: [621, 333]
   - click: left
   - expect-screen: none

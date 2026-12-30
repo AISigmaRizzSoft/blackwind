@@ -2,7 +2,7 @@
 session: ../sessions/themes.yaml
 steps:
   - wait-focus: Settings
-  - call: {program: settings, member: show, section: themes}
+  - call: {program: settings, member: show, section: layouts}
   - pause: 200
   - expect-screen: list
   - move: [295, 266]

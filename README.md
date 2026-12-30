@@ -596,7 +596,13 @@ any program of yours could change that file, for example. An app can also use a 
 
 ## Themes
 
-The settings window has three layouts to begin with, and saves the current look under a name. That makes a folder
+"Global theme" in the settings has a picture of each global theme. The one in use is marked: that is the one that all
+parts in use are from. If they aren't all from the same, there is one more called "Custom". The wallpapers are in groups
+by where they are from: your own pictures, those of installed themes, those of each global theme and those of the system.
+
+![Global themes](testing/scenarios/cliche-custom.png)
+
+"Layouts" has three to begin with, and saves the current look under a name. That makes a folder
 in `~/.config/blackwind/themes`. To share the theme, hand on the folder; to use someone else's, put it there. It
 holds `theme.yaml` (colors and panels), and maybe `theme.css` and a picture called `wallpaper`. Nothing in it is ever run.
 

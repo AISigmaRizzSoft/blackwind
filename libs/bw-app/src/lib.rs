@@ -144,8 +144,7 @@ impl Session {
         Ok(())
     }
 
-    /// Look for pictures of the user and the system. [`News::Pictures`] says what
-    /// there is.
+    /// Look for the wallpapers that the system has. [`News::Pictures`] says what there is.
     pub fn find_pictures(&mut self) -> Result<()> {
         self.look_for_pictures()
     }

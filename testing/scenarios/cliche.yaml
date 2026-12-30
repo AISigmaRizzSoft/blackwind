@@ -1,11 +1,11 @@
-# Themes in the Cliché format: installing, using, replacing and removing one.
+# Themes in the Cliché format: installing, using, mixing, replacing and removing one.
 session: ../sessions/cliche.yaml
 steps:
   - wait-focus: Settings
   - call: {program: settings, member: show, section: themes}
   - pause: 200
   # This file is no theme.
-  - move: [593, 372]
+  - move: [398, 263]
   - click: left
   - pause: 700
   - move: [410, 240]
@@ -16,7 +16,7 @@ steps:
   # The next window opens a little further down.
   - call: {program: settings, member: show, section: themes}
   - pause: 200
-  - move: [593, 372]
+  - move: [398, 263]
   - click: left
   - pause: 700
   - move: [410, 324]
@@ -24,7 +24,7 @@ steps:
   - click: left
   - pause: 700
   - expect-screen: install
-  - move: [687, 460]
+  - move: [684, 459]
   - click: left
   - pause: 700
   - expect-screen: use
@@ -38,7 +38,7 @@ steps:
   # Someone else's theme with the same id, and a part that nobody knows
   - call: {program: settings, member: show, section: themes}
   - pause: 200
-  - move: [593, 372]
+  - move: [549, 263]
   - click: left
   - pause: 700
   - move: [410, 296]
@@ -51,26 +51,49 @@ steps:
   - click: left
   - pause: 900
   - expect-screen: replaced
-  # Its other wallpaper, a GIF, from the list
   - move: [621, 412]
   - click: left
-  - pause: 200
+  # Its other wallpaper, a GIF. That is still Harbor.
   - call: {program: settings, member: show, section: wallpaper}
   - pause: 300
-  - move: [398, 270]
+  - move: [398, 440]
   - click: left
   - pause: 700
   - expect-screen: list
-  # Parts can be turned off later, and on again if they are fine.
   - call: {program: settings, member: show, section: themes}
-  - pause: 200
-  - move: [584, 442]
+  - pause: 300
+  - expect-screen: same
+  # One that isn't from the theme makes it a mix.
+  - call: {program: settings, member: show, section: wallpaper}
+  - pause: 300
+  - move: [247, 312]
+  - click: left
+  - pause: 700
+  - call: {program: settings, member: show, section: themes}
+  - pause: 300
+  - expect-screen: custom
+  # Back to none, and to Harbor with its first wallpaper
+  - move: [398, 263]
+  - click: left
+  - pause: 500
+  - expect-screen: default
+  - move: [398, 263]
+  - click: left
+  - pause: 500
+  - move: [695, 460]
+  - click: left
+  - pause: 900
+  - call: {program: settings, member: show, section: themes}
+  - pause: 300
+  - expect-screen: chosen
+  # Parts can be turned off later, and on again if they are fine.
+  - move: [586, 382]
   - click: left
   - pause: 200
   - scroll: [0, 3]
   - pause: 300
   - expect-screen: parts
-  - move: [698, 430]
+  - move: [698, 371]
   - click: left
   - pause: 500
   - expect-screen: "off"
@@ -78,7 +101,7 @@ steps:
   - pause: 500
   - expect-screen: "on"
   # It goes with its theme, but the accent color is the user's now.
-  - move: [677, 298]
+  - move: [679, 238]
   - click: left
   - pause: 700
   - expect-screen: removed

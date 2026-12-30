@@ -6,6 +6,7 @@ sections:
   - {shell-unit: accent, tags: [appearance]}
   - {shell-unit: app-list, tags: [integration]}
   - {shell-unit: desktop, tags: [appearance]}
+  - {shell-unit: layouts, tags: [appearance]}
   - {shell-unit: lock, tags: [privacy, session]}
   - {shell-unit: lock-keys, tags: [input, session]}
   - {shell-unit: lock-widgets, tags: [appearance, session]}
