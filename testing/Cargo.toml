@@ -16,6 +16,7 @@ dbus-messages.workspace = true
 png.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging", "unstable"] }
+wayland-protocols-misc = { workspace = true, features = ["client"] }
 x11rb.workspace = true
 yaml-rust2.workspace = true
 

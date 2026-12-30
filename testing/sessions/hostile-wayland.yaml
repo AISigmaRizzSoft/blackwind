@@ -1,5 +1,10 @@
 version: 1
 programs:
+  permissions:
+    run: sh
+    args:
+      - -c
+      - 'mkdir -p "$XDG_CONFIG_HOME/blackwind"; echo "defaults: {typing: allow}" >"$XDG_CONFIG_HOME/blackwind/permissions.yaml"'
   compositor:
     run: bw-compositor
     args: ["640x400"]

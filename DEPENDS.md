@@ -85,6 +85,7 @@ BlackWind looks for these when it needs them, so they can be installed later. Wi
 | PipeWire with WirePlumber | `pipewire`, `wireplumber` | `pipewire`, `wireplumber` | The audio widgets can't change the volume, and the permissions for the microphone and sound do nothing. Apps can still use another sound service |
 | PipeWire's stand-in for PulseAudio | `pipewire-pulse` | `pipewire-pulse` | Many apps have no sound, unless PulseAudio runs |
 | A terminal, such as foot or kitty | `foot` | `foot` | Super+Enter has nothing to start |
+| An input method, such as Fcitx 5 | `fcitx5` | `fcitx5` | Nothing but keys to type with, so no Chinese, Japanese or Korean in apps |
 | `localectl` | `systemd` | `systemd` | The keyboard is a US one, unless `XKB_DEFAULT_LAYOUT` says otherwise |
 | `fusermount3` | `fuse3` | `fuse3` | Folders that apps mounted may be left in `$XDG_RUNTIME_DIR` after logging out |
 | Flatpak, and its permission store | `flatpak`, `xdg-desktop-portal` | `flatpak`, `xdg-desktop-portal` | No Flatpak apps, or [permissions](README.md#permissions) only count in BlackWind |
@@ -100,7 +101,7 @@ processor (`libgbm1`, `libegl1` and `libgl1-mesa-dri` on Ubuntu, `mesa` on Arch)
 list of packages for Ubuntu.
 
 - **Stand-ins and drivers:** all that is optional for building, and the headers of X11 and OpenGL
-- **Apps:** foot, xterm, Mousepad, Flameshot, Flatpak, Zenity, the examples of GTK 3 and Qt 6
+- **Apps:** foot, xterm, Mousepad, Flameshot, Flatpak, Zenity, Fcitx 5 with Anthy, the examples of GTK 3 and Qt 6
 - **Tools:** xclip, wl-clipboard, waycopy and waypaste, Xvfb, `gdbus` and `gsettings`, Python 3 with GTK 3, SDL 2
 - **Sound:** PipeWire with `pipewire-pulse`, WirePlumber, `pw-link`, `parec`, `dbus-daemon`
 

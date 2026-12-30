@@ -37,6 +37,7 @@ need xterm xterm xclip
 need locks foot xterm
 need again foot xterm
 need update foot xterm
+need fcitx foot fcitx5 /usr/share/fcitx5/inputmethod/anthy.conf
 need clipboard xterm xclip wl-copy
 need data-control waycopy waypaste
 need history waycopy python3

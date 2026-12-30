@@ -24,11 +24,12 @@ pub const ASK: &str = "ask";
 pub const DENY: &str = "deny";
 
 /// What there is to allow, with what counts for apps without a rule: asking for what could spy on the user.
-const ALL: [(&str, &str); 8] = [
+const ALL: [(&str, &str); 9] = [
     ("screenshot", ASK),
     ("clipboard", ASK),
     ("microphone", ASK),
     ("shortcuts", ASK),
+    ("typing", ASK),
     ("keys", ALLOW),
     ("awake", ALLOW),
     ("notifications", ALLOW),

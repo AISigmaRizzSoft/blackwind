@@ -94,6 +94,14 @@ impl Axis {
 }
 
 impl Placement {
+    /// Below some text, or above if there is no room.
+    pub fn next_to(text: Rect, size: (i32, i32)) -> Placement {
+        let near = |v: i32| v.clamp(-LIMIT, LIMIT);
+        let anchor_rect = Rect { x: near(text.x), y: near(text.y), w: near(text.w), h: near(text.h) };
+        let adjust = ConstraintAdjustment::FlipY | ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY;
+        Placement { size, anchor_rect, anchor: (-1, 1), gravity: (1, 1), offset: (0, 0), adjust }
+    }
+
     pub fn is_complete(&self) -> bool {
         self.size.0 > 0 && self.size.1 > 0 && self.anchor_rect.w > 0 && self.anchor_rect.h > 0
     }

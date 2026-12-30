@@ -489,6 +489,7 @@ What an app may do when it asks BlackWind for it. You choose for each whether th
 | Read what you copy | Ask | Wayland tools without a window, such as clipboard managers. Not one that you start in the terminal that you are using |
 | Listen to the microphone | Ask | Apps that use PipeWire or PulseAudio |
 | Have shortcuts everywhere | Ask | X11 and the desktop portal. Not keys that are for typing |
+| Type in other apps, and see what you type there | Ask | Input methods and virtual keyboards, in Wayland apps |
 | Have all keyboard shortcuts | Allow | X11 and Wayland apps. Super+Escape still takes them back |
 | Keep the screen on | Allow | Wayland, X11 and D-Bus |
 | Show notifications | Allow | D-Bus |
@@ -530,7 +531,9 @@ button { border-radius: 0 }
 ```
 
 The keyboard layout comes from `XKB_DEFAULT_LAYOUT` and the related variables. Ctrl+Space turns on a small
-input method for Japanese kana, which is there to test input methods with. It can't write kanji.
+input method for Japanese kana in BlackWind's own windows, which is there to test input methods with. It can't write kanji.
+Other apps can use a real one such as Fcitx 5, once you [allow it](#permissions). Its own windows for choosing characters
+appear at the text cursor.
 
 ## Documents
 

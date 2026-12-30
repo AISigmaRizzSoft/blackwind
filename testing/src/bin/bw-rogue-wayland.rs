@@ -58,6 +58,10 @@ use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1::ZwpRelativePointerV1,
 };
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    zwp_text_input_v3::{ChangeCause, ContentHint, ContentPurpose, ZwpTextInputV3},
+};
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::XdgActivationTokenV1, xdg_activation_v1::XdgActivationV1,
@@ -70,6 +74,18 @@ use wayland_protocols::xdg::shell::client::{
     xdg_popup::XdgPopup, xdg_positioner::*, xdg_surface, xdg_surface::XdgSurface, xdg_toplevel::*,
     xdg_wm_base::XdgWmBase,
 };
+use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
+    zwp_input_method_manager_v2::ZwpInputMethodManagerV2, zwp_input_method_v2::ZwpInputMethodV2,
+    zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
+};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+};
+
+const LAYOUT: &str =
+    "xkb_keymap { xkb_keycodes { minimum = 8; maximum = 255; <A> = 9; }; xkb_types { include \"complete\" };
+    xkb_compatibility { include \"complete\" }; xkb_symbols { key <A> { [ a ] }; }; };\0";
 
 struct Random(u64);
 
@@ -173,6 +189,8 @@ ignore!(WpSinglePixelBufferManagerV1, WpViewport, WpViewporter, XdgActivationV1,
 ignore!(ZxdgDecorationManagerV1, ZxdgToplevelDecorationV1);
 ignore!(ZwpRelativePointerManagerV1, ZwpRelativePointerV1, ZwpPointerConstraintsV1, ZwpLockedPointerV1);
 ignore!(ZwpConfinedPointerV1);
+ignore!(ZwpTextInputManagerV3, ZwpTextInputV3, ZwpInputMethodManagerV2, ZwpInputMethodV2, ZwpInputPopupSurfaceV2);
+ignore!(ZwpInputMethodKeyboardGrabV2, ZwpVirtualKeyboardManagerV1, ZwpVirtualKeyboardV1);
 ignore!(XdgPopup, XdgPositioner, XdgToplevel, XdgWmBase);
 
 /// Returns how many requests it got through before it was thrown out.
@@ -200,6 +218,12 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let relative: ZwpRelativePointerManagerV1 = globals.bind(&q, 1..=1, ())?;
     let constraints: ZwpPointerConstraintsV1 = globals.bind(&q, 1..=1, ())?;
     let (mut locks, mut confined): (Vec<ZwpLockedPointerV1>, Vec<ZwpConfinedPointerV1>) = (vec![], vec![]);
+    let inputs: ZwpTextInputManagerV3 = globals.bind(&q, 1..=1, ())?;
+    let methods: ZwpInputMethodManagerV2 = globals.bind(&q, 1..=1, ())?;
+    let keyboards: ZwpVirtualKeyboardManagerV1 = globals.bind(&q, 1..=1, ())?;
+    let (mut fields, mut typists): (Vec<ZwpTextInputV3>, Vec<ZwpInputMethodV2>) = (vec![], vec![]);
+    let (mut keys, mut grabs): (Vec<ZwpVirtualKeyboardV1>, Vec<ZwpInputMethodKeyboardGrabV2>) = (vec![], vec![]);
+    let (mut choices, mut choosing): (Vec<ZwpInputPopupSurfaceV2>, Vec<WlSurface>) = (vec![], vec![]);
     // Not there without fonts.
     let decorations: Option<ZxdgDecorationManagerV1> = globals.bind(&q, 1..=2, ()).ok();
     let mut decorated: Vec<ZxdgToplevelDecorationV1> = vec![];
@@ -224,7 +248,7 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
     let careless = [3, 40, 400, 4000][r.below(4)];
     for n in 0..3000 {
         let slip = r.below(careless) == 0;
-        match r.below(47) {
+        match r.below(58) {
             0 | 1 => surfaces.push(compositor.create_surface(&q, ())),
             2 | 3 => {
                 // The usual way to a window.
@@ -498,7 +522,7 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
                     _ => relative.get_relative_pointer(&pointer, &q, ()).destroy(),
                 }
             }
-            45 | 46 => {
+            45 => {
                 let mut n = || r.number();
                 let region = compositor.create_region(&q, ());
                 region.add(n(), n(), n(), n());
@@ -512,6 +536,79 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
                 }
                 if let Some(s) = r.pick(&surfaces) {
                     s.commit();
+                }
+            }
+            46..=49 => {
+                let Some(f) = r.pick(&fields).filter(|_| r.below(10) > 0) else {
+                    fields.push(inputs.get_text_input(&seat, &q, ()));
+                    continue;
+                };
+                match r.below(9) {
+                    0..=2 => f.enable(),
+                    3 => f.disable(),
+                    4 => {
+                        f.set_surrounding_text("é".repeat(r.below(if slip { 1900 } else { 9 })), r.number(), r.number())
+                    }
+                    5 => f.set_cursor_rectangle(r.number(), r.number(), r.number(), r.number()),
+                    6 => f.set_content_type(ContentHint::Latin, ContentPurpose::Password),
+                    7 => f.set_text_change_cause(ChangeCause::Other),
+                    _ if slip => {
+                        fields.retain(|o| *o != f);
+                        f.destroy();
+                    }
+                    _ => {}
+                }
+                f.commit();
+            }
+            50..=54 => {
+                let Some(t) = r.pick(&typists).filter(|_| r.below(20) > 0) else {
+                    typists.push(methods.get_input_method(&seat, &q, ()));
+                    continue;
+                };
+                match r.below(9) {
+                    0 => t.commit_string("あ".repeat(r.below(9))),
+                    1 => t.set_preedit_string("あ".repeat(r.below(9)), r.number(), r.number()),
+                    2 => t.delete_surrounding_text(r.number() as u32, r.number() as u32),
+                    3 => grabs.push(t.grab_keyboard(&q, ())),
+                    4 => drop(grabs.pop().map(|g| g.release())),
+                    5 => {
+                        let s = if slip { r.pick(&surfaces) } else { None };
+                        let s = s.unwrap_or_else(|| compositor.create_surface(&q, ()));
+                        choices.push(t.get_input_popup_surface(&s, &q, ()));
+                        choosing.push(s);
+                    }
+                    6 => drop(choices.pop().map(|c| c.destroy())),
+                    7 if slip => {
+                        typists.retain(|o| *o != t);
+                        t.destroy();
+                    }
+                    _ => {
+                        if let Some(s) = r.pick(&choosing) {
+                            s.attach(r.pick(&buffers).as_ref(), 0, 0);
+                            s.commit();
+                        }
+                    }
+                }
+                t.commit(r.below(5) as u32);
+            }
+            55..=57 => {
+                let Some(k) = r.pick(&keys).filter(|_| r.below(10) > 0) else {
+                    let k = keyboards.create_virtual_keyboard(&seat, &q, ());
+                    if !slip {
+                        k.keymap(1, sealed_file(LAYOUT.as_bytes())?.as_fd(), LAYOUT.len() as u32);
+                    }
+                    keys.push(k);
+                    continue;
+                };
+                match r.below(5) {
+                    0 | 1 => k.key(0, r.below(if slip { 1 << 30 } else { 99 }) as u32, r.below(2) as u32),
+                    2 => k.modifiers(r.number() as u32, r.number() as u32, r.number() as u32, r.number() as u32),
+                    3 if slip => k.keymap(1, file.as_fd(), r.number() as u32),
+                    _ if slip => {
+                        keys.retain(|o| *o != k);
+                        k.destroy();
+                    }
+                    _ => {}
                 }
             }
             26 | 27 => drop(queue.roundtrip(&mut Quiet).map_err(|_| n)),

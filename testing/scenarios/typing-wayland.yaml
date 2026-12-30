@@ -1,0 +1,70 @@
+# An input method gets the keys of apps with text fields, and types something else. The lines of the apps are numbered, so
+# none is too much.
+session: ../sessions/typing-wayland.yaml
+steps:
+  - wait-focus: Permission
+  - pause: 500
+  - move: [400, 420]
+  - expect-screen: asked
+  - move: [650, 265]
+  - click: left
+  - wait-focus: One
+  - wait-line: {file: target/typing-one, line: "3 enter"}
+  - pause: 300
+  - key: 30
+  - wait-line: {file: target/typing-one, line: "4 done: preedit a 1-1"}
+  - key: 31
+  - wait-line: {file: target/typing-one, line: "6 done: commit あ"}
+  - key: 31
+  - wait-line: {file: target/typing-one, line: "9 text αβああ"}
+  - key: 32
+  - wait-line: {file: target/typing-one, line: "10 done: delete 3 0"}
+  - wait-line: {file: target/typing-one, line: "11 text αβあ"}
+  # Keys that it gives back
+  - key-down: 42
+  - key: 37
+  - key-up: 42
+  - wait-line: {file: target/typing-one, line: "12 key 42 down"}
+  - wait-line: {file: target/typing-one, line: "13 modifiers"}
+  - wait-line: {file: target/typing-one, line: "14 key 37 down"}
+  - wait-line: {file: target/typing-one, line: "15 key 37 up"}
+  - wait-line: {file: target/typing-one, line: "16 key 42 up"}
+  # Its window
+  - key: 33
+  - wait-line: {file: target/typing-one, line: "18 text αβあ"}
+  - pause: 200
+  - expect-screen: popup
+  # Another keyboard
+  - key: 34
+  - wait-line: {file: target/typing-one, line: "19 other layout"}
+  - wait-line: {file: target/typing-one, line: "20 key 1 down"}
+  - wait-line: {file: target/typing-one, line: "21 key 1 up"}
+  - wait-line: {file: target/typing-one, line: "23 text αβあ"}
+  - key: 37
+  - wait-line: {file: target/typing-one, line: "24 own layout"}
+  - wait-line: {file: target/typing-one, line: "26 key 37 up"}
+  # Another version, with the same apps
+  - call: {program: systemb, member: update}
+  - pause: 1000
+  - wait-focus: One
+  - key: 31
+  - wait-line: {file: target/typing-one, line: "27 done: commit あ"}
+  - key: 37
+  - wait-line: {file: target/typing-one, line: "30 key 37 up"}
+  # Another app, which begins after that. The window goes there, too.
+  - wait-focus: Two
+  - wait-line: {file: target/typing-one, line: "31 leave"}
+  - wait-line: {file: target/typing-two, line: "1 enter"}
+  - pause: 300
+  - key: 31
+  - wait-line: {file: target/typing-two, line: "3 text αβあ"}
+  - expect-screen: other
+  # It crashes. The app gets its keys again, and what wasn't certain goes away.
+  - key: 30
+  - wait-line: {file: target/typing-two, line: "4 done: preedit a 1-1"}
+  - key: 35
+  - wait-line: {file: target/typing-two, line: "6 done: "}
+  - pause: 200
+  - key: 31
+  - wait-line: {file: target/typing-two, line: "8 key 31 down"}
+  - wait-line: {file: target/typing-two, line: "9 key 31 up"}

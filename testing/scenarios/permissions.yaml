@@ -60,7 +60,7 @@ steps:
   - scroll: [0, 6]
   - pause: 300
   - expect-screen: allowed
-  - move: [957, 506]
+  - move: [957, 546]
   - click: left
   - wait-program: {name: check, state: exited, code: 0}
   - move: [1005, 80]

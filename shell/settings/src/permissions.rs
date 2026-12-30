@@ -7,11 +7,12 @@ use std::io::{ErrorKind, Result};
 
 pub const SYSTEMB: &str = "systemb";
 /// What there is to allow, as the user knows it
-const ABOUT: [(&str, &str, &str); 8] = [
+const ABOUT: [(&str, &str, &str); 9] = [
     ("screenshot", "Take screenshots", ""),
     ("clipboard", "Read what you copy", "While you use other apps"),
     ("microphone", "Listen to the microphone", ""),
     ("shortcuts", "Have shortcuts everywhere", "While you use other apps"),
+    ("typing", "Type in other apps", "And see what you type there"),
     ("keys", "Have all keyboard shortcuts", "While you use the app"),
     ("awake", "Keep the screen on", "While you can see the app"),
     ("notifications", "Show notifications", ""),

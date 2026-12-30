@@ -13,5 +13,6 @@ bwbus.workspace = true
 bwwm.workspace = true
 knight.workspace = true
 wayland-protocols = { workspace = true, features = ["server", "staging", "unstable"] }
+wayland-protocols-misc = { workspace = true, features = ["server"] }
 wayland-server.workspace = true
 xkbcommon.workspace = true

@@ -34,6 +34,9 @@ implemented. Source links point to the implementation in this directory.
 | `zwp_relative_pointer_manager_v1` | 1 | Implemented | How the mouse moves, with and without acceleration. See [`src/pointer.rs`](src/pointer.rs). |
 | `zwp_pointer_constraints_v1` | 1 | Partial | A region counts as the rectangle around it. See [`src/pointer.rs`](src/pointer.rs). |
 | `zwp_pointer_gestures_v1` | 3 | Supported | What fingers do on a touchpad. See [`src/gestures.rs`](src/gestures.rs). |
+| `zwp_text_input_manager_v3` | 1 | Supported | Text fields of apps, for input methods. See [`src/typing.rs`](src/typing.rs). |
+| `zwp_input_method_manager_v2` | 1 | Supported | Input methods such as Fcitx 5, if the user allows it. |
+| `zwp_virtual_keyboard_manager_v1` | 1 | Partial | Programs that press keys, if the user allows it. Only in Wayland apps. |
 
 ## Implemented behavior
 
@@ -106,6 +109,21 @@ implemented. Source links point to the implementation in this directory.
 - Super+Escape stays with BlackWind: it takes the keys back, and gives them again. An app that asks again meanwhile is
   told `inactive`. The shell says all this when a window gets the keys for the first time.
 - Shortcuts with the mouse, such as Super+drag, aren't affected.
+
+### Input methods and virtual keyboards
+
+- Both only do something once the user allows the program to type in other apps. An input method is told about text fields
+  and keys from then on. What a virtual keyboard pressed before that is lost.
+- There is one input method at a time. A second one is told `unavailable`.
+- All of this is about Wayland apps, so neither can type on the lock screen, in the shell or in apps of other layers.
+  Keys of a virtual keyboard don't trigger our shortcuts, and don't go through the input method.
+- While the input method has grabbed the keyboard and a text field is in use, it gets the keys instead of the app. The
+  release of a key goes to whoever saw it go down. If the input method crashes, the app has its keys again.
+- What an input method commits counts as long as the same text field is in use, even if the serial is older than the last
+  `done`. Otherwise fast typing would lose letters.
+- Its popup surfaces go below the cursor, or above if there is no room. They are hidden while no text field is in use.
+- Apps are told when a virtual keyboard has another layout, and when it is ours again. Layouts that don't work are an
+  error, since apps trust them.
 
 ### Holding the pointer
 
@@ -198,7 +216,7 @@ support is listed for reference; partial support remains tracked in the sections
 
 - [ ] `zwp_fullscreen_shell_v1` (`fullscreen-shell`) — legacy fullscreen-shell role.
 - [x] `zwp_idle_inhibit_manager_v1` (`idle-inhibit`) — inhibit idle behavior for selected surfaces.
-- [ ] `zwp_input_method_manager_v2` (`input-method`) — input-method side of text input.
+- [x] `zwp_input_method_manager_v2` (`input-method`) — input-method side of text input.
 - [ ] `zwp_input_timestamps_manager_v1` (`input-timestamps`) — timestamps for input events.
 - [x] `zwp_keyboard_shortcuts_inhibit_manager_v1` (`keyboard-shortcuts-inhibit`) — inhibit compositor shortcuts for a surface.
 - [x] `zwp_linux_dmabuf_v1` (`linux-dmabuf`) — tracked under Stable above; XML is also retained in the legacy directory.
@@ -208,7 +226,7 @@ support is listed for reference; partial support remains tracked in the sections
 - [x] `zwp_primary_selection_device_manager_v1` (`primary-selection`) — implemented with the limitations described above.
 - [x] `zwp_relative_pointer_manager_v1` (`relative-pointer`) — how the mouse moves, with and without acceleration.
 - [ ] `zwp_tablet_manager_v2` (`tablet`) — tracked under Stable above; XML is also retained in the legacy directory.
-- [ ] `zwp_text_input_manager_v3` (`text-input`) — client text-input and IME interaction.
+- [x] `zwp_text_input_manager_v3` (`text-input`) — client text-input and IME interaction.
 - [x] `zxdg_decoration_manager_v1` (`xdg-decoration`) — client/server-side decoration negotiation.
 - [ ] `zxdg_exporter_v1` and `zxdg_importer_v1` (`xdg-foreign`) — exporting and importing surface handles.
 - [x] `zxdg_output_manager_v1` (`xdg-output`) — logical output geometry and scale.
@@ -218,8 +236,9 @@ support is listed for reference; partial support remains tracked in the sections
 ### Compatibility and usability
 
 - Broaden Wayland protocol support; many protocol families remain unimplemented.
-- Add text-input/input-method protocols for real IME integration (IBus/Fcitx). The built-in Knight
-  kana input method does not provide the Wayland text-input protocol.
+- Let input methods type in BlackWind's own windows and in those of the win32 layer. Apps of the X11 layer reach them
+  over XIM or D-Bus.
+- Have keys of virtual keyboards go through the input method.
 - Give monitors scales other than 1. `wp_viewporter` and `wp_fractional_scale_v1` are ready for that.
 - Let the graphics card scale the contents of viewports, which matters for videos.
 - Let tokens of `xdg-activation` work across layers, and those that the shell makes for apps that it starts.
@@ -258,6 +277,7 @@ support is listed for reference; partial support remains tracked in the sections
 | [`src/awake.rs`](src/awake.rs) | idle-inhibit |
 | [`src/idle.rs`](src/idle.rs) | ext-idle-notify |
 | [`src/keys.rs`](src/keys.rs) | keyboard-shortcuts-inhibit |
+| [`src/typing.rs`](src/typing.rs) | text-input, input-method, virtual-keyboard |
 | [`src/clipboard.rs`](src/clipboard.rs) | Data device, clipboard, primary selection, and drag-and-drop |
 | [`src/gpu.rs`](src/gpu.rs) | linux-dmabuf buffers and feedback |
 | [`src/cursor.rs`](src/cursor.rs) | Cursor surfaces and cursor-shape protocol |

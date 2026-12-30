@@ -26,6 +26,7 @@ use wayland_protocols::xdg::shell::server::{
     xdg_toplevel::{self, State as Mark, WmCapabilities, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
 };
+use wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2;
 use wayland_server::backend::ClientId;
 use wayland_server::protocol::wl_callback::WlCallback;
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
@@ -62,20 +63,73 @@ enum Kind {
         /// Takes the keyboard, and closes when the user looks elsewhere.
         grab: bool,
     },
+    /// A window of the input method. The text that it belongs to is on the parent.
+    Method {
+        parent: Option<Id>,
+        rect: Rect,
+        /// Where the text is on it, as it was told.
+        text: Option<Rect>,
+    },
 }
 keep!(
     enum Kind {
         None,
         Toplevel { resource with object, title, app, parent, state, asked, ask, resizing, tiled, size },
         Popup { resource with object, parent, placement, rect, grab },
+        Method { parent, rect, text },
     }
 );
+
+impl Kind {
+    /// What a popup is on, and where.
+    fn is_on(&self) -> Option<(Id, Rect)> {
+        match self {
+            Kind::Popup { parent, rect, .. } => Some((*parent, *rect)),
+            Kind::Method { parent, rect, .. } => Some(((*parent)?, *rect)),
+            _ => None,
+        }
+    }
+}
+
+/// What makes a surface a window.
+enum Handle {
+    Shell(XdgSurface),
+    Method(ZwpInputPopupSurfaceV2),
+}
+
+impl Handle {
+    fn post_error(&self, error: xdg_surface::Error, why: &str) {
+        match self {
+            Handle::Shell(r) => r.post_error(error, why),
+            Handle::Method(r) => r.post_error(error, why),
+        }
+    }
+}
+
+mod handle {
+    use super::{object, Handle};
+    use bw_abi::{In, Out, State};
+
+    /// Earlier versions only had the first kind.
+    pub fn write(handle: &Handle, out: &mut Out) -> State {
+        match handle {
+            Handle::Shell(r) => object::write(r, out),
+            Handle::Method(r) => State::Map([("method".to_string(), object::write(r, out))].into()),
+        }
+    }
+    pub fn read(state: &State, from: &mut In) -> Result<Handle, String> {
+        match state.get("method") {
+            Some(r) => object::read(r, from).map(Handle::Method),
+            None => object::read(state, from).map(Handle::Shell),
+        }
+    }
+}
 
 /// A part of a window, with its position.
 type Made = (Rc<Pixels>, i32, i32);
 
 pub struct Window {
-    resource: XdgSurface,
+    resource: Handle,
     kind: Kind,
     /// The part that counts as the window, relative to the main surface.
     geometry: Option<Rect>,
@@ -128,7 +182,7 @@ pub struct Window {
 }
 keep!(
     struct Window {
-        resource with object, kind, geometry, next_geometry, configured, agreed, slot, buffers, front, serial, content,
+        resource with handle, kind, geometry, next_geometry, configured, agreed, slot, buffers, front, serial, content,
         drawn, fresh, painted, behind, inlaid, presented, changed, redraw, alpha, waiting with objects, area, at, on,
         least, most, icon = None, new_icon = false, feedback with objects = vec![],
         bar = Bar::default(),
@@ -143,7 +197,7 @@ impl Window {
         self.slot.filter(|_| self.serial > 0).map(|s| s as usize)
     }
 
-    fn new(resource: XdgSurface) -> Window {
+    fn new(resource: Handle) -> Window {
         Window {
             resource,
             kind: Kind::None,
@@ -222,7 +276,8 @@ impl State {
         if !shown {
             if w.slot.is_some() {
                 // Hidden. Showing it again starts from the beginning.
-                (w.configured, w.agreed) = (false, false);
+                let always = matches!(w.kind, Kind::Method { .. });
+                (w.configured, w.agreed) = (always, always);
                 self.hide(id);
             } else if !w.configured && !matches!(w.kind, Kind::None) {
                 w.configured = true;
@@ -263,6 +318,13 @@ impl State {
                 let resource = resource.clone();
                 self.windows.get_mut(&id).unwrap().changed = false;
                 return resource.popup_done();
+            }
+        }
+        if let Kind::Method { parent, .. } = &self.windows[&id].kind {
+            if parent.and_then(|p| self.windows.get(&p)?.slot).is_none() {
+                // Until there is some text again.
+                self.windows.get_mut(&id).unwrap().changed = false;
+                return;
             }
         }
         let owner = self.owner(id);
@@ -360,7 +422,7 @@ impl State {
     }
 
     fn popups_on(&self, id: Id) -> Vec<Id> {
-        let on = |w: &Window| w.slot.is_some() && matches!(w.kind, Kind::Popup { parent, .. } if parent == id);
+        let on = |w: &Window| w.slot.is_some() && w.kind.is_on().is_some_and(|(parent, _)| parent == id);
         self.windows.iter().filter(|(_, w)| on(w)).map(|(id, _)| *id).collect()
     }
 
@@ -391,6 +453,7 @@ impl State {
                 self.hide(id);
                 resource.popup_done();
             }
+            Some(Kind::Method { .. }) => self.hide(id),
             _ => {}
         }
     }
@@ -417,11 +480,11 @@ impl State {
         let (mut x, mut y) = (0i32, 0i32);
         for _ in 0..MAX_WINDOWS {
             let Some(w) = self.windows.get(&id) else { break };
-            let Kind::Popup { parent, rect, .. } = &w.kind else {
+            let Some((parent, rect)) = w.kind.is_on() else {
                 return (x.saturating_add(w.at.0), y.saturating_add(w.at.1).saturating_add(self.bar_height(id)));
             };
             (x, y) = (x.saturating_add(rect.x), y.saturating_add(rect.y));
-            id = *parent;
+            id = parent;
         }
         (x, y)
     }
@@ -434,7 +497,7 @@ impl State {
         let full = w.title_and_state().is_some_and(|t| t.1 & FULLSCREEN != 0);
         let bar = if w.bar.tell(serial, full) { bar } else { 0 };
         match &w.kind {
-            Kind::None => return,
+            Kind::None | Kind::Method { .. } => return,
             Kind::Toplevel { resource, state, resizing, tiled, size, .. } => {
                 let marks = [
                     (state & MAXIMIZED != 0, Mark::Maximized),
@@ -462,7 +525,9 @@ impl State {
             }
             Kind::Popup { resource, rect, .. } => resource.configure(rect.x, rect.y, rect.w, rect.h),
         }
-        w.resource.configure(serial);
+        if let Handle::Shell(resource) = &w.resource {
+            resource.configure(serial);
+        }
     }
 
     /// The compositor wants a different size or state.
@@ -479,6 +544,52 @@ impl State {
             *size = (width as i32, height as i32);
             self.renew_bar(id);
             self.send_configure(id);
+        }
+    }
+
+    pub fn add_popup(&mut self, id: Id, resource: ZwpInputPopupSurfaceV2) {
+        let kind = Kind::Method { parent: None, rect: NOWHERE, text: None };
+        // Nobody asks these for a size.
+        let w = Window { kind, configured: true, agreed: true, ..Window::new(Handle::Method(resource)) };
+        self.windows.insert(id, w);
+    }
+
+    pub fn remove_popup(&mut self, id: Id, resource: &ZwpInputPopupSurfaceV2) {
+        if self.windows.get(&id).is_some_and(|w| matches!(&w.resource, Handle::Method(r) if r == resource)) {
+            self.remove_window(id);
+        }
+    }
+
+    pub fn method_popups(&self) -> Vec<Id> {
+        let is = |w: &Window| matches!(w.kind, Kind::Method { .. });
+        self.windows.iter().filter(|(_, w)| is(w)).map(|(id, _)| *id).collect()
+    }
+
+    /// Show a window of the input method next to some text on another one, if that is known. None hides it.
+    pub fn place_popup(&mut self, id: Id, at: Option<(Id, Option<Rect>)>) {
+        let at = at.filter(|(on, _)| self.windows.get(on).is_some_and(|w| w.slot.is_some()));
+        let Some(Kind::Method { parent, .. }) = self.windows.get(&id).map(|w| &w.kind) else { return };
+        if *parent != at.map(|a| a.0) {
+            self.hide(id);
+            let shown = self.surfaces.get(&id).is_some_and(|s| s.content.is_some());
+            let w = self.windows.get_mut(&id).unwrap();
+            w.kind = Kind::Method { parent: at.map(|a| a.0), rect: NOWHERE, text: None };
+            w.changed = shown;
+        }
+        let Some((on, text)) = at else { return };
+        let Some(size) = self.bounds(&self.parts(id)) else { return };
+        let Some(area) = self.windows[&on].geometry.or_else(|| self.bounds(&self.parts(on))) else { return };
+        // An app that doesn't say where gets it in its corner.
+        let text = text.map(|t| Rect { x: t.x.saturating_sub(area.x), y: t.y.saturating_sub(area.y), ..t });
+        let text = text.unwrap_or(Rect { x: 0, y: area.h, w: 0, h: 0 });
+        let new = Placement::next_to(text, (size.w, size.h)).place(self.origin(on), self.monitor_of(on));
+        let w = self.windows.get_mut(&id).unwrap();
+        let Kind::Method { rect, text: told, .. } = &mut w.kind else { return };
+        w.changed |= *rect != new;
+        *rect = new;
+        let there = Rect { x: text.x.saturating_sub(new.x), y: text.y.saturating_sub(new.y), ..text };
+        if let (true, Handle::Method(resource)) = (told.replace(there) != Some(there), &w.resource) {
+            resource.text_input_rectangle(there.x, there.y, there.w, there.h);
         }
     }
 
@@ -599,10 +710,11 @@ impl State {
                 (record.least, record.most) = (size(w.least), size(w.most));
                 record.grip = geometry == area && (w.least != w.most || w.most == (0, 0));
             }
-            Kind::Popup { parent, rect, .. } => {
+            kind @ (Kind::Popup { .. } | Kind::Method { .. }) => {
                 // `hide` takes popups down before their parent.
-                let above = self.bar_height(*parent);
-                let Some(parent) = self.windows.get(parent).and_then(|p| p.slot) else { return };
+                let Some((on, rect)) = kind.is_on() else { return };
+                let above = self.bar_height(on);
+                let Some(parent) = self.windows.get(&on).and_then(|p| p.slot) else { return };
                 record.popup = Some(Popup { parent, x: rect.x, y: rect.y.saturating_add(above) });
             }
             Kind::None => return,
@@ -756,7 +868,7 @@ impl Dispatch<XdgWmBase, ()> for State {
                     Some(role @ (Role::None | Role::Window)) if !taken => *role = Role::Window,
                     _ => return base.post_error(xdg_wm_base::Error::Role, "surface already has a role"),
                 }
-                state.windows.insert(n, Window::new(resource));
+                state.windows.insert(n, Window::new(Handle::Shell(resource)));
             }
             _ => {}
         }
@@ -850,7 +962,9 @@ fn placement(positioner: &XdgPositioner) -> Option<Placement> {
 fn strip(state: &mut State, id: Id) {
     state.hide(id);
     if let Some(w) = state.windows.get_mut(&id) {
-        *w = Window::new(w.resource.clone());
+        if let Handle::Shell(resource) = &w.resource {
+            *w = Window::new(Handle::Shell(resource.clone()));
+        }
     }
 }
 

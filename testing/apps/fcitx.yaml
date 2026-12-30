@@ -1,0 +1,34 @@
+# Japanese in a real terminal, with a real input method. Needs foot, and fcitx5 with fcitx5-anthy.
+# No screenshots, since those depend on the installed fonts.
+session: ../sessions/fcitx.yaml
+steps:
+  - wait-focus: Permission
+  - pause: 500
+  - move: [667, 315]
+  - click: left
+  - wait-focus: Terminal
+  # It begins to listen when it wants to.
+  - pause: 1000
+  # Off, so it gives the keys back.
+  - key-down: 42
+  - key: 35
+  - key-up: 42
+  - key: 23
+  - key: 28
+  - wait-window: typed Hi
+  # On, "nihongo", and Return. That takes it, and the next one is a key for the terminal. What it would make of a space
+  # depends on what the user took before.
+  - key-down: 29
+  - key: 57
+  - key-up: 29
+  - key: 49
+  - key: 23
+  - key: 35
+  - key: 24
+  - key: 49
+  - key: 34
+  - key: 24
+  - key: 28
+  - pause: 200
+  - key: 28
+  - wait-window: typed にほんご

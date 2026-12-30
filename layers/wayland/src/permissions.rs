@@ -37,7 +37,11 @@ impl State {
     /// Whether the app with this surface may do something. Not while the user is still being asked.
     pub fn may(&mut self, bus: &mut Bus, surface: Id, what: &str) -> bool {
         let Some(client) = self.surfaces.get(&surface).and_then(|s| s.resource.client()) else { return false };
-        let (app, process) = (App::on(&client).number, self.process_of(&client));
+        self.may_app(bus, &client, what)
+    }
+
+    pub fn may_app(&mut self, bus: &mut Bus, client: &Client, what: &str) -> bool {
+        let (app, process) = (App::on(client).number, self.process_of(client));
         let answer = self.permissions.permits.may(bus, app, process, what);
         answer.map_err(|e| self.sent(Err(e))).is_ok_and(|a| a == May::Yes)
     }

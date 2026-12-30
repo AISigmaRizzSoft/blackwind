@@ -15,7 +15,7 @@
 //! them that way. If it has something to send that an app doesn't take, there is no update.
 use crate::{
     activation, awake, clipboard, cursor, decoration, gestures, gpu, icon, idle, keys, output, pointer, positioner,
-    presentation, seat, shell, surface, view,
+    presentation, seat, shell, surface, typing, view,
 };
 use crate::{App, Id, State};
 use bw_abi::{field, In, Keep, Out, State as Written};
@@ -74,6 +74,9 @@ use wayland_protocols::wp::relative_pointer::zv1::server::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1::ZwpRelativePointerV1,
 };
 use wayland_protocols::wp::single_pixel_buffer::v1::server::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
+use wayland_protocols::wp::text_input::zv3::server::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
+};
 use wayland_protocols::wp::viewporter::server::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols::xdg::activation::v1::server::{
     xdg_activation_token_v1::XdgActivationTokenV1, xdg_activation_v1::XdgActivationV1,
@@ -90,6 +93,14 @@ use wayland_protocols::xdg::toplevel_icon::v1::server::{
 };
 use wayland_protocols::xdg::xdg_output::zv1::server::{
     zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1::ZxdgOutputV1,
+};
+use wayland_protocols_misc::zwp_input_method_v2::server::{
+    zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
+    zwp_input_method_manager_v2::ZwpInputMethodManagerV2, zwp_input_method_v2::ZwpInputMethodV2,
+    zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
+};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::server::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
 };
 use wayland_server::backend::{ClientId, GlobalId, ObjectId};
 use wayland_server::protocol::{
@@ -109,7 +120,7 @@ type Res<T> = std::result::Result<T, String>;
 pub type Globals = &'static [(&'static str, fn(&DisplayHandle, usize) -> GlobalId)];
 
 /// Without monitors, which come and go.
-const FIXED: [Globals; 17] = [
+const FIXED: [Globals; 18] = [
     surface::GLOBALS,
     shell::GLOBALS,
     seat::GLOBALS,
@@ -127,6 +138,7 @@ const FIXED: [Globals; 17] = [
     awake::GLOBALS,
     idle::GLOBALS,
     keys::GLOBALS,
+    typing::GLOBALS,
 ];
 
 pub struct Global {
@@ -353,6 +365,14 @@ kinds! {
     ExtIdleNotificationV1: (),
     ZwpKeyboardShortcutsInhibitManagerV1: (),
     ZwpKeyboardShortcutsInhibitorV1: (),
+    ZwpTextInputManagerV3: (),
+    ZwpTextInputV3: (),
+    ZwpInputMethodManagerV2: (),
+    ZwpInputMethodV2: (),
+    ZwpInputMethodKeyboardGrabV2: (),
+    ZwpInputPopupSurfaceV2: Id,
+    ZwpVirtualKeyboardManagerV1: (),
+    ZwpVirtualKeyboardV1: u32,
 }
 
 /// The first object of each app, which is always there.
@@ -607,6 +627,7 @@ fields!(
     awake = Default::default(),
     idle = Default::default(),
     keys = Default::default(),
+    typing = Default::default(),
     permissions = Default::default(),
 );
 

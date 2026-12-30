@@ -1,0 +1,24 @@
+# For testing/apps/fcitx.yaml
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [shell]
+    grants: [layer]
+  fcitx:
+    run: sh
+    args: [testing/apps/fcitx.sh]
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0, LC_ALL: C.UTF-8}

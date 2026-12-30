@@ -30,6 +30,7 @@ mod presentation;
 mod seat;
 mod shell;
 mod surface;
+mod typing;
 mod view;
 
 use bw_app::titlebar::Look;
@@ -96,6 +97,8 @@ struct State {
     idle: idle::Idle,
     /// Apps that want all keys.
     keys: keys::Keys,
+    /// Text fields, and those who type in them.
+    typing: typing::Typing,
     /// What apps may do, and what waits for the user to say so.
     permissions: permissions::Permissions,
     /// For title bars, with their height.
@@ -136,6 +139,7 @@ impl State {
             awake: Default::default(),
             idle: Default::default(),
             keys: Default::default(),
+            typing: Default::default(),
             permissions: Default::default(),
             look: decoration::load(),
             later: vec![],
@@ -415,6 +419,7 @@ fn turn(bus: &mut Bus, door: &Door, session: &mut Session, settled: Instant) -> 
         let _ = display.handle().insert_client(stream, Arc::new(app));
     }
     display.dispatch_clients(state)?;
+    state.update_typing(bus);
     state.draw_waiting();
     state.update_holding();
     state.paste_allowed(bus);

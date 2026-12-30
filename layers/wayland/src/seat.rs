@@ -6,7 +6,7 @@ use bw_abi::{keep, In, Keep, Out, State as Written};
 use bwos::unix::sealed_file;
 use std::collections::BTreeSet;
 use std::io::{Error, Result};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase;
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::{
@@ -19,7 +19,7 @@ use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, 
 use xkbcommon::xkb;
 
 /// Keys repeat this often per second, after this many milliseconds.
-const REPEAT: (i32, i32) = (25, 600);
+pub const REPEAT: (i32, i32) = (25, 600);
 
 /// An app that doesn't read what we send is lost once there is no room for more, and
 /// a mouse can fill that in half a second. So after this many moves an app has to
@@ -41,6 +41,7 @@ keep!(struct Told { base with object, moves, asked, behind });
 pub struct Seat {
     keymap: OwnedFd,
     keymap_size: u32,
+    keymap_text: String,
     xkb: xkb::State,
     /// Keys pressed while an app of ours had the focus.
     held: BTreeSet<u32>,
@@ -97,11 +98,12 @@ impl Seat {
         // Empty names mean the XKB_DEFAULT_* variables, or else a US keyboard.
         let keymap = xkb::Keymap::new_from_names(&context, "", "", "", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS)
             .ok_or_else(|| Error::other("can't load the keyboard layout"))?;
-        let mut text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1).into_bytes();
-        text.push(0);
+        let keymap_text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+        let text = [keymap_text.as_bytes(), &[0]].concat();
         Ok(Seat {
             keymap: sealed_file(&text)?,
             keymap_size: text.len() as u32,
+            keymap_text,
             xkb: xkb::State::new(&keymap),
             held: BTreeSet::new(),
             pointers: vec![],
@@ -114,6 +116,14 @@ impl Seat {
             on_bar: None,
             told: vec![],
         })
+    }
+
+    pub fn keymap(&self) -> (BorrowedFd<'_>, u32) {
+        (self.keymap.as_fd(), self.keymap_size)
+    }
+
+    pub fn is_keymap(&self, text: &str) -> bool {
+        self.keymap_text == text
     }
 
     fn turn(&mut self, code: u32, pressed: bool) {
@@ -136,7 +146,7 @@ impl Seat {
         self.xkb.update_mask(held, latched, locked, a, b, c);
     }
 
-    fn modifiers(&self) -> [u32; 4] {
+    pub fn modifiers(&self) -> [u32; 4] {
         let mods = |kind| self.xkb.serialize_mods(kind);
         [
             mods(xkb::STATE_MODS_DEPRESSED),
@@ -176,11 +186,23 @@ impl State {
         self.seat.keyboards.iter().filter(move |k| k.is_alive() && same_client(*k, &surface))
     }
 
-    fn send_modifiers(&mut self) {
+    /// Those of the app that has the keyboard.
+    pub fn keyboards_in_use(&self) -> impl Iterator<Item = &WlKeyboard> {
+        let on = self.seat.keyboard_on.and_then(|id| self.surfaces.get(&id));
+        on.into_iter().flat_map(|s| self.keyboards_on(&s.resource))
+    }
+
+    /// Our modifiers are different now.
+    fn new_modifiers(&mut self) {
+        if !self.modifiers_for_method() {
+            self.use_own_keyboard(true);
+        }
+    }
+
+    pub fn send_modifiers(&mut self) {
         let serial = self.serial();
         let [depressed, latched, locked, group] = self.seat.modifiers();
-        let Some(s) = self.seat.keyboard_on.and_then(|id| self.surfaces.get(&id)) else { return };
-        self.keyboards_on(&s.resource).for_each(|k| k.modifiers(serial, depressed, latched, locked, group));
+        self.keyboards_in_use().for_each(|k| k.modifiers(serial, depressed, latched, locked, group));
     }
 
     pub fn set_focus(&mut self, id: Id, focused: bool) {
@@ -191,6 +213,7 @@ impl State {
         }
         if self.seat.focus.is_none() {
             // Their release will go to someone else.
+            self.method_loses_keys();
             for code in std::mem::take(&mut self.seat.held) {
                 self.seat.turn(code, false);
             }
@@ -207,6 +230,9 @@ impl State {
             return;
         }
         let before = self.keyboard_client().map(|c| c.id());
+        if let Some(old) = old {
+            self.typing_leaves(old);
+        }
         let serial = self.serial();
         if let Some(s) = old.and_then(|id| self.surfaces.get(&id)) {
             self.keyboards_on(&s.resource).for_each(|k| k.leave(serial, &s.resource));
@@ -220,6 +246,7 @@ impl State {
         if let Some(s) = target.and_then(|id| self.surfaces.get(&id)) {
             self.keyboards_on(&s.resource).for_each(|k| k.enter(serial, &s.resource, vec![]));
             self.send_modifiers();
+            self.typing_enters(target.unwrap_or_default());
         }
     }
 
@@ -233,15 +260,18 @@ impl State {
         if if pressed { !self.seat.held.insert(code) } else { !self.seat.held.remove(&code) } {
             return;
         }
-        let (serial, time) = (self.serial(), self.time());
-        let state = if pressed { KeyState::Pressed } else { KeyState::Released };
-        if let Some(s) = self.seat.keyboard_on.and_then(|id| self.surfaces.get(&id)) {
-            self.keyboards_on(&s.resource).for_each(|k| k.key(serial, time, code, state));
+        if !self.key_for_method(code, pressed) {
+            if self.uses_virtual_keyboard() {
+                self.use_own_keyboard(true);
+            }
+            let (serial, time) = (self.serial(), self.time());
+            let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+            self.keyboards_in_use().for_each(|k| k.key(serial, time, code, state));
         }
         let before = self.seat.modifiers();
         self.seat.turn(code, pressed);
         if self.seat.modifiers() != before {
-            self.send_modifiers();
+            self.new_modifiers();
         }
     }
 
@@ -249,7 +279,7 @@ impl State {
         let before = self.seat.modifiers();
         self.seat.set_locks(on);
         if self.seat.modifiers() != before {
-            self.send_modifiers();
+            self.new_modifiers();
         }
     }
 
@@ -257,7 +287,7 @@ impl State {
     pub fn key_held(&mut self, code: u32) {
         if self.seat.held.insert(code) {
             self.seat.turn(code, true);
-            self.send_modifiers();
+            self.new_modifiers();
         }
     }
 

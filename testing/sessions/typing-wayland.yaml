@@ -1,0 +1,33 @@
+# For typing-wayland.yaml
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x500"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    restart: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  wayland:
+    run: bw-wayland
+    args: [blackwind-0]
+    after: [shell]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  apps:
+    # Not some that updates wait for.
+    run: sh
+    args:
+      - -c
+      - >-
+        rm -f target/typing-one target/typing-two;
+        bw-test-typing-wayland field target/typing-one One &
+        (sleep 0.5; exec bw-test-typing-wayland method) &
+        (until grep -qs '^30 ' target/typing-one; do sleep 0.1; done;
+        exec bw-test-typing-wayland field target/typing-two Two) &
+    after: [wayland]
+    env: {WAYLAND_DISPLAY: blackwind-0}
