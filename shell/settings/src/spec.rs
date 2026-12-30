@@ -4,8 +4,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use yaml_rust2::{Yaml, YamlLoader};
 
+/// The page that comes first. Only our own sections can be there.
+pub const MAIN: &str = "main";
+/// What comes first on it, while the rest is sorted like everywhere
+pub const FIRST: [&str; 3] = ["themes", "accent", "common"];
+
 /// What the pages are made of, with their names, in the order in which they are shown
-pub const TAGS: [(&str, &str); 9] = [
+pub const TAGS: [(&str, &str); 10] = [
+    (MAIN, "Main Page"),
     ("appearance", "Appearance"),
     ("apps", "Apps"),
     ("display", "Display"),
@@ -20,9 +26,10 @@ pub const TAGS: [(&str, &str); 9] = [
 const OTHER: &str = "apps";
 
 /// The sections that this program has in its code, with their titles
-pub const UNITS: [(&str, &str); 17] = [
-    ("accent", "Custom accent"),
+pub const UNITS: [(&str, &str); 18] = [
+    ("accent", "Accent color"),
     ("app-list", "App list"),
+    ("common", "Common settings"),
     ("desktop", "Desktop"),
     ("layouts", "Layouts"),
     ("lock", "Lock screen"),
@@ -188,11 +195,11 @@ fn id(y: &Yaml, key: &str, of: &str) -> Res<String> {
 }
 
 /// Unknown ones count as [`OTHER`], since a later version may know them.
-fn tags(y: &Yaml) -> Res<Vec<Page>> {
+fn tags(app: &str, y: &Yaml) -> Res<Vec<Page>> {
     let mut on = vec![];
     for tag in list(y, "tags")? {
         let tag = tag.as_str().ok_or("tags must be text")?;
-        let known = TAGS.iter().find(|(id, _)| *id == tag).map_or(OTHER, |(id, _)| id);
+        let known = TAGS.iter().find(|(id, _)| *id == tag && (tag != MAIN || app == OURS)).map_or(OTHER, |(id, _)| id);
         if !on.contains(&Page::Tag(known)) {
             on.push(Page::Tag(known));
         }
@@ -268,7 +275,7 @@ fn parse(app: &str, source: &str) -> Res<Vec<Section>> {
         for s in list(sub, "sections")? {
             all.push(section(app, &name, &program, s, Some(&id))?);
         }
-        all.push(Section { title: needed(sub, "title", &short)?, on: tags_or_other(sub)?, what: What::Link, id });
+        all.push(Section { title: needed(sub, "title", &short)?, on: tags_or_other(app, sub)?, what: What::Link, id });
     }
     let mut keys = vec![];
     for (i, s) in all.iter().enumerate() {
@@ -292,15 +299,15 @@ fn parse(app: &str, source: &str) -> Res<Vec<Section>> {
 }
 
 /// Whoever forgets the tags wants it to be shown.
-fn tags_or_other(y: &Yaml) -> Res<Vec<Page>> {
+fn tags_or_other(app: &str, y: &Yaml) -> Res<Vec<Page>> {
     if y["tags"].is_badvalue() {
         return Ok(vec![Page::Tag(OTHER)]);
     }
-    tags(y)
+    tags(app, y)
 }
 
 fn section(app: &str, name: &str, program: &str, y: &Yaml, sub: Option<&str>) -> Res<Section> {
-    let mut on = if sub.is_some() { tags(y)? } else { tags_or_other(y)? };
+    let mut on = if sub.is_some() { tags(app, y)? } else { tags_or_other(app, y)? };
     on.extend(sub.map(|s| Page::Sub(s.into())));
     if !y["shell-unit"].is_badvalue() {
         let unit = needed(y, "shell-unit", "a section")?;
@@ -387,7 +394,7 @@ mod tests {
         assert_eq!(titles(&all, &Page::Tag("input")), ["After logging in", "Typing"]);
         assert!(titles(&all, &Page::Tag("session")).contains(&"After logging in"));
         assert!(titles(&all, &Page::Tag(OTHER)).is_empty());
-        assert!(TAGS.is_sorted_by_key(|t| t.1) && UNITS.is_sorted_by_key(|u| u.0));
+        assert!(TAGS[1..].is_sorted_by_key(|t| t.1) && UNITS.is_sorted_by_key(|u| u.0));
     }
 
     #[test]
@@ -437,6 +444,8 @@ subpages:
         .unwrap();
         assert_eq!(titles(&all, &Page::Tag("appearance")), ["Editor: View"]);
         assert_eq!(titles(&all, &Page::Tag("windows")), ["Editor"]);
+        // The first page isn't for apps.
+        assert_eq!(tags("app", &YamlLoader::load_from_str("tags: [main]").unwrap()[0]), Ok(vec![Page::Tag(OTHER)]));
         assert_eq!(titles(&all, &Page::Sub("app/more".into())), ["Colors"]);
         let What::Settings { all: settings, program, .. } = &all[0].what else { panic!() };
         assert!(program == "editor" && settings[1].needs == "wrap");

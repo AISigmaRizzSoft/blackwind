@@ -372,6 +372,20 @@ impl Ui {
         self.mark(parent);
     }
 
+    /// Put a widget at another place among those that it is with.
+    pub fn move_to(&mut self, id: Id, at: usize) {
+        let Some(parent) = self.node(id).parent else { return };
+        let children = &mut self.node_mut(parent).children;
+        let from = children.iter().position(|c| *c == id).expect("its parent has it");
+        let at = at.min(children.len() - 1);
+        if from != at {
+            children.remove(from);
+            children.insert(at, id);
+            self.relayout = true;
+            self.mark(parent);
+        }
+    }
+
     /// Remove a widget and everything in it.
     pub fn remove(&mut self, id: Id) {
         assert!(id != self.root, "the window can't be removed");

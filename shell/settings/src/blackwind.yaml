@@ -1,10 +1,11 @@
 # Where the sections of BlackWind's own settings are. The settings window has them in its code, so all there is to
-# choose are their tags: appearance, apps, display, input, integration, privacy, session, shortcuts and windows.
+# choose are their tags: main, appearance, apps, display, input, integration, privacy, session, shortcuts and windows.
 # To change them for yourself, copy this file to ~/.local/share/blackwind/settings/blackwind.yaml. A section with
 # `tags: []` isn't shown, and one that isn't in the copy stays where it is here.
 sections:
-  - {shell-unit: accent, tags: [appearance]}
+  - {shell-unit: accent, tags: [appearance, main]}
   - {shell-unit: app-list, tags: [integration]}
+  - {shell-unit: common, tags: [main]}
   - {shell-unit: desktop, tags: [appearance]}
   - {shell-unit: layouts, tags: [appearance]}
   - {shell-unit: lock, tags: [privacy, session]}
@@ -16,7 +17,7 @@ sections:
   - {shell-unit: permissions, tags: [privacy]}
   - {shell-unit: shortcuts, tags: [shortcuts]}
   - {shell-unit: style, tags: [appearance]}
-  - {shell-unit: themes, tags: [appearance]}
+  - {shell-unit: themes, tags: [appearance, main]}
   - {shell-unit: typing, tags: [input]}
   - {shell-unit: wallpaper, tags: [appearance]}
   - {shell-unit: windows, tags: [windows]}

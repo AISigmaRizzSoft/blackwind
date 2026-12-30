@@ -46,6 +46,9 @@ fn looking_inside() {
     ui.add(ui.root(), row);
     ui.add(row, b);
     ui.add_at(row, a, 0);
+    ui.move_to(a, 9);
+    assert_eq!(ui.children(row), [b, a]);
+    ui.move_to(a, 0);
     ui.set_visible(row, false);
     assert_eq!((ui.children(row), ui.children(a)), (vec![a, b], vec![]));
     assert_eq!((ui.is_visible(row), ui.is_visible(a)), (false, true));

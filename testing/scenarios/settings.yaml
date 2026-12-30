@@ -10,6 +10,7 @@ steps:
   - key: 15
   - key: 15
   - key: 15
+  - key: 15
   - key: 57
   # Light style.
   - call: {program: settings, member: show, section: style}
@@ -17,18 +18,21 @@ steps:
   - key: 57
   - expect-screen: light
   # The accent colors are one stop. Right: blue.
+  - call: {program: settings, member: show, section: accent}
   - key: 15
   - key: 106
   - expect-screen: blue
-  # The slider. Right three times: larger text everywhere.
+  # The slider, past the button to reset and the switch. Right three times: larger text everywhere.
+  - call: {program: settings, member: show, section: style}
+  - key: 15
+  - key: 15
   - key: 15
   - key: 106
   - key: 106
   - key: 106
   - expect-screen: large
-  # Shift+Tab goes back: over the colors to the switch.
+  # Shift+Tab goes back to the switch.
   - key-down: 42
-  - key: 15
   - key: 15
   - key-up: 42
   - key: 57
@@ -132,9 +136,9 @@ steps:
   - call: {program: settings, member: show, section: style}
   - pause: 200
   - expect-screen: look
-  - move: [416, 290]
+  - move: [416, 200]
   - press: left
-  - move: [180, 290]
+  - move: [180, 200]
   - release: left
   - expect-screen: small
   # Front ends for other apps, and the driver for Wine.

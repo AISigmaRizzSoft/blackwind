@@ -57,6 +57,8 @@ macro_rules! ui_functions {
         fn set_class[&mut](id: Id, class: str, on: bool) -> ();
         /// A picture behind a widget's content, large enough to cover all of it.
         fn set_backdrop[&mut](id: Id, image: Option<Image>) -> ();
+        /// Put a widget at another place among those that it is with.
+        fn move_to[&mut](id: Id, at: usize) -> ();
         /// What is in a widget, in order.
         fn children[&](id: Id) -> Vec<Id>;
         /// Whether it would be shown, as far as it is up to the widget itself.
@@ -137,7 +139,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "knight";
-    const MAJOR: u32 = 5;
+    const MAJOR: u32 = 6;
 }
 
 pub(crate) fn functions() -> &'static Functions {

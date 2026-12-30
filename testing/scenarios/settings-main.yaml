@@ -1,0 +1,35 @@
+# The first page of the settings: the global theme, the accent color, and links to common settings.
+session: ../sessions/settings-sidebar.yaml
+steps:
+  - wait-focus: Settings
+  - pause: 300
+  - expect-screen: opened
+  # A color of the user's own. The plus shows what makes one.
+  - move: [467, 422]
+  - click: left
+  - pause: 200
+  - expect-screen: custom
+  - move: [500, 450]
+  - click: left
+  - move: [886, 617]
+  - click: left
+  - pause: 200
+  - expect-screen: added
+  - move: [382, 352]
+  - click: left
+  - pause: 200
+  - expect-screen: green
+  # A link leads to a section on another page.
+  - move: [600, 459]
+  - click: left
+  - pause: 200
+  - expect-screen: link
+  # The same sections are there too, where they are in the alphabet.
+  - call: {program: settings, member: show, section: appearance}
+  - pause: 200
+  - expect-screen: appearance
+  # Back on the first page, all is in its order.
+  - move: [130, 147]
+  - click: left
+  - pause: 200
+  - expect-screen: back

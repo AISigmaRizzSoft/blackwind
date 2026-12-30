@@ -9,13 +9,15 @@ steps:
   - key: 57
   - pause: 300
   # Blue
+  - call: {program: settings, member: show, section: accent}
   - key: 15
   - key: 106
   - key: 57
   - pause: 300
-  - key-down: 42
+  # Back to the switch, past the button to reset
+  - call: {program: settings, member: show, section: style}
   - key: 15
-  - key-up: 42
+  - key: 15
   # It is told again after the shell and the portal were restarted.
   - call: {program: systemb, member: kill, name: shell}
   - pause: 1500

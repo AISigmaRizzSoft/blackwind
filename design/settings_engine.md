@@ -18,6 +18,8 @@ Example: the current "lock key state after logging in" panel would be a section 
 - The high level tags are fixed, and what doesn't fit goes to "Apps". There are no lower level tags yet.
 - All sections are in one column, sorted by title. A page only shows those with its tag, so one that is on several pages
   exists once.
+- The main page has the global theme, the accent color and links to common settings, in this order. The first two are
+  also in Appearance. `blackwind.yaml` can put more of our own sections there with the tag `main`, but apps can't.
 - In a narrow window the sidebar shows only the icons. The menu button opens it over the page.
 - Search looks in the names and descriptions of settings, and in the titles of sections and pages, on all pages.
 - A section whose settings differ from the defaults has a "Reset" button next to its title, which asks first. It leaves

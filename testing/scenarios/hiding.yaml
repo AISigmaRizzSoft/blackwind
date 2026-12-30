@@ -10,10 +10,10 @@ steps:
   - key-up: 125
   - expect-screen: maximized
   # Close to the edge isn't enough.
-  - move: [300, 597]
+  - move: [190, 597]
   - pause: 400
   - expect-screen: maximized
-  - move: [300, 599]
+  - move: [190, 599]
   - expect-screen: shown
   # It stays while its menu is open, wherever the pointer is.
   - move: [778, 580]
@@ -41,7 +41,7 @@ steps:
   # Not with a button held.
   - move: [300, 300]
   - press: left
-  - move: [300, 599]
+  - move: [190, 599]
   - pause: 400
   - expect-screen: maximized
   - release: left
@@ -60,7 +60,7 @@ steps:
   - expect-screen: maximized
   # Changing the panels shows them all. The first one stays from now on, so windows
   # get less.
-  - move: [300, 599]
+  - move: [190, 599]
   - pause: 300
   - move: [778, 580]
   - click: left

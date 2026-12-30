@@ -2,6 +2,8 @@
 session: ../sessions/monitors.yaml
 steps:
   - wait-focus: Settings
+  - call: {program: settings, member: show, section: display}
+  - pause: 200
   - expect-screen: opened
   # Drag the left one to the right of the other. A bar shows where it goes.
   - move: [267, 296]

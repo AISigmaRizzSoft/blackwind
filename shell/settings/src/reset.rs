@@ -4,13 +4,25 @@ use bw_app::{Align, Id, Settings, Ui};
 use bwbus::shortcuts::START;
 
 /// Sections that have something to reset. The rest is things that the user has made or chosen, like a wallpaper.
-pub const SECTIONS: [&str; 10] =
-    ["app-list", "desktop", "lock", "lock-keys", "login", "other-apps", "shortcuts", "style", "typing", "windows"];
+pub const SECTIONS: [&str; 11] = [
+    "accent",
+    "app-list",
+    "desktop",
+    "lock",
+    "lock-keys",
+    "login",
+    "other-apps",
+    "shortcuts",
+    "style",
+    "typing",
+    "windows",
+];
 
 /// The settings with those of this section as they were at first
 pub fn without(section: &str, s: &Settings) -> Settings {
     let (mut s, first) = (s.clone(), Settings::default());
     match section {
+        "accent" => s.accent = first.accent,
         "app-list" => s.xdg_apps = first.xdg_apps,
         "desktop" => s.desktop_icons = first.desktop_icons,
         "lock" => (s.lock_after, s.lock_asleep) = (first.lock_after, first.lock_asleep),
@@ -21,7 +33,7 @@ pub fn without(section: &str, s: &Settings) -> Settings {
         "other-apps" => (s.front_ends, s.wine_driver) = (first.front_ends, first.wine_driver),
         // Those that start an app are the user's own.
         "shortcuts" => s.shortcuts.retain(|what, _| what.starts_with(START)),
-        "style" => (s.dark, s.accent, s.text_size) = (first.dark, first.accent, first.text_size),
+        "style" => (s.dark, s.text_size) = (first.dark, first.text_size),
         "typing" => (s.kana, s.swap_escape) = (first.kana, first.swap_escape),
         "windows" => {
             (s.hover, s.hover_delay, s.hover_margin) = (first.hover, first.hover_delay, first.hover_margin);

@@ -28,7 +28,6 @@ use bw_app::settings::{
 use bw_app::{map, themes, Action, Align, App, Id, Key, News, Origin, Press, Settings, SystemEvent, Ui, Value};
 use bwbus::shortcuts::{keys_of, Chosen, START};
 use pages::Pages;
-use spec::Page;
 use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -46,6 +45,7 @@ window.maximized .side { border-radius: 0 }
 .side.strip .top { padding: 0 }
 .side button { background: transparent; padding: 0 10px; min-height: 34px; border-radius: 7px 0 0 7px }
 .side.fills button { border-radius: 7px }
+.side.strip button { min-height: 32px }
 .side button:hover { background: @control }
 .side button.current { background: @window_bg; color: @accent; font-weight: bold }
 .side.fills button.current { background: @control }
@@ -60,7 +60,10 @@ window.maximized .side { border-radius: 0 }
 button.small { padding: 0 10px; min-height: 24px }
 button.main { background: @accent; color: @accent_fg }
 .footer { padding: 8px 20px; border-top: 1px solid alpha(@window_fg, 0.14) }
-.swatch { padding: 0; min-width: 26px; min-height: 26px; border-radius: 13px }
+.swatches { padding: 12px 0 }
+.swatch { padding: 0; min-width: 30px; min-height: 30px; border-radius: 15px }
+.more { font-size: 18px }
+.adds { padding: 9px 0; border-top: none }
 .swatch:checked { outline: 2px solid @window_fg }
 .own-color { margin: 12px 0 9px }
 .picker-preview { padding: 0; min-width: 28px; min-height: 28px; border-radius: 6px }
@@ -119,6 +122,9 @@ struct Slider {
 
 /// The user's own accent color
 struct Custom {
+    /// Shows the rest.
+    more: Id,
+    inside: Id,
     field: Id,
     /// What the color is called
     name: Id,
@@ -126,11 +132,24 @@ struct Custom {
 }
 
 impl Custom {
-    fn new(ui: &mut Ui, card: Id) -> Custom {
+    /// The button for it goes to the other colors.
+    fn new(ui: &mut Ui, card: Id, swatches: Id) -> Custom {
+        let more = ui.empty_button(Press::Click);
+        ui.set_label(more, "Custom color");
+        ui.set_class(more, "swatch", true);
+        ui.set_class(more, "more", true);
+        let plus = ui.text("+");
+        ui.set_expand(plus, true, true);
+        ui.set_align(plus, Align::Center, Align::Center);
+        ui.add(more, plus);
+        ui.add(swatches, more);
+        let inside = ui.column(0.0);
+        ui.set_visible(inside, false);
+        ui.add(card, inside);
         let field = ui.color_picker(0);
-        ui.set_label(field, "Custom accent");
+        ui.set_label(field, "Custom color");
         ui.set_class(field, "own-color", true);
-        ui.add(card, field);
+        ui.add(inside, field);
         let row = ui.row(8.0);
         let preview = ui.text("");
         ui.set_class(preview, "picker-preview", true);
@@ -141,8 +160,9 @@ impl Custom {
         for part in [preview, name, add] {
             ui.add(row, part);
         }
-        ui.add(card, row);
-        Custom { field, name, add }
+        ui.set_class(row, "adds", true);
+        ui.add(inside, row);
+        Custom { more, inside, field, name, add }
     }
 
     fn color(&self, ui: &Ui) -> String {
@@ -372,7 +392,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     // Those next to the programs are ours.
     let mut folders: Vec<PathBuf> = bwos::data_folders().iter().map(|f| f.join("settings")).collect();
     folders.extend(add_on("settings"));
-    let pages = Pages::new(ui, spec::all(&folders), Page::Tag("display"));
+    let mut pages = Pages::new(ui, spec::all(&folders));
     let mut resets = vec![];
     let monitors = monitors::Card::new(ui, pages.holder("monitors"));
 
@@ -423,11 +443,28 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let keys = label("terminal").unwrap_or("the shortcut for it".into());
     line(ui, session, "Terminal", &format!("The app in the launcher that {keys} starts"), terminal);
 
+    let common = pages.holder("common");
+    let title = ui.text("Common settings");
+    ui.set_class(title, "title", true);
+    ui.add(common, title);
+    let links = [
+        ("Wallpaper", "wallpaper"),
+        ("Monitors", "monitors"),
+        ("App permissions", "permissions"),
+        ("Keyboard shortcuts", "shortcuts"),
+    ];
+    for (name, section) in links {
+        pages.link(ui, common, name, section);
+    }
+
     let look = unit(ui, (&pages, &mut resets), "style");
     let dark = ui.switch(true);
     line(ui, look, "Dark style", "", dark);
-    let swatches = ui.row(9.0);
-    ui.set_align(swatches, Align::End, Align::Center);
+    let size = Slider::new(ui, look, ("Text size", ""), TEXT_SIZES, 1.0);
+    let accent = unit(ui, (&pages, &mut resets), "accent");
+    let swatches = ui.flow(11.0);
+    ui.set_class(swatches, "swatches", true);
+    search::note(swatches, "Custom color", "For the accent");
     let mut accents = vec![];
     for (name, _) in ACCENTS {
         let b = ui.empty_button(Press::Radio);
@@ -447,10 +484,8 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
         ui.add(swatches, b);
         custom_buttons.push(b);
     }
-    line(ui, look, "Accent color", "Your last four custom colors stay here.", swatches);
-    let size = Slider::new(ui, look, ("Text size", ""), TEXT_SIZES, 1.0);
-    let custom = unit(ui, (&pages, &mut resets), "accent");
-    let custom = Custom::new(ui, custom);
+    ui.add(accent, swatches);
+    let custom = Custom::new(ui, accent, swatches);
     let wallpaper = wallpaper::Card::new(ui, pages.holder("wallpaper"));
 
     let desktop = unit(ui, (&pages, &mut resets), "desktop");
@@ -828,7 +863,17 @@ fn run() -> std::io::Result<()> {
                 }
                 Err(why) => status = Some(why),
             },
+            Action::Clicked(id) if id == w.custom.more => {
+                let opens = !app.ui().is_visible(w.custom.inside);
+                app.ui().set_visible(w.custom.inside, opens);
+                if opens {
+                    app.reveal(w.custom.inside);
+                }
+                continue;
+            }
             Action::Clicked(id) if id == w.custom.add => {
+                app.ui().set_visible(w.custom.inside, false);
+                app.ui().focus(Some(w.custom.more));
                 let color = w.custom.color(app.ui());
                 let mut recent = w.custom_accents.clone();
                 recent.retain(|old| old != &color);

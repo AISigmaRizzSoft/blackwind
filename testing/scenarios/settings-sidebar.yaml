@@ -3,7 +3,7 @@ session: ../sessions/settings-sidebar.yaml
 steps:
   - wait-focus: Settings
   - expect-screen: opened
-  - move: [120, 175]
+  - move: [120, 219]
   - click: left
   - pause: 200
   - expect-screen: page
@@ -39,11 +39,11 @@ steps:
   - pause: 200
   - expect-screen: list
   # Each section can be reset, after a question.
-  - move: [946, 276]
+  - move: [943, 334]
   - click: left
   - pause: 200
   - expect-screen: asks
-  - move: [946, 276]
+  - move: [943, 334]
   - click: left
   - pause: 200
   - expect-screen: reset
@@ -59,7 +59,7 @@ steps:
   - click: left
   - pause: 200
   - expect-screen: names
-  - move: [120, 255]
+  - move: [120, 291]
   - click: left
   - pause: 200
   - expect-screen: narrow-page

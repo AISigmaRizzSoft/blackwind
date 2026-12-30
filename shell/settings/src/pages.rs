@@ -2,7 +2,7 @@
 //! Which sections are on which page, and the bar on the left that leads there. All of them are in one column, as they
 //! are in the same order on every page.
 use crate::search::{self, To};
-use crate::spec::{Page, Section, What, TAGS};
+use crate::spec::{Page, Section, What, FIRST, MAIN, TAGS};
 use bw_app::symbols::Symbol;
 use bw_app::{Action, Align, App, Id, Press, Ui};
 
@@ -16,6 +16,7 @@ const SYMBOL: f32 = 20.0;
 
 fn symbol_of(tag: &str) -> Symbol {
     match tag {
+        MAIN => Symbol::Sliders,
         "appearance" => Symbol::Palette,
         "display" => Symbol::Monitor,
         "input" => Symbol::Keyboard,
@@ -26,6 +27,22 @@ fn symbol_of(tag: &str) -> Symbol {
         "windows" => Symbol::Window,
         _ => Symbol::Apps,
     }
+}
+
+fn link(ui: &mut Ui, title: &str) -> Id {
+    let link = ui.empty_button(Press::Click);
+    ui.set_class(link, "link", true);
+    ui.set_label(link, title);
+    let row = ui.row(8.0);
+    ui.set_expand(row, true, false);
+    ui.set_align(row, Align::Fill, Align::Center);
+    let name = ui.short_text(title);
+    ui.set_expand(name, true, false);
+    let arrow = ui.text("›");
+    ui.add(row, name);
+    ui.add(row, arrow);
+    ui.add(link, row);
+    link
 }
 
 /// The bar on the left
@@ -177,9 +194,11 @@ pub struct Pages {
     tabs: Vec<(Id, Page)>,
     back: Id,
     title: Id,
+    /// Holds both
+    header: Id,
     /// Each with what holds it
     sections: Vec<(Section, Id)>,
-    links: Vec<(Id, Page)>,
+    links: Vec<(Id, To)>,
     shown: Page,
     /// Where the back button leads
     before: Option<Page>,
@@ -190,7 +209,7 @@ pub struct Pages {
 }
 
 impl Pages {
-    pub fn new(ui: &mut Ui, sections: Vec<Section>, first: Page) -> Pages {
+    pub fn new(ui: &mut Ui, sections: Vec<Section>) -> Pages {
         let both = ui.row(0.0);
         ui.set_expand(both, true, true);
         ui.add(ui.root(), both);
@@ -232,20 +251,9 @@ impl Pages {
             ui.set_class(holder, "section", true);
             ui.add(column, holder);
             if section.what == What::Link {
-                let link = ui.empty_button(Press::Click);
-                ui.set_class(link, "link", true);
-                ui.set_label(link, &section.title);
-                let row = ui.row(8.0);
-                ui.set_expand(row, true, false);
-                ui.set_align(row, Align::Fill, Align::Center);
-                let name = ui.short_text(&section.title);
-                ui.set_expand(name, true, false);
-                ui.add(row, name);
-                let arrow = ui.text("›");
-                ui.add(row, arrow);
-                ui.add(link, row);
+                let link = link(ui, &section.title);
                 ui.add(holder, link);
-                links.push((link, Page::Sub(section.id.clone())));
+                links.push((link, To::Page(Page::Sub(section.id.clone()))));
             }
             held.push((section, holder));
         }
@@ -254,13 +262,15 @@ impl Pages {
             tabs,
             back,
             title,
+            header,
             sections: held,
             links,
-            shown: first.clone(),
+            shown: Page::Tag(MAIN),
             before: None,
             begins: None,
             marked: None,
         };
+        let first = pages.tabs.first().map_or(Page::Tag(MAIN), |t| t.1.clone());
         pages.select(ui, first);
         pages
     }
@@ -279,6 +289,24 @@ impl Pages {
         self.bar.set_width(ui, width, text_size);
     }
 
+    /// Add something that leads to a section, unless that is on no page.
+    pub fn link(&mut self, ui: &mut Ui, to: Id, name: &str, section: &str) {
+        if self.sections.iter().any(|(s, _)| s.id == section && !s.on.is_empty()) {
+            let link = link(ui, name);
+            ui.add(to, link);
+            self.links.push((link, To::Section(section.into(), None)));
+        }
+    }
+
+    /// What is on this page, in order
+    fn on<'a>(&'a self, page: &Page) -> Vec<&'a (Section, Id)> {
+        let mut all: Vec<_> = self.sections.iter().filter(|(s, _)| s.on.contains(page)).collect();
+        if *page == Page::Tag(MAIN) {
+            all.sort_by_key(|(s, _)| FIRST.iter().position(|f| *f == s.id).unwrap_or(FIRST.len()));
+        }
+        all
+    }
+
     pub fn sections(&self) -> impl Iterator<Item = &(Section, Id)> {
         self.sections.iter()
     }
@@ -293,8 +321,13 @@ impl Pages {
         };
         ui.set_text(self.title, title);
         ui.set_visible(self.back, matches!(page, Page::Sub(_)));
+        // The first page needs no name.
+        ui.set_visible(self.header, page != Page::Tag(MAIN));
         for (section, holder) in &self.sections {
             ui.set_visible(*holder, section.on.contains(&page));
+        }
+        for (i, (_, holder)) in self.on(&page).into_iter().enumerate() {
+            ui.move_to(*holder, i + 1);
         }
         self.shown = page;
     }
@@ -304,7 +337,15 @@ impl Pages {
         self.uncover(app.ui());
         self.before = matches!(page, Page::Sub(_)).then(|| self.shown.clone());
         self.select(app.ui(), page);
-        app.reveal(self.title);
+        app.reveal(self.top());
+    }
+
+    /// What the page begins with
+    fn top(&self) -> Id {
+        match self.shown {
+            Page::Tag(MAIN) => self.on(&self.shown).first().map_or(self.title, |s| s.1),
+            _ => self.title,
+        }
     }
 
     /// Take away what is in the way of the page.
@@ -329,7 +370,7 @@ impl Pages {
         match to {
             To::Page(page) => {
                 self.open(app, page);
-                self.begin(app.ui(), self.title);
+                self.begin(app.ui(), self.top());
             }
             To::Section(id, line) => {
                 if self.show(app, &id).is_err() {
@@ -357,7 +398,7 @@ impl Pages {
     pub fn show(&mut self, app: &mut App, id: &str) -> Result<(), String> {
         if let Some((tag, _)) = TAGS.iter().find(|(tag, _)| *tag == id) {
             self.open(app, Page::Tag(tag));
-            self.begin(app.ui(), self.title);
+            self.begin(app.ui(), self.top());
             return Ok(());
         }
         let found =
@@ -369,7 +410,7 @@ impl Pages {
         if !found.0.on.contains(&self.shown) {
             self.open(app, on);
         }
-        let last = self.sections.iter().rev().find(|(s, _)| s.on.contains(&self.shown)).map(|(_, holder)| *holder);
+        let last = self.on(&self.shown).last().map(|(_, holder)| *holder);
         // From below, so that its beginning is at the top.
         app.reveal(last.unwrap_or(holder));
         app.reveal(holder);
@@ -406,7 +447,14 @@ impl Pages {
                     self.go(app, to);
                     return true;
                 }
-                let to = match self.tabs.iter().chain(&self.links).find(|(button, _)| *button == id) {
+                if let Some((_, to)) = self.links.iter().find(|(link, _)| *link == id) {
+                    match to.clone() {
+                        To::Page(page) => self.open(app, page),
+                        to => self.go(app, to),
+                    }
+                    return true;
+                }
+                let to = match self.tabs.iter().find(|(button, _)| *button == id) {
                     Some((_, page)) => page.clone(),
                     None if id == self.back => self.before.clone().unwrap_or(self.tabs[0].1.clone()),
                     None => return false,

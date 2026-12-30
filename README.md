@@ -271,7 +271,8 @@ subpages:
 
 - `tags` says on which pages a section is, or the link to a subpage: `appearance`, `apps`, `display`, `input`,
   `integration`, `privacy`, `session`, `shortcuts` and `windows`. It can have several. Without any, or with one that
-  isn't known, it is `apps`. Pages are sorted by title, and settings stay in their order.
+  isn't known, it is `apps`. The main page is only for BlackWind's own. Pages are sorted by title,
+  and settings stay in their order.
 - `type` is `switch`, `slider` (whole numbers), `choice`, `text` (it can have a `placeholder`) or `color` (`"#RRGGBB"`).
   Each needs a `default`. With `if`, a setting is only shown while that switch, above it, is on.
 - What the user chooses is in `~/.config/blackwind/apps/APP.yaml`, as `key: value`. What isn't there has its default.
@@ -516,7 +517,7 @@ write, a color is for the letters that you have chosen, or for the next ones, so
 color or the size opens and closes the color picker or a slider. The first of the small colors is your accent color, which everything has
 until you pick another one.
 
-The picker is a libknight widget. *Settings* → *Appearance* → *Custom accent* has the same one for an accent color of your own. There the
+The picker is a libknight widget. The **+** at the accent colors in *Settings* shows the same one for a color of your own. There the
 arrow keys work too, and Page Up and Page Down change the hue.
 
 The eyedropper takes a color from anywhere on the screen. The ring around the pointer shows it in its upper half, and the color that you

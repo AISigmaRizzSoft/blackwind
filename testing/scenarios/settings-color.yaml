@@ -6,13 +6,18 @@ steps:
   - pause: 300
   - call: {program: settings, member: show, section: accent}
   - pause: 200
+  - expect-screen: colors
+  - key: 15
+  - key: 15
+  - key: 57
+  - pause: 200
   - expect-screen: field
   # Another hue, then a shade of it, dragged past the edge of the field.
-  - move: [535, 205]
+  - move: [535, 277]
   - click: left
-  - move: [300, 215]
+  - move: [300, 287]
   - press: left
-  - move: [518, 177]
+  - move: [518, 249]
   - release: left
   - pause: 150
   - expect-screen: picked
@@ -21,10 +26,9 @@ steps:
   - key: 57
   - pause: 200
   - expect-screen: added
-  # Back to the field: the arrows and Page Down work there.
-  - key-down: 42
+  # That closes it. Open it again: the arrows and Page Down work in the field.
+  - key: 57
   - key: 15
-  - key-up: 42
   - key: 105
   - key: 105
   - key: 109
