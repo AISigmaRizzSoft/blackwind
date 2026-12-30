@@ -406,6 +406,8 @@ pub struct Desktop {
     pressed_at: (i32, i32),
     /// The window that believes the pointer is on it.
     hover: Option<Key>,
+    /// Where on it, as far as it knows
+    hover_at: (i32, i32),
     /// The window a button was pressed on keeps the pointer until all buttons
     /// are released.
     grab: Option<Key>,
@@ -2601,8 +2603,11 @@ impl Desktop {
             self.send(k, Event::PointerLeave { window: k.1 });
         }
         self.hover = target;
-        if let Some(k) = target.filter(|_| moved || entered) {
-            let (x, y) = self.inside(k);
+        let Some(k) = target else { return };
+        let (x, y) = self.inside(k);
+        // The window may also have moved under it.
+        if moved || entered || (x, y) != self.hover_at {
+            self.hover_at = (x, y);
             self.send(k, Event::PointerMove { window: k.1, x, y });
         }
     }
