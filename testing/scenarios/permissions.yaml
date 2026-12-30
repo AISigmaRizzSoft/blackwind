@@ -41,7 +41,7 @@ steps:
   - pause: 500
   - expect-screen: rules
   # A new one, for an app that the user can start. "ze"
-  - move: [600, 600]
+  - move: [600, 643]
   - click: left
   - key: 44
   - key: 18
@@ -53,13 +53,13 @@ steps:
   - key: 57
   - pause: 300
   - expect-screen: added
-  - move: [823, 563]
+  - move: [823, 606]
   - click: left
   - pause: 300
   - scroll: [0, 6]
   - pause: 300
   - expect-screen: allowed
-  - move: [957, 546]
+  - move: [957, 589]
   - click: left
   - wait-program: {name: check, state: exited, code: 0}
   - move: [1005, 80]

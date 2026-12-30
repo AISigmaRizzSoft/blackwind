@@ -245,6 +245,9 @@ names of keys are those of a US keyboard.
 
 ![Settings that an app describes](testing/scenarios/app-settings-changed.png)
 
+The search in the settings window finds settings on all pages by name or description, and Enter opens the first one. A
+section with changed settings has a **Reset** button next to its title.
+
 An app can have its settings in the settings window, without any code there. It installs a file `APP.yaml` in
 `blackwind/settings`, in `~/.local/share` or in another folder where the system keeps data (`XDG_DATA_DIRS`):
 

@@ -21,7 +21,7 @@ steps:
   - pause: 300
   - expect-screen: end
   # Keys for what has none. Super+Q is to close windows, and doesn't do that now.
-  - move: [960, 600]
+  - move: [960, 643]
   - click: left
   - pause: 300
   - expect-screen: records
@@ -30,7 +30,7 @@ steps:
   - key-up: 125
   - pause: 300
   - expect-screen: in-use
-  - move: [960, 600]
+  - move: [960, 643]
   - click: left
   - pause: 300
   - key-down: 125
@@ -51,7 +51,7 @@ steps:
   - pause: 500
   - expect-screen: gone
   # One that starts an app: "te"
-  - move: [894, 500]
+  - move: [894, 543]
   - click: left
   - key: 20
   - key: 18
@@ -70,19 +70,19 @@ steps:
   - move: [500, 450]
   - scroll: [0, -300]
   - pause: 300
-  - move: [958, 306]
+  - move: [958, 282]
   - click: left
   - pause: 300
   - key-down: 125
   - key: 18
   - key-up: 125
   - pause: 300
-  - move: [947, 510]
+  - move: [947, 486]
   - click: left
   - pause: 300
   - key: 14
   - pause: 300
-  - move: [925, 566]
+  - move: [925, 542]
   - click: left
   - pause: 300
   - key: 14
@@ -101,7 +101,7 @@ steps:
   - key: 1
   - wait-focus: Settings
   # Letters alone are for typing. Escape leaves it.
-  - move: [933, 408]
+  - move: [933, 384]
   - click: left
   - pause: 300
   - key-down: 42
@@ -115,7 +115,10 @@ steps:
   - pause: 300
   - expect-screen: left
   # All as before, but the user's own stays.
-  - move: [160, 676]
+  - move: [980, 180]
+  - click: left
+  - pause: 200
+  - expect-screen: asks
   - click: left
   - pause: 500
   - expect-screen: reset

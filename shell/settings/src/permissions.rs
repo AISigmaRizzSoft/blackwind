@@ -133,7 +133,7 @@ pub fn all(
 fn choices(ui: &mut Ui, to: Id, rule: Option<&Rule>) -> Vec<Choice> {
     let mut made = vec![];
     for (what, name, about) in ABOUT {
-        let row = ui.row(4.0);
+        let row = ui.flow(4.0);
         ui.set_class(row, "choices", true);
         ui.set_align(row, Align::End, Align::Center);
         for (answer, label) in rule.map(|_| ("", "As all apps")).into_iter().chain(ANSWERS) {
@@ -303,7 +303,7 @@ impl Card {
             }
         }
         if self.rules.is_empty() {
-            let none = ui.text("None yet. When an app asks and you say Always or Never, it comes here.");
+            let none = ui.paragraph("None yet. When an app asks and you say Always or Never, it comes here.");
             ui.set_class(none, "dim", true);
             ui.set_class(none, "none", true);
             ui.add(self.list, none);

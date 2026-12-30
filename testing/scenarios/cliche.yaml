@@ -5,7 +5,7 @@ steps:
   - call: {program: settings, member: show, section: themes}
   - pause: 200
   # This file is no theme.
-  - move: [398, 263]
+  - move: [422, 178]
   - click: left
   - pause: 700
   - move: [410, 240]
@@ -16,7 +16,7 @@ steps:
   # The next window opens a little further down.
   - call: {program: settings, member: show, section: themes}
   - pause: 200
-  - move: [398, 263]
+  - move: [422, 178]
   - click: left
   - pause: 700
   - move: [410, 324]
@@ -24,21 +24,21 @@ steps:
   - click: left
   - pause: 700
   - expect-screen: install
-  - move: [684, 459]
+  - move: [709, 423]
   - click: left
   - pause: 700
   - expect-screen: use
   # With its accent color. Each monitor gets the picture with its shape.
-  - move: [698, 415]
+  - move: [722, 428]
   - click: left
-  - move: [695, 460]
+  - move: [719, 474]
   - click: left
   - pause: 900
   - expect-screen: used
   # Someone else's theme with the same id, and a part that nobody knows
   - call: {program: settings, member: show, section: themes}
   - pause: 200
-  - move: [549, 263]
+  - move: [573, 178]
   - click: left
   - pause: 700
   - move: [410, 296]
@@ -47,16 +47,16 @@ steps:
   - pause: 700
   - expect-screen: replace
   # The picture on the screen is the new one right away.
-  - move: [680, 460]
+  - move: [702, 503]
   - click: left
   - pause: 900
   - expect-screen: replaced
-  - move: [621, 412]
+  - move: [644, 456]
   - click: left
   # Its other wallpaper, a GIF. That is still Harbor.
   - call: {program: settings, member: show, section: wallpaper}
   - pause: 300
-  - move: [398, 440]
+  - move: [422, 355]
   - click: left
   - pause: 700
   - expect-screen: list
@@ -66,34 +66,34 @@ steps:
   # One that isn't from the theme makes it a mix.
   - call: {program: settings, member: show, section: wallpaper}
   - pause: 300
-  - move: [247, 312]
+  - move: [271, 227]
   - click: left
   - pause: 700
   - call: {program: settings, member: show, section: themes}
   - pause: 300
   - expect-screen: custom
   # Back to none, and to Harbor with its first wallpaper
-  - move: [398, 263]
+  - move: [422, 178]
   - click: left
   - pause: 500
   - expect-screen: default
-  - move: [398, 263]
+  - move: [422, 178]
   - click: left
   - pause: 500
-  - move: [695, 460]
+  - move: [719, 474]
   - click: left
   - pause: 900
   - call: {program: settings, member: show, section: themes}
   - pause: 300
   - expect-screen: chosen
   # Parts can be turned off later, and on again if they are fine.
-  - move: [586, 382]
+  - move: [610, 297]
   - click: left
   - pause: 200
   - scroll: [0, 3]
   - pause: 300
   - expect-screen: parts
-  - move: [698, 371]
+  - move: [722, 286]
   - click: left
   - pause: 500
   - expect-screen: "off"
@@ -101,7 +101,7 @@ steps:
   - pause: 500
   - expect-screen: "on"
   # It goes with its theme, but the accent color is the user's now.
-  - move: [679, 238]
+  - move: [703, 153]
   - click: left
   - pause: 700
   - expect-screen: removed

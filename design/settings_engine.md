@@ -18,3 +18,7 @@ Example: the current "lock key state after logging in" panel would be a section 
 - The high level tags are fixed, and what doesn't fit goes to "Apps". There are no lower level tags yet.
 - All sections are in one column, sorted by title. A page only shows those with its tag, so one that is on several pages
   exists once.
+- In a narrow window the sidebar shows only the icons. The menu button opens it over the page.
+- Search looks in the names and descriptions of settings, and in the titles of sections and pages, on all pages.
+- A section whose settings differ from the defaults has a "Reset" button next to its title, which asks first. It leaves
+  alone what the user made or chose, such as wallpapers, layouts and shortcuts that start apps.

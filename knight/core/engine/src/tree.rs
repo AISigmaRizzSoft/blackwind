@@ -450,6 +450,14 @@ impl Ui {
         self.relayout = true;
     }
 
+    pub fn children(&self, id: Id) -> Vec<Id> {
+        self.node(id).children.clone()
+    }
+
+    pub fn is_visible(&self, id: Id) -> bool {
+        self.node(id).visible
+    }
+
     pub fn set_visible(&mut self, id: Id, on: bool) {
         self.node_mut(id).visible = on;
         // Others may be the first or last one now.

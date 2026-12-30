@@ -5,7 +5,9 @@ steps:
   - wait-focus: Settings
   - expect-screen: opened
 
-  # Everything works from the keyboard. Over the button to close to the page about the look.
+  # Everything works from the keyboard. Over the buttons to close, for the names and to search to the page about the look.
+  - key: 15
+  - key: 15
   - key: 15
   - key: 15
   - key: 57
@@ -130,16 +132,16 @@ steps:
   - call: {program: settings, member: show, section: style}
   - pause: 200
   - expect-screen: look
-  - move: [416, 376]
+  - move: [416, 290]
   - press: left
-  - move: [180, 376]
+  - move: [180, 290]
   - release: left
   - expect-screen: small
   # Front ends for other apps, and the driver for Wine.
   - call: {program: settings, member: show, section: other-apps}
   - pause: 200
   - expect-screen: integration
-  - move: [538, 281]
+  - move: [539, 304]
   - click: left
   - key: 15
   - key: 57

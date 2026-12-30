@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Of the pictures in the list, in pixels
 const SIZE: (u32, u32) = (142, 80);
-const COLUMNS: usize = 3;
-const PER_PAGE: usize = 2 * COLUMNS;
+const PER_PAGE: usize = 12;
 /// The program that has the user choose files
 pub const FILES: &str = "files";
 const MAX_RECENT: usize = 24;
@@ -63,7 +62,7 @@ impl Group {
             ui.add(head, id);
         }
         ui.add(to, head);
-        let grid = ui.column(9.0);
+        let grid = ui.flow(9.0);
         ui.set_class(grid, "pictures", true);
         ui.add(to, grid);
         Group { title: title.into(), all, page: 0, grid, shown: vec![], back, place, on }
@@ -75,23 +74,16 @@ impl Group {
         ui.clear(self.grid);
         self.shown.clear();
         let pages = self.all.len().div_ceil(PER_PAGE);
-        let on_page: Vec<_> = self.all.iter().skip(self.page * PER_PAGE).take(PER_PAGE).collect();
-        for pictures in on_page.chunks(COLUMNS) {
-            let row = ui.row(9.0);
-            for picture in pictures {
-                let button = ui.empty_button(Press::Click);
-                ui.set_label(button, &picture.name);
-                ui.set_class(button, "chosen", picture.path == used);
-                ui.add(row, button);
-                self.shown.push((button, picture.path.clone()));
-            }
-            ui.add(self.grid, row);
+        for picture in self.all.iter().skip(self.page * PER_PAGE).take(PER_PAGE) {
+            let button = ui.empty_button(Press::Click);
+            ui.set_label(button, &picture.name);
+            ui.set_class(button, "chosen", picture.path == used);
+            ui.add(self.grid, button);
+            self.shown.push((button, picture.path.clone()));
         }
         for id in [self.back, self.place, self.on] {
             ui.set_visible(id, pages > 1);
         }
-        // What is below stays where it is on the last page.
-        ui.set_class(self.grid, "many", pages > 1);
         ui.set_text(self.place, &format!("{} of {pages}", self.page + 1));
         ui.set_enabled(self.back, self.page > 0);
         ui.set_enabled(self.on, self.page + 1 < pages);

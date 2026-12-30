@@ -1,9 +1,178 @@
 // SPDX-License-Identifier: MIT
-//! Which sections are on which page. All of them are in one column, as they are in the same order on every page.
+//! Which sections are on which page, and the bar on the left that leads there. All of them are in one column, as they
+//! are in the same order on every page.
+use crate::search::{self, To};
 use crate::spec::{Page, Section, What, TAGS};
-use bw_app::{Align, App, Id, Press, Ui};
+use bw_app::symbols::Symbol;
+use bw_app::{Action, Align, App, Id, Press, Ui};
+
+/// In a window that is less wide than this, the bar on the left only has symbols until it's needed. Then it takes all
+/// of the window. It has to be more than the least that both of them need, or no window would be narrow.
+fn narrow(text_size: i64) -> u32 {
+    (240 + 34 * text_size) as u32
+}
+
+const SYMBOL: f32 = 20.0;
+
+fn symbol_of(tag: &str) -> Symbol {
+    match tag {
+        "appearance" => Symbol::Palette,
+        "display" => Symbol::Monitor,
+        "input" => Symbol::Keyboard,
+        "integration" => Symbol::Plug,
+        "privacy" => Symbol::Lock,
+        "session" => Symbol::Session,
+        "shortcuts" => Symbol::Keys,
+        "windows" => Symbol::Window,
+        _ => Symbol::Apps,
+    }
+}
+
+/// The bar on the left
+struct Bar {
+    all: Id,
+    /// Shows or hides the names.
+    menu: Id,
+    entry: Id,
+    /// Stands for the entry while there are no names.
+    find: Id,
+    /// Holds the list of pages.
+    places: Id,
+    list: Id,
+    names: Vec<Id>,
+    /// Holds what was found, instead of the list.
+    results: Id,
+    found: Id,
+    hits: Vec<(Id, To)>,
+    is_open: bool,
+    is_narrow: bool,
+    /// Next to it
+    content: Id,
+}
+
+impl Bar {
+    fn new(ui: &mut Ui, content: Id) -> Bar {
+        let all = ui.column(2.0);
+        ui.set_class(all, "side", true);
+        let symbol = |ui: &mut Ui, symbol: Symbol, label: &str| {
+            let button = ui.empty_button(Press::Click);
+            ui.set_class(button, "symbol-button", true);
+            ui.set_align(button, Align::Start, Align::Center);
+            ui.set_label(button, label);
+            let picture = symbol.show(ui, SYMBOL);
+            ui.add(button, picture);
+            button
+        };
+        let top = ui.row(6.0);
+        ui.set_class(top, "top", true);
+        let menu = symbol(ui, Symbol::Menu, "Menu");
+        let entry = ui.entry("", "Search");
+        ui.set_label(entry, "Search");
+        ui.set_align(entry, Align::Fill, Align::Center);
+        ui.add(top, menu);
+        ui.add(top, entry);
+        ui.add(all, top);
+        let find = symbol(ui, Symbol::Search, "Search");
+        ui.add(all, find);
+        let scroll = |ui: &mut Ui| {
+            let (scroll, column) = (ui.scroll(), ui.column(2.0));
+            ui.set_expand(scroll, false, true);
+            ui.add(scroll, column);
+            ui.add(all, scroll);
+            (scroll, column)
+        };
+        let (places, list) = scroll(ui);
+        let (results, found) = scroll(ui);
+        ui.set_visible(results, false);
+        let (names, hits) = (vec![], vec![]);
+        Bar {
+            all,
+            menu,
+            entry,
+            find,
+            places,
+            list,
+            names,
+            results,
+            found,
+            hits,
+            is_open: true,
+            is_narrow: false,
+            content,
+        }
+    }
+
+    fn add(&mut self, ui: &mut Ui, tag: &str, name: &str) -> Id {
+        let button = ui.empty_button(Press::Click);
+        ui.set_label(button, name);
+        let row = ui.row(10.0);
+        let symbol = symbol_of(tag).show(ui, SYMBOL);
+        let text = ui.short_text(name);
+        ui.set_align(text, Align::Fill, Align::Center);
+        ui.add(row, symbol);
+        ui.add(row, text);
+        ui.add(button, row);
+        ui.add(self.list, button);
+        self.names.push(text);
+        button
+    }
+
+    fn open(&mut self, ui: &mut Ui, on: bool) {
+        self.is_open = on;
+        let fills = on && self.is_narrow;
+        ui.set_class(self.all, "strip", !on);
+        ui.set_class(self.all, "fills", fills);
+        ui.set_expand(self.all, fills, true);
+        // What is in the bar would make it wider too.
+        ui.set_expand(self.entry, fills, false);
+        ui.set_visible(self.content, !fills);
+        for id in self.names.iter().chain([&self.entry]) {
+            ui.set_visible(*id, on);
+        }
+        ui.set_visible(self.find, !on);
+        let finds = on && !ui.text_of(self.entry).trim().is_empty();
+        ui.set_visible(self.results, finds);
+        ui.set_visible(self.places, !finds);
+    }
+
+    fn set_width(&mut self, ui: &mut Ui, width: u32, text_size: i64) {
+        let is_narrow = width < narrow(text_size);
+        if is_narrow != self.is_narrow {
+            self.is_narrow = is_narrow;
+            self.open(ui, !is_narrow);
+        }
+    }
+
+    /// Show what goes with the text in the entry.
+    fn search(&mut self, ui: &mut Ui, sections: &[(Section, Id)]) {
+        ui.clear(self.found);
+        self.hits.clear();
+        let typed = ui.text_of(self.entry).to_string();
+        for hit in search::find(ui, sections, &typed) {
+            let button = ui.empty_button(Press::Click);
+            ui.set_label(button, &format!("{}, {}", hit.name, hit.place));
+            ui.set_class(button, "hit", true);
+            let texts = ui.column(0.0);
+            for (text, is_dim) in [(&hit.name, false), (&hit.place, true)] {
+                let text = ui.short_text(text);
+                ui.set_class(text, "dim", is_dim);
+                ui.add(texts, text);
+            }
+            ui.add(button, texts);
+            ui.add(self.found, button);
+            self.hits.push((button, hit.to));
+        }
+        if self.hits.is_empty() {
+            let nothing = ui.paragraph("Nothing found");
+            ui.set_class(nothing, "nothing", true);
+            ui.add(self.found, nothing);
+        }
+        self.open(ui, true);
+    }
+}
 
 pub struct Pages {
+    bar: Bar,
     /// Of those pages that have something on them
     tabs: Vec<(Id, Page)>,
     back: Id,
@@ -16,30 +185,32 @@ pub struct Pages {
     before: Option<Page>,
     /// What has the keyboard although it isn't a control
     begins: Option<Id>,
+    /// The line that the user looked for
+    marked: Option<Id>,
 }
 
 impl Pages {
     pub fn new(ui: &mut Ui, sections: Vec<Section>, first: Page) -> Pages {
-        // In a narrow window, such as a tile, they take several rows.
-        let row = ui.flow(4.0);
-        ui.set_class(row, "tabs", true);
-        ui.add(ui.root(), row);
+        let both = ui.row(0.0);
+        ui.set_expand(both, true, true);
+        ui.add(ui.root(), both);
+        let content = ui.column(0.0);
+        ui.set_expand(content, true, true);
+        let mut bar = Bar::new(ui, content);
+        ui.add(both, bar.all);
+        ui.add(both, content);
         let mut tabs = vec![];
         for (id, name) in TAGS {
             let page = Page::Tag(id);
-            if !sections.iter().any(|s| s.on.contains(&page)) {
-                continue;
+            if sections.iter().any(|s| s.on.contains(&page)) {
+                tabs.push((bar.add(ui, id, name), page));
             }
-            let button = ui.button(name);
-            ui.set_align(button, Align::Center, Align::Center);
-            ui.set_label(button, name);
-            ui.add(row, button);
-            tabs.push((button, page));
         }
+        bar.open(ui, true);
 
         let scroll = ui.scroll();
         ui.set_expand(scroll, true, true);
-        ui.add(ui.root(), scroll);
+        ui.add(content, scroll);
         let column = ui.column(10.0);
         ui.set_class(column, "page", true);
         ui.add(scroll, column);
@@ -78,8 +249,18 @@ impl Pages {
             }
             held.push((section, holder));
         }
-        let mut pages =
-            Pages { tabs, back, title, sections: held, links, shown: first.clone(), before: None, begins: None };
+        let mut pages = Pages {
+            bar,
+            tabs,
+            back,
+            title,
+            sections: held,
+            links,
+            shown: first.clone(),
+            before: None,
+            begins: None,
+            marked: None,
+        };
         pages.select(ui, first);
         pages
     }
@@ -87,6 +268,15 @@ impl Pages {
     /// Where the section with this id has to be
     pub fn holder(&self, id: &str) -> Id {
         self.sections.iter().find(|(s, _)| s.id == id).expect("all of ours are there").1
+    }
+
+    /// Where something can go that is on all pages
+    pub fn content(&self) -> Id {
+        self.bar.content
+    }
+
+    pub fn set_width(&mut self, ui: &mut Ui, width: u32, text_size: i64) {
+        self.bar.set_width(ui, width, text_size);
     }
 
     pub fn sections(&self) -> impl Iterator<Item = &(Section, Id)> {
@@ -111,9 +301,56 @@ impl Pages {
 
     /// Show a page from its beginning.
     fn open(&mut self, app: &mut App, page: Page) {
+        self.uncover(app.ui());
         self.before = matches!(page, Page::Sub(_)).then(|| self.shown.clone());
         self.select(app.ui(), page);
         app.reveal(self.title);
+    }
+
+    /// Take away what is in the way of the page.
+    fn uncover(&mut self, ui: &mut Ui) {
+        if self.bar.is_narrow && self.bar.is_open {
+            self.bar.open(ui, false);
+        }
+        self.mark(ui, None);
+    }
+
+    fn mark(&mut self, ui: &mut Ui, line: Option<Id>) {
+        for (id, on) in [(self.marked, false), (line, true)] {
+            if let Some(id) = id.filter(|id| ui.exists(*id)) {
+                ui.set_class(id, "marked", on);
+            }
+        }
+        self.marked = line;
+    }
+
+    /// Show something that was found.
+    fn go(&mut self, app: &mut App, to: To) {
+        match to {
+            To::Page(page) => {
+                self.open(app, page);
+                self.begin(app.ui(), self.title);
+            }
+            To::Section(id, line) => {
+                if self.show(app, &id).is_err() {
+                    return;
+                }
+                if let Some(line) = line.filter(|l| app.ui().exists(*l)) {
+                    app.reveal(line);
+                    self.begin(app.ui(), line);
+                    self.mark(app.ui(), Some(line));
+                }
+            }
+        }
+    }
+
+    /// Escape was pressed. Forget what the user looks for.
+    pub fn escape(&mut self, ui: &mut Ui) {
+        if self.bar.is_open && !ui.text_of(self.bar.entry).is_empty() {
+            ui.set_text(self.bar.entry, "");
+            self.bar.open(ui, true);
+            ui.focus(Some(self.bar.entry));
+        }
     }
 
     /// Show a page or a section by its id, and let the keyboard begin there.
@@ -127,6 +364,8 @@ impl Pages {
             self.sections.iter().find(|(s, _)| s.id == id).ok_or_else(|| format!("there is no section {id}"))?;
         let holder = found.1;
         let on = found.0.on.first().cloned().ok_or_else(|| format!("{id} is on no page"))?;
+        self.uncover(app.ui());
+        let found = self.sections.iter().find(|(s, _)| s.id == id).expect("it was there");
         if !found.0.on.contains(&self.shown) {
             self.open(app, on);
         }
@@ -140,21 +379,42 @@ impl Pages {
 
     /// Tab goes on from here.
     fn begin(&mut self, ui: &mut Ui, at: Id) {
-        if let Some(old) = self.begins.replace(at) {
+        if let Some(old) = self.begins.replace(at).filter(|old| ui.exists(*old)) {
             ui.set_focusable(old, false);
         }
         ui.set_focusable(at, true);
         ui.focus(Some(at));
     }
 
-    /// Returns whether it was one of the buttons here.
-    pub fn clicked(&mut self, app: &mut App, id: Id) -> bool {
-        let to = match self.tabs.iter().chain(&self.links).find(|(button, _)| *button == id) {
-            Some((_, page)) => page.clone(),
-            None if id == self.back => self.before.clone().unwrap_or(self.tabs[0].1.clone()),
-            None => return false,
-        };
-        self.open(app, to);
+    /// Returns whether it was about something here.
+    pub fn action(&mut self, app: &mut App, action: &Action) -> bool {
+        let hit = |id: Id| self.bar.hits.iter().find(|h| h.0 == id).map(|h| h.1.clone());
+        match *action {
+            Action::Clicked(id) if id == self.bar.menu => self.bar.open(app.ui(), !self.bar.is_open),
+            Action::Clicked(id) if id == self.bar.find => {
+                self.bar.open(app.ui(), true);
+                app.ui().focus(Some(self.bar.entry));
+            }
+            Action::Changed(id) if id == self.bar.entry => self.bar.search(app.ui(), &self.sections),
+            Action::Submitted(id) if id == self.bar.entry => {
+                if let Some((_, to)) = self.bar.hits.first().cloned() {
+                    self.go(app, to);
+                }
+            }
+            Action::Clicked(id) => {
+                if let Some(to) = hit(id) {
+                    self.go(app, to);
+                    return true;
+                }
+                let to = match self.tabs.iter().chain(&self.links).find(|(button, _)| *button == id) {
+                    Some((_, page)) => page.clone(),
+                    None if id == self.back => self.before.clone().unwrap_or(self.tabs[0].1.clone()),
+                    None => return false,
+                };
+                self.open(app, to);
+            }
+            _ => return false,
+        }
         true
     }
 }

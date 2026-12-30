@@ -5,22 +5,22 @@ steps:
   - call: {program: settings, member: show, section: layouts}
   - pause: 200
   - expect-screen: list
-  - move: [295, 266]
+  - move: [343, 181]
   - click: left
   - expect-screen: dock
   # Someone else's: wallpaper, colors, a style sheet, and an app that isn't here.
-  - move: [203, 304]
+  - move: [251, 219]
   - click: left
   - expect-screen: gift
   # Back. The wallpaper and style sheet go with it, colors are settings.
-  - move: [295, 266]
+  - move: [342, 296]
   - click: left
   - expect-screen: dock-again
   # Save it as "me", and again.
-  - move: [489, 370]
+  - move: [489, 285]
   - click: left
   - key: 50
   - key: 18
-  - move: [591, 370]
+  - move: [591, 285]
   - click: left
   - expect-screen: saved

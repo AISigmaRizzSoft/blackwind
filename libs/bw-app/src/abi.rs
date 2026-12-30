@@ -87,7 +87,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 20;
+    const MAJOR: u32 = 21;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -397,6 +397,9 @@ impl Wired for News {
             News::Press(w) => (to.kind, to.window) = (3, w),
             News::Focus(w, on) => (to.kind, to.window, to.on) = (4, w, on),
             News::Close(w) => (to.kind, to.window) = (5, w),
+            News::Resized { window, width, height } => {
+                (to.kind, to.window, to.event[0], to.event[1]) = (12, window, width, height);
+            }
             News::System(e) => (to.kind, to.event) = (6, SystemEvent::give(e)),
             News::Call(c) => {
                 to.kind = 7;
@@ -423,6 +426,7 @@ impl Wired for News {
             6 => News::System(SystemEvent::keep(w.event)),
             7 => News::Call(bwbus::Call::keep(w.call.pop().expect(known))),
             11 => News::Typed(w.window, str::keep(w.names.pop().expect(known))),
+            12 => News::Resized { window: w.window, width: w.event[0], height: w.event[1] },
             9 => News::Pictures(Vec::<String>::keep(w.names)),
             10 => News::Picture {
                 path: str::keep(w.names.pop().expect(known)),

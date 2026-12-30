@@ -8,11 +8,11 @@ steps:
   - pause: 200
   - expect-screen: field
   # Another hue, then a shade of it, dragged past the edge of the field.
-  - move: [535, 290]
+  - move: [535, 205]
   - click: left
-  - move: [300, 300]
+  - move: [300, 215]
   - press: left
-  - move: [518, 262]
+  - move: [518, 177]
   - release: left
   - pause: 150
   - expect-screen: picked

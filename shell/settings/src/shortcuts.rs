@@ -53,12 +53,16 @@ pub struct Card {
 }
 
 impl Card {
-    pub fn new(ui: &mut Ui, page: Id) -> Card {
+    /// The row goes to the top.
+    pub fn new(ui: &mut Ui, page: Id, top: Id) -> Card {
         let note = ui.paragraph(
             "Click on the keys of something and press others. Backspace is for none, and Escape leaves it as it is.",
         );
         ui.set_class(note, "dim", true);
-        ui.add(page, note);
+        ui.set_expand(note, true, false);
+        ui.set_align(note, Align::Fill, Align::Center);
+        ui.add_at(top, note, 0);
+        ui.add(page, top);
         let list = |ui: &mut Ui, card: Id| {
             let list = ui.column(0.0);
             ui.set_class(list, "rules", true);
@@ -198,7 +202,7 @@ impl Card {
         keys: Option<Chord>,
         back: Option<&str>,
     ) -> Row {
-        let end = ui.row(4.0);
+        let end = ui.flow(4.0);
         ui.set_align(end, Align::End, Align::Center);
         let label = match keys {
             _ if self.records.as_deref() == Some(id) => "Press keys…".into(),

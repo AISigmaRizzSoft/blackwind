@@ -40,6 +40,18 @@ fn selection(ui: &mut Ui) -> (usize, usize) {
 }
 
 #[test]
+fn looking_inside() {
+    let mut ui = ui();
+    let (row, a, b) = (ui.row(0.0), ui.text("a"), ui.text("b"));
+    ui.add(ui.root(), row);
+    ui.add(row, b);
+    ui.add_at(row, a, 0);
+    ui.set_visible(row, false);
+    assert_eq!((ui.children(row), ui.children(a)), (vec![a, b], vec![]));
+    assert_eq!((ui.is_visible(row), ui.is_visible(a)), (false, true));
+}
+
+#[test]
 fn clicking() {
     let mut ui = ui();
     let row = ui.row(4.0);

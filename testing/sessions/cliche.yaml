@@ -43,7 +43,7 @@ programs:
         # This one was chosen before.
         mkdir -p "$XDG_CONFIG_HOME/blackwind"
         echo "$PWD/testing/pictures/Day.jpg" >"$XDG_CONFIG_HOME/blackwind/wallpapers"
-        exec bw-settings --size 620x500
+        exec bw-settings --size 668x500
     after: [shell, files]
     grants: [layer]
     env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}

@@ -162,7 +162,7 @@ impl Session {
                 self.held = None;
             }
             self.news.retain(|n| {
-                !matches!(n, News::Action(w, _) | News::Key(w, _) | News::Typed(w, _) | News::Press(w) | News::Focus(w, _) | News::Close(w) if *w == window)
+                !matches!(n, News::Action(w, _) | News::Key(w, _) | News::Typed(w, _) | News::Press(w) | News::Focus(w, _) | News::Close(w) | News::Resized { window: w, .. } if *w == window)
             });
             self.display.destroy(window)?;
         }
@@ -425,7 +425,11 @@ impl Session {
                 w.ui.set_class(w.ui.root(), "maximized", state & MAXIMIZED != 0);
                 // It waits for an answer even if nothing changed.
                 w.stale = true;
+                let before = self.windows[&window].size;
                 self.resize(window, size.0, size.1)?;
+                if before != size {
+                    self.news.push_back(News::Resized { window, width: size.0, height: size.1 });
+                }
             }
             Input::Close { .. } => self.news.push_back(News::Close(window)),
             _ => {}

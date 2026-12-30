@@ -12,7 +12,7 @@ steps:
   - pause: 300
   - expect-screen: setting
   # The panel on the left is only on the main one.
-  - move: [1118, 246]
+  - move: [897, 195]
   - click: left
   - pause: 300
   - expect-screen: everywhere
@@ -27,7 +27,7 @@ steps:
   - expect-screen: menu
   - key: 1
   - wait-no-window: Menu
-  - move: [883, 246]
+  - move: [885, 160]
   - click: left
   - pause: 300
   # Then the launcher doesn't offer to put any there.

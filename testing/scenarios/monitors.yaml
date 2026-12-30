@@ -4,24 +4,24 @@ steps:
   - wait-focus: Settings
   - expect-screen: opened
   # Drag the left one to the right of the other. A bar shows where it goes.
-  - move: [243, 381]
+  - move: [267, 296]
   - press: left
-  - move: [393, 386]
-  - move: [463, 386]
+  - move: [417, 301]
+  - move: [487, 301]
   - expect-screen: dragged
   # The window stays on its monitor, which is now on the right.
   - release: left
   - expect-screen: swapped
   # The other one becomes the main one.
-  - move: [1058, 381]
+  - move: [1082, 296]
   - click: left
   - scroll: [0, 8]
   - pause: 200
-  - move: [1317, 414]
+  - move: [1317, 420]
   - click: left
   - expect-screen: main
   # Down, below this one.
-  - move: [1322, 358]
+  - move: [1333, 365]
   - click: left
   - expect-screen: below
   # The keyboard is on its tile now, since the arrow can't be used any more.

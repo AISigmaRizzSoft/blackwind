@@ -16,6 +16,8 @@ mod monitors;
 mod packs;
 mod pages;
 mod permissions;
+mod reset;
+mod search;
 mod shortcuts;
 mod spec;
 mod wallpaper;
@@ -23,7 +25,7 @@ mod wallpaper;
 use bw_app::settings::{
     add_on, custom_accent, DesktopIcons, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES,
 };
-use bw_app::{map, themes, Action, Align, App, Id, News, Origin, Press, Settings, SystemEvent, Ui, Value};
+use bw_app::{map, themes, Action, Align, App, Id, Key, News, Origin, Press, Settings, SystemEvent, Ui, Value};
 use bwbus::shortcuts::{keys_of, Chosen, START};
 use pages::Pages;
 use spec::Page;
@@ -35,10 +37,29 @@ const CSS: &str = "
 .page { padding: 14px 20px 20px }
 .page-title > .title, .section > .title { margin: 4px 2px 0 }
 .page > .dim, .section > .dim { margin: 0 2px }
-.tabs { padding: 6px 12px; border-bottom: 1px solid alpha(@window_fg, 0.14) }
-.tabs button { min-height: 34px; padding: 0 12px }
-.tabs button.current { background: @accent; color: @accent_fg }
-.footer { padding: 6px 12px }
+.side { padding: 8px 0 8px 8px; min-width: 212px; max-width: 212px; background: @headerbar_bg; border-radius: 0 0 0 11px }
+.side.fills { max-width: none; padding-right: 8px; border-radius: 0 0 11px 11px }
+.side.strip { min-width: 48px; max-width: 48px }
+.side entry { min-width: 148px }
+window.maximized .side { border-radius: 0 }
+.side .top { padding: 0 8px 4px 0 }
+.side.strip .top { padding: 0 }
+.side button { background: transparent; padding: 0 10px; min-height: 34px; border-radius: 7px 0 0 7px }
+.side.fills button { border-radius: 7px }
+.side button:hover { background: @control }
+.side button.current { background: @window_bg; color: @accent; font-weight: bold }
+.side.fills button.current { background: @control }
+.side .symbol-button { min-width: 20px; border-radius: 7px }
+.side .hit { padding: 5px 10px }
+.side .nothing { margin: 8px 10px; opacity: 0.65 }
+.side scroll button .dim { font-size: 85% }
+.symbol { image-color: currentColor }
+.card box.marked { background: alpha(@accent, 0.22); border-radius: 6px; margin: 0 -8px; padding: 9px 8px }
+.marked { background: alpha(@accent, 0.22); border-radius: 6px }
+.section > .resets { margin: 4px 2px 0; min-height: 26px }
+button.small { padding: 0 10px; min-height: 24px }
+button.main { background: @accent; color: @accent_fg }
+.footer { padding: 8px 20px; border-top: 1px solid alpha(@window_fg, 0.14) }
 .swatch { padding: 0; min-width: 26px; min-height: 26px; border-radius: 13px }
 .swatch:checked { outline: 2px solid @window_fg }
 .own-color { margin: 12px 0 9px }
@@ -51,7 +72,6 @@ const CSS: &str = "
 .themes { padding: 9px 0 }
 .themes button.chosen { background: @accent; color: @accent_fg }
 .question { padding: 12px 0; border-top: 1px solid @line }
-.question button.main { background: @accent; color: @accent_fg }
 .thumbnail { padding: 0; min-width: 142px; min-height: 80px; border-radius: 8px }
 .suggested-accent { padding: 0; min-width: 26px; min-height: 26px; border-radius: 13px }
 .status { margin: 0 2px }
@@ -63,9 +83,8 @@ const CSS: &str = "
 .place { min-width: 4px; border-radius: 2px; background: @accent }
 .origin { padding: 6px 2px 0; min-height: 32px }
 .pictures { padding: 3px 0 9px }
-.pictures.many { min-height: 169px }
 .looks { padding: 12px 0 }
-.looks > box > box { min-width: 142px; max-width: 142px }
+.looks > box { min-width: 142px; max-width: 142px }
 .pictures button, .looks button { padding: 0; min-width: 142px; min-height: 80px; border-radius: 8px }
 .pictures button.chosen, .looks button.chosen { outline: 3px solid @accent }
 .pictures button .short { margin: 0 8px }
@@ -203,7 +222,9 @@ struct Window {
     front_ends: Optional,
     wine_driver: Optional,
     xdg_apps: Id,
-    reset: Id,
+    resets: Resets,
+    /// Holds what is below.
+    footer: Id,
     /// Says what went wrong, or where something was saved.
     status: Id,
 }
@@ -233,7 +254,7 @@ fn line(ui: &mut Ui, card: Id, name: &str, about: &str, control: Id) -> Id {
 fn line_with(ui: &mut Ui, card: Id, name: &str, about: &[(&str, &str)], control: Id) -> Id {
     let row = ui.row(16.0);
     let texts = ui.column(1.0);
-    let title = ui.text(name);
+    let title = ui.paragraph(name);
     ui.add(texts, title);
     for (text, class) in about {
         let about = ui.paragraph(text);
@@ -246,13 +267,32 @@ fn line_with(ui: &mut Ui, card: Id, name: &str, about: &[(&str, &str)], control:
     ui.add(row, texts);
     ui.add(row, control);
     ui.add(card, row);
+    let about: Vec<&str> = about.iter().map(|a| a.0).collect();
+    search::note(row, name, &about.join(" "));
     row
 }
 
 fn card(ui: &mut Ui, page: Id, title: &str) -> Id {
-    let title = ui.text(title);
-    ui.set_class(title, "title", true);
-    ui.add(page, title);
+    let text = ui.text(title);
+    ui.set_class(text, "title", true);
+    ui.add(page, text);
+    search::note(text, title, "");
+    under(ui, page)
+}
+
+/// The same with a button that resets what is in it.
+fn titled(ui: &mut Ui, page: Id, title: &str) -> (Id, reset::Reset) {
+    let row = ui.row(8.0);
+    let text = ui.text(title);
+    ui.set_class(text, "title", true);
+    ui.set_expand(text, true, false);
+    ui.add(row, text);
+    ui.add(page, row);
+    let reset = reset::Reset::new(ui, row, title);
+    (under(ui, page), reset)
+}
+
+fn under(ui: &mut Ui, page: Id) -> Id {
     let card = ui.column(0.0);
     ui.set_class(card, "card", true);
     ui.add(page, card);
@@ -304,10 +344,17 @@ fn picker_css(ui: &mut Ui, w: &Window, settings: &Settings) {
 }
 
 /// The card of a section that only has one.
-fn unit(ui: &mut Ui, pages: &Pages, id: &str) -> Id {
+fn unit(ui: &mut Ui, (pages, resets): (&Pages, &mut Resets), id: &'static str) -> Id {
     let title = spec::UNITS.iter().find(|u| u.0 == id).map_or("", |u| u.1);
-    card(ui, pages.holder(id), title)
+    if !reset::SECTIONS.contains(&id) {
+        return card(ui, pages.holder(id), title);
+    }
+    let (card, reset) = titled(ui, pages.holder(id), title);
+    resets.push((id, reset));
+    card
 }
+
+type Resets = Vec<(&'static str, reset::Reset)>;
 
 fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn(&str) -> bool) -> Window {
     let header = ui.row(8.0);
@@ -326,9 +373,10 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let mut folders: Vec<PathBuf> = bwos::data_folders().iter().map(|f| f.join("settings")).collect();
     folders.extend(add_on("settings"));
     let pages = Pages::new(ui, spec::all(&folders), Page::Tag("display"));
+    let mut resets = vec![];
     let monitors = monitors::Card::new(ui, pages.holder("monitors"));
 
-    let typing = unit(ui, &pages, "typing");
+    let typing = unit(ui, (&pages, &mut resets), "typing");
     let kana = ui.switch(false);
     line(ui, typing, "Kana input", "Latin letters become kana. Space changes to katakana, Enter accepts.", kana);
     let try_it = ui.entry("", "Type something");
@@ -336,18 +384,21 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let swap_escape = ui.switch(false);
     line(ui, typing, "Swap Caps Lock and Escape", "In all apps", swap_escape);
 
-    let locks = unit(ui, &pages, "lock-keys");
+    let locks = unit(ui, (&pages, &mut resets), "lock-keys");
     let [caps_lock, num_lock, scroll_lock] = ["Caps Lock", "Num Lock", "Scroll Lock"].map(|name| {
         let on = ui.switch(false);
         line(ui, locks, name, "", on);
         on
     });
 
-    let shortcuts = shortcuts::Card::new(ui, pages.holder("shortcuts"));
+    let row = ui.row(8.0);
+    ui.set_align(row, Align::End, Align::Center);
+    resets.push(("shortcuts", reset::Reset::new(ui, row, "Shortcuts")));
+    let shortcuts = shortcuts::Card::new(ui, pages.holder("shortcuts"), row);
     // Other pages say it too, as it was when this window opened.
     let label = |id| keys_of(chosen, id).map(|k| shortcuts.label(&k));
 
-    let windows = unit(ui, &pages, "windows");
+    let windows = unit(ui, (&pages, &mut resets), "windows");
     let hover = ui.switch(false);
     line(ui, windows, "Select windows by hovering", "The window under the pointer gets the keyboard.", hover);
     let delay = Slider::new(ui, windows, ("Delay", "Before that happens"), HOVER_DELAYS, 50.0);
@@ -357,14 +408,14 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let about = label("tile").map(|k| format!("{k} changes it for the one you are on.")).unwrap_or_default();
     line(ui, windows, "Tile windows on new workspaces", &about, tiling);
 
-    let lock = unit(ui, &pages, "lock");
+    let lock = unit(ui, (&pages, &mut resets), "lock");
     let about = "Without a key or the mouse. Not while something is full screen.";
     let lock_after = Slider::new(ui, lock, ("Lock by itself", about), LOCK_AFTER, 1.0);
     let lock_asleep = ui.switch(true);
     line(ui, lock, "Lock after sleep", "When the computer wakes up", lock_asleep);
     let on_lock = lock::Card::new(ui, pages.holder("lock-widgets"));
 
-    let session = unit(ui, &pages, "login");
+    let session = unit(ui, (&pages, &mut resets), "login");
     let reopen = ui.switch(true);
     line(ui, session, "Open apps again", "After logging in, where they were", reopen);
     let terminal = ui.entry("", "Any");
@@ -372,7 +423,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let keys = label("terminal").unwrap_or("the shortcut for it".into());
     line(ui, session, "Terminal", &format!("The app in the launcher that {keys} starts"), terminal);
 
-    let look = unit(ui, &pages, "style");
+    let look = unit(ui, (&pages, &mut resets), "style");
     let dark = ui.switch(true);
     line(ui, look, "Dark style", "", dark);
     let swatches = ui.row(9.0);
@@ -398,12 +449,12 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     }
     line(ui, look, "Accent color", "Your last four custom colors stay here.", swatches);
     let size = Slider::new(ui, look, ("Text size", ""), TEXT_SIZES, 1.0);
-    let custom = unit(ui, &pages, "accent");
+    let custom = unit(ui, (&pages, &mut resets), "accent");
     let custom = Custom::new(ui, custom);
     let wallpaper = wallpaper::Card::new(ui, pages.holder("wallpaper"));
 
-    let desktop = unit(ui, &pages, "desktop");
-    let choices = ui.row(4.0);
+    let desktop = unit(ui, (&pages, &mut resets), "desktop");
+    let choices = ui.flow(4.0);
     ui.set_align(choices, Align::End, Align::Center);
     let mut icons = vec![];
     for (icons_on, _) in DesktopIcons::ALL {
@@ -419,7 +470,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     }
     line(ui, desktop, "Icons", "", choices);
 
-    let theme = unit(ui, &pages, "layouts");
+    let theme = unit(ui, (&pages, &mut resets), "layouts");
     let list = ui.column(6.0);
     ui.set_class(list, "themes", true);
     ui.add(theme, list);
@@ -431,12 +482,12 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     ui.add(saving, save);
     line(ui, theme, "Save the current look", "Colors, panels, wallpaper and style sheet", saving);
     ui.set_label(name, "Name of the theme");
-    let packs = unit(ui, &pages, "themes");
+    let packs = unit(ui, (&pages, &mut resets), "themes");
     let packs = packs::Card::new(ui, packs);
 
     let permissions = permissions::Card::new(ui, pages.holder("permissions"));
 
-    let other = unit(ui, &pages, "other-apps");
+    let other = unit(ui, (&pages, &mut resets), "other-apps");
     let is_here = has("front-ends");
     let switch = ui.switch(false);
     let mut about = vec![
@@ -459,7 +510,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let row = line_with(ui, other, "Wine integration", &about, switch);
     let wine_driver = Optional { row, switch, is_here };
 
-    let sources = unit(ui, &pages, "app-list");
+    let sources = unit(ui, (&pages, &mut resets), "app-list");
     let xdg_apps = ui.switch(true);
     let keys = label("terminal").unwrap_or("The shortcut for a terminal".into());
     line(ui, sources, "XDG", &format!("Installed Linux apps. {keys} needs one of them."), xdg_apps);
@@ -474,13 +525,10 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     ui.set_align(footer, Align::Fill, Align::Center);
     let status = ui.paragraph("");
     ui.set_class(status, "status", true);
-    ui.set_visible(status, false);
     ui.set_expand(status, true, false);
     ui.add(footer, status);
-    let reset = ui.button("Reset to defaults");
-    ui.set_align(reset, Align::End, Align::Center);
-    ui.add(footer, reset);
-    ui.add(ui.root(), footer);
+    ui.add(pages.content(), footer);
+    ui.set_visible(footer, false);
     Window {
         close,
         pages,
@@ -518,7 +566,8 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
         front_ends,
         wine_driver,
         xdg_apps,
-        reset,
+        resets,
+        footer,
         status,
     }
 }
@@ -582,14 +631,16 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
         ui.set_on(*button, w.custom_accents.get(i).is_some_and(|color| color == &s.accent));
     }
     w.custom.show(ui, &s.accent);
+    for (section, button) in &w.resets {
+        button.show(ui, reset::without(section, s) != *s);
+    }
 }
 
 /// Show what went wrong, if anything did.
-fn say(app: &mut App, status: Id, result: std::result::Result<(), String>) {
-    app.ui().set_visible(status, result.is_err());
+fn say(app: &mut App, w: &Window, result: std::result::Result<(), String>) {
+    app.ui().set_visible(w.footer, result.is_err());
     if let Err(why) = result {
-        app.ui().set_text(status, &why);
-        app.reveal(status);
+        app.ui().set_text(w.status, &why);
     }
 }
 
@@ -625,6 +676,7 @@ fn run() -> std::io::Result<()> {
     w.permissions.refresh(&mut app)?;
     w.shortcuts.refresh(&mut app, &settings.shortcuts)?;
     show(app.ui(), &w, &settings);
+    w.pages.set_width(app.ui(), size.0, settings.text_size);
     w.monitors.refresh(&mut app);
     w.on_lock.set_monitors(&mut app, w.monitors.in_use(), &settings.lock);
     w.wallpaper.show(app.ui(), &settings.wallpaper);
@@ -640,7 +692,7 @@ fn run() -> std::io::Result<()> {
             false => app.next_news()?,
         };
         if let Some(result) = w.packs.poll(&mut app)? {
-            say(&mut app, w.status, result);
+            say(&mut app, &w, result);
         }
         let action = match news {
             News::Action(_, a) => a,
@@ -677,8 +729,8 @@ fn run() -> std::io::Result<()> {
                 }
                 if is_answer {
                     match w.permissions.chosen(&mut app, &call.body)? {
-                        Some(result) => say(&mut app, w.status, result),
-                        None if w.packs.chosen(&mut app, &call.body) => say(&mut app, w.status, Ok(())),
+                        Some(result) => say(&mut app, &w, result),
+                        None if w.packs.chosen(&mut app, &call.body) => say(&mut app, &w, Ok(())),
                         None => w.wallpaper.chosen(&mut app, &call.body)?,
                     }
                 }
@@ -688,6 +740,16 @@ fn run() -> std::io::Result<()> {
                 Action::Clicked(app.ui().root())
             }
             News::Close(_) => break,
+            News::Resized { width, .. } => {
+                size.0 = width;
+                let text_size = app.session.settings().text_size;
+                w.pages.set_width(app.ui(), width, text_size);
+                continue;
+            }
+            News::Key(_, Key::Escape) => {
+                w.pages.escape(app.ui());
+                continue;
+            }
             // The last one when there are other monitors.
             News::System(SystemEvent::Screen { .. }) => {
                 w.monitors.refresh(&mut app);
@@ -696,11 +758,11 @@ fn run() -> std::io::Result<()> {
             }
             _ => continue,
         };
-        if matches!(action, Action::Clicked(id) if w.pages.clicked(&mut app, id)) {
+        if w.pages.action(&mut app, &action) {
             continue;
         }
         if let Some(result) = w.apps.action(&mut app, &action) {
-            say(&mut app, w.status, result);
+            say(&mut app, &w, result);
             continue;
         }
         // Other programs may have changed something since.
@@ -708,12 +770,12 @@ fn run() -> std::io::Result<()> {
         let mut s = old.clone();
         let mut status = None;
         if let Some(result) = w.monitors.action(&mut app, &action) {
-            say(&mut app, w.status, result);
+            say(&mut app, &w, result);
             w.on_lock.set_monitors(&mut app, w.monitors.in_use(), &s.lock);
             continue;
         }
         if let Some(result) = w.permissions.action(&mut app, &action)? {
-            say(&mut app, w.status, result);
+            say(&mut app, &w, result);
             continue;
         }
         let mut of_packs = false;
@@ -781,10 +843,11 @@ fn run() -> std::io::Result<()> {
                 }
             }
             Action::Clicked(id) if id == w.close => break,
-            Action::Clicked(id) if id == w.reset => {
-                let Settings { desktop, wallpaper, panels, hub, loose, lock, mut shortcuts, .. } = s;
-                shortcuts.retain(|what, _| what.starts_with(START));
-                s = Settings { desktop, wallpaper, panels, hub, loose, lock, shortcuts, ..Default::default() }
+            Action::Clicked(id) if w.resets.iter().any(|r| r.1.is_of(id)) => {
+                let ui = app.ui();
+                if let Some(section) = w.resets.iter().find(|r| r.1.clicked(ui, id) == Some(true)).map(|r| r.0) {
+                    s = reset::without(section, &s);
+                }
             }
             Action::Toggled(id, on) if id == w.dark => s.dark = on,
             Action::Toggled(id, on) if id == w.kana => s.kana = on,
@@ -865,6 +928,7 @@ fn run() -> std::io::Result<()> {
                 Err(e) => status = Some(format!("Can't save the settings: {e}")),
             }
             show(app.ui(), &w, &s);
+            w.pages.set_width(app.ui(), size.0, s.text_size);
             w.wallpaper.show(app.ui(), &s.wallpaper);
             if s.wallpaper != old.wallpaper {
                 w.packs.show(&mut app, &s.wallpaper)?;
@@ -873,11 +937,7 @@ fn run() -> std::io::Result<()> {
             let applied = app.session.settings().clone();
             picker_css(app.ui(), &w, &applied);
         }
-        app.ui().set_visible(w.status, status.is_some());
-        if let Some(status) = status {
-            app.ui().set_text(w.status, &status);
-            app.reveal(w.status);
-        }
+        say(&mut app, &w, status.map_or(Ok(()), Err));
     }
     // What the user was asked about isn't wanted.
     w.packs.close(app.ui());

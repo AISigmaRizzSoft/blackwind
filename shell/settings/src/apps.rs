@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Settings that apps have described in a file. Each app has a file for what the user chose.
 use crate::spec::{Kind, Setting, Value, What};
-use crate::{card, line, pages::Pages, Slider};
+use crate::{line, pages::Pages, reset::Reset, titled, Slider};
 use bw_app::{map, Action, Align, App, Id, Press, Ui};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
@@ -22,6 +22,8 @@ enum Control {
 
 struct One {
     app: usize,
+    /// By its place in [`Card::resets`]
+    section: usize,
     setting: Setting,
     /// Everything about it
     rows: Vec<Id>,
@@ -38,6 +40,7 @@ struct AppFile {
 pub struct Card {
     apps: Vec<AppFile>,
     all: Vec<One>,
+    resets: Vec<Reset>,
 }
 
 /// Where the values of an app are
@@ -60,15 +63,20 @@ fn read(path: &Path) -> Result<Hash> {
     }
 }
 
-/// Change one, and leave everything else in the file, also what this version of the app doesn't know.
-fn write(path: &Path, key: &str, value: &Value) -> Result<()> {
+/// Change one or forget it, and leave everything else in the file, also what this version of the app doesn't know.
+fn write(path: &Path, key: &str, value: Option<&Value>) -> Result<()> {
     let mut all = read(path)?;
     let value = match value {
-        Value::On(on) => Yaml::Boolean(*on),
-        Value::Number(n) => Yaml::Integer(*n),
-        Value::Text(t) => Yaml::String(t.clone()),
+        Some(Value::On(on)) => Yaml::Boolean(*on),
+        Some(Value::Number(n)) => Yaml::Integer(*n),
+        Some(Value::Text(t)) => Yaml::String(t.clone()),
+        None => Yaml::Null,
     };
-    all.insert(Yaml::String(key.into()), value);
+    let key = Yaml::String(key.into());
+    match value {
+        Yaml::Null => drop(all.remove(&key)),
+        value => drop(all.insert(key, value)),
+    }
     let mut text = String::new();
     YamlEmitter::new(&mut text).dump(&Yaml::Hash(all)).map_err(Error::other)?;
     std::fs::create_dir_all(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
@@ -81,11 +89,11 @@ fn write(path: &Path, key: &str, value: &Value) -> Result<()> {
 impl Card {
     /// Fill the sections that belong to apps.
     pub fn new(ui: &mut Ui, pages: &Pages) -> Card {
-        let mut this = Card { apps: vec![], all: vec![] };
+        let mut this = Card { apps: vec![], all: vec![], resets: vec![] };
         for (section, holder) in pages.sections() {
             match &section.what {
                 What::Broken(why) => {
-                    let card = card(ui, *holder, &section.title);
+                    let card = crate::card(ui, *holder, &section.title);
                     let text = ui.paragraph(&format!("This file with settings can't be used: {why}."));
                     ui.set_class(text, "none", true);
                     ui.add(card, text);
@@ -98,8 +106,9 @@ impl Card {
                     if !program.is_empty() && !this.apps[at].programs.contains(program) {
                         this.apps[at].programs.push(program.clone());
                     }
-                    let card = card(ui, *holder, &section.title);
-                    this.all.extend(all.iter().map(|s| one(ui, card, at, s)));
+                    let (card, reset) = titled(ui, *holder, &section.title);
+                    this.all.extend(all.iter().map(|s| one(ui, card, (at, this.resets.len()), s)));
+                    this.resets.push(reset);
                 }
                 What::Unit | What::Link => {}
             }
@@ -126,6 +135,10 @@ impl Card {
     }
 
     fn show(&self, ui: &mut Ui) {
+        for (i, reset) in self.resets.iter().enumerate() {
+            let is_changed = |one: &One| self.apps[one.app].values[&one.setting.key] != one.setting.default;
+            reset.show(ui, self.all.iter().any(|one| one.section == i && is_changed(one)));
+        }
         for one in &self.all {
             let values = &self.apps[one.app].values;
             let is_shown = one.setting.needs.is_empty() || values.get(&one.setting.needs) == Some(&Value::On(true));
@@ -153,8 +166,32 @@ impl Card {
         }
     }
 
+    fn reset(&mut self, app: &mut App, section: usize) -> Result<()> {
+        let mut at = 0;
+        for one in self.all.iter().filter(|one| one.section == section) {
+            at = one.app;
+            write(&path_of(&self.apps[at].id)?, &one.setting.key, None)?;
+        }
+        self.changed(app, at);
+        Ok(())
+    }
+
+    fn changed(&mut self, app: &mut App, at: usize) {
+        self.load();
+        self.show(app.ui());
+        for program in &self.apps[at].programs {
+            // It may not run.
+            drop(app.session.post(program, "settings-changed", map([])));
+        }
+    }
+
     /// None if it was about something else.
     pub fn action(&mut self, app: &mut App, action: &Action) -> Option<std::result::Result<(), String>> {
+        let failed = |e| format!("Can't save it: {e}");
+        if let Action::Clicked(id) = *action {
+            let (i, yes) = self.resets.iter().enumerate().find_map(|(i, r)| Some((i, r.clicked(app.ui(), id)?)))?;
+            return Some(if yes { self.reset(app, i).map_err(failed) } else { Ok(()) });
+        }
         let (Action::Toggled(id, _) | Action::Changed(id)) = *action else { return None };
         let ui = app.ui();
         let (one, value) = self.all.iter().find_map(|one| {
@@ -171,18 +208,13 @@ impl Card {
             Some((one, value))
         })?;
         let (at, key) = (one.app, &one.setting.key);
-        let saved = path_of(&self.apps[at].id).and_then(|p| write(&p, key, &value));
-        self.load();
-        self.show(app.ui());
-        for program in &self.apps[at].programs {
-            // It may not run.
-            drop(app.session.post(program, "settings-changed", map([])));
-        }
-        Some(saved.map_err(|e| format!("Can't save it: {e}")))
+        let saved = path_of(&self.apps[at].id).and_then(|p| write(&p, key, Some(&value)));
+        self.changed(app, at);
+        Some(saved.map_err(failed))
     }
 }
 
-fn one(ui: &mut Ui, card: Id, app: usize, s: &Setting) -> One {
+fn one(ui: &mut Ui, card: Id, (app, section): (usize, usize), s: &Setting) -> One {
     let mut rows = vec![];
     let control = match &s.kind {
         Kind::Switch => {
@@ -229,7 +261,7 @@ fn one(ui: &mut Ui, card: Id, app: usize, s: &Setting) -> One {
             Control::Color { field, name }
         }
     };
-    One { app, setting: s.clone(), rows, control }
+    One { app, section, setting: s.clone(), rows, control }
 }
 
 /// Like [`line`], but with the control under the text. Returns also a place for its value.
@@ -254,11 +286,14 @@ mod tests {
         let path = dir.join("apps/org.example.app.yaml");
         assert!(read(&path).unwrap().is_empty());
         let odd = Value::Text("a: \"b\"\n# c".into());
-        write(&path, "text", &odd).unwrap();
-        write(&path, "yes", &Value::Text("true".into())).unwrap();
-        write(&path, "on", &Value::On(true)).unwrap();
-        write(&path, "on", &Value::On(false)).unwrap();
+        write(&path, "text", Some(&odd)).unwrap();
+        write(&path, "yes", Some(&Value::Text("true".into()))).unwrap();
+        write(&path, "on", Some(&Value::On(true))).unwrap();
+        write(&path, "on", Some(&Value::On(false))).unwrap();
+        write(&path, "gone", Some(&Value::Number(1))).unwrap();
+        write(&path, "gone", None).unwrap();
         let all = read(&path).unwrap();
+        assert_eq!(all.len(), 3);
         let get = |k: &str| &all[&Yaml::String(k.into())];
         let text = Kind::Text { placeholder: String::new() };
         assert_eq!(text.read(get("text")), Some(odd));
@@ -266,7 +301,7 @@ mod tests {
         assert_eq!(*get("on"), Yaml::Boolean(false));
         // Nothing is lost if someone else wrote something strange.
         std::fs::write(&path, "just text").unwrap();
-        assert!(write(&path, "on", &Value::On(true)).is_err());
+        assert!(write(&path, "on", Some(&Value::On(true))).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "just text");
         std::fs::remove_dir_all(dir).unwrap();
     }

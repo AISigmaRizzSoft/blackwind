@@ -6,8 +6,8 @@ use bw_app::panels::{On, MAX_WIDGETS};
 use bw_app::widgets::{place_for, standard_lock, Kind, Placed, Widget, WHOLE};
 use bw_app::{Action, Align, App, Id, Origin, Press, Ui};
 
-/// The picture is as large as fits into this.
-const MOST: (f32, f32) = (460.0, 260.0);
+/// The picture is as large as fits into this. It has to fit into a small window, too.
+const MOST: (f32, f32) = (400.0, 260.0);
 /// If nobody knows how large the monitor is
 const USUAL: (i64, i64) = (1920, 1080);
 /// How far an arrow moves something, in thousandths

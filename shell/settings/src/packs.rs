@@ -10,7 +10,6 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 /// Of the image that stands for a theme, in pixels
 const SIZE: (u32, u32) = (142, 80);
-const COLUMNS: usize = 3;
 /// Other pages ask for files too, with smaller numbers.
 const FIRST_QUESTION: i64 = 1 << 32;
 
@@ -117,7 +116,7 @@ fn about(theme: &Theme) -> String {
 
 impl Card {
     pub fn new(ui: &mut Ui, card: Id) -> Card {
-        let grid = ui.column(9.0);
+        let grid = ui.flow(9.0);
         ui.set_class(grid, "looks", true);
         ui.add(card, grid);
         let question = ui.column(9.0);
@@ -208,17 +207,13 @@ impl Card {
         ui.set_align(plus, Align::Center, Align::Center);
         ui.add(self.file, plus);
         tiles.push((self.file, "Install…".into()));
-        for some in tiles.chunks(COLUMNS) {
-            let row = ui.row(9.0);
-            for (button, name) in some {
-                let tile = ui.column(6.0);
-                let name = ui.short_text(name);
-                ui.set_align(name, Align::Center, Align::Center);
-                ui.add(tile, *button);
-                ui.add(tile, name);
-                ui.add(row, tile);
-            }
-            ui.add(self.grid, row);
+        for (button, name) in tiles {
+            let tile = ui.column(6.0);
+            let name = ui.short_text(&name);
+            ui.set_align(name, Align::Center, Align::Center);
+            ui.add(tile, button);
+            ui.add(tile, name);
+            ui.add(self.grid, tile);
         }
         for (_, path) in self.images.iter().filter(|i| !self.read.contains_key(&i.1)) {
             app.session.read_picture(path, SIZE.0, SIZE.1)?;

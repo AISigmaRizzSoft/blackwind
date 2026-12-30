@@ -57,6 +57,10 @@ macro_rules! ui_functions {
         fn set_class[&mut](id: Id, class: str, on: bool) -> ();
         /// A picture behind a widget's content, large enough to cover all of it.
         fn set_backdrop[&mut](id: Id, image: Option<Image>) -> ();
+        /// What is in a widget, in order.
+        fn children[&](id: Id) -> Vec<Id>;
+        /// Whether it would be shown, as far as it is up to the widget itself.
+        fn is_visible[&](id: Id) -> bool;
         /// Never ask for more than this, on top of what the style says.
         fn set_max_width[&mut](id: Id, width: f32) -> ();
         fn set_expand[&mut](id: Id, horizontal: bool, vertical: bool) -> ();
@@ -133,7 +137,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "knight";
-    const MAJOR: u32 = 4;
+    const MAJOR: u32 = 5;
 }
 
 pub(crate) fn functions() -> &'static Functions {

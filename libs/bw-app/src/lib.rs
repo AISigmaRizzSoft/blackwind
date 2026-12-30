@@ -43,6 +43,12 @@ pub enum News {
     /// A mouse button went down somewhere in the window.
     Press(u32),
     Focus(u32, bool),
+    /// A window has another size now.
+    Resized {
+        window: u32,
+        width: u32,
+        height: u32,
+    },
     /// The user wants it closed.
     Close(u32),
     /// Something that isn't about one of our windows.

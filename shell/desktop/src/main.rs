@@ -1535,7 +1535,7 @@ impl Desktop {
                 News::System(e) => self.system(e)?,
                 News::Call(c) => self.call(c)?,
                 News::Picture { path, size, image } => self.use_wallpaper(path, size, image),
-                News::Typed(..) | News::Pictures(_) | News::Time => {}
+                News::Typed(..) | News::Resized { .. } | News::Pictures(_) | News::Time => {}
             }
             self.finish_shots()?;
             self.remember()?;

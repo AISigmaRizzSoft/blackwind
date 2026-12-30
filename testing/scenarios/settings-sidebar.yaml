@@ -1,0 +1,65 @@
+# The bar on the left of the settings: its pages, what it is without names, and searching.
+session: ../sessions/settings-sidebar.yaml
+steps:
+  - wait-focus: Settings
+  - expect-screen: opened
+  - move: [120, 175]
+  - click: left
+  - pause: 200
+  - expect-screen: page
+  # Only the symbols
+  - move: [62, 108]
+  - click: left
+  - pause: 200
+  - expect-screen: strip
+  # Its search brings the names back.
+  - move: [62, 143]
+  - click: left
+  - key: 45
+  - key: 20
+  - pause: 200
+  - expect-screen: nothing
+  - key: 14
+  - key: 14
+  - key: 20
+  - key: 18
+  - key: 45
+  - key: 20
+  - pause: 200
+  - expect-screen: found
+  # Enter leads to the first.
+  - key: 28
+  - pause: 200
+  - expect-screen: line
+  - key: 15
+  - key: 106
+  - pause: 200
+  - expect-screen: changed
+  - key: 1
+  - pause: 200
+  - expect-screen: list
+  # Each section can be reset, after a question.
+  - move: [946, 276]
+  - click: left
+  - pause: 200
+  - expect-screen: asks
+  - move: [946, 276]
+  - click: left
+  - pause: 200
+  - expect-screen: reset
+  # In a narrow window, the names are only there while they are needed.
+  - move: [1001, 661]
+  - press: left
+  - wait-drag: Settings
+  - move: [601, 661]
+  - release: left
+  - pause: 200
+  - expect-screen: narrow
+  - move: [62, 108]
+  - click: left
+  - pause: 200
+  - expect-screen: names
+  - move: [120, 255]
+  - click: left
+  - pause: 200
+  - expect-screen: narrow-page

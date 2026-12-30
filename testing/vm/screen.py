@@ -359,8 +359,8 @@ def test(m):
     time.sleep(3 if KVM else 9)
     m.picture("settings")
     m.picture("settings-second", 1)
-    # Past the button to close and those for the pages: the second tile, and the arrow to the left.
-    for name in *["tab"] * 11, "spc", "tab", "spc":
+    # Past the button to close, the menu, the search and the pages: the second tile, and the arrow to the left.
+    for name in *["tab"] * 13, "spc", "tab", "spc":
         m.key(name)
         time.sleep(0.5)
     saved = lambda: m.root("cat /home/me/.config/blackwind/monitors.yaml")

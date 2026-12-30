@@ -1,0 +1,18 @@
+# For settings-sidebar.yaml
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1040x700"]
+    essential: true
+  settings:
+    run: sh
+    args:
+      - -c
+      - |
+        mkdir -p "$XDG_CONFIG_HOME/data/blackwind/settings"
+        cp testing/settings/org.example.editor.yaml "$XDG_CONFIG_HOME/data/blackwind/settings"
+        XDG_DATA_HOME="$XDG_CONFIG_HOME/data" exec bw-settings --size 960x620 --add-ons ""
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}

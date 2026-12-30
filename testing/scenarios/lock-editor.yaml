@@ -9,28 +9,28 @@ steps:
   - pause: 200
   - expect-screen: opened
   # The clock into the upper right corner. Close to it is exactly there.
-  - move: [500, 262]
+  - move: [606, 215]
   - press: left
-  - move: [540, 250]
-  - move: [635, 205]
+  - move: [646, 203]
+  - move: [741, 158]
   - expect-screen: dragging
   - release: left
   # Audio, new in the upper left corner, both devices, and with the arrows a bit to the right.
-  - move: [834, 665]
+  - move: [834, 618]
   - click: left
   - pause: 200
   - expect-screen: added
-  - move: [905, 614]
+  - move: [905, 567]
   - click: left
-  - move: [740, 512]
+  - move: [740, 465]
   - click: left
   - click: left
   # The password only on the other monitor. The picture goes along.
-  - move: [500, 367]
+  - move: [606, 320]
   - click: left
   - pause: 200
   - expect-screen: password
-  - move: [901, 563]
+  - move: [901, 516]
   - click: left
   - pause: 200
   - expect-screen: other-monitor

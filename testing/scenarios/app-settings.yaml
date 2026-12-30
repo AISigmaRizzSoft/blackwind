@@ -27,18 +27,18 @@ steps:
   - expect-screen: sub
   - call: {program: settings, member: show, section: org.example.editor/colors}
   - pause: 200
-  - move: [300, 330]
+  - move: [300, 245]
   - click: left
   - wait-program: {name: check, state: exited, code: 0}
   - expect-screen: color
   # Back to where the link was.
   - call: {program: settings, member: show, section: apps}
   - pause: 200
-  - move: [300, 320]
+  - move: [300, 235]
   - click: left
   - pause: 200
   - expect-screen: link
-  - move: [92, 175]
+  - move: [140, 90]
   - click: left
   - pause: 200
   - expect-screen: back
