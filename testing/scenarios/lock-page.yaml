@@ -1,0 +1,27 @@
+# The lock screen has a page of its own in the settings, which several others link to.
+session: ../sessions/settings-sidebar.yaml
+steps:
+  - wait-focus: Settings
+  - call: {program: settings, member: show, section: session}
+  - pause: 200
+  - expect-screen: link
+  - call: {program: settings, member: show, section: privacy}
+  - pause: 200
+  - expect-screen: other-link
+  # Search finds the page itself, and what is on it.
+  - move: [170, 107]
+  - click: left
+  - key: 38
+  - key: 24
+  - key: 46
+  - key: 37
+  - pause: 200
+  - expect-screen: found
+  - key: 28
+  - pause: 200
+  - expect-screen: page
+  # Back leads to where it was opened.
+  - move: [286, 107]
+  - click: left
+  - pause: 200
+  - expect-screen: back

@@ -32,9 +32,9 @@ pub const UNITS: [(&str, &str); 18] = [
     ("common", "Common settings"),
     ("desktop", "Desktop"),
     ("layouts", "Layouts"),
-    ("lock", "Lock screen"),
+    ("lock", "Locking"),
     ("lock-keys", "After logging in"),
-    ("lock-widgets", "On the lock screen"),
+    ("lock-widgets", "Widgets"),
     ("login", "Login"),
     ("monitors", "Monitors"),
     ("other-apps", "Other apps"),
@@ -370,6 +370,9 @@ pub fn all(folders: &[impl AsRef<Path>]) -> Vec<Section> {
             all.push(section);
         }
     }
+    // The user's file may have taken all from one of our subpages.
+    let used: Vec<Page> = all.iter().flat_map(|s| s.on.clone()).collect();
+    all.retain(|s| s.what != What::Link || used.contains(&Page::Sub(s.id.clone())));
     all.sort_by_cached_key(|s| (s.title.to_lowercase(), s.id.clone()));
     all
 }
@@ -390,7 +393,9 @@ mod tests {
     fn our_own() {
         let none: [&str; 0] = [];
         let all = all(&none);
-        assert_eq!(all.len(), UNITS.len());
+        // One is the link to the subpage.
+        assert_eq!(all.len(), UNITS.len() + 1);
+        assert_eq!(titles(&all, &Page::Sub("blackwind/lock-screen".into())), ["Locking", "Widgets"]);
         assert_eq!(titles(&all, &Page::Tag("input")), ["After logging in", "Typing"]);
         assert!(titles(&all, &Page::Tag("session")).contains(&"After logging in"));
         assert!(titles(&all, &Page::Tag(OTHER)).is_empty());
@@ -404,7 +409,8 @@ mod tests {
         std::fs::create_dir_all(&own).unwrap();
         std::fs::create_dir_all(&system).unwrap();
         // The user has moved one of ours, and hidden another.
-        let ours = "sections: [{shell-unit: typing, tags: [session, unheard-of]}, {shell-unit: windows, tags: []}]";
+        let ours = "sections: [{shell-unit: typing, tags: [session, unheard-of]}, {shell-unit: windows, tags: []}, \
+             {shell-unit: lock, tags: [session]}, {shell-unit: lock-widgets, tags: [session]}]";
         std::fs::write(own.join("blackwind.yaml"), ours).unwrap();
         std::fs::write(own.join("a.yaml"), "sections: [{id: x, title: Mine}]").unwrap();
         std::fs::write(system.join("a.yaml"), "sections: [{id: x, title: Theirs}]").unwrap();
@@ -415,6 +421,7 @@ mod tests {
         assert_eq!(all.len(), UNITS.len() + 2);
         assert_eq!(titles(&all, &Page::Tag("input")), ["After logging in"]);
         assert_eq!(titles(&all, &Page::Tag(OTHER)), ["b.yaml", "Mine", "Typing"]);
+        assert!(!all.iter().any(|s| s.id == "blackwind/lock-screen"));
         assert!(all.iter().find(|s| s.id == "windows").unwrap().on.is_empty());
         assert!(all.iter().any(|s| s.what == What::Broken("sections must be a list".into())));
     }

@@ -112,7 +112,7 @@ fn step(at: i32, by: i32) -> i32 {
 
 impl Card {
     pub fn new(ui: &mut Ui, page: Id) -> Card {
-        let card = card(ui, page, "On the lock screen");
+        let card = card(ui, page, "Widgets");
         let holder = ui.column(10.0);
         ui.set_class(holder, "map", true);
         ui.set_align(holder, Align::Center, Align::Center);

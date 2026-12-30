@@ -335,7 +335,10 @@ impl Pages {
     /// Show a page from its beginning.
     fn open(&mut self, app: &mut App, page: Page) {
         self.uncover(app.ui());
-        self.before = matches!(page, Page::Sub(_)).then(|| self.shown.clone());
+        // Back leads out of the subpages.
+        if matches!((&page, &self.shown), (Page::Sub(_), Page::Tag(_))) {
+            self.before = Some(self.shown.clone());
+        }
         self.select(app.ui(), page);
         app.reveal(self.top());
     }
@@ -394,11 +397,15 @@ impl Pages {
         }
     }
 
-    /// Show a page or a section by its id, and let the keyboard begin there.
+    /// Show a page, a subpage or a section by its id, and let the keyboard begin there.
     pub fn show(&mut self, app: &mut App, id: &str) -> Result<(), String> {
         if let Some((tag, _)) = TAGS.iter().find(|(tag, _)| *tag == id) {
             self.open(app, Page::Tag(tag));
             self.begin(app.ui(), self.top());
+            return Ok(());
+        }
+        if self.sections.iter().any(|(s, _)| s.id == id && s.what == What::Link) {
+            self.go(app, To::Page(Page::Sub(id.into())));
             return Ok(());
         }
         let found =

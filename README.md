@@ -433,8 +433,8 @@ right one, and `[500, 500]` the middle. So it stays in its corner on a monitor o
 
 ![Choosing what is on the lock screen](testing/scenarios/lock-editor-other-monitor.png)
 
-*Settings* → *Windows* has a small picture of the lock screen. Drag the clock, the password and other widgets there to
-where they should be, or use the arrows. On the lock screen itself, nothing can be moved.
+*Settings* → *Appearance* → *Lock screen* has a small picture of it. Drag the clock, the password and other widgets there
+to where they should be, or use the arrows. On the lock screen itself, nothing can be moved.
 
 Only widgets that are made for it can go there, which are clocks and audio so far. The password can be moved, but not
 removed. It is in front of the others and has the keyboard, and if its monitor isn't connected, it goes to the main one.

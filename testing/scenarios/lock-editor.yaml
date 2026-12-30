@@ -4,33 +4,31 @@ steps:
   - wait-focus: Settings
   - call: {program: settings, member: show, section: lock-widgets}
   - pause: 100
-  - move: [600, 500]
-  - scroll: [0, 1]
   - pause: 200
   - expect-screen: opened
   # The clock into the upper right corner. Close to it is exactly there.
-  - move: [606, 215]
+  - move: [606, 304]
   - press: left
-  - move: [646, 203]
-  - move: [741, 158]
+  - move: [646, 292]
+  - move: [741, 247]
   - expect-screen: dragging
   - release: left
   # Audio, new in the upper left corner, both devices, and with the arrows a bit to the right.
-  - move: [834, 618]
+  - move: [834, 707]
   - click: left
   - pause: 200
   - expect-screen: added
-  - move: [905, 567]
+  - move: [905, 656]
   - click: left
-  - move: [740, 465]
+  - move: [740, 554]
   - click: left
   - click: left
   # The password only on the other monitor. The picture goes along.
-  - move: [606, 320]
+  - move: [606, 409]
   - click: left
   - pause: 200
   - expect-screen: password
-  - move: [901, 516]
+  - move: [901, 605]
   - click: left
   - pause: 200
   - expect-screen: other-monitor
