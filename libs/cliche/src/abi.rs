@@ -11,7 +11,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "cliche";
-    const MAJOR: u32 = 1;
+    const MAJOR: u32 = 2;
 }
 
 pub(crate) fn functions() -> &'static Functions {
@@ -53,6 +53,7 @@ wired! {
         folder: String,
         problem: String,
         warnings: Vec<String>,
+        disabled: bool,
     }
     Pack Packed { theme: Theme, parts: Vec<Theme>, }
     Checked Waiting { new: Pack, old: Option<Pack>, place: String, }

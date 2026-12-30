@@ -40,6 +40,8 @@ pub struct Theme {
     /// Why it can't be used. The id is that of its folder then, and the rest may be missing.
     pub problem: String,
     pub warnings: Vec<String>,
+    /// The user doesn't want this part of a global theme.
+    pub disabled: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -78,8 +80,10 @@ macro_rules! theme_functions {
         /// Read a theme from a folder, ZIP or TAR file, and see whether it could be installed. It takes a while for
         /// large ones.
         fn check(from: str) -> std::io::Result<$crate::Checked>;
-        /// Install a theme that was checked, without these of its parts. It replaces the one with the same id.
-        fn install(place: str, without: [String]) -> std::io::Result<()>;
+        /// Install a theme that was checked, with these of its parts disabled. It replaces the one with the same id.
+        fn install(place: str, disabled: [String]) -> std::io::Result<()>;
+        /// Disable a part of an installed global theme, or enable it again.
+        fn disable(global: str, part: str, disabled: bool) -> std::io::Result<()>;
         /// Don't install it after all.
         fn forget(place: str) -> ();
         fn remove(id: str) -> std::io::Result<()>;

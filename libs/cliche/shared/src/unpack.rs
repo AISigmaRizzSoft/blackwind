@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use tar::EntryType;
 use zip::{CompressionMethod, ZipArchive};
 
-const MAX_BYTES: u64 = 1 << 30;
-const MAX_FILES: usize = 10_000;
+pub const MAX_BYTES: u64 = 1 << 30;
+pub const MAX_FILES: usize = 10_000;
 /// Headers of a TAR file take some room too.
 const MAX_TAR: u64 = MAX_BYTES + MAX_FILES as u64 * 4096;
 

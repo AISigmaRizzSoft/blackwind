@@ -731,6 +731,9 @@ fn run() -> std::io::Result<()> {
                     w.wallpaper.list(&mut app)?;
                     // The page may have become longer.
                     w.packs.reveal(&mut app);
+                    if let Action::Toggled(id, _) = action {
+                        app.reveal(id);
+                    }
                     // The same wallpaper may look different now.
                     drop(app.session.call("shell", "settings-changed", map([("pictures", true.into())])));
                 }

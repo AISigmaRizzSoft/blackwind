@@ -562,7 +562,8 @@ holds `theme.yaml` (colors and panels), and maybe `theme.css` and a picture call
 
 This format is provisional, and [Cliché](cliche/core.md) will replace it. The settings window can already install Cliché
 themes from ZIP and TAR files and folders. They end up in `~/.local/share/blackwind/themes`. Before that, it shows who
-made the theme and what is in it, and which one it replaces. There are two kinds so far:
+made the theme and what is in it, and which one it replaces. Parts of a global theme can be turned off then,
+and on or off later. There are two kinds so far:
 
 - `cliche.global`, a pack of other themes. BlackWind uses its wallpaper, and its accent color if you want.
 - `blackwind.wallpapers`, an experiment that a kind of Cliché itself will replace. It may change at any time.

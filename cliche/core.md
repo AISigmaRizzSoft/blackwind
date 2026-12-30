@@ -20,9 +20,9 @@ Path fields in the manifest are relative to the theme directory and must not res
 
 ### 1.1 Installation and loading rules
 Installing or loading a theme must check the following criteria in exact order, a failure means an error:
-* If the theme is an archive, the archive must not unpack to more than 1 GiB or contain more than 10 000 files.
-    - Paths in the archive must not resolve to outside the theme.
-    - If the archive has no manifest file at the top level, and nothing there but a single directory, that directory is the theme.
+* The theme must not be larger than 1 GiB or contain more than 10 000 files. If it is an archive, this is about what it unpacks to.
+    - Paths in an archive must not resolve to outside the theme.
+    - If an archive has no manifest file at the top level, and nothing there but a single directory, that directory is the theme.
 * The theme must only contain regular files and directories.
 * The theme must contain a manifest file at the top level, which is no larger than 1 MiB.
     - The theme's manifest file must be valid YAML and must not contain any duplicate keys, anchors or aliases.
@@ -68,7 +68,7 @@ An implementation must catch identifier collision errors as special update or re
 
 Unknown keys shall raise a warning.
 
-Installing a global theme must list the embedded themes, with the option to disable them. An error in an embedded theme must only block that theme.
+Installing a global theme must list the embedded themes, with the option to disable them. Disabled themes must stay installed, and the user must be able to enable them again as long as they have no errors. An error in an embedded theme must only block that theme.
 
 An undefined `theme_license` field shall default to "All Rights Reserved", an undefined `theme_author` field shall default to "Unknown", an undefined `theme_thumbnail` field shall behave in an implementation defined manner.
 

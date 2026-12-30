@@ -59,11 +59,28 @@ steps:
   - click: left
   - pause: 700
   - expect-screen: list
+  # Parts can be turned off later, and on again if they are fine.
+  - move: [450, 300]
+  - scroll: [0, 90]
+  - pause: 200
+  - move: [592, 420]
+  - click: left
+  - pause: 200
+  - scroll: [0, 90]
+  - pause: 300
+  - expect-screen: parts
+  - move: [698, 426]
+  - click: left
+  - pause: 500
+  - expect-screen: "off"
+  - click: left
+  - pause: 500
+  - expect-screen: "on"
   # It goes with its theme, but the accent color is the user's now.
   - move: [450, 300]
   - scroll: [0, 90]
   - pause: 200
-  - move: [680, 420]
+  - move: [680, 293]
   - click: left
   - pause: 700
   - expect-screen: removed

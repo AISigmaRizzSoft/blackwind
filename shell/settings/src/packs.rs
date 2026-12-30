@@ -35,6 +35,8 @@ enum Asked {
 struct Row {
     id: String,
     choose: Option<Id>,
+    /// Shows its parts.
+    change: Option<Id>,
     remove: Id,
 }
 
@@ -60,6 +62,10 @@ pub struct Card {
     /// Holds what is installed.
     list: Id,
     rows: Vec<Row>,
+    /// The theme that shows its parts
+    unfolded: Option<String>,
+    /// Their switches
+    parts: Vec<(Id, String)>,
     questions: i64,
     /// A large theme takes a while to look at.
     checking: Option<Receiver<Result<Checked>>>,
@@ -115,6 +121,8 @@ impl Card {
             image: None,
             list,
             rows: vec![],
+            unfolded: None,
+            parts: vec![],
             questions: FIRST_QUESTION,
             checking: None,
         }
@@ -124,7 +132,8 @@ impl Card {
     pub fn list(&mut self, ui: &mut Ui) {
         ui.clear(self.list);
         self.rows.clear();
-        for Pack { theme, .. } in cliche::installed() {
+        self.parts.clear();
+        for Pack { theme, parts } in cliche::installed() {
             let buttons = ui.row(6.0);
             ui.set_align(buttons, Align::End, Align::Center);
             let is_fine = theme.problem.is_empty();
@@ -135,13 +144,36 @@ impl Card {
                 ui.add(buttons, b);
                 b
             });
+            let is_open = self.unfolded.as_ref() == Some(&theme.id);
+            let change = (!parts.is_empty()).then(|| {
+                let says = if is_open { "Close" } else { "Change" };
+                let b = ui.button(says);
+                ui.set_label(b, &format!("{says} {}", theme.name));
+                ui.add(buttons, b);
+                b
+            });
             let remove = ui.button("Remove");
             ui.set_label(remove, &format!("Remove {}", theme.name));
             ui.add(buttons, remove);
             let says = if is_fine { about(&theme) } else { format!("Can't be used: {}", theme.problem) };
             line(ui, self.list, &theme.name, &says, buttons);
             ui.set_label(buttons, "");
-            self.rows.push(Row { id: theme.id, choose, remove });
+            self.rows.push(Row { id: theme.id, choose, change, remove });
+            if !is_open {
+                continue;
+            }
+            let inside = ui.column(0.0);
+            ui.set_class(inside, "inside", true);
+            ui.add(self.list, inside);
+            for part in parts {
+                let is_fine = part.problem.is_empty();
+                let switch = ui.switch(is_fine && !part.disabled);
+                let name = if part.name.is_empty() { &part.id } else { &part.name };
+                let says = if is_fine { about(&part) } else { format!("Can't be used: {}", part.problem) };
+                line(ui, inside, name, &says, switch);
+                ui.set_enabled(switch, is_fine);
+                self.parts.push((switch, part.id));
+            }
         }
         ui.set_visible(self.list, !self.rows.is_empty());
     }
@@ -301,10 +333,12 @@ impl Card {
         let mut parts = vec![];
         for part in all {
             if !part.problem.is_empty() {
-                dim(ui, self.question, &format!("Without {}: {}", part.id, part.problem));
+                dim(ui, self.question, &format!("{} can't be used: {}", part.id, part.problem));
                 continue;
             }
-            let switch = ui.switch(true);
+            // An update leaves off what was off.
+            let old = checked.old.iter().flat_map(|o| &o.parts);
+            let switch = ui.switch(!old.into_iter().any(|o| o.id == part.id && o.disabled));
             line(ui, self.question, &part.name, &about(part), switch);
             parts.push((switch, part.id.clone()));
         }
@@ -371,6 +405,16 @@ impl Card {
 
     /// None if it was something else.
     pub fn action(&mut self, app: &mut App, action: &Action) -> Result<Option<std::result::Result<Change, String>>> {
+        if let Action::Toggled(id, on) = *action {
+            if let Some((_, part)) = self.parts.iter().find(|p| p.0 == id) {
+                let global = self.unfolded.as_deref().unwrap_or_default();
+                let done = cliche::disable(global, part, !on).map_err(|e| format!("Can't change it: {e}"));
+                if done.is_err() {
+                    app.ui().set_on(id, !on);
+                }
+                return Ok(Some(done.map(|()| Change { themes: true, ..Default::default() })));
+            }
+        }
         let Action::Clicked(id) = *action else {
             // Switches in the question count when it is answered.
             return Ok(self.is_ours(action).then(|| Ok(Change::default())));
@@ -385,6 +429,15 @@ impl Card {
         }
         if self.asked.is_some() && id == self.yes {
             return self.answer(app).map(Some);
+        }
+        if let Some(row) = self.rows.iter().find(|r| r.change == Some(id)) {
+            self.unfolded = Some(row.id.clone()).filter(|id| self.unfolded.as_ref() != Some(id));
+            let theme = row.id.clone();
+            let ui = app.ui();
+            self.list(ui);
+            // The keyboard stays where it was.
+            ui.focus(self.rows.iter().find(|r| r.id == theme).and_then(|r| r.change));
+            return Ok(nothing(Ok(())));
         }
         let Some(row) = self.rows.iter().find(|r| r.remove == id || r.choose == Some(id)) else { return Ok(None) };
         let (theme, removes) = (row.id.clone(), row.remove == id);
@@ -409,9 +462,9 @@ impl Card {
     fn answer(&mut self, app: &mut App) -> Result<std::result::Result<Change, String>> {
         match self.asked.take() {
             Some(Asked::Install { checked, parts }) => {
-                let without: Vec<String> =
+                let disabled: Vec<String> =
                     parts.into_iter().filter(|p| !app.ui().is_on(p.0)).map(|(_, id)| id).collect();
-                let done = cliche::install(&checked.place, &without);
+                let done = cliche::install(&checked.place, &disabled);
                 if done.is_err() {
                     cliche::forget(&checked.place);
                 }

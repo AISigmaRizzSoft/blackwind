@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The folder with the user's themes. Each is in a folder with its id as the name.
 use crate::manifest::{check as check_theme, single, In};
-use crate::{bad, unpack::unpack, wallpapers as walls};
+use crate::unpack::{unpack, MAX_BYTES, MAX_FILES};
+use crate::{bad, wallpapers as walls};
 use interface::{Checked, Pack, Theme, Wallpaper, GLOBAL, WALLPAPERS};
 use std::io::{ErrorKind, Result};
 use std::path::{Path, PathBuf};
@@ -11,6 +12,8 @@ use std::time::Duration;
 /// Themes that aren't installed yet, and those that were a moment ago. Ids never begin with a dot.
 const WAITING: &str = ".new-";
 const REPLACED: &str = ".old-";
+/// Which parts of global themes are disabled: a line `GLOBAL_THEME/THEME` for each. Themes themselves have no room for it.
+const DISABLED: &str = ".disabled";
 /// What is older was left by a program that didn't get to its end.
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
@@ -62,11 +65,52 @@ fn waits(root: &Path, place: &Path) -> bool {
     place.parent() == Some(root) && place.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(WAITING))
 }
 
-pub fn install(place: &str, without: &[String]) -> Result<()> {
-    install_in(&root()?, Path::new(place), without)
+fn disabled(root: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(root.join(DISABLED)).unwrap_or_default();
+    text.lines().map(String::from).collect()
 }
 
-fn install_in(root: &Path, place: &Path, without: &[String]) -> Result<()> {
+fn is_of(line: &str, global: &str) -> bool {
+    line.split('/').next() == Some(global)
+}
+
+fn save_disabled(root: &Path, all: &[String]) -> Result<()> {
+    let new = root.join(format!("{DISABLED}-{}", std::process::id()));
+    std::fs::write(&new, all.iter().map(|l| format!("{l}\n")).collect::<String>())?;
+    std::fs::rename(new, root.join(DISABLED))
+}
+
+/// Make these the disabled parts of a theme.
+fn set_disabled(root: &Path, global: &str, parts: &[String]) -> Result<()> {
+    let old = disabled(root);
+    let mut all: Vec<String> = old.iter().filter(|l| !is_of(l, global)).cloned().collect();
+    all.extend(parts.iter().map(|p| format!("{global}/{p}")));
+    if all == old {
+        return Ok(());
+    }
+    save_disabled(root, &all)
+}
+
+pub fn disable(global: &str, part: &str, disabled: bool) -> Result<()> {
+    disable_in(&root()?, global, part, disabled)
+}
+
+fn disable_in(root: &Path, global: &str, part: &str, disabled: bool) -> Result<()> {
+    let pack = installed_in(root).into_iter().find(|p| p.theme.id == global);
+    let parts = pack.ok_or_else(|| bad("no such theme is installed"))?.parts;
+    let one = parts.iter().find(|p| p.id == part).ok_or_else(|| bad("the theme has no such part"))?;
+    if !disabled && !one.problem.is_empty() {
+        return Err(bad(one.problem.clone()));
+    }
+    let is_off = |p: &&Theme| if p.id == part { disabled } else { p.disabled };
+    set_disabled(root, global, &parts.iter().filter(is_off).map(|p| p.id.clone()).collect::<Vec<_>>())
+}
+
+pub fn install(place: &str, disabled: &[String]) -> Result<()> {
+    install_in(&root()?, Path::new(place), disabled)
+}
+
+fn install_in(root: &Path, place: &Path, disabled: &[String]) -> Result<()> {
     if !waits(root, place) {
         return Err(bad("no such theme waits"));
     }
@@ -76,9 +120,6 @@ fn install_in(root: &Path, place: &Path, without: &[String]) -> Result<()> {
         false => std::fs::read_dir(place)?.next().ok_or_else(|| bad("the theme is gone"))??.path(),
     };
     let pack = check_theme(&folder, In::Any)?;
-    for part in pack.parts.iter().filter(|p| !p.problem.is_empty() || without.contains(&p.id)) {
-        std::fs::remove_dir_all(folder.join(&part.id))?;
-    }
     let to = root.join(&pack.theme.id);
     let old = fresh(root, REPLACED);
     let _ = std::fs::remove_dir_all(&old);
@@ -97,7 +138,8 @@ fn install_in(root: &Path, place: &Path, without: &[String]) -> Result<()> {
     for rest in [old, place.to_path_buf()] {
         let _ = std::fs::remove_dir_all(rest);
     }
-    Ok(())
+    let parts = pack.parts.iter().map(|p| p.id.clone()).filter(|id| disabled.contains(id));
+    set_disabled(root, &pack.theme.id, &parts.collect::<Vec<_>>())
 }
 
 pub fn forget(place: &str) {
@@ -119,7 +161,8 @@ fn remove_in(root: &Path, id: &str) -> Result<()> {
     let old = fresh(root, REPLACED);
     let _ = std::fs::remove_dir_all(&old);
     std::fs::rename(root.join(id), &old)?;
-    std::fs::remove_dir_all(old)
+    std::fs::remove_dir_all(old)?;
+    set_disabled(root, id, &[])
 }
 
 /// The names of all folders with themes. Users can put some there by themselves.
@@ -130,23 +173,33 @@ fn names(root: &Path) -> Vec<String> {
 }
 
 /// Themes must only have regular files, and someone may have put others there since.
-fn regular(folder: &Path, left: &mut usize) -> Result<()> {
+fn regular(folder: &Path, files: &mut usize, bytes: &mut u64) -> Result<()> {
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        *left = left.checked_sub(1).ok_or_else(|| bad("it has more than 10 000 files"))?;
+        *files = files.checked_sub(1).ok_or_else(|| bad("it has more than 10 000 files"))?;
         if kind.is_dir() {
-            regular(&entry.path(), left)?;
+            regular(&entry.path(), files, bytes)?;
         } else if !kind.is_file() {
             let name = entry.file_name();
             return Err(bad(format!("{} is neither a regular file nor a folder", name.to_string_lossy())));
+        } else {
+            let size = entry.metadata()?.len();
+            *bytes = bytes.checked_sub(size).ok_or_else(|| bad("it is larger than 1 GiB"))?;
         }
     }
     Ok(())
 }
 
 fn load(folder: &Path) -> Pack {
-    let pack = regular(folder, &mut 10_000).and_then(|()| check_theme(folder, In::Installed));
+    let regular = regular(folder, &mut MAX_FILES.clone(), &mut MAX_BYTES.clone());
+    let mut pack = regular.and_then(|()| check_theme(folder, In::Installed));
+    if let (Ok(pack), Some(root)) = (&mut pack, folder.parent()) {
+        let disabled = disabled(root);
+        for part in &mut pack.parts {
+            part.disabled = disabled.contains(&format!("{}/{}", pack.theme.id, part.id));
+        }
+    }
     pack.unwrap_or_else(|e| {
         let id = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         Pack { theme: Theme { name: id.clone(), id, problem: e.to_string(), ..Default::default() }, parts: vec![] }
@@ -177,7 +230,7 @@ fn wallpapers_of(pack: &Pack) -> Vec<Wallpaper> {
         false => (String::new(), In::Installed),
     };
     let themes = std::iter::once(&pack.theme).chain(&pack.parts);
-    let themes = themes.filter(|t| t.problem.is_empty() && t.kind == WALLPAPERS);
+    let themes = themes.filter(|t| t.problem.is_empty() && !t.disabled && t.kind == WALLPAPERS);
     let read = |t: &Theme| single(Path::new(&t.folder), place).and_then(|(t, y)| walls::read(&t, &y, &before));
     themes.flat_map(|t| read(t).unwrap_or_default()).collect()
 }

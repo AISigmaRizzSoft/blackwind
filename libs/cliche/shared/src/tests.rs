@@ -150,9 +150,12 @@ fn global_themes() {
     assert!(problems[2].1.contains("doesn't know its kind"), "{problems:?}");
     assert_eq!(problems[3], (PART, ""));
     assert!(problems[4].1.contains("its folder is called"), "{problems:?}");
-    // They aren't installed.
+    // They are installed too, as another version may know them, but can't be used.
     install_in(&dir.root(), Path::new(&c.place), &[]).unwrap();
-    assert_eq!(installed_in(&dir.root())[0].parts.len(), 1);
+    assert_eq!(installed_in(&dir.root())[0].parts.iter().filter(|p| p.problem.is_empty()).count(), 1);
+    disable_in(&dir.root(), GLOBAL_ID, "empty", true).unwrap();
+    assert!(disable_in(&dir.root(), GLOBAL_ID, "empty", false).is_err());
+    assert!(disable_in(&dir.root(), GLOBAL_ID, "none", true).is_err());
 
     // Only the manifest, the thumbnail and themes, and one of each kind.
     write(global(&dir, "").join("README"), "").unwrap();
@@ -188,12 +191,18 @@ fn installing_updating_and_removing() {
     assert_eq!(read(&own.images[0]).unwrap(), b"new");
     assert_eq!(read(&wallpaper_in(&root, &all[0].reference).unwrap().images[0]).unwrap(), b"x");
 
-    // An update that leaves something out
+    // An update with a part disabled
     let second = dir.check(&global(&dir, "theme_author: Two")).unwrap();
     assert_eq!(second.old.as_ref().unwrap().theme.author, "One");
     install_in(&root, Path::new(&second.place), &[PART.into()]).unwrap();
     let now = installed_in(&root).into_iter().find(|p| p.theme.id == GLOBAL_ID).unwrap();
-    assert!(now.theme.author == "Two" && now.parts.is_empty());
+    assert!(now.theme.author == "Two" && now.parts.len() == 1 && now.parts[0].disabled);
+    assert!(wallpaper_in(&root, &all[0].reference).is_err());
+    assert_eq!(wallpapers_in(&root).len(), 1);
+    // And enabled again
+    disable_in(&root, GLOBAL_ID, PART, false).unwrap();
+    assert_eq!(wallpaper_in(&root, &all[0].reference).unwrap(), all[0]);
+    disable_in(&root, GLOBAL_ID, PART, true).unwrap();
 
     for id in ["", ".", "..", "../night", ".new-1-1", "org.example.none"] {
         assert!(remove_in(&root, id).is_err(), "{id}");
@@ -201,7 +210,8 @@ fn installing_updating_and_removing() {
     assert!(dir.0.join("night").is_dir());
     remove_in(&root, GLOBAL_ID).unwrap();
     remove_in(&root, PART).unwrap();
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    // Nor does it matter to the next one with this id.
+    assert_eq!((names(&root).len(), disabled(&root).len()), (0, 0));
 
     // Nothing else can be installed or thrown away.
     for place in [&dir.0, &root, &dir.0.join("night"), &root.join(".new-1/../../night")] {
