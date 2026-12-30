@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! MIT-SCREEN-SAVER and DPMS: apps that keep the screen from locking or want to
 //! know for how long nobody was there. When it locks is up to the user, and
-//! nothing here can turn a monitor off.
+//! nothing here can turn a monitor off. The requests of the core protocol for the
+//! same are here too.
 use crate::server::*;
 use bwbus::{Bus, Call, May, Permits};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +12,11 @@ use x11rb_protocol::protocol::{dpms, Request as R};
 
 /// There is no screen saver of the server.
 const DISABLED: u8 = 3;
+/// What apps hear about when the screen saver begins, in seconds. They have to be able to put it back after turning it
+/// off, and the real one is for the user to know.
+const USUAL_TIMEOUT: u16 = 600;
+/// How long the screen stays awake for an app that starts the time over. It is over when the compositor has heard of it.
+const RESET: Duration = Duration::from_secs(1);
 
 pub struct Use {
     /// When the user last did something, with any app.
@@ -23,8 +29,12 @@ pub struct Use {
     awake: BTreeSet<u32>,
     /// Whether the user lets them.
     pub permits: Permits,
+    /// Apps that turned the screen saver off with the core protocol.
+    off: BTreeSet<u32>,
+    /// Those that start the time over, and until when we do that.
+    resets: BTreeMap<u32, Instant>,
 }
-bw_abi::keep!(struct Use { at, asked, holders, awake, permits = Permits::default() });
+bw_abi::keep!(struct Use { at, asked, holders, awake, permits = Permits::default(), off = BTreeSet::new(), resets = BTreeMap::new() });
 
 impl Default for Use {
     fn default() -> Use {
@@ -34,6 +44,8 @@ impl Default for Use {
             holders: BTreeMap::new(),
             awake: BTreeSet::new(),
             permits: Permits::default(),
+            off: BTreeSet::new(),
+            resets: BTreeMap::new(),
         }
     }
 }
@@ -59,6 +71,32 @@ impl Server {
             self.used.asked = matches!(r, Ok(true));
             self.sent(r.map(drop));
         }
+    }
+
+    /// Zero turns it off. Any other time is up to the user, and not to an app.
+    pub fn set_saver(&mut self, c: u32, timeout: i16) {
+        if timeout == 0 {
+            self.used.off.insert(c);
+        } else {
+            self.used.off.remove(&c);
+        }
+    }
+
+    pub fn saver_timeout(&self, c: u32) -> u16 {
+        if self.used.off.iter().any(|o| self.same_app(c, *o)) {
+            0
+        } else {
+            USUAL_TIMEOUT
+        }
+    }
+
+    pub fn reset_saver(&mut self, c: u32) {
+        self.used.resets.insert(c, Instant::now() + RESET);
+    }
+
+    /// When the first of those is over.
+    pub fn saver_at(&self) -> Option<Instant> {
+        self.used.resets.values().min().copied()
     }
 
     pub fn saver_request(&mut self, c: u32, request: R) -> Res {
@@ -124,11 +162,15 @@ impl Server {
     /// Tell the compositor which windows keep the screen from locking. It counts
     /// only while they can be seen.
     pub fn update_awake(&mut self, bus: &mut Bus) {
-        if self.used.holders.is_empty() && self.used.awake.is_empty() {
+        let now = Instant::now();
+        self.used.resets.retain(|_, until| *until > now);
+        let holders = self.used.holders.keys().chain(&self.used.off).chain(self.used.resets.keys());
+        let holders: BTreeSet<u32> = holders.copied().collect();
+        if holders.is_empty() && self.used.awake.is_empty() {
             return;
         }
         let mut allowed = vec![];
-        for h in self.used.holders.keys() {
+        for h in &holders {
             let process = self.clients.get(h).map_or(0, |c| c.process);
             match self.used.permits.may(bus, *h, process, "awake") {
                 Ok(May::Yes) => allowed.push(*h),
@@ -165,6 +207,8 @@ impl Server {
     /// An app is gone.
     pub fn forget_holder(&mut self, c: u32) {
         self.used.holders.remove(&c);
+        self.used.off.remove(&c);
+        self.used.resets.remove(&c);
     }
 
     /// Another window may come there.

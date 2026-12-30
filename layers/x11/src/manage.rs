@@ -253,6 +253,7 @@ impl Server {
     }
 
     pub fn use_monitors(&mut self, monitors: Monitors) {
+        let before: Vec<_> = self.monitors.all().iter().map(|m| m.place()).collect();
         self.monitors = monitors;
         let (w, h) = self.monitors.around();
         self.screen = (w as u32, h as u32);
@@ -260,7 +261,7 @@ impl Server {
         (root.w, root.h) = (w, h);
         self.show_screen();
         self.tell_configured(ROOT);
-        self.screen_changed();
+        self.screen_changed(&before);
     }
 
     fn show_list(&mut self) {

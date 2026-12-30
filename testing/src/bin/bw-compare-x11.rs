@@ -5,17 +5,22 @@
 //!     bw-compare-x11 :1 :2
 //!
 //! One is ours and the other one that is known to be right.
+use bwos::unix::AppMemory;
 use std::error::Error;
+use std::os::fd::AsFd;
 use std::thread::sleep;
 use std::time::Duration;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::errors::ReplyError;
+use x11rb::protocol::dbe::{ConnectionExt as _, SwapAction, SwapInfo};
 use x11rb::protocol::glx::ConnectionExt as _;
 use x11rb::protocol::present::{self, ConnectionExt as _};
 use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::render::{self, ConnectionExt as _, PictOp, Pictformat, Pointfix, Repeat};
 use x11rb::protocol::res::{self, ConnectionExt as _};
+use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::sync::{self, ConnectionExt as _};
+use x11rb::protocol::xfixes::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::ErrorKind;
@@ -565,6 +570,83 @@ const TESTS: &[(u8, usize, Test)] = &[
             Ok(())
         }),
     ),
+    (
+        0,
+        0,
+        ("second buffers", |s| {
+            let (c, id) = (&s.c, || s.c.generate_id());
+            let (w, inner, back, same, gc) = (id()?, id()?, id()?, id()?, id()?);
+            let create = |id, inside, (x, y): (i16, i16), aux| {
+                c.create_window(24, id, inside, x, y, 40, 30, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
+            };
+            let tile = s.pattern(24, 7, 5)?;
+            create(w, s.window, (10, 5), CreateWindowAux::new().background_pixmap(tile))?;
+            create(inner, w, (25, 20), CreateWindowAux::new().background_pixel(0x00ff00))?;
+            c.map_window(w)?;
+            c.map_window(inner)?;
+            c.dbe_query_version(1, 0)?.reply()?;
+            c.dbe_allocate_back_buffer(w, back, 0)?.check()?;
+            c.dbe_allocate_back_buffer(w, same, 0)?.check()?;
+            c.create_gc(gc, w, &CreateGCAux::new().graphics_exposures(0))?;
+            let draw = |on: u32, color: u32, r: Rectangle| -> Res {
+                c.change_gc(gc, &ChangeGCAux::new().foreground(color))?;
+                c.poly_fill_rectangle(on, gc, &[r])?;
+                Ok(())
+            };
+            let aux = CreateGCAux::new().graphics_exposures(0).subwindow_mode(SubwindowMode::INCLUDE_INFERIORS);
+            let all = id()?;
+            c.create_gc(all, w, &aux)?;
+            let ways = [SwapAction::BACKGROUND, SwapAction::COPIED, SwapAction::UNTOUCHED, SwapAction::UNTOUCHED];
+            // The new pixels, and then what each way leaves.
+            for (i, swap_action) in ways.into_iter().enumerate() {
+                let x = i as i16;
+                draw(if i % 2 == 0 { back } else { same }, 0xff0000 >> (i * 5), rect(x * 4, 0, 12, 40))?;
+                draw(w, 0x8899aa, rect(0, x * 5, 30, 3))?;
+                c.dbe_swap_buffers(&[SwapInfo { window: w, swap_action }])?.check()?;
+                c.copy_area(w, s.pixmap, all, 0, 0, x * 40, 0, 40, 30)?;
+                // Where the window inside is, a server that swaps for real has something else.
+                c.copy_area(back, s.pixmap, all, 0, 0, x * 40, 30, 25, 20)?;
+            }
+            c.configure_window(w, &ConfigureWindowAux::new().width(50).height(20))?;
+            draw(back, 0xffff00, rect(3, 3, 3, 3))?;
+            c.dbe_swap_buffers(&[SwapInfo { window: w, swap_action: SwapAction::COPIED }])?.check()?;
+            c.copy_area(w, s.pixmap, all, 0, 0, 0, 60, 25, 20)?;
+            for (i, gravity) in [Gravity::NORTH_WEST, Gravity::CENTER, Gravity::SOUTH_EAST].into_iter().enumerate() {
+                let i = i as u16;
+                c.change_window_attributes(w, &ChangeWindowAttributesAux::new().bit_gravity(gravity))?;
+                draw(back, 0xff, rect(20, 5, 7, 9))?;
+                let (width, height) = (60 - i as u32 * 14, 30 + i as u32 * 6);
+                c.configure_window(w, &ConfigureWindowAux::new().width(width).height(height))?;
+                c.copy_area(back, s.pixmap, all, 0, 0, 30 + i as i16 * 40, 60, 40, 40)?;
+            }
+            c.destroy_window(w)?;
+            Ok(())
+        }),
+    ),
+    (
+        0,
+        0,
+        ("shared files", |s| {
+            let c = &s.c;
+            c.shm_query_version()?.reply()?;
+            let bytes: Vec<u8> = (0..40 * 30 * 4u32).map(|i| (i * 7 % 251) as u8).collect();
+            let (file, segment) = (AppMemory::create(bytes.len() as u64)?, c.generate_id()?);
+            file.write_bytes(0, &bytes).ok_or("can't write")?;
+            c.shm_attach_fd(segment, file.as_fd().try_clone_to_owned()?, true)?.check()?;
+            let z = ImageFormat::Z_PIXMAP.into();
+            c.shm_put_image(s.pixmap, s.gc, 40, 30, 5, 5, 30, 20, 20, 10, 24, z, false, segment, 0)?.check()?;
+            // Their own, with what is there now, and back to another place.
+            let new = c.generate_id()?;
+            let theirs = c.shm_create_segment(new, bytes.len() as u32, false)?.reply()?.shm_fd;
+            c.shm_get_image(s.pixmap, 10, 5, 40, 30, !0, z, new, 0)?.reply()?;
+            let data = AppMemory::new(theirs)?.read_bytes(0, bytes.len()).ok_or("can't read")?;
+            c.put_image(ImageFormat::Z_PIXMAP, s.pixmap, s.gc, 40, 30, 90, 50, 0, 24, &data)?.check()?;
+            for id in [segment, new] {
+                c.shm_detach(id)?.check()?;
+            }
+            Ok(())
+        }),
+    ),
 ];
 
 /// What a server says to a request: nothing, or the kind of error.
@@ -575,7 +657,11 @@ fn answer<T>(c: &RustConnection, result: Result<T, ReplyError>) -> Res<String> {
             // The numbers aren't the same on all servers.
             ErrorKind::Unknown(n) => {
                 let first = |name| c.extension_information(name).ok().flatten().map(|i| (i.first_error, name));
-                let of = ["SYNC", "XFIXES"].into_iter().filter_map(first).filter(|f| f.0 <= n).max();
+                let of = ["SYNC", "XFIXES", "MIT-SHM", "DOUBLE-BUFFER"]
+                    .into_iter()
+                    .filter_map(first)
+                    .filter(|f| f.0 <= n)
+                    .max();
                 of.map_or(format!("error {n}"), |(first, name)| format!("{name} error {}", n - first))
             }
             kind => format!("{kind:?}"),
@@ -654,6 +740,8 @@ fn answers(s: &Screen) -> Res<Vec<(String, String)>> {
         ask!(format!("resources{n}"), c.res_query_client_resources(id), reply);
         ask!(format!("pixmap bytes{n}"), c.res_query_client_pixmap_bytes(id), reply);
         ask!(format!("resource bytes{n}"), c.res_query_resource_bytes(id, &[]), reply);
+        let any = [res::ResourceIdSpec { resource: 0, type_: 0 }];
+        ask!(format!("bytes of any resource{n}"), c.res_query_resource_bytes(id, &any), reply);
     }
 
     ask!("GLX version", c.glx_query_version(1, 4), reply);
@@ -767,6 +855,62 @@ fn answers(s: &Screen) -> Res<Vec<(String, String)>> {
         ask!(format!("wait for fence{n}"), c.sync_await_fence(&[d]), check);
     }
     ask!("wait for no fence", c.sync_await_fence(&[]), check);
+
+    ask!("shared memory", c.shm_query_version(), reply);
+    let (memory, small, other) = (AppMemory::create(100)?, id()?, id()?);
+    ask!("attach a file", c.shm_attach_fd(small, memory.as_fd().try_clone_to_owned()?, true), check);
+    let image = |segment: u32, offset: u32| {
+        let z = ImageFormat::Z_PIXMAP.into();
+        c.shm_put_image(s.pixmap, s.gc, 5, 5, 0, 0, 5, 5, 0, 0, 24, z, false, segment, offset)
+    };
+    ask!("image that fits", image(small, 0), check);
+    ask!("image that doesn't", image(small, 4), check);
+    ask!("image of none", image(none, 0), check);
+    let get = |segment| c.shm_get_image(s.pixmap, 0, 0, 5, 5, !0, ImageFormat::Z_PIXMAP.into(), segment, 0);
+    ask!("read into what is read only", get(small), reply);
+    ask!("new segment", c.shm_create_segment(other, 100, false), reply);
+    ask!("new segment again", c.shm_create_segment(other, 100, false), reply);
+    ask!("read into it", get(other), reply);
+    for (n, d) in [("", small), (" again", small)] {
+        ask!(format!("detach a file{n}"), c.shm_detach(d), check);
+    }
+
+    ask!("XFIXES version", c.xfixes_query_version(6, 0), reply);
+    let terminate = xfixes::ClientDisconnectFlags::TERMINATE;
+    ask!("disconnect mode", c.xfixes_set_client_disconnect_mode(terminate), check);
+    let mode = c.xfixes_get_client_disconnect_mode()?.reply()?.disconnect_mode;
+    all.push(("asked disconnect mode".into(), format!("{mode:?}")));
+    let formats = c.render_query_pict_formats()?.reply()?.formats;
+    ask!("colors by number", c.render_query_pict_index_values(formats[0].id), reply);
+
+    let swap = |window: u32, action: u8| SwapInfo { window, swap_action: SwapAction::from(action) };
+    let (back, input) = (id()?, id()?);
+    c.create_window(0, input, w, 0, 0, 9, 9, 0, WindowClass::INPUT_ONLY, 0, &Default::default())?;
+    ask!("buffers version", c.dbe_query_version(1, 0), reply);
+    ask!("swap without a buffer", c.dbe_swap_buffers(&[swap(w, 0)]), check);
+    ask!("swap none", c.dbe_swap_buffers(&[swap(none, 0)]), check);
+    ask!("swap nothing", c.dbe_swap_buffers(&[]), check);
+    ask!("buffer", c.dbe_allocate_back_buffer(w, back, 0), check);
+    ask!("buffer again", c.dbe_allocate_back_buffer(w, back, 0), check);
+    ask!("buffer of none", c.dbe_allocate_back_buffer(none, id()?, 0), check);
+    ask!("buffer without pixels", c.dbe_allocate_back_buffer(input, id()?, 0), check);
+    ask!("buffer for an odd way", c.dbe_allocate_back_buffer(w, id()?, 9), check);
+    ask!("swap", c.dbe_swap_buffers(&[swap(w, 1)]), check);
+    ask!("swap in an odd way", c.dbe_swap_buffers(&[swap(w, 4)]), check);
+    ask!("swap twice", c.dbe_swap_buffers(&[swap(w, 1), swap(w, 1)]), check);
+    ask!("size of a buffer", c.get_geometry(back), reply);
+    ask!("begin", c.dbe_begin_idiom(), check);
+    ask!("end", c.dbe_end_idiom(), check);
+    for (n, d) in [("", back), (" of none", none)] {
+        let window = c.dbe_get_back_buffer_attributes(d)?.reply()?.attributes.window;
+        all.push((format!("window of a buffer{n}"), format!("same: {}, none: {}", window == w, window == 0)));
+    }
+    ask!("visuals for buffers", c.dbe_get_visual_info(&[]), reply);
+    ask!("visuals for buffers of a window", c.dbe_get_visual_info(&[w]), reply);
+    ask!("visuals for buffers of none", c.dbe_get_visual_info(&[none]), reply);
+    for (n, d) in [("", back), (" again", back)] {
+        ask!(format!("no more buffer{n}"), c.dbe_deallocate_back_buffer(d), check);
+    }
 
     // Not asking to tell windows, since that can crash X.org's.
     ask!("Present version", c.present_query_version(1, 2), reply);

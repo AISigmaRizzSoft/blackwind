@@ -1127,6 +1127,8 @@ impl Server {
                 let look = self.cursor(first)?.borrow().clone();
                 self.insert_cursor(c, r.cid, look)
             }
+            // No format has colors by number.
+            R::RenderQueryPictIndexValues(r) => Err(Fail(BAD_MATCH, r.format)),
             other => self.xinput(c, other),
         }
     }

@@ -22,7 +22,7 @@ use crate::{color, draw::Gc, manage::Look};
 use bw_abi::keep;
 use bw_native::Display;
 use bwos::gpu::RenderDevice;
-use bwos::unix::SystemVMemory;
+use bwos::unix::{AppMemory, SystemVMemory};
 use bwwm::monitors::Monitors;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -31,7 +31,7 @@ use std::os::fd::OwnedFd;
 use std::rc::Rc;
 use std::time::Instant;
 use x11rb_protocol::protocol::{
-    bigreq, composite, damage, dpms, ge, res, screensaver, sync, xc_misc, xinput, xkb, xproto::*, xtest, Request,
+    bigreq, composite, damage, dbe, dpms, ge, res, screensaver, sync, xc_misc, xinput, xkb, xproto::*, xtest, Request,
 };
 use x11rb_protocol::x11_utils::{ExtInfoProvider, ExtensionInformation, RequestHeader, Serialize, TryParse};
 
@@ -103,9 +103,10 @@ pub const DRI3: Extension = extension("DRI3", 141, 0, 0);
 pub const PRESENT: Extension = extension("Present", 142, 0, 0);
 pub const DAMAGE: Extension = extension(damage::X11_EXTENSION_NAME, 146, 114, 184);
 pub const VIDMODE: Extension = extension("XFree86-VidModeExtension", 143, 0, 176);
+pub const DOUBLE_BUFFER: Extension = extension(dbe::X11_EXTENSION_NAME, 150, 0, 185);
 const XINERAMA: Extension = extension("XINERAMA", 144, 0, 0);
 const GET_GEOMETRY: u8 = 19;
-const EXTENSIONS: [Extension; 22] = [
+const EXTENSIONS: [Extension; 23] = [
     extension(bigreq::X11_EXTENSION_NAME, 128, 0, 0),
     extension(xc_misc::X11_EXTENSION_NAME, 129, 0, 0),
     SHM,
@@ -128,6 +129,7 @@ const EXTENSIONS: [Extension; 22] = [
     extension(xtest::X11_EXTENSION_NAME, 147, 0, 0),
     extension(screensaver::X11_EXTENSION_NAME, 148, 115, 0),
     extension(dpms::X11_EXTENSION_NAME, 149, 0, 0),
+    DOUBLE_BUFFER,
 ];
 
 struct Extensions;
@@ -150,7 +152,9 @@ impl ExtInfoProvider for Extensions {
 pub enum Thing {
     Pixmap(Shared),
     Gc(Box<Gc>),
-    Font { cursors: bool },
+    Font {
+        cursors: bool,
+    },
     Cursor(Cursor),
     Colormap,
     Picture(Box<Picture>),
@@ -162,10 +166,14 @@ pub enum Thing {
     Counter(i64),
     Alarm(Box<Alarm>),
     Damage(Box<Damage>),
+    /// Memory in a file, and whether we may write there.
+    File(Rc<AppMemory>, bool),
+    /// The second pixels of a window, and which one that is.
+    Back(Shared, u32),
 }
 
 keep!(enum Thing { Pixmap(p), Gc(gc), Font { cursors }, Cursor(c), Colormap, Picture(p), GlyphSet(s), Region(r), Memory(m), Glx(g),
-    Fence(f), Counter(n), Alarm(a), Damage(d) });
+    Fence(f), Counter(n), Alarm(a), Damage(d), File(m, w), Back(p, w) });
 
 pub struct Server {
     pub clients: BTreeMap<u32, Client>,
@@ -178,6 +186,8 @@ pub struct Server {
     pub pointer: Pointer,
     /// Who wants to know when the screen changes.
     pub screen_watchers: Vec<(u32, u32)>,
+    /// The same for single monitors, and which news about them.
+    pub monitor_watchers: Vec<(u32, u32, u16)>,
     pub glyphs: Glyphs,
     pub display: Display,
     /// What the log says about apps. Once is enough.
@@ -204,6 +214,8 @@ pub struct Server {
     pub presenting: Presenting,
     /// All things of that kind.
     pub damages: Vec<u32>,
+    /// Windows with second pixels.
+    pub backs: Vec<(u32, Shared)>,
     /// Windows with pixels of their own that we put into others.
     pub composed: Vec<u32>,
     pub pressed: Pressed,
@@ -217,7 +229,7 @@ keep!(
         clients, things, windows, atoms, atom_names, selections, drag, pointer, screen_watchers, display, said,
         input, screen, monitors, coming, started, slots, leaving, device, presenting, damages = vec![],
         composed = vec![], pressed = vec![], used = Use::default(), keys = Keys::default(),
-        hotkeys = Hotkeys::earlier()
+        hotkeys = Hotkeys::earlier(), monitor_watchers = vec![], backs = vec![]
     } new { glyphs: Glyphs::load(), look: Look::new(knight::Fonts::installed()), visible: Default::default(), lost: None }
 );
 
@@ -236,6 +248,8 @@ fn honest(header: &RequestHeader, body: &[u8]) -> bool {
         }
         (major, res::QUERY_CLIENT_IDS_REQUEST) if major == RES.major => (0, 8),
         (major, res::QUERY_RESOURCE_BYTES_REQUEST) if major == RES.major => (4, 8),
+        (major, dbe::SWAP_BUFFERS_REQUEST) if major == DOUBLE_BUFFER.major => (0, 8),
+        (major, dbe::GET_VISUAL_INFO_REQUEST) if major == DOUBLE_BUFFER.major => (0, 4),
         (major, _) if major != RENDER.major => return true,
         (_, x11rb_protocol::protocol::render::ADD_GLYPHS_REQUEST) => (4, 16),
         (_, x11rb_protocol::protocol::render::CREATE_LINEAR_GRADIENT_REQUEST) => (20, 12),
@@ -284,6 +298,7 @@ impl Server {
             drag: Drag::default(),
             pointer: Pointer::default(),
             screen_watchers: vec![],
+            monitor_watchers: vec![],
             glyphs: Glyphs::load(),
             display,
             said: BTreeSet::new(),
@@ -300,6 +315,7 @@ impl Server {
             device,
             presenting: Presenting::default(),
             damages: vec![],
+            backs: vec![],
             composed: vec![],
             pressed: vec![],
             used: Use::default(),
@@ -379,7 +395,7 @@ impl Server {
 
     pub fn pixmap(&self, id: u32) -> Res<Shared> {
         match self.things.get(&id) {
-            Some(Thing::Pixmap(p)) => Ok(p.clone()),
+            Some(Thing::Pixmap(p) | Thing::Back(p, _)) => Ok(p.clone()),
             _ => Err(Fail(BAD_PIXMAP, id)),
         }
     }
@@ -392,7 +408,8 @@ impl Server {
     /// How many an app has, besides those of its windows on the desktop.
     pub fn used_pixels(&self, c: u32) -> usize {
         let mine = self.things.iter().filter(|(id, _)| Self::owner(**id) == c);
-        let used: usize = mine.map(|(_, t)| if let Thing::Pixmap(p) = t { p.borrow().pixels.len() } else { 0 }).sum();
+        let pixels = |t: &Thing| if let Thing::Pixmap(p) | Thing::Back(p, _) = t { p.borrow().pixels.len() } else { 0 };
+        let used: usize = mine.map(|(_, t)| pixels(t)).sum();
         let windows = self.windows.iter().filter(|(id, _)| Self::owner(**id) == c);
         used + windows.filter_map(|(_, w)| Some(w.offscreen.as_ref()?.borrow().pixels.len())).sum::<usize>()
     }
@@ -434,6 +451,7 @@ impl Server {
         self.forget_drag(c);
         self.forget_pointer(c);
         self.screen_watchers.retain(|w| w.0 != c);
+        self.monitor_watchers.retain(|w| w.0 != c);
         self.presenting.forget(c);
         self.drop_selections(|s| s.client == c, 2);
         for w in self.windows.values_mut() {
@@ -450,6 +468,7 @@ impl Server {
         }
         self.forget_redirects(c);
         self.things.retain(|id, _| Self::owner(*id) != c);
+        self.drop_buffers();
         self.damages.retain(|id| Self::owner(*id) != c);
     }
 
@@ -584,6 +603,7 @@ impl Server {
 
     /// Handle one request of an app. Errors are sent to it.
     pub fn request(&mut self, c: u32, header: RequestHeader, body: &[u8]) {
+        self.fit_buffers();
         if header.major_opcode == GLX.major {
             let result = self.glx(c, header.minor_opcode, body);
             return self.finish(c, &header, result);
@@ -796,12 +816,22 @@ impl Server {
                 self.reply(c, r);
                 Ok(())
             }
+            R::SetScreenSaver(r) => {
+                self.set_saver(c, r.timeout);
+                Ok(())
+            }
+            R::ForceScreenSaver(r) => {
+                if r.mode == ScreenSaver::RESET {
+                    self.reset_saver(c);
+                }
+                Ok(())
+            }
             R::GetScreenSaver(_) => {
                 let (prefer_blanking, allow_exposures) = (Blanking::NOT_PREFERRED, Exposures::NOT_ALLOWED);
                 let r = GetScreenSaverReply {
                     sequence: 0,
                     length: 0,
-                    timeout: 0,
+                    timeout: self.saver_timeout(c),
                     interval: 0,
                     prefer_blanking,
                     allow_exposures,
@@ -1036,8 +1066,6 @@ impl Server {
             | R::ChangeKeyboardControl(_)
             | R::Bell(_)
             | R::ChangePointerControl(_)
-            | R::SetScreenSaver(_)
-            | R::ForceScreenSaver(_)
             | R::ChangeHosts(_)
             | R::SetAccessControl(_)
             | R::SetCloseDownMode(_)

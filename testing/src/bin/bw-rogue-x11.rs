@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::damage::{ConnectionExt as _, ReportLevel};
+use x11rb::protocol::dbe::ConnectionExt as _;
 use x11rb::protocol::render::{self, ConnectionExt as _};
+use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
@@ -273,6 +275,9 @@ fn prepare(c: &RustConnection) -> Res<u32> {
     c.open_font(font, b"cursor")?;
     c.create_glyph_cursor(new()?, font, font, 60, 61, 0, 0, 0, !0, !0, !0)?;
     c.render_create_cursor(new()?, base_picture(first), 3, 3)?.check()?;
+    c.dbe_allocate_back_buffer(windows[0].1, new()?, 0)?.check()?;
+    c.dbe_allocate_back_buffer(inside[0], new()?, 0)?.check()?;
+    c.shm_create_segment(new()?, 40 * 30 * 4, false)?.reply()?;
     Ok(first)
 }
 
@@ -289,7 +294,7 @@ fn nonsense(r: &mut Random, base: u32) -> Vec<u8> {
         6 => (128 + r.below(10) as u8, r.below(62) as u8),
         7 if r.below(8) == 0 => (139, r.below(7) as u8),
         7 if r.below(4) == 0 => (140 + r.below(4) as u8, r.below(22) as u8),
-        7 if r.below(3) == 0 => (145 + r.below(5) as u8, r.below(11) as u8),
+        7 if r.below(3) == 0 => (145 + r.below(6) as u8, r.below(11) as u8),
         7 => (138, r.below(37) as u8),
         _ => (131, r.below(37) as u8),
     };

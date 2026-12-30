@@ -28,6 +28,8 @@ pub struct Client {
     pub keyboard: Reader,
     /// It asked for a version of XI2 that has them.
     pub knows_gestures: bool,
+    /// What it told XFIXES about the end of the server. It is only told that again.
+    pub disconnect: u32,
     input: Vec<u8>,
     /// How much of the input was used already.
     used: usize,
@@ -63,7 +65,7 @@ pub struct Client {
 keep!(
     struct Client {
         stream, open, long, keyboard, input, used, output, handles, enclosed, waits_for, sequence, process, session,
-        session_is_ours, wine, name, program, folder, starters, knows_gestures = false
+        session_is_ours, wine, name, program, folder, starters, knows_gestures = false, disconnect = 0
     }
 );
 
@@ -89,6 +91,7 @@ impl Client {
             open: false,
             long: false,
             knows_gestures: false,
+            disconnect: 0,
             keyboard: Reader::default(),
             input,
             used: 0,

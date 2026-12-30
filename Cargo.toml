@@ -39,8 +39,8 @@ wayland-client = "0.31"
 wayland-protocols = "0.32"
 wayland-protocols-misc = "0.3"
 wayland-server = "0.31"
-x11rb = { version = "0.13", features = ["render", "shape", "shm", "xfixes", "randr", "xinerama", "xinput", "xkb", "glx", "res", "sync", "dri3", "present", "xf86vidmode", "composite", "damage", "screensaver", "dpms", "xtest"] }
-x11rb-protocol = { version = "0.14", features = ["request-parsing", "render", "randr", "shape", "shm", "xfixes", "xinerama", "xinput", "xkb", "res", "sync", "dri3", "present", "xf86vidmode", "composite", "damage", "screensaver", "dpms", "xtest"] }
+x11rb = { version = "0.13", features = ["render", "shape", "shm", "xfixes", "randr", "xinerama", "xinput", "xkb", "glx", "res", "sync", "dri3", "present", "xf86vidmode", "composite", "damage", "screensaver", "dpms", "xtest", "dbe"] }
+x11rb-protocol = { version = "0.14", features = ["request-parsing", "render", "randr", "shape", "shm", "xfixes", "xinerama", "xinput", "xkb", "res", "sync", "dri3", "present", "xf86vidmode", "composite", "damage", "screensaver", "dpms", "xtest", "dbe"] }
 xkbcommon = { version = "0.9", default-features = false }
 yaml-rust2 = { version = "0.11", default-features = false }
 

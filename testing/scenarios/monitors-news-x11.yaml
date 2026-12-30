@@ -1,0 +1,9 @@
+# X11 apps hear which monitor is gone or there again, and where.
+session: ../sessions/monitors-news-x11.yaml
+steps:
+  - wait-program: {name: x11, state: ready}
+  - wait-line: {file: target/monitor-news, line: listens}
+  - call: {program: screen, member: arrange, monitors: [{name: DP-1, row: 0, main: true, on: true}, {name: HDMI-A-1, row: 0, main: false, on: false}]}
+  - wait-line: {file: target/monitor-news, line: "ok    one is gone: (None, false)"}
+  - call: {program: screen, member: arrange, monitors: [{name: DP-1, row: 0, main: true, on: true}, {name: HDMI-A-1, row: 0, main: false, on: true}]}
+  - wait-program: {name: app, state: exited, code: 0}

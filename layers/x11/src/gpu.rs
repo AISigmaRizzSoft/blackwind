@@ -336,7 +336,7 @@ impl Server {
 
     /// An answer that comes with handles. The bytes start with a normal answer's
     /// length, and may be longer.
-    fn reply_with(&mut self, c: u32, handles: Vec<OwnedFd>, bytes: impl FnOnce(usize) -> Vec<u8>) {
+    pub fn reply_with(&mut self, c: u32, handles: Vec<OwnedFd>, bytes: impl FnOnce(usize) -> Vec<u8>) {
         if let Some(client) = self.clients.get_mut(&c) {
             client.enclose(handles);
         }

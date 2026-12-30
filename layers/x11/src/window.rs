@@ -119,7 +119,7 @@ impl Window {
 
 /// Which way a corner goes when the size changes, for each gravity: zero, half
 /// or all of the difference.
-fn pull(gravity: u32) -> Option<(i32, i32)> {
+pub fn pull(gravity: u32) -> Option<(i32, i32)> {
     (1..=9).contains(&gravity).then(|| ((gravity as i32 - 1) % 3, (gravity as i32 - 1) / 3))
 }
 
@@ -617,6 +617,8 @@ impl Server {
         self.drop_selections(|s| s.window == id, 1);
         self.selections.watchers.retain(|w| w.1 != id);
         self.screen_watchers.retain(|w| w.1 != id);
+        self.monitor_watchers.retain(|w| w.1 != id);
+        self.forget_buffers(id);
     }
 
     pub fn map(&mut self, id: u32) {

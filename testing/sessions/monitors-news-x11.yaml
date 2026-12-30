@@ -1,0 +1,24 @@
+# For monitors-news-x11.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    essential: true
+  screen:
+    run: sh
+    # Nobody may read the lines of an earlier run.
+    args: [-c, "rm -f target/monitor-news; exec bw-test-monitors DP-1=640x480 HDMI-A-1=800x600"]
+    after: [compositor]
+    grants: [screen]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":77", /dev/null]
+    after: [screen]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  app:
+    run: sh
+    args: [-c, "bw-test-extras-x11 monitors >target/monitor-news"]
+    after: [x11]
+    env: {DISPLAY: ":77"}

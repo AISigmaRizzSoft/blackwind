@@ -242,17 +242,26 @@ fn package_in(text: &str) -> Option<String> {
 
 /// A read-only file that holds these bytes, to hand to apps.
 pub fn sealed_file(bytes: &[u8]) -> Result<OwnedFd> {
+    let file = memory_file()?;
+    file.write_all_at(bytes, 0)?;
+    seal(&file, libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE)?;
+    Ok(file.into())
+}
+
+fn memory_file() -> Result<File> {
     let fd = unsafe { libc::memfd_create(c"blackwind".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
     if fd < 0 {
         return Err(Error::last_os_error());
     }
-    let file = unsafe { File::from_raw_fd(fd) };
-    file.write_all_at(bytes, 0)?;
-    let seals = libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
-    if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } < 0 {
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// What nobody can do with a memory file from now on.
+fn seal(file: &File, seals: i32) -> Result<()> {
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals | libc::F_SEAL_SEAL) } < 0 {
         return Err(Error::last_os_error());
     }
-    Ok(file.into())
+    Ok(())
 }
 
 /// System V shared memory of an app, which some X11 apps use for images.
@@ -352,6 +361,32 @@ impl AppMemory {
         // Any bytes are valid pixels.
         let bytes = unsafe { std::slice::from_raw_parts_mut(to.as_mut_ptr().cast::<u8>(), to.len() * 4) };
         self.0.read_exact_at(bytes, offset)
+    }
+
+    /// New memory of a size that stays, for an app.
+    pub fn create(size: u64) -> Result<Self> {
+        let file = memory_file()?;
+        file.set_len(size)?;
+        seal(&file, libc::F_SEAL_SHRINK | libc::F_SEAL_GROW)?;
+        Ok(AppMemory(file))
+    }
+
+    /// None if it doesn't have that many bytes there.
+    pub fn read_bytes(&self, offset: usize, length: usize) -> Option<Vec<u8>> {
+        self.has(offset, length)?;
+        let mut out = vec![0; length];
+        self.0.read_exact_at(&mut out, offset as u64).ok()?;
+        Some(out)
+    }
+
+    pub fn write_bytes(&self, offset: usize, bytes: &[u8]) -> Option<()> {
+        // Writing would make the file longer.
+        self.has(offset, bytes.len())?;
+        self.0.write_all_at(bytes, offset as u64).ok()
+    }
+
+    fn has(&self, offset: usize, length: usize) -> Option<()> {
+        (offset.checked_add(length)? as u64 <= self.0.metadata().ok()?.len()).then_some(())
     }
 }
 

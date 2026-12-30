@@ -1,0 +1,21 @@
+# The same as awake.yaml with an app from before there was an extension for it: it turns the screen saver off, and later
+# starts its time over now and then.
+session: ../sessions/awake-old.yaml
+steps:
+  - wait-focus: Film
+  - call:
+      program: compositor
+      member: habits
+      hover: false
+      hover-delay: 0
+      hover-margin: 0
+      lock-after: 2
+      lock-asleep: false
+      swap-escape: false
+      tiling: false
+  - pause: 3000
+  - wait-focus: Film
+  - pause: 4000
+  - wait-focus: Film
+  # The film ends.
+  - wait-focus: Lock screen

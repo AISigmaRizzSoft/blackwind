@@ -3,19 +3,26 @@
 //! place of the user, and when the user was last there.
 //!
 //! With the argument `other` it is another app, which must not hear of any of it. With `film 5` it is one that keeps
-//! the screen from locking for five seconds.
+//! the screen from locking for five seconds, and `old-film 5` does the same as programs did before there was an extension
+//! for it. `monitors` waits for one of two monitors to be turned off and on again.
 #[path = "../mouse.rs"]
 mod mouse;
 
+use bwos::unix::AppMemory;
 use mouse::Mouse;
 use std::error::Error;
+use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::damage::{self, ConnectionExt as _, ReportLevel};
+use x11rb::protocol::dbe::{ConnectionExt as _, SwapAction, SwapInfo};
 use x11rb::protocol::dpms::ConnectionExt as _;
+use x11rb::protocol::randr::{self, ConnectionExt as _, NotifyMask};
+use x11rb::protocol::res::ConnectionExt as _;
 use x11rb::protocol::screensaver::ConnectionExt as _;
+use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::xtest::ConnectionExt as _;
@@ -327,6 +334,12 @@ fn updated(a: &App, mouse: &mut Mouse) -> Res {
     let d = c.generate_id()?;
     c.damage_create(d, child, ReportLevel::NON_EMPTY)?;
     c.damage_subtract(d, x11rb::NONE, x11rb::NONE)?;
+    let (back, segment) = (c.generate_id()?, c.generate_id()?);
+    c.dbe_allocate_back_buffer(window, back, 0)?.check()?;
+    a.fill(back, GREEN, rect(0, 0, 320, 200))?;
+    let file = AppMemory::create(400)?;
+    file.write_bytes(0, &[0x77; 400]).ok_or("can't write")?;
+    c.shm_attach_fd(segment, file.as_fd().try_clone_to_owned()?, true)?.check()?;
     c.sync()?;
     mouse.update()?;
     a.events()?;
@@ -334,8 +347,101 @@ fn updated(a: &App, mouse: &mut Mouse) -> Res {
     check!((a.pixel(own, 5, 5)?, a.pixel(window, 25, 25)?) == (YELLOW, BLUE), "still has its own after an update");
     a.fill(child, RED, rect(1, 1, 1, 1))?;
     check!(a.damaged()? == [(d, (1, 1, 1, 1))], "and hears what is drawn");
+    let z = ImageFormat::Z_PIXMAP.into();
+    c.shm_put_image(back, a.gc, 10, 10, 0, 0, 10, 10, 0, 0, 24, z, false, segment, 0)?.check()?;
+    c.dbe_swap_buffers(&[SwapInfo { window, swap_action: SwapAction::UNDEFINED }])?.check()?;
+    let two = (a.pixel(window, 5, 5)?, a.pixel(window, 100, 100)?);
+    check!(two == (0x777777, GREEN), "and has its second pixels, and the memory it shares");
     std::thread::sleep(Duration::from_millis(1500));
     check!(a.idle()? >= 1500, "and when somebody was there");
+    Ok(())
+}
+
+/// How much it uses, as others see it too.
+fn uses(a: &App) -> Res {
+    let c = &a.c;
+    let count = |name: &[u8]| -> Res<u32> {
+        let kind = c.intern_atom(false, name)?.reply()?.atom;
+        let types = c.res_query_client_resources(a.window)?.reply()?.types;
+        Ok(types.iter().find(|t| t.resource_type == kind).map_or(0, |t| t.count))
+    };
+    let bytes = || -> Res<u32> { Ok(c.res_query_client_pixmap_bytes(a.window)?.reply()?.bytes) };
+    let before = (count(b"PIXMAP")?, bytes()?);
+    let pixmap = c.generate_id()?;
+    c.create_pixmap(24, pixmap, a.window, 50, 20)?;
+    let after = (count(b"PIXMAP")?, bytes()?);
+    check!(after == (before.0 + 1, before.1 + 4000), "a pixmap more, {before:?} and {after:?}");
+    c.free_pixmap(pixmap)?;
+    let own = c.setup().resource_id_base;
+    let mut others =
+        c.query_tree(a.root)?.reply()?.children.into_iter().filter(|w| w >> 21 != 0 && w >> 21 != own >> 21);
+    let other = others.next().ok_or("where is the other app?")?;
+    // The tests are all one app, so it may be told about.
+    check!(c.res_query_client_resources(other)?.reply().is_ok(), "the other one can be asked about");
+    Ok(())
+}
+
+/// The next news about one monitor: where, and whether it is there. The other one may move meanwhile.
+fn monitor_news(c: &RustConnection, crtc: u32, output: u32) -> Res<(Option<Place>, bool)> {
+    let (mut place, mut there) = (None, None);
+    loop {
+        match c.wait_for_event()? {
+            Event::RandrNotify(e) if e.sub_code == randr::Notify::CRTC_CHANGE && e.u.as_cc().crtc == crtc => {
+                let e = e.u.as_cc();
+                place = Some((e.mode != 0).then_some((e.x, e.y, e.width, e.height)));
+            }
+            Event::RandrNotify(e) if e.sub_code == randr::Notify::OUTPUT_CHANGE && e.u.as_oc().output == output => {
+                let e = e.u.as_oc();
+                there = Some(e.connection == randr::Connection::CONNECTED);
+                let known = c.randr_get_output_info(e.output, 0)?.reply().is_ok();
+                check!(Some(known) == there, "asking says the same");
+            }
+            Event::Error(e) => return Err(format!("{e:?}").into()),
+            _ => {}
+        }
+        if let (Some(p), Some(t)) = (place, there) {
+            return Ok((p, t));
+        }
+    }
+}
+
+fn monitors() -> Res {
+    let (c, n) = x11rb::connect(None)?;
+    let root = c.setup().roots[n].root;
+    c.randr_query_version(1, 5)?.reply()?;
+    check!(c.randr_get_monitors(root, true)?.reply()?.monitors.len() == 2, "two monitors");
+    let all = c.randr_get_screen_resources(root)?.reply()?;
+    let (crtc, output) = (all.crtcs[1], all.outputs[1]);
+    c.randr_select_input(root, NotifyMask::CRTC_CHANGE | NotifyMask::OUTPUT_CHANGE)?.check()?;
+    // For the scenario.
+    println!("listens");
+    let news = monitor_news(&c, crtc, output)?;
+    check!(news == (None, false), "one is gone: {news:?}");
+    let news = monitor_news(&c, crtc, output)?;
+    check!(news == (Some((640, 0, 800, 600)), true), "there again: {news:?}");
+    Ok(())
+}
+
+/// Turns the screen saver off for a while, and then on as it was. After that it only starts the time over, again and again.
+fn old_film(length: Duration) -> Res {
+    let a = App::new("Film", (120, 80))?;
+    let before = a.c.get_screen_saver()?.reply()?;
+    let set = |timeout: i16| -> Res {
+        a.c.set_screen_saver(timeout, 0, before.prefer_blanking, before.allow_exposures)?.check()?;
+        Ok(())
+    };
+    set(0)?;
+    if a.c.get_screen_saver()?.reply()?.timeout != 0 {
+        return Err("it isn't off".into());
+    }
+    std::thread::sleep(length);
+    set(before.timeout as i16)?;
+    let began = Instant::now();
+    while began.elapsed() < length {
+        a.c.force_screen_saver(ScreenSaver::RESET)?.check()?;
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    std::thread::sleep(Duration::from_secs(60));
     Ok(())
 }
 
@@ -351,6 +457,11 @@ fn run() -> Res {
                     _ => {}
                 }
             }
+        }
+        Some("monitors") => return monitors(),
+        Some("old-film") => {
+            let seconds = std::env::args().nth(2).and_then(|s| s.parse().ok()).ok_or("for how long?")?;
+            return old_film(Duration::from_secs(seconds));
         }
         Some("film") => {
             let a = App::new("Film", (120, 80))?;
@@ -372,6 +483,7 @@ fn run() -> Res {
     mouse.settle()?;
     pixels(&a)?;
     drawn(&a)?;
+    uses(&a)?;
     input(&a, mouse)?;
     times(&a, mouse)?;
     updated(&a, mouse)?;

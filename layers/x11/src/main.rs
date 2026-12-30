@@ -12,6 +12,7 @@
 //! Apps can't spy on each other as they can on other X servers. Input goes only
 //! to the app whose window has it, and nobody can read what is in somebody
 //! else's window or type into it. See `Server::same_app`.
+mod buffers;
 mod client;
 mod color;
 mod cursor;
@@ -35,6 +36,7 @@ mod render;
 mod saver;
 mod selection;
 mod server;
+mod shm;
 mod surface;
 mod sync;
 mod warp;
@@ -354,7 +356,8 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         sources.extend(memory.iter().map(|m| Wait::read(&**m)));
         let now = Instant::now();
         let next = server.input.repeat_at().into_iter().chain(server.ask_again_at());
-        let next = next.chain(server.wake_up_at()).chain(server.keys_at()).chain(pictures_at).min();
+        let next =
+            next.chain(server.wake_up_at()).chain(server.keys_at()).chain(server.saver_at()).chain(pictures_at).min();
         let until = next.map(|at| at.saturating_duration_since(now));
         let until =
             if ids.iter().any(|i| i.1) || !server.leaving.is_empty() { Some(Default::default()) } else { until };

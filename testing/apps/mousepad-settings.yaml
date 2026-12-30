@@ -19,13 +19,11 @@ steps:
   - pause: 500
   - move: [974, 680]
   - click: left
-  - wait-window: Menu
-  - key: 108
-  - key: 108
-  - key: 108
-  - key: 108
-  - key: 28
-  - pause: 300
+  # "Log out" in the quick settings, and there again
+  - pause: 500
+  - move: [927, 513]
+  - click: left
+  - pause: 500
   - key: 108
   - key: 28
   - log-in-again: 0

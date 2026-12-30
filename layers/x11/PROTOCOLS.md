@@ -12,23 +12,24 @@ compatibility requires it.
 
 | Extension | Advertised version | Status | Implementation |
 |---|---:|---|---|
-| `BIG-REQUESTS` | 1.0 | Partial | Larger requests, bounded by the server's maximum request size. |
-| `XCMisc` | 1.1 | Partial | XID range and list allocation queries. |
-| `MIT-SHM` | 1.1 | Partial | SysV shared-memory image transfer; shared pixmaps are unavailable. |
-| `RENDER` | 0.10 | Partial | Pictures, compositing, glyphs, gradients, and trapezoids. See [`src/render.rs`](src/render.rs). |
-| `XFIXES` | 5.0 | Partial | Regions, selection notifications, cursor operations, and shape-region integration. |
-| `SHAPE` | 1.1 | Partial | Bounding, clip, and input shapes with selection and query support. |
-| `RANDR` | 1.5 | Partial | Monitor/output enumeration and notifications; host display configuration is not controlled by X clients. |
-| `X-Resource` | 1.2 | Partial | Client identity queries; resource accounting responses are intentionally limited. |
-| `Generic Event Extension` | 1.0 | Partial | Generic event framing used by supported extensions. |
-| `XInputExtension` | XI 2.4 (XI2 capped at 2.4) | Partial | Core pointer/keyboard devices, event selection, queries, grabs, and gestures; no physical device management. |
-| `XKEYBOARD` | 1.0 | Partial | Keymap, names, state, and event selection; many mutating requests are ignored. |
-| `GLX` | 1.4 | Partial | GLX protocol backed by the layer's GPU path. See [`src/glx.rs`](src/glx.rs). |
-| `SYNC` | queried at runtime | Partial | Counters, alarms, fences, and waits. |
-| `DRI3` | 1.2 | Partial | Device and dma-buf import/export paths, modifiers, and fence transfer. |
-| `Present` | 1.2 | Partial | Pixmap presentation and completion notifications. |
-| `XFree86-VidModeExtension` | 2.2 | Partial | Compatibility queries against BlackWind's fixed monitor modes; mode changes are not supported. |
-| `XINERAMA` | 1.1 | Partial | Reports BlackWind monitors as X screens. |
+| `BIG-REQUESTS` | none | Complete | Up to 64 MiB. |
+| `XC-MISC` | 1.1 | Complete | Which numbers for resources are free. |
+| `MIT-SHM` | 1.2 | Partial | Images in System V segments and in files. No shared pixmaps, which X.org can refuse too. See [`src/shm.rs`](src/shm.rs). |
+| `DOUBLE-BUFFER` | 1.0 | Complete | See [`src/buffers.rs`](src/buffers.rs). |
+| `RENDER` | 0.10 | Partial | Pictures, compositing, glyphs, gradients, and trapezoids. No disjoint or conjoint operators. See [`src/render.rs`](src/render.rs). |
+| `XFIXES` | 6.0 | Partial | Regions, selections, cursors, and shapes. Pointer barriers and news about cursors do nothing. |
+| `SHAPE` | 1.1 | Complete | Bounding, clip, and input shapes. |
+| `RANDR` | 1.5 | Partial | Which monitors there are, and news about them. Apps can't change them. All say 60 Hz. |
+| `X-Resource` | 1.2 | Complete | For the app's own things. What others have isn't told. Bytes are only counted for pixmaps. |
+| `Generic Event Extension` | 1.0 | Complete | Only a version. |
+| `XInputExtension` | 2.4 | Partial | One pointer and one keyboard, with events, queries, grabs, and gestures. Devices can't be changed. |
+| `XKEYBOARD` | 1.0 | Partial | Keymap, names, lights, and state. Requests that would change something are ignored, since the keyboard is the user's. |
+| `GLX` | 1.4 | Partial | Direct contexts, which draw with the graphics card through DRI3. No drawing commands over the connection. See [`src/glx.rs`](src/glx.rs). |
+| `SYNC` | 3.1 | Complete | Counters, alarms, fences, and waits. |
+| `DRI3` | 1.2 | Complete | Only with a graphics card. Buffers of one plane, modifiers, and fences. |
+| `Present` | 1.2 | Partial | Pixmaps, and news when they were shown. |
+| `XFree86-VidModeExtension` | 2.2 | Queries | The mode of the main monitor. |
+| `XINERAMA` | 1.1 | Complete | Which monitors there are, for old apps. |
 | `Composite` | 0.4 | Partial | Names for the pixels of windows, and windows with pixels of their own inside of others. No overlay window. See [`src/offscreen.rs`](src/offscreen.rs). |
 | `DAMAGE` | 1.1 | Complete | For an app's own windows and pixmaps, with all four report levels. |
 | `XTEST` | 2.2 | Partial | Keys, buttons, and motion, only for the app's own windows. |
@@ -96,43 +97,35 @@ user leaves the app or the app ends.
 - `ScreenSaverQueryInfo` counts what the user does in all apps, also those that aren't X11 ones. It can be a second off.
   An app's very first question may be answered before the X11 layer has heard from the compositor. Input from `XTEST`
   doesn't count. Notifications about the screen saver never come, and `SetAttributes` is refused.
-- The older core requests `SetScreenSaver` and `ForceScreenSaver` have no effect.
+- An app that turns the screen saver off with `SetScreenSaver` keeps the screen from locking in the same way, until it
+  turns it on again or ends. So `xset s off` does nothing. Other times are ignored, and everybody is told ten minutes.
+- `ForceScreenSaver` starts the time until the screen locks over, if a window of the app can be seen. It can't lock it.
+- The user can keep apps from doing any of these with the permission to "keep the screen on".
 
 ### Left out on purpose
 
 - `RECORD` tells an app about the input and requests of others. With what apps may know here, there would be nothing left
   that they don't get already. Without the extension they can say that it doesn't work.
+- `X-Video` shows films that the graphics card scales and turns into colors. Players have used OpenGL or Vulkan for that
+  for long, and fall back to those or to `MIT-SHM`. Without a card we would have to do all of it on the processor, as the
+  player can too.
+- `DRI2` is what there was before `DRI3`, and gives every app the memory of all others. `XVideo-MotionCompensation`,
+  `XFree86-DRI` and `Xp` are of no use to anything that is still around.
+- `SECURITY`, `SELinux` and `X-Access-Control-Extension` are about apps that share everything, which they don't here.
+- `XFree86-Bigfont` saves memory with fonts from the server, of which we have one. xterm asks for it, but doesn't need it.
+- `XWAYLAND` says that the server is Xwayland, which this isn't.
 
 ## TODO
 
-### Core and advertised extensions
-
-- Review unsupported and no-op requests within each advertised extension and document compatibility
-  behavior where it is intentional.
-- Expand XI2 device and event support as BlackWind gains more input device types; touch screens and tablet
-  devices are not currently exposed as XInput devices.
-- Add complete RandR provider, output property, monitor mutation, gamma, transform, and mode behavior
-  only where it can be backed by BlackWind's display model.
-- Expand XKB controls, compatibility maps, indicators, and mutation behavior beyond the current
-  keymap and state support.
-- Review GLX and DRI3 version claims against the operations and formats actually supported by the
-  selected GPU path.
-- Add focused protocol or application coverage when implementing new behavior, especially for
-  request errors and event ordering.
-
-### Unadvertised X extensions
-
-These common extensions are not currently advertised. Prioritize them against application needs;
-this is not an exhaustive list of every X extension.
-
-- [x] `Composite` — named pixmaps and redirected-window composition.
-- [x] `Damage` — drawable damage notifications.
-- [x] `RECORD` — left out on purpose, see above.
-- [x] `XTEST` — synthetic input injection, within an app.
-- [ ] `XRes` resource accounting beyond the limited `X-Resource` queries currently advertised.
-- [x] `DPMS` — queries. Turning monitors off needs support in BlackWind's monitor control first.
-- [x] `MIT-SCREEN-SAVER` — idle time and suspending.
-- [ ] `XC-MISC` is advertised as `XCMisc`; continue expanding only if clients need additional requests.
+- Touch screens and tablets as XInput devices, once BlackWind has them.
+- Real refresh rates of monitors, and gamma curves and EDID as output properties, once BlackWind's display model has them.
+- `DRI3` 1.4 and `Present` 1.4 for explicit synchronization with NVIDIA cards. This needs one to test it with, and the same
+  in the compositor.
+- `DPMS` beyond queries, once BlackWind turns monitors off.
+- Notifications of `MIT-SCREEN-SAVER` when the screen gets locked.
+- Pointer barriers of `XFIXES`, if an app turns up that needs them.
+- The disjoint and conjoint operators of `RENDER`, and the blend modes of 0.11, if an app turns up that needs them.
+  Cairo draws those itself then.
 
 ## Quick source map
 
@@ -142,7 +135,9 @@ this is not an exhaustive list of every X extension.
 | [`src/server.rs`](src/server.rs) | Core request dispatch, extension registry, resources, and protocol errors |
 | [`src/window.rs`](src/window.rs) | Core windows and window requests |
 | [`src/surface.rs`](src/surface.rs) | Pixmaps, image formats, and shared surfaces |
-| [`src/ext.rs`](src/ext.rs) | BIG-REQUESTS, XCMisc, MIT-SHM, XFIXES, SHAPE, RANDR, X-Resource, XINERAMA, VidMode |
+| [`src/ext.rs`](src/ext.rs) | BIG-REQUESTS, XC-MISC, XFIXES, SHAPE, RANDR, X-Resource, XINERAMA, VidMode |
+| [`src/shm.rs`](src/shm.rs) | MIT-SHM |
+| [`src/buffers.rs`](src/buffers.rs) | DOUBLE-BUFFER |
 | [`src/render.rs`](src/render.rs) | RENDER pictures, compositing, glyphs, and gradients |
 | [`src/xinput.rs`](src/xinput.rs) | XI2 input extension |
 | [`src/gestures.rs`](src/gestures.rs) | Its gestures on a touchpad |
@@ -154,7 +149,7 @@ this is not an exhaustive list of every X extension.
 | [`src/offscreen.rs`](src/offscreen.rs) | Composite |
 | [`src/damage.rs`](src/damage.rs) | DAMAGE |
 | [`src/fake.rs`](src/fake.rs) | XTEST |
-| [`src/saver.rs`](src/saver.rs) | MIT-SCREEN-SAVER and DPMS |
+| [`src/saver.rs`](src/saver.rs) | MIT-SCREEN-SAVER, DPMS, and the core requests about the screen saver |
 | [`src/selection.rs`](src/selection.rs) | Selections and clipboard |
 | [`src/drag.rs`](src/drag.rs) | Drag-and-drop |
 | [`src/input.rs`](src/input.rs) | Core keyboard and pointer input |

@@ -1,23 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! Extensions other than RENDER: long requests, images in shared memory,
-//! regions, shapes, and what screens there are.
+//! Smaller extensions: long requests, how much apps use, regions, shapes, and what screens there are.
 use crate::draw::bitmap_region;
 use crate::region::{Rect, Region};
 use crate::server::*;
-use crate::surface::{bits_per_pixel, read_image, stride, write_image, write_planes};
-use bwos::unix::SystemVMemory;
 use bwwm::monitors::Place;
-use std::rc::Rc;
+use std::collections::BTreeMap;
 use x11rb_protocol::protocol::shape::{SK, SO};
-use x11rb_protocol::protocol::xproto::{ClipOrdering, ImageFormat, Rectangle};
+use x11rb_protocol::protocol::xproto::{ClipOrdering, Rectangle};
 use x11rb_protocol::protocol::Request as R;
-use x11rb_protocol::protocol::{
-    bigreq, randr, render, res, shape, shm, xc_misc, xf86vidmode as vidmode, xfixes, xinerama,
-};
+use x11rb_protocol::protocol::{bigreq, randr, render, res, shape, xc_misc, xf86vidmode as vidmode, xfixes, xinerama};
 
 /// More questions than this in one request make no sense.
 const MAX_ASKED: usize = 256;
-const BAD_SEGMENT: u8 = SHM.error;
 const BAD_REGION: u8 = XFIXES.error;
 const BAD_OUTPUT: u8 = RANDR.error;
 const BAD_CRTC: u8 = RANDR.error + 1;
@@ -149,55 +143,49 @@ impl Server {
                 self.reply(c, res::QueryClientsReply { sequence: 0, length: 0, clients });
                 Ok(())
             }
-            // How much an app uses is nobody's business, and ours to limit.
             R::ResQueryClientResources(r) => {
-                self.known_client(r.xid)?;
-                self.reply(c, res::QueryClientResourcesReply { sequence: 0, length: 0, types: vec![] });
+                let mut counts = BTreeMap::new();
+                for (kind, ..) in self.made_by(c, r.xid)? {
+                    *counts.entry(kind).or_default() += 1;
+                }
+                let types = counts.into_iter().map(|(resource_type, count)| res::Type { resource_type, count });
+                let types = types.collect();
+                self.reply(c, res::QueryClientResourcesReply { sequence: 0, length: 0, types });
                 Ok(())
             }
             R::ResQueryClientPixmapBytes(r) => {
-                self.known_client(r.xid)?;
-                let r = res::QueryClientPixmapBytesReply { sequence: 0, length: 0, bytes: 0, bytes_overflow: 0 };
-                self.reply(c, r);
+                let all: u64 = self.made_by(c, r.xid)?.iter().map(|t| t.2 as u64).sum();
+                let (bytes, bytes_overflow) = (all as u32, (all >> 32) as u32);
+                self.reply(c, res::QueryClientPixmapBytesReply { sequence: 0, length: 0, bytes, bytes_overflow });
                 Ok(())
             }
             R::ResQueryResourceBytes(r) => {
-                if r.client != 0 {
-                    self.known_client(r.client)?;
-                }
-                self.reply(c, res::QueryResourceBytesReply { sequence: 0, length: 0, sizes: vec![] });
-                Ok(())
-            }
-
-            R::ShmQueryVersion(_) => {
-                let r = shm::QueryVersionReply {
-                    // Drawing into it would go past us.
-                    shared_pixmaps: false,
-                    sequence: 0,
-                    length: 0,
-                    major_version: 1,
-                    minor_version: 1,
-                    uid: 0,
-                    gid: 0,
-                    pixmap_format: 2,
+                let all = match r.client {
+                    0 => {
+                        let mine: Vec<u32> = self.clients.keys().filter(|o| self.same_app(c, **o)).copied().collect();
+                        mine.into_iter().flat_map(|o| self.made(o)).collect()
+                    }
+                    asked => self.made_by(c, asked)?,
                 };
-                self.reply(c, r);
+                let is = |asked: u32, there: u32| asked == 0 || asked == there;
+                let specs = &r.specs[..r.specs.len().min(MAX_ASKED)];
+                let wanted = all.into_iter().filter(|t| specs.iter().any(|s| is(s.type_, t.0) && is(s.resource, t.1)));
+                let one = |(type_, resource, bytes)| res::ResourceSizeValue {
+                    size: res::ResourceSizeSpec {
+                        spec: res::ResourceIdSpec { resource, type_ },
+                        bytes,
+                        ref_count: 1,
+                        use_count: 1,
+                    },
+                    cross_references: vec![],
+                };
+                let sizes = wanted.map(one).collect();
+                self.reply(c, res::QueryResourceBytesReply { sequence: 0, length: 0, sizes });
                 Ok(())
             }
-            R::ShmAttach(r) => {
-                self.check_new(c, r.shmseg)?;
-                let memory = SystemVMemory::attach(r.shmid as i32, !r.read_only);
-                let memory = memory.map_err(|_| Fail(BAD_ACCESS, r.shmid))?;
-                self.insert(c, r.shmseg, Thing::Memory(Rc::new(memory)))
-            }
-            R::ShmDetach(r) => self.free(r.shmseg, BAD_SEGMENT, |t| matches!(t, Thing::Memory(_))),
-            R::ShmPutImage(r) => self.put_shared_image(c, r),
-            R::ShmGetImage(r) => self.get_shared_image(c, r),
-            // As we say above. This is what X.org answers then.
-            R::ShmCreatePixmap(r) => Err(Fail(BAD_IMPLEMENTATION, r.shmseg)),
 
             R::XfixesQueryVersion(_) => {
-                self.reply(c, xfixes::QueryVersionReply { sequence: 0, length: 0, major_version: 5, minor_version: 0 });
+                self.reply(c, xfixes::QueryVersionReply { sequence: 0, length: 0, major_version: 6, minor_version: 0 });
                 Ok(())
             }
             R::XfixesSelectSelectionInput(r) => {
@@ -305,6 +293,16 @@ impl Server {
                 self.hide_pointer(c, false);
                 Ok(())
             }
+            // It is about when the server ends, which isn't up to its apps.
+            R::XfixesSetClientDisconnectMode(r) => {
+                self.clients.get_mut(&c).unwrap().disconnect = r.disconnect_mode.into();
+                Ok(())
+            }
+            R::XfixesGetClientDisconnectMode(_) => {
+                let disconnect_mode = self.clients[&c].disconnect.into();
+                self.reply(c, xfixes::GetClientDisconnectModeReply { sequence: 0, length: 0, disconnect_mode });
+                Ok(())
+            }
             // We change none by name, and nobody needs to know when the pointer
             // looks different.
             R::XfixesChangeSaveSet(_)
@@ -385,7 +383,7 @@ impl Server {
                 self.reply(c, shape::GetRectanglesReply { ordering, sequence: 0, length: 0, rectangles });
                 Ok(())
             }
-            r => self.screens(c, r),
+            r => self.shared_image_request(c, r),
         }
     }
 
@@ -406,14 +404,7 @@ impl Server {
         best
     }
 
-    // Images in shared memory.
-
-    fn memory(&self, id: u32) -> Res<Rc<SystemVMemory>> {
-        match self.things.get(&id) {
-            Some(Thing::Memory(m)) => Ok(m.clone()),
-            _ => Err(Fail(BAD_SEGMENT, id)),
-        }
-    }
+    // How much apps use.
 
     fn known_client(&self, id: u32) -> Res {
         self.clients.get(&Self::owner(id)).map(drop).ok_or(Fail(BAD_VALUE, id))
@@ -437,53 +428,40 @@ impl Server {
         wanted.flat_map(one).collect()
     }
 
-    fn put_shared_image(&mut self, c: u32, r: shm::PutImageRequest) -> Res {
-        let memory = self.memory(r.shmseg)?;
-        let format = ImageFormat::from(r.format);
-        let bitmap = format == ImageFormat::XY_BITMAP;
-        // Others split images into planes for this, which nobody asks for.
-        if format == ImageFormat::XY_PIXMAP && r.depth != 1 || bitmap && r.depth != 1 {
-            return Err(Fail(BAD_MATCH, r.drawable));
-        }
-        let (w, h) = (r.total_width as usize, r.total_height as usize);
-        let part = Rect::new(r.src_x as i32, r.src_y as i32, r.src_width as i32, r.src_height as i32);
-        if part.x1 > w as i32 || part.y1 > h as i32 {
-            return Err(Fail(BAD_VALUE, r.src_width as u32));
-        }
-        // Only the lines that are used.
-        let line = stride(w, bits_per_pixel(r.depth));
-        let start = r.offset as usize + line * part.y0 as usize;
-        let data = memory.read(start, line * part.h() as usize).ok_or(Fail(BAD_ACCESS, r.shmseg))?;
-        let image = read_image(&data, w, part.h() as usize, 0, r.depth).ok_or(Fail(BAD_LENGTH, 0))?;
-        let image = image.part(Rect { y0: 0, y1: part.h(), ..part });
-        self.draw_image(r.drawable, r.gc, image, r.dst_x as i32, r.dst_y as i32, bitmap)?;
-        if r.send_event {
-            let e = shm::CompletionEvent {
-                response_type: SHM.event,
-                sequence: 0,
-                drawable: r.drawable,
-                minor_event: shm::PUT_IMAGE_REQUEST as u16,
-                major_event: SHM.major,
-                shmseg: r.shmseg,
-                offset: r.offset,
-            };
-            self.event(c, e);
-        }
-        Ok(())
+    /// What an app has made: what kind of thing, its number, and about how many bytes it takes.
+    fn made(&mut self, client: u32) -> Vec<(u32, u32, u32)> {
+        let kind = |t: &Thing| match t {
+            Thing::Pixmap(_) | Thing::Back(..) => "PIXMAP",
+            Thing::Gc(_) => "GC",
+            Thing::Font { .. } => "FONT",
+            Thing::Cursor(_) => "CURSOR",
+            Thing::Colormap => "COLORMAP",
+            Thing::Picture(_) => "PICTURE",
+            Thing::GlyphSet(_) => "GLYPHSET",
+            Thing::Region(_) => "XFixesRegion",
+            Thing::Memory(_) | Thing::File(..) => "ShmSeg",
+            Thing::Glx(_) => "GLXDrawable",
+            Thing::Fence(_) => "SyncFence",
+            Thing::Counter(_) => "SyncCounter",
+            Thing::Alarm(_) => "SyncAlarm",
+            Thing::Damage(_) => "DamageExt",
+        };
+        let bytes = |t: &Thing| match t {
+            Thing::Pixmap(p) | Thing::Back(p, _) => p.borrow().pixels.len() * 4,
+            _ => 0,
+        };
+        let windows = self.windows.keys().map(|id| (*id, "WINDOW", 0));
+        let all = windows.chain(self.things.iter().map(|(id, t)| (*id, kind(t), bytes(t))));
+        let mut all: Vec<_> = all.filter(|t| Self::owner(t.0) == client).collect();
+        all.sort();
+        all.into_iter().map(|(id, kind, bytes)| (self.atom(kind), id, bytes.try_into().unwrap_or(u32::MAX))).collect()
     }
 
-    fn get_shared_image(&mut self, c: u32, r: shm::GetImageRequest) -> Res {
-        let memory = self.memory(r.shmseg)?;
-        let area = Rect::new(r.x as i32, r.y as i32, r.width as i32, r.height as i32);
-        let (image, visual) = self.read_pixels(c, r.drawable, area)?;
-        let data = match ImageFormat::from(r.format) {
-            ImageFormat::Z_PIXMAP => write_image(&image, r.plane_mask),
-            _ => write_planes(&image, r.plane_mask),
-        };
-        memory.write(r.offset as usize, &data).ok_or(Fail(BAD_ACCESS, r.shmseg))?;
-        let size = data.len() as u32;
-        self.reply(c, shm::GetImageReply { depth: image.depth, sequence: 0, length: 0, visual, size });
-        Ok(())
+    /// The same for what somebody asks about. What other apps have is nobody's business.
+    fn made_by(&mut self, c: u32, asked: u32) -> Res<Vec<(u32, u32, u32)>> {
+        self.known_client(asked)?;
+        let owner = Self::owner(asked);
+        Ok(if self.same_app(c, owner) { self.made(owner) } else { vec![] })
     }
 
     // Shapes.
@@ -568,7 +546,7 @@ impl Server {
         self.monitor(id, CRTC, BAD_CRTC).map(drop)
     }
 
-    fn screens(&mut self, c: u32, request: R) -> Res {
+    pub fn screens(&mut self, c: u32, request: R) -> Res {
         let time = 1;
         let (w, h) = (self.screen.0 as u16, self.screen.1 as u16);
         let places: Vec<Place> = self.monitors.all().iter().map(|m| m.place()).collect();
@@ -581,8 +559,14 @@ impl Server {
             R::RandrSelectInput(r) => {
                 self.window(r.window)?;
                 self.screen_watchers.retain(|x| *x != (c, r.window));
-                if u16::from(r.enable) != 0 && self.screen_watchers.len() < 10_000 {
+                self.monitor_watchers.retain(|x| (x.0, x.1) != (c, r.window));
+                let room = self.screen_watchers.len() < 10_000 && self.monitor_watchers.len() < 10_000;
+                if room && r.enable.contains(randr::NotifyMask::SCREEN_CHANGE) {
                     self.screen_watchers.push((c, r.window));
+                }
+                let rest = r.enable & (randr::NotifyMask::CRTC_CHANGE | randr::NotifyMask::OUTPUT_CHANGE);
+                if room && u16::from(rest) != 0 {
+                    self.monitor_watchers.push((c, r.window, rest.into()));
                 }
             }
             R::RandrGetScreenSizeRange(_) => {
@@ -930,7 +914,8 @@ impl Server {
         Ok(())
     }
 
-    pub fn screen_changed(&mut self) {
+    /// Tell those who asked. The places are those of the monitors before.
+    pub fn screen_changed(&mut self, before: &[Place]) {
         let (w, h) = (self.screen.0 as u16, self.screen.1 as u16);
         let mm = |p: u16| millimeters(p) as u16;
         let time = self.time();
@@ -951,6 +936,51 @@ impl Server {
                 mheight: mm(h),
             };
             self.event(c, e);
+        }
+        let now: Vec<Place> = self.monitors.all().iter().map(|m| m.place()).collect();
+        for i in (0..before.len().max(now.len())).filter(|i| before.get(*i) != now.get(*i)) {
+            self.monitor_changed(i as u32 * STEP, now.get(i).copied());
+        }
+    }
+
+    /// One is somewhere else, new, or gone.
+    fn monitor_changed(&mut self, more: u32, place: Option<Place>) {
+        use randr::{Connection, Notify, NotifyData, NotifyMask, Rotation};
+        let timestamp = self.time();
+        let (x, y, width, height) = place.map_or((0, 0, 0, 0), short);
+        let there = |id: u32| if place.is_some() { id + more } else { 0 };
+        for (c, window, mask) in self.monitor_watchers.clone() {
+            let crtc = randr::CrtcChange {
+                timestamp,
+                window,
+                crtc: CRTC + more,
+                mode: there(MODE),
+                rotation: Rotation::ROTATE0,
+                x,
+                y,
+                width,
+                height,
+            };
+            let output = randr::OutputChange {
+                timestamp,
+                config_timestamp: timestamp,
+                window,
+                output: OUTPUT + more,
+                crtc: there(CRTC),
+                mode: there(MODE),
+                rotation: Rotation::ROTATE0,
+                connection: if place.is_some() { Connection::CONNECTED } else { Connection::DISCONNECTED },
+                subpixel_order: render::SubPixel::UNKNOWN,
+            };
+            let both = [
+                (NotifyMask::CRTC_CHANGE, Notify::CRTC_CHANGE, NotifyData::from(crtc)),
+                (NotifyMask::OUTPUT_CHANGE, Notify::OUTPUT_CHANGE, NotifyData::from(output)),
+            ];
+            for (kind, sub_code, u) in both {
+                if mask & u16::from(kind) != 0 {
+                    self.event(c, randr::NotifyEvent { response_type: RANDR.event + 1, sub_code, sequence: 0, u });
+                }
+            }
         }
     }
 }
