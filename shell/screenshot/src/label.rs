@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Text and buttons as pictures, drawn by Knight.
+use crate::history::State;
 use crate::view::Picture;
 use bw_app::symbols::Symbol;
 use knight::{Align, Fonts, Origin, Ui};
@@ -37,6 +38,46 @@ impl Labels {
     /// What a button is for.
     pub fn name(&mut self, text: &str) -> &Picture {
         self.lines(text, 1, "window { background: rgba(0, 0, 0, 0.8); padding: 4px 10px; border-radius: 8px }")
+    }
+
+    /// What is under a part of the history.
+    pub fn back(&mut self, w: i32, h: i32) -> &Picture {
+        let css = "window { background: rgba(42, 39, 54, 0.96); border-radius: 12px }";
+        self.picture(&format!("{w} {h}"), 2, css, Some((w as f32, h as f32)), |_| {})
+    }
+
+    /// A step or thing, with a symbol, or a text alone in the middle.
+    pub fn row(
+        &mut self,
+        symbol: Option<Symbol>,
+        text: &str,
+        state: State,
+        accent: u32,
+        (w, h): (i32, i32),
+    ) -> &Picture {
+        let color = match state {
+            State::Now => format!("background: #{:06x}", accent & 0xff_ffff),
+            State::Past => "background: rgba(0, 0, 0, 0)".into(),
+            State::Off => "background: rgba(0, 0, 0, 0); opacity: 0.4".into(),
+        };
+        let css =
+            format!("window {{ {color}; border-radius: 7px; padding: 0px 8px }}\n.symbol {{ image-color: #ffffff }}");
+        let key = format!("{symbol:?} {state:?} {w} {text}");
+        self.picture(&key, accent, &css, Some((w as f32, h as f32)), |ui| {
+            let row = ui.row(8.0);
+            if let Some(symbol) = symbol {
+                let symbol = symbol.show(ui, 16.0);
+                ui.set_align(symbol, Align::Start, Align::Center);
+                ui.add(row, symbol);
+            } else {
+                ui.set_align(row, Align::Center, Align::Center);
+            }
+            ui.set_expand(row, true, true);
+            let text = ui.text(text);
+            ui.set_align(text, Align::Start, Align::Center);
+            ui.add(row, text);
+            ui.add(ui.root(), row);
+        })
     }
 
     /// Lines of text in the middle of each other.

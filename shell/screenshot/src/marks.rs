@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What the user puts on a picture. Positions are on the picture.
 use crate::view::{Picture, Rect};
+use bw_app::symbols::Symbol;
 use bwtext::{Fit, Font, Fonts, Ink};
 
 type Point = (i32, i32);
@@ -20,6 +21,15 @@ impl Kind {
             Kind::Ellipse => Kind::Arrow,
             Kind::Arrow => Kind::Line,
             Kind::Line => Kind::Rectangle,
+        }
+    }
+
+    pub fn look(self) -> (Symbol, &'static str) {
+        match self {
+            Kind::Rectangle => (Symbol::Rectangle, "Rectangle"),
+            Kind::Ellipse => (Symbol::Ellipse, "Ellipse"),
+            Kind::Arrow => (Symbol::Arrow, "Arrow"),
+            Kind::Line => (Symbol::Line, "Line"),
         }
     }
 }
@@ -68,6 +78,10 @@ impl Text {
 
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty()
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     pub fn write(&mut self, more: &str) {

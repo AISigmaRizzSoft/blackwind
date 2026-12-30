@@ -163,6 +163,30 @@ impl Picture {
         Picture { w: r.w, h: r.h, pixels }
     }
 
+    /// This part of it, this large, which has to be smaller.
+    pub fn small(&self, r: Rect, (w, h): (i32, i32)) -> Picture {
+        let mut out = Picture::empty(w, h);
+        for (i, p) in out.pixels.iter_mut().enumerate() {
+            let (x, y) = (i as i32 % w, i as i32 / w);
+            let (left, right) = (r.x + x * r.w / w, r.x + (x + 1) * r.w / w);
+            let (top, bottom) = (r.y + y * r.h / h, r.y + (y + 1) * r.h / h);
+            // Not all of them: that would take long for a whole monitor.
+            let (dx, dy) = (((right - left) / 4).max(1), ((bottom - top) / 4).max(1));
+            let (mut sums, mut n) = ([0; 3], 0);
+            for y in (top..bottom.max(top + 1)).step_by(dy as usize) {
+                for x in (left..right.max(left + 1)).step_by(dx as usize) {
+                    if let Some(p) = self.whole().has((x, y)).then(|| self.pixels[(y * self.w + x) as usize]) {
+                        [16, 8, 0].iter().zip(&mut sums).for_each(|(shift, sum)| *sum += p >> shift & 0xff);
+                        n += 1;
+                    }
+                }
+            }
+            let [r, g, b] = sums.map(|s| s / n.max(1));
+            *p = 0xff00_0000 | r << 16 | g << 8 | b;
+        }
+        out
+    }
+
     pub fn darker(&self) -> Picture {
         let pixels = self.pixels.iter().map(|p| darkened(*p)).collect();
         Picture { pixels, ..*self }
