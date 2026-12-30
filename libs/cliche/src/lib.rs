@@ -18,7 +18,7 @@ pub mod abi;
 
 pub const GLOBAL: &str = "cliche.global";
 pub const WALLPAPERS: &str = "blackwind.wallpapers";
-/// Images in themes must not be wider or higher.
+/// Images in themes must not be wider or higher, except for SVG.
 pub const MAX_SIDE: u32 = 8192;
 
 /// What a manifest says

@@ -31,6 +31,9 @@ fn draws_the_middle() {
     let last = &made[made.len() - 4..];
     assert!(last[0] == 0 && last[2] == last[3] && (127..=128).contains(&last[3]), "{last:?}");
     assert_eq!(draw(["0", "0"], &halves).unwrap().len(), 8);
+    // Its own size doesn't matter.
+    let huge = halves.replace(r#"width="20" height="10""#, r#"width="200000" height="100000" viewBox="0 0 20 10""#);
+    assert_eq!(draw(["4", "4"], &huge).unwrap()[8..], made[8..]);
 }
 
 #[test]

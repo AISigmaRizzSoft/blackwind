@@ -240,11 +240,8 @@ fn decode(path: &Path, most: u32) -> Result<Picture> {
         return Err(Error::other("not a file, or too large"));
     }
     if is_svg(path) {
-        let ((w, h), _) = draw_svg(path, (0, 0))?;
-        return match w.max(h) <= most {
-            true => Ok(Picture::Svg),
-            false => Err(Error::other(format!("it is wider or higher than {most}"))),
-        };
+        // It is drawn as large as it is needed, whatever its own size.
+        return Ok(Picture::Svg);
     }
     let mut reader = ImageReader::new(BufReader::new(std::fs::File::open(path)?)).with_guessed_format()?;
     let mut limits = Limits::default();
@@ -345,8 +342,11 @@ mod tests {
         // The name may be wrong.
         let Ok(Picture::Pixels(image)) = decode(&file, MAX_SIDE) else { panic!("it is a picture") };
         assert_eq!(image.get_pixel(3, 3).0, [100, 50, 0, 128]);
-        // Themes have a lower limit.
+        // Themes have a lower limit, but not for SVG.
         assert!(decode(&file, 39).is_err());
+        let svg = dir.join("x.svg");
+        std::fs::write(&svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="9"/>"#).unwrap();
+        assert!(matches!(decode(&svg, 39), Ok(Picture::Svg)));
         for n in 0..good.len() - 12 {
             std::fs::write(&file, &good[..n]).unwrap();
             assert!(decode(&file, MAX_SIDE).is_err(), "{n}");
