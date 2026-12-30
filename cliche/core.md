@@ -1,0 +1,71 @@
+# Cliché core specification
+
+Cliché is a theme specification meant to unify UI themes between toolkits on the BlackWind desktop. RFC 2119 applies including to lowercase words.
+
+## 1. Theme manifest
+Each theme must contain a `manifest.yml` file. Each theme must contain fields `theme_format`, `theme_kind`, `theme_name` and `theme_id`.
+
+Fields shall be interpreted as described below:
+* `theme_format`(integer): The format version the theme was built for. This document describes version `0`, THIS VERSION IS EXPERIMENTAL AND MAY CHANGE WITHOUT INCREMENTING THE NUMBER.
+* `theme_id`(string): The theme's unique identifier, installed themes must be named by their identifier.
+* `theme_kind`(string): The theme's kind, as described by list 1.1
+* `theme_name`(string): The theme's displayed name.
+* `theme_author`(string): The theme's displayed author.
+* `theme_version`(string): The theme's displayed version.
+* `theme_license`(string): The theme's license.
+* `theme_intended_product`(string): A product specific theme's intended product.
+* `theme_thumbnail`(path): An image representing the theme in the selection menu.
+
+Path fields in the manifest are relative to the theme directory and may not resolve to outside the theme directory, other documents may make exceptions this rule. 
+
+## 1.1 Installation and loading rules
+Installing or loading a theme must check the following criteria in exact order, a failure means an error:
+* If the theme is an archive, the archive must not unpack to more than 1 GiB or contain more than 10 000 files.
+    - No path in the archive in the theme must resolve to outside the theme.
+* The theme must only contain regular files and directories.
+* The theme must contain a manifest file at the top level, which is no larger than 1 MiB.
+    - The theme's manifest file must be valid YAML and must not contain any duplicate keys, anchors or aliases.
+* The theme must have all required fields and all fields must have the same types as described in section 1.
+* The theme's format version must be known by the implementer.
+* The theme's kind must be known by the implementer.
+    - Themes failing this may have a `theme_intended_product`, the environment must display it if found.
+* The theme's identifier must only contain lowercase letters, digits, dots and dashes.
+    - It also must start with a lowercase letter
+    - It also must be at most 128 characters long
+    - It also must be a valid reverse-domain-name with at least two dots.
+* The theme must have a unique identifier in its search path, not counting itself.
+* The theme must not be a global theme and its directory must have the same name as its identifer if the source is another global theme.
+
+### 1.2 Theme kinds
+* `cliche.global`: a Cliché global theme pack as specified by section 2 of this document.
+
+### 1.3 On-disk layout
+All implementations must read themes in the following formats:
+* raw directory
+* a ZIP file that conforms to ISO/IEC 21320-1
+* a TAR archive in the POSIX ustar or pax format, either uncompressed or compressed with gzip (RFC 1952)
+
+Every installed global theme shall be registered as a theme search path. The root search path is implementation defined. Theme search paths always have higher priority than the root search path.
+
+### 1.4 File formats
+For the file types below, support for the following common formats is mandatory:
+* Image: PNG, JPEG, SVG and GIF. Animated files only show the first frame unless stated otherwise.
+
+Other documents may also mandate format support, that shall be interpreted as in addition to the ones described above.
+
+### 1.5 User experience
+An implementation must catch identifier collision errors as special update or replace actions. The user experience of this action is implementation defined.
+
+Unknown keys shall raise a warning.
+
+Loading a global theme must list the embedded themes, with the option to disable them. An error in an embedded theme must only block that theme.
+
+An undefined `theme_license` field shall default to "All Rights Reserved", an undefined `theme_author` field shall default to "Unknown", an undefined `theme_thumbnail` field shall behave in an implementation defined manner.
+
+### 1.6 Naming
+Any name for anything in the theme starting with `cliche.` is reserved for future use.
+
+## 2. Global Themes
+A global theme is a pack of themes to be registered together. An environment may let the user apply parts of it separately, but it must also allow applying as a whole.
+
+Each embedded theme must be a directory containing a manifest.yml file at the top level. Each directory must be named after the theme's identifier. Loading rules apply. A global theme must not contain more than one theme of the same kind.
