@@ -84,4 +84,7 @@ Each embedded theme must be a directory containing a manifest.yml file at the to
 
 A global theme must not contain anything other than its manifest file and the embedded themes. Its `theme_thumbnail` may be a file in one of those.
 
-A global theme has one color scheme. Other color schemes of the same design, such as a dark one, must be global themes of their own. Accent colors are not part of a theme.
+A global theme has one color scheme. Other color schemes of the same design, such as a dark one, must be global themes of their own. Accent colors are not part of a theme, but a global theme may suggest one with this manifest field:
+* `theme_suggested_accent`(string): The color as `"#RRGGBB"`, in hexadecimal digits. It must be quoted, because `#` begins a comment in YAML.
+
+An environment with accent colors should offer the suggested one when the user applies the global theme. It must not change the user's accent color unless they accept that.
