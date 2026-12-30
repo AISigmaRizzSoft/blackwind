@@ -4,26 +4,37 @@
 //!     bw-settings [--size WIDTHxHEIGHT] [--add-ons NAME,...]
 //!
 //! With `--add-ons`, exactly these count as installed. Both are for tests.
+//!
+//! Files say which sections there are, and on which pages; see [`spec`]. Those of BlackWind itself are in this
+//! program, and the file only says where they go.
+//!
+//! Other programs can call `show`, with the id of a page or section in `section`: `input`, `typing`, or `APP/ID` for one
+//! of an app.
+mod apps;
 mod lock;
 mod monitors;
 mod packs;
+mod pages;
 mod permissions;
 mod shortcuts;
+mod spec;
 mod wallpaper;
 
 use bw_app::settings::{
     add_on, custom_accent, DesktopIcons, ACCENTS, HOVER_DELAYS, HOVER_MARGINS, LOCK_AFTER, TEXT_SIZES,
 };
-use bw_app::{map, themes, Action, Align, App, Id, News, Origin, Press, Settings, SystemEvent, Ui};
+use bw_app::{map, themes, Action, Align, App, Id, News, Origin, Press, Settings, SystemEvent, Ui, Value};
 use bwbus::shortcuts::{keys_of, Chosen, START};
+use pages::Pages;
+use spec::Page;
 use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const CSS: &str = "
 .page { padding: 14px 20px 20px }
-.page > .title, .section > .title { margin: 4px 2px 0 }
-.page > .dim { margin: 0 2px }
+.page-title > .title, .section > .title { margin: 4px 2px 0 }
+.page > .dim, .section > .dim { margin: 0 2px }
 .tabs { padding: 6px 12px; border-bottom: 1px solid alpha(@window_fg, 0.14) }
 .tabs button { min-height: 34px; padding: 0 12px }
 .tabs button.current { background: @accent; color: @accent_fg }
@@ -71,6 +82,8 @@ const CSS: &str = "
 .inside > box { padding: 4px 0 }
 .found { padding: 9px 0 }
 .none { margin: 9px 0 }
+.link { min-height: 44px; padding: 0 14px; background: @view_bg; border: 1px solid @line }
+.link:hover { background: @control }
 .experimental { color: @warning; font-weight: bold }
 ";
 
@@ -149,8 +162,8 @@ impl Slider {
 
 struct Window {
     close: Id,
-    navigation: Vec<Id>,
-    pages: Vec<Id>,
+    pages: Pages,
+    apps: apps::Card,
     monitors: monitors::Card,
     dark: Id,
     accents: Vec<Id>,
@@ -242,34 +255,6 @@ fn card(ui: &mut Ui, page: Id, title: &str) -> Id {
     card
 }
 
-const PAGE_NAMES: [&str; 8] =
-    ["Displays", "Input", "Shortcuts", "Windows", "Session", "Appearance", "Permissions", "Integration"];
-
-/// Each scrolls on its own. The first is the one to be seen.
-fn page(ui: &mut Ui, pages: &mut Vec<Id>, title: &str) -> Id {
-    let scroll = ui.scroll();
-    ui.set_expand(scroll, true, true);
-    ui.set_visible(scroll, pages.is_empty());
-    ui.add(ui.root(), scroll);
-    pages.push(scroll);
-    let page = ui.column(10.0);
-    ui.set_class(page, "page", true);
-    let title = ui.text(title);
-    ui.set_class(title, "title", true);
-    ui.add(page, title);
-    ui.add(scroll, page);
-    page
-}
-
-fn select_page(ui: &mut Ui, w: &Window, selected: usize) {
-    for (i, button) in w.navigation.iter().enumerate() {
-        ui.set_class(*button, "current", i == selected);
-    }
-    for (i, page) in w.pages.iter().enumerate() {
-        ui.set_visible(*page, i == selected);
-    }
-}
-
 fn custom_accents_path() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     Some(var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))?.join("blackwind/custom-accents"))
@@ -314,6 +299,12 @@ fn picker_css(ui: &mut Ui, w: &Window, settings: &Settings) {
     ui.set_css(Origin::App, &css);
 }
 
+/// The card of a section that only has one.
+fn unit(ui: &mut Ui, pages: &Pages, id: &str) -> Id {
+    let title = spec::UNITS.iter().find(|u| u.0 == id).map_or("", |u| u.1);
+    card(ui, pages.holder(id), title)
+}
+
 fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn(&str) -> bool) -> Window {
     let header = ui.row(8.0);
     ui.set_class(header, "headerbar", true);
@@ -327,25 +318,13 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     ui.add(header, close);
     ui.add(ui.root(), header);
 
-    // In a narrow window, such as a tile, they take several rows.
-    let tabs = ui.flow(4.0);
-    ui.set_class(tabs, "tabs", true);
-    ui.add(ui.root(), tabs);
-    let mut navigation = vec![];
-    for name in PAGE_NAMES {
-        let button = ui.button(name);
-        ui.set_align(button, Align::Center, Align::Center);
-        ui.set_label(button, name);
-        ui.set_class(button, "current", name == "Displays");
-        ui.add(tabs, button);
-        navigation.push(button);
-    }
-    let mut pages = vec![];
-    let display = page(ui, &mut pages, "Displays");
-    let monitors = monitors::Card::new(ui, display);
+    // Those next to the programs are ours.
+    let mut folders: Vec<PathBuf> = bwos::data_folders().iter().map(|f| f.join("settings")).collect();
+    folders.extend(add_on("settings"));
+    let pages = Pages::new(ui, spec::all(&folders), Page::Tag("display"));
+    let monitors = monitors::Card::new(ui, pages.holder("monitors"));
 
-    let input = page(ui, &mut pages, "Input");
-    let typing = card(ui, input, "Typing");
+    let typing = unit(ui, &pages, "typing");
     let kana = ui.switch(false);
     line(ui, typing, "Kana input", "Latin letters become kana. Space changes to katakana, Enter accepts.", kana);
     let try_it = ui.entry("", "Type something");
@@ -353,20 +332,18 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let swap_escape = ui.switch(false);
     line(ui, typing, "Swap Caps Lock and Escape", "In all apps", swap_escape);
 
-    let locks = card(ui, input, "After logging in");
+    let locks = unit(ui, &pages, "lock-keys");
     let [caps_lock, num_lock, scroll_lock] = ["Caps Lock", "Num Lock", "Scroll Lock"].map(|name| {
         let on = ui.switch(false);
         line(ui, locks, name, "", on);
         on
     });
 
-    let keys = page(ui, &mut pages, "Shortcuts");
-    let shortcuts = shortcuts::Card::new(ui, keys);
+    let shortcuts = shortcuts::Card::new(ui, pages.holder("shortcuts"));
     // Other pages say it too, as it was when this window opened.
     let label = |id| keys_of(chosen, id).map(|k| shortcuts.label(&k));
 
-    let window_page = page(ui, &mut pages, "Windows");
-    let windows = card(ui, window_page, "Window behavior");
+    let windows = unit(ui, &pages, "windows");
     let hover = ui.switch(false);
     line(ui, windows, "Select windows by hovering", "The window under the pointer gets the keyboard.", hover);
     let delay = Slider::new(ui, windows, ("Delay", "Before that happens"), HOVER_DELAYS, 50.0);
@@ -376,15 +353,14 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let about = label("tile").map(|k| format!("{k} changes it for the one you are on.")).unwrap_or_default();
     line(ui, windows, "Tile windows on new workspaces", &about, tiling);
 
-    let lock = card(ui, window_page, "Lock screen");
+    let lock = unit(ui, &pages, "lock");
     let about = "Without a key or the mouse. Not while something is full screen.";
     let lock_after = Slider::new(ui, lock, ("Lock by itself", about), LOCK_AFTER, 1.0);
     let lock_asleep = ui.switch(true);
     line(ui, lock, "Lock after sleep", "When the computer wakes up", lock_asleep);
-    let on_lock = lock::Card::new(ui, window_page);
+    let on_lock = lock::Card::new(ui, pages.holder("lock-widgets"));
 
-    let session_page = page(ui, &mut pages, "Session");
-    let session = card(ui, session_page, "Login");
+    let session = unit(ui, &pages, "login");
     let reopen = ui.switch(true);
     line(ui, session, "Open apps again", "After logging in, where they were", reopen);
     let terminal = ui.entry("", "Any");
@@ -392,8 +368,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let keys = label("terminal").unwrap_or("the shortcut for it".into());
     line(ui, session, "Terminal", &format!("The app in the launcher that {keys} starts"), terminal);
 
-    let appearance = page(ui, &mut pages, "Appearance");
-    let look = card(ui, appearance, "Style");
+    let look = unit(ui, &pages, "style");
     let dark = ui.switch(true);
     line(ui, look, "Dark style", "", dark);
     let swatches = ui.row(9.0);
@@ -419,11 +394,11 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     }
     line(ui, look, "Accent color", "Your last four custom colors stay here.", swatches);
     let size = Slider::new(ui, look, ("Text size", ""), TEXT_SIZES, 1.0);
-    let custom = card(ui, appearance, "Custom accent");
+    let custom = unit(ui, &pages, "accent");
     let custom = Custom::new(ui, custom);
-    let wallpaper = wallpaper::Card::new(ui, appearance);
+    let wallpaper = wallpaper::Card::new(ui, pages.holder("wallpaper"));
 
-    let desktop = card(ui, appearance, "Desktop");
+    let desktop = unit(ui, &pages, "desktop");
     let choices = ui.row(4.0);
     ui.set_align(choices, Align::End, Align::Center);
     let mut icons = vec![];
@@ -440,7 +415,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     }
     line(ui, desktop, "Icons", "", choices);
 
-    let theme = card(ui, appearance, "Themes");
+    let theme = unit(ui, &pages, "themes");
     let list = ui.column(6.0);
     ui.set_class(list, "themes", true);
     ui.add(theme, list);
@@ -454,11 +429,9 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     ui.set_label(name, "Name of the theme");
     let packs = packs::Card::new(ui, theme);
 
-    let allowed = page(ui, &mut pages, "Permissions");
-    let permissions = permissions::Card::new(ui, allowed);
+    let permissions = permissions::Card::new(ui, pages.holder("permissions"));
 
-    let integration = page(ui, &mut pages, "Integration");
-    let other = card(ui, integration, "Other apps");
+    let other = unit(ui, &pages, "other-apps");
     let is_here = has("front-ends");
     let switch = ui.switch(false);
     let mut about = vec![
@@ -481,13 +454,15 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     let row = line_with(ui, other, "Wine integration", &about, switch);
     let wine_driver = Optional { row, switch, is_here };
 
-    let sources = card(ui, integration, "App list");
+    let sources = unit(ui, &pages, "app-list");
     let xdg_apps = ui.switch(true);
     let keys = label("terminal").unwrap_or("The shortcut for a terminal".into());
     line(ui, sources, "XDG", &format!("Installed Linux apps. {keys} needs one of them."), xdg_apps);
     let bottles = ui.switch(false);
     let row = line(ui, sources, "Wine bottles", "Unimplemented", bottles);
     ui.set_enabled(row, false);
+
+    let apps = apps::Card::new(ui, &pages);
 
     let footer = ui.row(8.0);
     ui.set_class(footer, "footer", true);
@@ -503,8 +478,8 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     ui.add(ui.root(), footer);
     Window {
         close,
-        navigation,
         pages,
+        apps,
         monitors,
         dark,
         accents,
@@ -670,6 +645,12 @@ fn run() -> std::io::Result<()> {
                 Action::Clicked(app.ui().root())
             }
             News::Call(call) => {
+                if call.member == "show" {
+                    let id = call.body.get("section").and_then(Value::str).unwrap_or_default().to_string();
+                    let shown = w.pages.show(&mut app, &id);
+                    app.session.reply(&call, shown.map(|()| map([])))?;
+                    continue;
+                }
                 let is_answer = call.from == wallpaper::FILES && call.member == "files-chosen";
                 let why = || "settings has no such method".to_string();
                 let of_keys = call.from == "compositor" && call.member.starts_with("shortcut");
@@ -704,6 +685,13 @@ fn run() -> std::io::Result<()> {
             }
             _ => continue,
         };
+        if matches!(action, Action::Clicked(id) if w.pages.clicked(&mut app, id)) {
+            continue;
+        }
+        if let Some(result) = w.apps.action(&mut app, &action) {
+            say(&mut app, w.status, result);
+            continue;
+        }
         // Other programs may have changed something since.
         let old = Settings::load();
         let mut s = old.clone();
@@ -766,11 +754,6 @@ fn run() -> std::io::Result<()> {
                 }
                 Err(why) => status = Some(why),
             },
-            Action::Clicked(id) if w.navigation.contains(&id) => {
-                let selected = w.navigation.iter().position(|button| *button == id).unwrap();
-                select_page(app.ui(), &w, selected);
-                continue;
-            }
             Action::Clicked(id) if id == w.custom.add => {
                 let color = w.custom.color(app.ui());
                 let mut recent = w.custom_accents.clone();

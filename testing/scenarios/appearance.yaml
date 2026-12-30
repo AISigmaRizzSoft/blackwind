@@ -3,16 +3,7 @@ session: ../sessions/appearance.yaml
 steps:
   - wait-focus: Settings
   - pause: 300
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 57
-  - key: 15
-  - key: 15
+  - call: {program: settings, member: show, section: style}
   - key: 15
   # Light
   - key: 57

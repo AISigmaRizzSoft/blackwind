@@ -9,20 +9,10 @@ steps:
   - key: 28
   - wait-focus: Settings
   - pause: 300
-  # Over the button to close to the last tab.
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 57
+  - call: {program: settings, member: show, section: integration}
   - expect-screen: opened
-  # The second switch that can be used: no Linux apps in the launcher, at once.
-  - key: 15
+  # No Linux apps in the launcher, at once.
+  - call: {program: settings, member: show, section: app-list}
   - key: 15
   - key: 57
   - wait-program: {name: linux-apps, state: exited, code: 0}

@@ -1,0 +1,28 @@
+# What an app says about its settings. The scenario app-settings uses it.
+name: Editor
+program: editor
+sections:
+  - id: view
+    title: View
+    tags: [appearance]
+    settings:
+      - {key: wrap, name: Wrap lines, about: At the edge of the window, type: switch, default: false}
+      - {key: width, name: Width, if: wrap, type: slider, min: 40, max: 200, step: 10, unit: letters, default: 80}
+      - {key: tab, name: Tab, type: choice, choices: [2, 4, {value: 8, name: Eight}], default: 4}
+subpages:
+  - id: more
+    title: Editor
+    sections:
+      - id: files
+        title: Files
+        settings:
+          - {key: backup, name: Folder for copies, about: Empty for none, type: text, placeholder: ~/copies, default: ""}
+          - key: ends
+            name: Lines end with
+            type: choice
+            choices: [{value: lf, name: LF}, {value: crlf, name: CR and LF}, {value: cr, name: CR}, {value: same, name: What was there}]
+            default: same
+      - id: colors
+        title: Colors
+        settings:
+          - {key: marker, name: Marker, type: color, default: "#FFD84A"}

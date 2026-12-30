@@ -641,6 +641,13 @@ pub fn data_folder() -> Option<PathBuf> {
     Some(folder.or_else(|| Some(home_folder()?.join(".local/share")))?.join("blackwind"))
 }
 
+/// The same, and then those for what is installed for all users.
+pub fn data_folders() -> Vec<PathBuf> {
+    let system = variable("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into());
+    let system: Vec<PathBuf> = std::env::split_paths(&system).filter(|f| f.is_absolute()).collect();
+    data_folder().into_iter().chain(system.into_iter().map(|f| f.join("blackwind"))).collect()
+}
+
 /// A folder for what programs remember by themselves. Only the user can read it.
 pub fn state_folder() -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

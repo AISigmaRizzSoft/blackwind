@@ -2,20 +2,7 @@
 session: ../sessions/settings.yaml
 steps:
   - wait-focus: Settings
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 57
-  - key: 15
-  - key: 15
-  # Past the other switches, to the one for Num Lock.
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
+  - call: {program: settings, member: show, section: lock-keys}
   - key: 15
   - key: 15
   - key: 57

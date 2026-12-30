@@ -241,6 +241,46 @@ Without it, BlackWind takes the first one that it knows. Only apps in the launch
 `shortcuts` has those that aren't as usual, such as `{close: Super+W, "start:kitty": Super+T}`. Empty text is for none, and the
 names of keys are those of a US keyboard.
 
+## Settings of apps
+
+![Settings that an app describes](testing/scenarios/app-settings-changed.png)
+
+An app can have its settings in the settings window, without any code there. It installs a file `APP.yaml` in
+`blackwind/settings`, in `~/.local/share` or in another folder where the system keeps data (`XDG_DATA_DIRS`):
+
+```yaml
+name: Editor
+program: editor
+sections:
+  - id: view
+    title: View
+    tags: [appearance]
+    settings:
+      - {key: wrap, name: Wrap lines, about: At the edge of the window, type: switch, default: false}
+      - {key: width, name: Width, if: wrap, type: slider, min: 40, max: 200, step: 10, unit: letters, default: 80}
+      - {key: tab, name: Tab, type: choice, choices: [2, 4, {value: 8, name: Eight}], default: 4}
+subpages:
+  - id: more
+    title: Editor
+    tags: [apps]
+    sections: []
+```
+
+- `tags` says on which pages a section is, or the link to a subpage: `appearance`, `apps`, `display`, `input`,
+  `integration`, `privacy`, `session`, `shortcuts` and `windows`. It can have several. Without any, or with one that
+  isn't known, it is `apps`. Pages are sorted by title, and settings stay in their order.
+- `type` is `switch`, `slider` (whole numbers), `choice`, `text` (it can have a `placeholder`) or `color` (`"#RRGGBB"`).
+  Each needs a `default`. With `if`, a setting is only shown while that switch, above it, is on.
+- What the user chooses is in `~/.config/blackwind/apps/APP.yaml`, as `key: value`. What isn't there has its default.
+- `program` is for programs of the session: this one gets a call `settings-changed` after each change.
+
+A file that is wrong is listed under "Apps", with the reason.
+
+BlackWind's own sections are in the code, and [a file](shell/settings/src/blackwind.yaml) says where they are, by their
+`shell-unit`. A copy in `~/.local/share/blackwind/settings/blackwind.yaml` counts instead, for other tags.
+
+Programs of the session can show a page or section with the call `show` to `settings`, with `section: APP/ID`.
+
 ## Other apps
 
 ![The page about integration](testing/scenarios/settings-integration.png)
@@ -537,7 +577,7 @@ What an app may do when it asks BlackWind for it. You choose for each whether th
 | Play sound | Allow | Apps that use PipeWire or PulseAudio |
 
 A question has four answers. **This time** and **Not now** count until the app ends, and for one picture only with screenshots.
-**Always** and **Never** make a rule for the app. **Permissions** in the settings window lists the rules, and makes new ones: for an app
+**Always** and **Never** make a rule for the app. **Privacy** in the settings window lists the rules, and makes new ones: for an app
 in the launcher, alone or with all that it starts, for a program or all programs in a folder, and for a Windows program
 by the name of its file. If several rules fit, the most exact one counts: program, Windows program, app, folder, and then whatever started it.
 

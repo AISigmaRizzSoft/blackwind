@@ -8,11 +8,9 @@ steps:
   - key-up: 125
   - wait-window: Notification
   - expect-screen: none
-  - move: [647, 124]
-  - click: left
-  - pause: 300
-  - move: [645, 389]
-  - click: left
+  - call: {program: settings, member: show, section: login}
+  - key: 15
+  - key: 15
   # "term". The app has another name for its window.
   - key: 20
   - key: 18

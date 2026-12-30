@@ -1,0 +1,45 @@
+# Settings that an app describes in a file.
+session: ../sessions/app-settings.yaml
+steps:
+  - wait-focus: Settings
+  - call: {program: settings, member: show, section: apps}
+  - pause: 200
+  - expect-screen: page
+  - call: {program: settings, member: show, section: org.example.editor/view}
+  - pause: 200
+  - expect-screen: section
+  - key: 15
+  - key: 57
+  - key: 15
+  - key: 106
+  - key: 106
+  - key: 15
+  - key: 106
+  - pause: 200
+  - expect-screen: changed
+  - call: {program: settings, member: show, section: org.example.editor/files}
+  - key: 15
+  - key: 30
+  - key: 48
+  - key: 15
+  - key: 106
+  - pause: 200
+  - expect-screen: sub
+  - call: {program: settings, member: show, section: org.example.editor/colors}
+  - pause: 200
+  - move: [300, 330]
+  - click: left
+  - wait-program: {name: check, state: exited, code: 0}
+  - expect-screen: color
+  # Back to where the link was.
+  - call: {program: settings, member: show, section: apps}
+  - pause: 200
+  - move: [300, 320]
+  - click: left
+  - pause: 200
+  - expect-screen: link
+  - move: [92, 175]
+  - click: left
+  - pause: 200
+  - expect-screen: back
+  - refused: {program: settings, member: show, section: nothing, because: there is no section nothing}

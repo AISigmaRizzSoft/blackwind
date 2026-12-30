@@ -236,6 +236,7 @@ dependencies = [
  "bwbus",
  "bwos",
  "cliche",
+ "yaml-rust2",
 ]
 
 [[package]]

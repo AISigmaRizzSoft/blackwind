@@ -2,29 +2,25 @@
 session: ../sessions/themes.yaml
 steps:
   - wait-focus: Settings
-  - move: [210, 162]
-  - click: left
-  - move: [400, 300]
-  - pause: 200
-  - scroll: [0, 60]
+  - call: {program: settings, member: show, section: themes}
   - pause: 200
   - expect-screen: list
-  - move: [295, 228]
+  - move: [295, 266]
   - click: left
   - expect-screen: dock
   # Someone else's: wallpaper, colors, a style sheet, and an app that isn't here.
-  - move: [203, 266]
+  - move: [203, 304]
   - click: left
   - expect-screen: gift
   # Back. The wallpaper and style sheet go with it, colors are settings.
-  - move: [295, 228]
+  - move: [295, 266]
   - click: left
   - expect-screen: dock-again
   # Save it as "me", and again.
-  - move: [489, 332]
+  - move: [489, 370]
   - click: left
   - key: 50
   - key: 18
-  - move: [591, 332]
+  - move: [591, 370]
   - click: left
   - expect-screen: saved

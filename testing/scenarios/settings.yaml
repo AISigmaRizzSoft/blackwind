@@ -8,15 +8,9 @@ steps:
   # Everything works from the keyboard. Over the button to close to the page about the look.
   - key: 15
   - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
   - key: 57
-  # Light style, over the last tab.
-  - key: 15
-  - key: 15
+  # Light style.
+  - call: {program: settings, member: show, section: style}
   - key: 15
   - key: 57
   - expect-screen: light
@@ -38,23 +32,8 @@ steps:
   - key: 57
   - expect-screen: dark-again
 
-  # Back to the page for input, on to the entry, and type "Ab ".
-  - key-down: 42
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key-up: 42
-  - key: 57
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
+  # On to the entry, and type "Ab ".
+  - call: {program: settings, member: show, section: typing}
   - key: 15
   - key: 15
   - key-down: 42
@@ -148,38 +127,33 @@ steps:
   - scroll: [0, -20]
   - expect-screen: scrolled
   # The slider is on the page about the look.
-  - move: [262, 137]
-  - click: left
+  - call: {program: settings, member: show, section: style}
   - pause: 200
-  - move: [300, 250]
-  - scroll: [0, 4]
   - expect-screen: look
-  - move: [416, 238]
+  - move: [416, 376]
   - press: left
-  - move: [180, 238]
+  - move: [180, 376]
   - release: left
   - expect-screen: small
-  # The last page: front ends for other apps, and the driver for Wine.
-  - move: [229, 127]
-  - click: left
+  # Front ends for other apps, and the driver for Wine.
+  - call: {program: settings, member: show, section: other-apps}
   - pause: 200
   - expect-screen: integration
-  - move: [538, 301]
+  - move: [538, 281]
   - click: left
-  - move: [538, 400]
-  - click: left
+  - key: 15
+  - key: 57
   - expect-screen: integrated
-  # Back where it was: each page scrolls on its own.
-  - move: [499, 89]
-  - click: left
+  # A long page, to its end.
+  - call: {program: settings, member: show, section: appearance}
   - pause: 200
   - move: [300, 250]
   - scroll: [0, 60]
   - expect-screen: end
   # The scroll bar, by its middle, and by a click above it.
-  - move: [595, 373]
+  - move: [595, 405]
   - press: left
-  - move: [595, 273]
+  - move: [595, 305]
   - release: left
   - expect-screen: bar-dragged
   - move: [595, 168]

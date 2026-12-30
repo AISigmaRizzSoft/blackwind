@@ -2,10 +2,10 @@
 session: ../sessions/lock-editor.yaml
 steps:
   - wait-focus: Settings
-  - move: [360, 100]
-  - click: left
+  - call: {program: settings, member: show, section: lock-widgets}
+  - pause: 100
   - move: [600, 500]
-  - scroll: [0, 40]
+  - scroll: [0, 1]
   - pause: 200
   - expect-screen: opened
   # The clock into the upper right corner. Close to it is exactly there.

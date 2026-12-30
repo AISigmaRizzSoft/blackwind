@@ -13,8 +13,7 @@ steps:
   - key: 20
   - key-up: 56
   - key-up: 29
-  - move: [290, 124]
-  - click: left
+  - call: {program: settings, member: show, section: shortcuts}
   - pause: 300
   - expect-screen: page
   - move: [500, 600]

@@ -1,0 +1,26 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["640x480"]
+    essential: true
+  settings:
+    run: sh
+    args: [-c, 'mkdir -p "$XDG_DATA_HOME/blackwind" && cp -r testing/settings "$XDG_DATA_HOME/blackwind/" && exec bw-settings --size 520x440']
+    after: [compositor]
+    grants: [layer]
+    env:
+      KNIGHT_FONTS: testing/fonts
+      HOME: /none
+      XDG_DATA_DIRS: /none
+  # Ends once the file has what the user chose.
+  check:
+    run: sh
+    args:
+      - -c
+      - |
+        f="$XDG_CONFIG_HOME/blackwind/apps/org.example.editor.yaml"
+        for line in "wrap: true" "width: 100" "tab: \"8\"" "ends: lf" "backup: ab"; do
+            until grep -qxF "$line" "$f" 2>/dev/null; do sleep 0.1; done
+        done
+        until grep -q "^marker: .#[0-9A-F]\{6\}.$" "$f"; do sleep 0.1; done

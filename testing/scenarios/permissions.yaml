@@ -33,8 +33,7 @@ steps:
   - key: 28
   - wait-focus: Settings
   - pause: 500
-  - move: [698, 124]
-  - click: left
+  - call: {program: settings, member: show, section: permissions}
   - pause: 300
   - expect-screen: settings
   - move: [500, 600]

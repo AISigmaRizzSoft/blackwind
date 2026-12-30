@@ -72,7 +72,7 @@ echo "Installing to $dir"
 [ ! -e "$dir" ] || $root "$dir/uninstall.sh" --quiet
 # First, so that whatever fails after this can be cleaned up.
 $root install -D -m 755 install/uninstall.sh "$dir/uninstall.sh"
-$root install -d -m 755 "$dir/bin" "$dir/lib" "$dir/sessions" "$(dirname "$entry")"
+$root install -d -m 755 "$dir/bin" "$dir/lib" "$dir/sessions" "$dir/settings" "$(dirname "$entry")"
 for p in systemb $programs; do
     $root install -m 755 "target/release/$p" "$dir/bin/$p"
 done
@@ -91,6 +91,7 @@ if [ -n "$wine_driver" ]; then
 fi
 $root install -m 755 sessions/start.sh "$dir/bin/blackwind"
 $root install -m 644 sessions/*.yaml "$dir/sessions/"
+$root install -m 644 shell/settings/src/blackwind.yaml "$dir/settings/"
 $root install -m 644 LICENSE "$dir/LICENSE"
 $root install -m 644 install/blackwind.desktop "$entry"
 

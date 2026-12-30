@@ -13,35 +13,13 @@ steps:
   - key: 1
   - wait-no-window: Launcher
   - wait-focus: Settings
-  # The switch for the keys, on the second page, and the one for hovering on the third.
+  # The switch for the keys, and the one for hovering.
+  - call: {program: settings, member: show, section: typing}
   - key: 15
   - key: 15
   - key: 15
   - key: 57
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 57
-  - key-down: 42
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key-up: 42
-  - key: 57
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
+  - call: {program: settings, member: show, section: windows}
   - key: 15
   - key: 57
   # That one brings two more, for the delay and the safe zone.
@@ -56,24 +34,7 @@ steps:
   - wait-no-window: Launcher
   - wait-focus: Settings
   # Back to the entry, where Escape is Caps Lock now.
-  - key-down: 42
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key-up: 42
-  - key: 57
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
+  - call: {program: settings, member: show, section: typing}
   - key: 15
   - key: 15
   - key: 1

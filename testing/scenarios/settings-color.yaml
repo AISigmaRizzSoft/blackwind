@@ -4,11 +4,7 @@ steps:
   - wait-window: Settings
   - wait-focus: Settings
   - pause: 300
-  - move: [130, 123]
-  - click: left
-  - pause: 200
-  - move: [300, 250]
-  - scroll: [0, 5]
+  - call: {program: settings, member: show, section: accent}
   - pause: 200
   - expect-screen: field
   # Another hue, then a shade of it, dragged past the edge of the field.

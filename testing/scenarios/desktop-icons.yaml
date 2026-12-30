@@ -8,38 +8,11 @@ steps:
   - click: left
   - click: left
   - wait-focus: Settings
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 57
-  - key: 15
-  - pause: 300
-  - key-down: 42
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key: 15
-  - key-up: 42
+  - call: {program: settings, member: show, section: desktop}
   - pause: 300
   - expect-screen: setting
   # The panel on the left is only on the main one.
-  - move: [1118, 190]
+  - move: [1118, 246]
   - click: left
   - pause: 300
   - expect-screen: everywhere
@@ -54,7 +27,7 @@ steps:
   - expect-screen: menu
   - key: 1
   - wait-no-window: Menu
-  - move: [883, 190]
+  - move: [883, 246]
   - click: left
   - pause: 300
   # Then the launcher doesn't offer to put any there.

@@ -11,4 +11,10 @@ Each level down to the section is sorted alphabetically.
 Example: the current "lock key state after logging in" panel would be a section that could go in both session and input.
 
 ## Implementation details
-(fill this in when implementing)
+- Apps install `blackwind/settings/APP.yaml`, and what the user chose is in `~/.config/blackwind/apps/APP.yaml`. The
+  README describes the format under "Settings of apps".
+- BlackWind's own sections stay in the code of the settings window. `shell/settings/src/blackwind.yaml` places them by
+  their `shell-unit`, and a copy in `~/.local/share/blackwind/settings` can give them other tags.
+- The high level tags are fixed, and what doesn't fit goes to "Apps". There are no lower level tags yet.
+- All sections are in one column, sorted by title. A page only shows those with its tag, so one that is on several pages
+  exists once.

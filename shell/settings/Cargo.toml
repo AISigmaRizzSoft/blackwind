@@ -10,3 +10,4 @@ bwos.workspace = true
 bwbus.workspace = true
 bw-app.workspace = true
 cliche.workspace = true
+yaml-rust2.workspace = true
