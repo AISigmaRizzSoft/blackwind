@@ -22,7 +22,7 @@ keep!(struct Layer {
 keep!(struct Window {
     key, id, order, minimized, rect, record, icon = None, space, calls, buffer, inlay, presented, state, tile, loose, floats, given,
     given_at = Instant::now(), needs = (0, 0), keys_refused = false, keys_told = false, strays = 0, over = None,
-    restore, place, anchor, asked, told, want, shows, turns, seen, slid
+    restore, place, anchor, asked, listed_on = 0, told, want, shows, turns, seen, slid
 });
 keep!(enum Drag { Move { window, dx, dy }, Resize { window, edges, from, rect, size } });
 keep!(struct Icon { number, side, pixels });

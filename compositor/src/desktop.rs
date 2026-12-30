@@ -195,6 +195,8 @@ pub struct Window {
     anchor: Option<(u32, Rect)>,
     /// A size asked for that has not been drawn yet, and when.
     asked: Option<(Instant, (i32, i32))>,
+    /// The monitor that the shell knows about.
+    listed_on: usize,
     /// Position its layer knows about.
     told: Option<(i32, i32)>,
     /// Size to ask for next.
@@ -1284,6 +1286,7 @@ impl Desktop {
                 place: None,
                 anchor: None,
                 asked: None,
+                listed_on: 0,
                 told: None,
                 want: None,
                 shows: false,
@@ -3299,6 +3302,11 @@ impl Desktop {
         self.forget_left();
         self.check_work();
         self.arrange();
+        // They get to another monitor later than to its workspace, when their app has the new size.
+        let on: Vec<usize> = self.windows.iter().map(|w| self.monitor_of(w.rect)).collect();
+        for (w, on) in self.windows.iter_mut().zip(on) {
+            self.changed |= std::mem::replace(&mut w.listed_on, on) != on && w.is_listed();
+        }
         // Once per look at the list, so a busy app can't flood the shell.
         if self.changed && !self.told && self.has_shell() {
             (self.changed, self.told) = (false, true);
