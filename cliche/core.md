@@ -18,8 +18,6 @@ Fields shall be interpreted as described below:
 
 Path fields in the manifest are relative to the theme directory and must not resolve to outside the theme directory, other documents may make exceptions to this rule.
 
-A string that YAML would read as something else must be quoted, for example `theme_version: "1.10"` or `theme_name: "2077"`. The error for a missing pair of quotes should say so.
-
 ### 1.1 Installation and loading rules
 Installing or loading a theme must check the following criteria in exact order, a failure means an error:
 * If the theme is an archive, the archive must not unpack to more than 1 GiB or contain more than 10 000 files.
@@ -85,6 +83,6 @@ Each embedded theme must be a directory containing a manifest.yml file at the to
 A global theme must not contain anything other than its manifest file, its thumbnail and the embedded themes. The thumbnail is the file that `theme_thumbnail` names, and must be at the top level.
 
 A global theme has one color scheme. Other color schemes of the same design, such as a dark one, must be global themes of their own. Accent colors are not part of a theme, but a global theme may suggest one with this manifest field:
-* `theme_suggested_accent`(string): The color as `"#RRGGBB"`, in hexadecimal digits. It must be quoted, because `#` begins a comment in YAML.
+* `theme_suggested_accent`(string): The color as `#RRGGBB`, in hexadecimal digits.
 
 An environment with accent colors should offer the suggested one when the user applies the global theme. It must not change the user's accent color unless they accept that.
