@@ -74,6 +74,23 @@ impl Labels {
         })
     }
 
+    /// The same on something else.
+    pub fn plain(&mut self, text: &str) -> &Picture {
+        self.lines(text, 4, "window { background: rgba(0, 0, 0, 0); padding: 0px }")
+    }
+
+    /// A button with text.
+    pub fn wide(&mut self, text: &str, color: u32, (w, h): (i32, i32)) -> &Picture {
+        let css = format!("window {{ background: #{:06x}; border-radius: {}px }}", color & 0xff_ffff, h / 2);
+        // Symbols can have the same name.
+        self.picture(&format!("button {text}"), color, &css, Some((w as f32, h as f32)), |ui| {
+            let text = ui.text(text);
+            ui.set_expand(text, true, true);
+            ui.set_align(text, Align::Center, Align::Center);
+            ui.add(ui.root(), text);
+        })
+    }
+
     /// Lines of text in the middle of each other.
     pub fn hint(&mut self, text: &str) -> &Picture {
         self.lines(text, 0, "window { background: rgba(0, 0, 0, 0.65); padding: 14px 24px; border-radius: 10px }")

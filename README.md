@@ -502,8 +502,8 @@ that typing never does by accident.
 ![Choosing what an app gets](testing/scenarios/portal-tool-chosen.png)
 
 Some apps let you choose what they get. For those, the screenshot tool opens, with everything that it can do, so you can hide a password
-first. Instead of saving and copying, there are buttons to give the picture to the app or to give it nothing, which Esc does too. An app
-that you have set to *Never* can't open it. Without the tool, there is a simple question here as well.
+first. Instead of saving and copying, there are buttons to give the picture to the app or to give it nothing, which Esc does too. *Never* is
+for apps that keep asking. It makes sure that you mean it, and then this app can't open the tool any more. Without the tool, there is a simple question here as well.
 
 [Flameshot](https://flameshot.org) 12 works. Open it from the launcher, then click its icon in the tray. It only uses the
 portal on desktops that it knows, so the launcher tells it, and no other app, that this is GNOME too. From a terminal:

@@ -33,6 +33,7 @@ const ABOUT: [(&str, &str, &str); 8] = [
 ];
 
 /// What systemb says about an app and a permission.
+#[derive(Clone)]
 pub struct Subject {
     pub answer: String,
     /// What the user should know the app by

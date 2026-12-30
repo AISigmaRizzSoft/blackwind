@@ -125,6 +125,7 @@ fn shapes(symbol: Symbol) -> Vec<Shape> {
         ],
         Symbol::Check => vec![Line(&[(4.5, 12.5), (10.0, 18.0), (19.5, 6.5)])],
         Symbol::Cross => vec![Line(&[(6.0, 6.0), (18.0, 18.0)]), Line(&[(18.0, 6.0), (6.0, 18.0)])],
+        Symbol::Never => vec![Circle(12.0, 12.0, 8.5), Line(&[(6.0, 6.0), (18.0, 18.0)])],
         Symbol::History => vec![Circle(12.0, 12.0, 8.5), Line(&[(12.0, 7.0), (12.0, 12.0), (15.5, 14.0)])],
         Symbol::Undo => vec![
             Line(&[(8.5, 4.5), (4.0, 9.0), (8.5, 13.5)]),

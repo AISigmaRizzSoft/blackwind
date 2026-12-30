@@ -1,0 +1,40 @@
+# An app lets the user choose a picture, but they never want to give it one.
+session: ../sessions/portal-never.yaml
+steps:
+  - wait-window: Screenshot
+  - pause: 300
+  - move: [177, 374]
+  - pause: 100
+  - expect-screen: asked
+  # First they aren't sure. Escape goes back, and so does the button. Keys and clicks elsewhere do nothing.
+  - click: left
+  - move: [100, 100]
+  - pause: 100
+  - expect-screen: confirm
+  - click: left
+  - key: 28
+  - pause: 100
+  - expect-screen: confirm
+  - key: 1
+  - pause: 100
+  - expect-screen: back
+  # The same with a part, from the row of buttons
+  - move: [80, 230]
+  - press: left
+  - move: [280, 380]
+  - release: left
+  - move: [227, 409]
+  - pause: 100
+  - expect-screen: row
+  - click: left
+  - move: [140, 328]
+  - click: left
+  - move: [227, 409]
+  - pause: 100
+  - expect-screen: row
+  - click: left
+  - move: [260, 328]
+  - click: left
+  # It gets nothing now, and isn't even asked about the next two times.
+  - wait-program: {name: asks, state: exited, code: 0}
+  - wait-no-window: Screenshot

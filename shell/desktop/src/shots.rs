@@ -55,6 +55,7 @@ struct Shot {
 /// The screenshot tool has the question.
 struct AtTool {
     asker: Asker,
+    subject: Option<Subject>,
     id: i64,
     /// Where the picture will be
     path: PathBuf,
@@ -151,7 +152,7 @@ impl Desktop {
         }
         let app = readable(subject.as_ref().map_or(&app, |s| &s.name));
         if choose {
-            match self.ask_with_tool(&asker, &app)? {
+            match self.ask_with_tool(&asker, &app, &subject)? {
                 Some(true) => return Ok(()),
                 // The user is busy with it.
                 Some(false) => return self.tell_asker(&asker, None),
@@ -219,7 +220,7 @@ impl Desktop {
     }
 
     /// Have the screenshot tool ask. None if there is no such tool.
-    fn ask_with_tool(&mut self, asker: &Asker, app: &str) -> Result<Option<bool>> {
+    fn ask_with_tool(&mut self, asker: &Asker, app: &str, subject: &Option<Subject>) -> Result<Option<bool>> {
         // Whoever asked has to hear of it if the tool crashes. This fails if it isn't running.
         let watch = map([("program", TOOL.into())]);
         if soft(self.s.call("systemb", "tell-when-gone", watch))?.is_none() {
@@ -228,11 +229,12 @@ impl Desktop {
         let Some(path) = self.new_path()? else { return Ok(Some(false)) };
         let id = i64::from(self.shots.count);
         let place = path.to_str().unwrap_or_default();
-        let body = map([("id", id.into()), ("app", app.into()), ("path", place.into())]);
+        let rules = subject.as_ref().is_some_and(Subject::can_be_kept);
+        let body = map([("id", id.into()), ("app", app.into()), ("path", place.into()), ("rules", rules.into())]);
         let Some((answer, _)) = soft(self.s.call(TOOL, "choose-shot", body))? else { return Ok(None) };
         let taken = flag(&answer, "taken");
         if taken {
-            self.shots.at_tool = Some(AtTool { asker: asker.clone(), id, path });
+            self.shots.at_tool = Some(AtTool { asker: asker.clone(), subject: subject.clone(), id, path });
         }
         Ok(Some(taken))
     }
@@ -241,6 +243,9 @@ impl Desktop {
     pub fn shot_chosen(&mut self, body: &Value) -> Result<()> {
         let id = body.get("id").and_then(Value::int);
         let Some(t) = self.shots.at_tool.take_if(|t| Some(t.id) == id) else { return Ok(()) };
+        if let Some(subject) = t.subject.filter(|_| flag(body, "never")) {
+            self.keep_answer(&subject, Said::Never)?;
+        }
         let path = flag(body, "given").then_some(t.path);
         self.hand_over(&t.asker, path)?;
         self.next_question()

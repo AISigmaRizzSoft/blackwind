@@ -9,8 +9,9 @@
 //!
 //! The shell has it do the same for apps that want a picture that the user chooses:
 //!
-//! - `choose-shot {id, app, path}`: `app` is what the user knows it by. If the answer's `taken` is true, the user is
-//!   asked. The picture is then written to `path`, and the shell is told: `shot-chosen {id, given}`.
+//! - `choose-shot {id, app, path, rules}`: `app` is what the user knows it by. With `rules`, they can also decide that
+//!   it never gets one. If the answer's `taken` is true, the user is
+//!   asked. The picture is then written to `path`, and the shell is told: `shot-chosen {id, given, never}`.
 //! - `forget-shot {id}` when nobody wants it any more.
 mod history;
 mod label;
@@ -219,6 +220,8 @@ struct Shows {
     /// Of the pixels
     version: u32,
     buttons: Vec<(Symbol, u32, Rect)>,
+    /// What the user is asked to confirm
+    question: Option<String>,
     /// The name of a button
     name: Option<(String, Rect)>,
     /// The color and size of what the tool makes
@@ -257,6 +260,8 @@ struct Open {
     shot: Shot,
     /// Set if the picture is for an app.
     asker: Option<Asker>,
+    /// The user is asked whether they really mean never, on this monitor.
+    confirms: Option<usize>,
     /// One for each monitor, in the same order.
     windows: Vec<Window>,
     hold: Option<Hold>,
@@ -290,11 +295,11 @@ struct Open {
 }
 
 impl Open {
-    fn commons(&self) -> [Button; 5] {
-        if self.asker.is_some() {
-            FOR_APP
-        } else {
-            COMMONS
+    fn commons(&self) -> &'static [Button] {
+        match &self.asker {
+            Some(asker) if asker.rules => &WITH_NEVER,
+            Some(_) => &FOR_APP,
+            None => &COMMONS,
         }
     }
 
@@ -331,7 +336,7 @@ impl Open {
 
     /// What a click would choose, if that would choose something.
     fn target(&self) -> Option<(Rect, bool)> {
-        let is_free = self.shot.part.is_none() && self.hold.is_none();
+        let is_free = self.shot.part.is_none() && self.hold.is_none() && self.confirms.is_none();
         is_free.then(|| self.shot.target(self.pointer)).flatten()
     }
 
@@ -492,6 +497,10 @@ enum Button {
     /// Let the app have it, or not.
     Give,
     Refuse,
+    Never,
+    /// Never, really, or not
+    Confirm,
+    Back,
     Choice(Choice),
 }
 
@@ -504,6 +513,13 @@ const COMMONS: [Button; 5] = [Button::Undo, Button::Redo, Button::History, Butto
 /// The same for a picture that an app gets.
 const FOR_APP: [Button; 5] = [Button::Undo, Button::Redo, Button::History, Button::Refuse, Button::Give];
 
+/// And if the user can decide it for good.
+const WITH_NEVER: [Button; 6] =
+    [Button::Undo, Button::Redo, Button::History, Button::Never, Button::Refuse, Button::Give];
+
+/// The buttons with text are this large.
+const WIDE: (i32, i32) = (110, 36);
+
 /// An app that wants the picture
 struct Asker {
     /// What the shell calls it
@@ -512,6 +528,8 @@ struct Asker {
     app: String,
     /// Where the picture has to go
     path: PathBuf,
+    /// The user can decide that it never gets one.
+    rules: bool,
 }
 
 impl Button {
@@ -530,7 +548,8 @@ impl Button {
             Button::Copy => (Symbol::Clipboard, "Copy"),
             Button::Give => (Symbol::Check, "Give"),
             Button::Refuse => (Symbol::Cross, "Give nothing"),
-            Button::Choice(_) => return None,
+            Button::Never => (Symbol::Never, "Never"),
+            Button::Confirm | Button::Back | Button::Choice(_) => return None,
         })
     }
 }
@@ -699,6 +718,7 @@ impl Tool {
         self.open = Some(Open {
             shot,
             asker,
+            confirms: None,
             windows,
             hold,
             pressed,
@@ -725,7 +745,7 @@ impl Tool {
         open.stop_writing();
         open.shot.pointer = open.pointer;
         if let Some(asker) = &open.asker {
-            self.tell_shell(asker.id, false)?;
+            self.tell_shell(asker.id, false, false)?;
         }
         for w in &open.windows {
             self.display.destroy(w.id)?;
@@ -735,22 +755,49 @@ impl Tool {
         Ok(Some(open.shot))
     }
 
-    fn tell_shell(&mut self, id: i64, given: bool) -> Result<()> {
-        self.bus.post(SHELL, "shot-chosen", map([("id", id.into()), ("given", given.into())]))
+    fn tell_shell(&mut self, id: i64, given: bool, never: bool) -> Result<()> {
+        self.bus.post(SHELL, "shot-chosen", map([("id", id.into()), ("given", given.into()), ("never", never.into())]))
     }
 
     /// Let the app have the picture.
     fn give(&mut self) -> Result<()> {
         let Some(asker) = self.open.as_mut().and_then(|o| o.asker.take()) else { return Ok(()) };
         let given = self.close()?.is_some_and(|shot| write(&shot, asker.path));
-        self.tell_shell(asker.id, given)
+        self.tell_shell(asker.id, given, false)
+    }
+
+    /// The app gets nothing, now and later.
+    fn never(&mut self) -> Result<()> {
+        let Some(asker) = self.open.as_mut().and_then(|o| o.asker.take()) else { return Ok(()) };
+        self.close()?;
+        self.tell_shell(asker.id, false, true)
     }
 
     /// Where the buttons are: the common controls below the part, the tools left of it. Inside of it if there is no room.
     fn buttons(open: &Open) -> Vec<(Button, Rect)> {
         let shot = &open.shot;
         const GAP: i32 = 10;
-        let Some(p) = shot.part else { return vec![] };
+        let middle = |i: usize| {
+            let m = shot.monitors[i].area;
+            (m.x + m.w / 2, m.y + m.h / 2)
+        };
+        if let Some((x, y)) = open.confirms.map(middle) {
+            let at = |x| Rect { x, y: y + GAP, w: WIDE.0, h: WIDE.1 };
+            return vec![(Button::Back, at(x - GAP / 2 - WIDE.0)), (Button::Confirm, at(x + GAP / 2))];
+        }
+        let Some(p) = shot.part else {
+            // Under the question. Without an app, there is none.
+            let (x, y) = middle(shot.first);
+            let at = |x| Rect { x, y: y + 56, w: BUTTON, h: BUTTON };
+            return match &open.asker {
+                Some(a) if a.rules => {
+                    vec![(Button::Never, at(x - GAP / 2 - BUTTON)), (Button::Refuse, at(x + GAP / 2))]
+                }
+                Some(_) => vec![(Button::Refuse, at(x - BUTTON / 2))],
+                None => vec![],
+            };
+        };
+        let commons = open.commons();
         // The monitor that has this point of the part.
         let on = |point: (i32, i32)| {
             let monitors = &shot.monitors;
@@ -766,7 +813,7 @@ impl Tool {
         let below = p.bottom() + GAP;
         let y = if below + BUTTON <= area.bottom() { below } else { (p.bottom() - GAP - BUTTON).max(area.y) };
         let at = |x, y| Rect { x, y, w: BUTTON, h: BUTTON };
-        let common = open.commons().into_iter().enumerate().map(|(i, b)| (b, at(x + i as i32 * (BUTTON + GAP), y)));
+        let common = commons.iter().enumerate().map(|(i, b)| (*b, at(x + i as i32 * (BUTTON + GAP), y)));
         let mut buttons = common.collect::<Vec<_>>();
         let row = Rect { w: long(COMMONS.len()), ..at(x, y) };
 
@@ -801,6 +848,7 @@ impl Tool {
         let (button, r) = hovered.or(give)?;
         let area = open.shot.monitors.iter().map(|m| m.area).find(|a| a.overlap(*r).is_some())?;
         let name = match button {
+            Button::Confirm | Button::Back => return None,
             _ if open.slides.is_some() => return None,
             // They could be on what is open.
             Button::Choice(_) if open.popup.is_some() => return None,
@@ -817,6 +865,7 @@ impl Tool {
         };
         let name = match &open.asker {
             Some(asker) if *button == Button::Give => format!("Give to {}", asker.app),
+            Some(asker) if *button == Button::Never => format!("Never give {} a picture", asker.app),
             _ => name.to_string(),
         };
         let (w, h) = { (self.labels.name(&name).w, self.labels.name(&name).h) };
@@ -1009,7 +1058,10 @@ impl Tool {
         let name = self.name(&open, &buttons);
         // Without a part, the one that a click would choose. Only the move tool takes hold of it.
         let part = open.shot.part.map(|p| (p, true, open.tool == Button::Move && !samples));
-        let part = part.or(open.target().map(|(t, is_window)| (t, is_window, false)));
+        let part = part.or(open
+            .target()
+            .filter(|_| !buttons.iter().any(|(_, r)| r.has(open.pointer)))
+            .map(|(t, is_window)| (t, is_window, false)));
         let written = open.writes.as_ref().and_then(|w| match &*open.shot.marks[w.at] {
             Mark::Text(t) => Some(t),
             _ => None,
@@ -1034,6 +1086,7 @@ impl Tool {
         });
         let options = options.collect::<Vec<_>>();
         let (cursor, chosen) = (written.map(Text::cursor), written.map(Text::boxes).unwrap_or_default());
+        let all = &buttons;
         for (i, (w, m)) in open.windows.iter_mut().zip(&open.shot.monitors).enumerate() {
             if !w.stale {
                 continue;
@@ -1056,6 +1109,7 @@ impl Tool {
                     .map(|(p, b, h)| (p.from(corner), b, h)),
                 version: m.version,
                 buttons: buttons.collect(),
+                question: open.confirms.filter(|on| *on == i).and(open.asker.as_ref()).map(|a| a.app.clone()),
                 name: name
                     .as_ref()
                     .filter(|(_, at)| m.area.overlap(*at).is_some())
@@ -1069,7 +1123,7 @@ impl Tool {
                     .map(|i| Item { at: i.at.from(corner), ..i.clone() })
                     .collect(),
             };
-            let hint = open.shot.part.is_none() && i == open.shot.first;
+            let hint = open.shot.part.is_none() && open.confirms.is_none() && i == open.shot.first;
             // Drawing a whole monitor again for nothing would slow down the others.
             if w.drawn.as_ref() == Some(&shows) {
                 w.stale = false;
@@ -1108,6 +1162,21 @@ impl Tool {
                         frame.put(self.labels.row(*symbol, text, *state, self.accent, (at.w, at.h)), (at.x, at.y));
                     }
                     Look::Around(_) | Look::Handle => {}
+                }
+            }
+            if let Some(app) = &shows.question {
+                let text = format!(
+                    "Never give {app} a picture?\nIt can't ask you again. To change that,\ngo to Permissions in Settings."
+                );
+                let text = self.labels.plain(&text).clone();
+                let (x, y) = (frame.w / 2, frame.h / 2);
+                let (w, top) = (text.w.max(2 * WIDE.0 + 10) + 48, y - text.h - 24);
+                let high = y + 10 + WIDE.1 + 20 - top;
+                frame.put(self.labels.back(w, high), (x - w / 2, top));
+                frame.put(&text, (x - text.w / 2, top + 18));
+                for (button, at) in all.iter().map(|(b, at)| (*b, at.from(corner))) {
+                    let (text, color) = if button == Button::Back { ("Go back", OFF) } else { ("Never", self.accent) };
+                    frame.put(self.labels.wide(text, color, WIDE), (at.x, at.y));
                 }
             }
             if let Some((name, at)) = &shows.name {
@@ -1154,7 +1223,7 @@ impl Tool {
         let items = hovered.into_iter().chain(selected).chain(handles).map(|(look, at)| Item { look, at, step: None });
         let mut items = items.collect::<Vec<_>>();
         let mut commons = buttons.iter().filter(|(b, _)| open.commons().contains(b)).map(|(_, r)| *r);
-        if let (true, Some(first)) = (self.lists, commons.next()) {
+        if let (true, Some(first)) = (self.lists && open.shot.part.is_some(), commons.next()) {
             let monitors = &open.shot.monitors;
             let area = monitors.iter().map(|m| m.area).find(|a| a.has((first.x, first.y)));
             let area = area.unwrap_or(monitors[open.shot.first].area);
@@ -1211,11 +1280,13 @@ impl Tool {
             || self.movable_text(&open, &buttons).is_some();
         let hold = open.hold.or_else(|| (!on_button).then(|| Self::hold_at(&open)));
         let (tool, color) = (open.tool, self.color(&open));
+        let confirms = open.confirms.is_some();
         let sample = open.samples.map(|_| open.shot.color_at(open.pointer));
         // Of the text here, or of the next one
         let letters = if on_text { self.size(&open) } else { self.sizes.letters };
         self.open = Some(open);
         let pointer = match hold {
+            _ if confirms => Pointer::Shape(Shape::Arrow),
             _ if sample.is_some() => Pointer::Sample(sample.unwrap_or(color), color),
             _ if edges.is_some_and(|e| e != 0) => Pointer::Shape(Shape::for_edges(edges.unwrap_or(0))),
             _ if edges.is_some() => Pointer::Shape(Shape::Cross),
@@ -1240,6 +1311,15 @@ impl Tool {
             self.display.pointer_image(&picture.pixels, (picture.w as u32, picture.h as u32), middle)?;
         }
         Ok(())
+    }
+
+    /// Ask whether they really mean never.
+    fn confirm(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let monitors = &open.shot.monitors;
+        open.confirms = Some(monitors.iter().position(|m| m.area.has(open.pointer)).unwrap_or(open.shot.first));
+        open.popup = None;
+        open.changed();
     }
 
     /// The pointer moved.
@@ -1293,6 +1373,18 @@ impl Tool {
         }
         let Some(mut open) = self.open.take() else { return Ok(()) };
         let buttons = Self::buttons(&open);
+        if open.confirms.is_some() {
+            let on = buttons.iter().find(|(_, r)| r.has(open.pointer)).map(|(b, _)| *b);
+            // Both the press and the release have to be on it.
+            let was = std::mem::replace(&mut open.pressed, on.filter(|_| pressed));
+            let clicked = on.filter(|b| !pressed && was == Some(*b));
+            if clicked == Some(Button::Back) {
+                open.confirms = None;
+                open.changed();
+            }
+            self.open = Some(open);
+            return if clicked == Some(Button::Confirm) { self.never() } else { self.show_pointer() };
+        }
         if let Some(step) = open.on_history().filter(|_| pressed) {
             if let Some(step) = step {
                 open.go(step);
@@ -1424,6 +1516,10 @@ impl Tool {
             Some(Button::Copy) => self.copy(),
             Some(Button::Save) => self.save(),
             Some(Button::Give) => self.give(),
+            Some(Button::Never) => {
+                self.confirm();
+                self.show_pointer()
+            }
             Some(Button::Refuse) => self.close().map(drop),
             _ => self.show_pointer(),
         }
@@ -1431,7 +1527,7 @@ impl Tool {
 
     /// The wheel turned: what the tool makes gets larger or smaller.
     fn turn(&mut self, by: i32) -> Result<()> {
-        let Some(open) = &mut self.open else { return Ok(()) };
+        let Some(open) = self.open.as_mut().filter(|o| o.confirms.is_none()) else { return Ok(()) };
         self.turned += by;
         // 120 is one notch, and up is negative.
         let notches = self.turned / 120;
@@ -1603,6 +1699,14 @@ impl Tool {
             self.keyboard.update(code, true);
             return self.show_pointer();
         }
+        if let Some(open) = self.open.as_mut().filter(|o| o.confirms.is_some()) {
+            if escapes {
+                open.confirms = None;
+                open.changed();
+            }
+            self.keyboard.update(code, true);
+            return self.show_pointer();
+        }
         if let Some(open) = self.open.as_mut().filter(|o| escapes && o.has_popup()) {
             open.popup = None;
             open.changed();
@@ -1756,6 +1860,7 @@ impl Tool {
         let (Some(id), Some(app), Some(path)) = (id, one("app"), one("path")) else {
             return self.bus.reply(&call, Err("it needs id, app and path".into()));
         };
+        let rules = call.body.get("rules").and_then(Value::bool) == Some(true);
         // The user may be making one already.
         let taken = self.open.is_none();
         self.bus.reply(&call, Ok((map([("taken", taken.into())]), vec![])))?;
@@ -1767,10 +1872,10 @@ impl Tool {
             _ => {}
         }
         match self.take() {
-            Ok(shot) => self.open(shot, Some(Asker { id, app, path: path.into() })),
+            Ok(shot) => self.open(shot, Some(Asker { id, app, path: path.into(), rules })),
             Err(e) => {
                 eprintln!("bw-screenshot: {e}");
-                self.tell_shell(id, false)
+                self.tell_shell(id, false, false)
             }
         }
     }
