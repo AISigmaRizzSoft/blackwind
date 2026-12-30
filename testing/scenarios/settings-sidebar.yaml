@@ -39,11 +39,11 @@ steps:
   - pause: 200
   - expect-screen: list
   # Each section can be reset, after a question.
-  - move: [943, 334]
+  - move: [943, 505]
   - click: left
   - pause: 200
   - expect-screen: asks
-  - move: [943, 334]
+  - move: [943, 505]
   - click: left
   - pause: 200
   - expect-screen: reset

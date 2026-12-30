@@ -393,8 +393,8 @@ mod tests {
     fn our_own() {
         let none: [&str; 0] = [];
         let all = all(&none);
-        // One is the link to the subpage.
-        assert_eq!(all.len(), UNITS.len() + 1);
+        // Two are links to subpages.
+        assert_eq!(all.len(), UNITS.len() + 2);
         assert_eq!(titles(&all, &Page::Sub("blackwind/lock-screen".into())), ["Locking", "Widgets"]);
         assert_eq!(titles(&all, &Page::Tag("input")), ["After logging in", "Typing"]);
         assert!(titles(&all, &Page::Tag("session")).contains(&"After logging in"));
@@ -418,10 +418,11 @@ mod tests {
         std::fs::write(system.join("c.txt"), "x").unwrap();
         let all = all(&[&own, &system]);
         std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(all.len(), UNITS.len() + 2);
+        assert_eq!(all.len(), UNITS.len() + 3);
         assert_eq!(titles(&all, &Page::Tag("input")), ["After logging in"]);
         assert_eq!(titles(&all, &Page::Tag(OTHER)), ["b.yaml", "Mine", "Typing"]);
         assert!(!all.iter().any(|s| s.id == "blackwind/lock-screen"));
+        assert!(all.iter().any(|s| s.id == "blackwind/wallpaper"));
         assert!(all.iter().find(|s| s.id == "windows").unwrap().on.is_empty());
         assert!(all.iter().any(|s| s.what == What::Broken("sections must be a list".into())));
     }

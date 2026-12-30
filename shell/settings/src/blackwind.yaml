@@ -17,10 +17,13 @@ sections:
   - {shell-unit: style, tags: [appearance]}
   - {shell-unit: themes, tags: [appearance, main]}
   - {shell-unit: typing, tags: [input]}
-  - {shell-unit: wallpaper, tags: [appearance]}
   - {shell-unit: windows, tags: [windows]}
 subpages:
   - id: lock-screen
     title: Lock screen
     tags: [appearance, privacy, session]
     sections: [{shell-unit: lock}, {shell-unit: lock-widgets}]
+  - id: wallpaper
+    title: Wallpaper
+    tags: [appearance]
+    sections: [{shell-unit: wallpaper}]

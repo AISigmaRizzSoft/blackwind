@@ -136,9 +136,9 @@ steps:
   - call: {program: settings, member: show, section: style}
   - pause: 200
   - expect-screen: look
-  - move: [416, 200]
+  - move: [416, 382]
   - press: left
-  - move: [180, 200]
+  - move: [180, 382]
   - release: left
   - expect-screen: small
   # Front ends for other apps, and the driver for Wine.

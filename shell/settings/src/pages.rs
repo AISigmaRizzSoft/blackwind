@@ -325,6 +325,13 @@ impl Pages {
         ui.set_visible(self.header, page != Page::Tag(MAIN));
         for (section, holder) in &self.sections {
             ui.set_visible(*holder, section.on.contains(&page));
+            // One of ours may be all that its subpage is about. It doesn't need the same title twice.
+            if section.what == What::Unit && section.on.iter().any(|p| matches!(p, Page::Sub(_))) {
+                let twice = matches!(page, Page::Sub(_)) && section.title == title;
+                if let Some(first) = ui.children(*holder).first() {
+                    ui.set_visible(*first, !twice);
+                }
+            }
         }
         for (i, (_, holder)) in self.on(&page).into_iter().enumerate() {
             ui.move_to(*holder, i + 1);
@@ -421,6 +428,10 @@ impl Pages {
         // From below, so that its beginning is at the top.
         app.reveal(last.unwrap_or(holder));
         app.reveal(holder);
+        // With the way back, if that's all that is above it
+        if matches!(self.shown, Page::Sub(_)) && self.on(&self.shown).first().is_some_and(|s| s.1 == holder) {
+            app.reveal(self.top());
+        }
         self.begin(app.ui(), holder);
         Ok(())
     }
