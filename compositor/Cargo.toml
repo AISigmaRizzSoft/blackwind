@@ -9,4 +9,5 @@ publish.workspace = true
 bw-abi.workspace = true
 bwos.workspace = true
 bwbus.workspace = true
+bwtext.workspace = true
 bwwm.workspace = true

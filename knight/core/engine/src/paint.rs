@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Drawing. Everything is a rounded rectangle, a shadow of one, or a glyph.
 use crate::driven::Drawing;
-use crate::driven::Underline;
-use crate::input::{cursor_x, line_in, scroll_bar, text_left};
+use crate::input::{line_in, scroll_bar, text_left};
 use crate::style::{Color, Extent, Gradient, Picture, PictureSize, Shadow, Sides, Style};
-use crate::text::Extra;
 use crate::tree::{Id, Image, Kind, Rect, Ui};
-use cosmic_text::{Buffer, Cursor};
+use bwtext::{Fit, Ink, Shape, Text};
 
 /// Draw an image so that it covers this area.
 /// A picture, enlarged or shrunk to cover this many pixels exactly.
@@ -487,109 +485,40 @@ impl Canvas<'_> {
         }
     }
 
-    fn text(&mut self, fonts: &crate::Fonts, lines: &Buffer, (x, y): (f32, f32), color: Color, clip: Rect) {
-        self.text_in(fonts, lines, (x, y), &|_| 0.0, color, clip);
+    fn text(&mut self, lines: &Text, at: (f32, f32), color: Color, clip: Rect) {
+        self.text_in(lines, at, &|_| 0.0, color, clip);
     }
 
     /// The same, with lines where they should be in this width.
-    fn text_in(
-        &mut self,
-        fonts: &crate::Fonts,
-        lines: &Buffer,
-        (x, y): (f32, f32),
-        left: &dyn Fn(f32) -> f32,
-        color: Color,
-        clip: Rect,
-    ) {
-        let base = cosmic_text::Color::rgb(0, 0, 0);
-        let fonts = &mut *fonts.get();
-        for run in lines.layout_runs() {
-            let x = x + left(run.line_w);
-            let own = |c: Option<cosmic_text::Color>| match c.map(|c| c.as_rgba_tuple()) {
-                Some((r, g, b, a)) => Color([r, g, b, a].map(|v| v as f32 / 255.0)).fade(color.0[3]),
-                None => color,
-            };
-            for part in run.glyphs.chunk_by(|a, b| a.metadata == b.metadata) {
-                let more = Extra::unpack(part[0].metadata);
-                if more.behind == 0 && !more.overline {
-                    continue;
-                }
-                let from = part.iter().map(|g| g.x).fold(f32::MAX, f32::min);
-                let to = part.iter().map(|g| g.x + g.w).fold(f32::MIN, f32::max);
-                let c = more.behind;
-                let back = Color([c >> 16, c >> 8, c, c >> 24].map(|v| (v & 255) as f32 / 255.0)).fade(color.0[3]);
-                let mut area = Rect { x: x + from, y: y + run.line_top, w: to - from, h: run.line_height };
-                self.fill(self.scaled(area), [0.0; 4], clip, |_, _| back);
-                if more.overline {
-                    let color = own(part[0].color_opt);
-                    area.h = 1.0;
-                    area.y -= more.rise;
-                    self.fill(self.scaled(area), [0.0; 4], clip, |_, _| color);
-                }
+    fn text_in(&mut self, lines: &Text, (x, y): (f32, f32), left: &dyn Fn(f32) -> f32, color: Color, clip: Rect) {
+        let left: Vec<f32> = lines.lines().iter().map(|l| left(l.width)).collect();
+        for m in lines.marks() {
+            let own = |c: u32| Color([c >> 16, c >> 8, c, c >> 24].map(|v| (v & 255) as f32 / 255.0)).fade(color.0[3]);
+            let color = m.color.map_or(color, own);
+            let mut at = self.scaled(Rect { x: x + left[m.line] + m.x, y: y + m.y, w: m.w, h: m.h });
+            if m.shape != Shape::Area {
+                at.h = self.thickness(m.h);
             }
-            for d in run.decorations {
-                // They come joined with what is between them.
-                let parts = run.glyphs[d.glyph_range.clone()].chunk_by(|a, b| a.metadata == b.metadata);
-                for (glyphs, more) in parts.map(|g| (g, Extra::unpack(g[0].metadata))) {
-                    let from = glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
-                    let to = glyphs.iter().map(|g| g.x + g.w).fold(f32::MIN, f32::max);
-                    let (what, color) = (&d.data.text_decoration, own(d.color_opt));
-                    let under = own(what.underline_color_opt.or(d.color_opt));
-                    let on = [
-                        (more.line != Underline::No, &d.data.underline_metrics),
-                        (more.strike, &d.data.strikethrough_metrics),
-                    ];
-                    for (i, (_, m)) in on.into_iter().enumerate().filter(|(_, (on, _))| *on) {
-                        let mut y = y + run.line_y - more.rise - m.offset * d.font_size;
-                        if i == 0 && more.line == Underline::Low {
-                            y = y.max(run.line_top + run.line_height - 2.0);
-                        }
-                        let mut line = self.scaled(Rect { x: x + from, y, w: to - from, h: 1.0 });
-                        line.h = self.thickness((m.thickness * d.font_size).max(1.0));
-                        let color = if i == 0 { under } else { color };
-                        match more.line {
-                            Underline::Double if i == 0 => {
-                                self.fill(line, [0.0; 4], clip, |_, _| color);
-                                self.fill(Rect { y: line.y + 2.0 * line.h, ..line }, [0.0; 4], clip, |_, _| color);
-                            }
-                            Underline::Wave if i == 0 => {
-                                let (thick, step) = (line.h * 0.7, line.h * 2.0);
-                                let all = Rect { h: line.h * 3.0, ..line };
-                                self.each(all, clip, |px, py| {
-                                    // Up and down again, between two heights
-                                    let at = ((px - all.x) / step).rem_euclid(2.0);
-                                    let middle = all.y + thick + (1.0 - (at - 1.0).abs()) * (all.h - 2.0 * thick);
-                                    (color, coverage((py - middle).abs() * 0.8 - thick * 0.6))
-                                });
-                            }
-                            _ => self.fill(line, [0.0; 4], clip, |_, _| color),
-                        }
-                    }
+            match m.shape {
+                Shape::Area | Shape::Line => self.fill(at, [0.0; 4], clip, |_, _| color),
+                Shape::Double => {
+                    self.fill(at, [0.0; 4], clip, |_, _| color);
+                    self.fill(Rect { y: at.y + 2.0 * at.h, ..at }, [0.0; 4], clip, |_, _| color);
                 }
-            }
-            for g in run.glyphs {
-                let color = own(g.color_opt);
-                let rise = Extra::unpack(g.metadata).rise;
-                let at = (x * self.scale, ((y + run.line_y - rise) * self.scale).round());
-                let p = g.physical(at, self.scale);
-                let Some(image) = fonts.glyphs.get_image(&mut fonts.system, p.cache_key) else { continue };
-                // Emoji come with their own colors.
-                let own = matches!(image.content, cosmic_text::SwashContent::Color);
-                fonts.glyphs.with_pixels(&mut fonts.system, p.cache_key, base, |gx, gy, c| {
-                    let (px, py) = (p.x + gx, p.y + gy);
-                    let inside = clip.contains(px as f32 + 0.5, py as f32 + 0.5);
-                    if !inside || px < 0 || py < 0 || px >= self.width || py >= self.height {
-                        return;
-                    }
-                    let (r, g, b, a) = c.as_rgba_tuple();
-                    if own {
-                        self.blend(px, py, Color([r, g, b, a].map(|v| v as f32 / 255.0)).fade(color.0[3]), 1.0);
-                    } else {
-                        self.blend(px, py, color, a as f32 / 255.0);
-                    }
-                });
+                Shape::Wave => {
+                    let (thick, step) = (at.h * 0.7, at.h * 2.0);
+                    let all = Rect { h: at.h * 3.0, ..at };
+                    self.each(all, clip, |px, py| {
+                        // Up and down again, between two heights
+                        let at = ((px - all.x) / step).rem_euclid(2.0);
+                        let middle = all.y + thick + (1.0 - (at - 1.0).abs()) * (all.h - 2.0 * thick);
+                        (color, coverage((py - middle).abs() * 0.8 - thick * 0.6))
+                    });
+                }
             }
         }
+        let clip = [clip.x, clip.y, clip.x + clip.w, clip.y + clip.h];
+        lines.draw(self.pixels, self.width as usize, &Ink { x, y, scale: self.scale, color: color.0, clip }, &left);
     }
 }
 
@@ -719,17 +648,17 @@ impl Ui {
         match &n.kind {
             Kind::Label { lines: Some(how), .. } => {
                 if let Some((_, lines)) = &n.lines {
-                    let (wide, high) = crate::text::size(lines);
+                    let (wide, high) = lines.size();
                     let at = (area.x, area.y + ((area.h - high) * how.at.1).round());
                     let (lines, how) = (lines.clone(), *how);
                     let left = move |line| how.left(area.w, wide, line);
-                    canvas.text_in(&self.fonts, &lines, at, &left, style.color, clip);
+                    canvas.text_in(&lines, at, &left, style.color, clip);
                 }
             }
             Kind::Label { .. } => {
                 if let Some((_, lines)) = &n.lines {
                     let (at, lines) = ((text_left(area, lines), area.y), lines.clone());
-                    canvas.text(&self.fonts, &lines, at, style.color, clip);
+                    canvas.text(&lines, at, style.color, clip);
                 }
             }
             Kind::Image { image, .. } => canvas.image(area, &style, image, false, clip),
@@ -754,12 +683,9 @@ impl Ui {
                 let (left, clip) = (text_left(area, lines) - f.scroll, clip.overlap(&canvas.scaled(area)));
                 let area = line_in(area, lines);
                 let (selection, placeholder) = (n.part("selection"), n.part("placeholder").clone());
-                let run = lines.layout_runs().next();
                 let spans = |from: usize, to: usize| -> Vec<Rect> {
-                    let highlight = run
-                        .iter()
-                        .flat_map(|r| r.highlight(Cursor::new(0, f.place(from)), Cursor::new(0, f.place(to))));
-                    highlight.map(|(x, w)| Rect { x: left + x, w, ..area }).collect()
+                    let parts = lines.between(f.place(from), f.place(to));
+                    parts.into_iter().map(|(x, w)| Rect { x: left + x, w, ..area }).collect()
                 };
                 let chosen = f.selection();
                 if !chosen.is_empty() && f.preedit.0.is_empty() {
@@ -775,7 +701,7 @@ impl Ui {
                         canvas.fill(under, [0.0; 4], clip, |_, _| style.color);
                     }
                 }
-                let caret = Rect { x: left + cursor_x(lines, f.place(cursor)), w: thin, ..area };
+                let caret = Rect { x: left + lines.cursor(f.place(cursor)), w: thin, ..area };
                 let (lines, hint) = (lines.clone(), f.placeholder.clone());
                 if focused && (chosen.is_empty() || !f.preedit.0.is_empty()) {
                     let color = style.caret_color.unwrap_or(style.color);
@@ -783,11 +709,11 @@ impl Ui {
                     canvas.fill(caret, [0.0; 4], clip, |_, _| color);
                 }
                 if shown.is_empty() && !hint.is_empty() {
-                    let hint = self.fonts.get().layout(&hint, &[], &placeholder, None);
+                    let hint = self.fonts.lay_out(&hint, &[], &placeholder.font(), None, Fit::default());
                     let color = placeholder.color.fade(placeholder.opacity);
-                    canvas.text(&self.fonts, &hint, (text_left(area, &hint), area.y), color, clip);
+                    canvas.text(&hint, (text_left(area, &hint), area.y), color, clip);
                 } else {
-                    canvas.text(&self.fonts, &lines, (left, area.y), style.color, clip);
+                    canvas.text(&lines, (left, area.y), style.color, clip);
                 }
             }
             Kind::Scroll { offset, content } => {

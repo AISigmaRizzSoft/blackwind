@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Pointer, keyboard and text input.
 use crate::css::States;
-use crate::text;
 use crate::tree::{Field, Id, Kind, Press, Rect, Ui};
-use cosmic_text::{Buffer, Cursor, Motion};
+use bwtext::{Fit, Motion, Text};
 pub use knight::{Action, Event, Key, Modifiers, TextInput};
 
 /// Entries hold a single line without control characters.
@@ -60,10 +59,9 @@ impl Field {
 }
 
 /// Right-to-left text starts at the right edge if there is room.
-pub(crate) fn text_left(area: Rect, lines: &Buffer) -> f32 {
-    let room = area.w - text::size(lines).0;
-    let rtl = lines.is_rtl(0) == Some(true);
-    area.x + if rtl && room > 0.0 && lines.size().0.is_none() { room } else { 0.0 }
+pub(crate) fn text_left(area: Rect, lines: &Text) -> f32 {
+    let room = area.w - lines.size().0;
+    area.x + if lines.from_right() { room.max(0.0) } else { 0.0 }
 }
 
 /// How wide the part next to a scroll bar is that belongs to it.
@@ -83,14 +81,9 @@ fn bar_height(area: Rect, content: f32) -> f32 {
 }
 
 /// Room for exactly one line, in the middle of where it goes.
-pub(crate) fn line_in(area: Rect, lines: &Buffer) -> Rect {
-    let h = text::size(lines).1;
+pub(crate) fn line_in(area: Rect, lines: &Text) -> Rect {
+    let h = lines.size().1;
     Rect { y: area.y + ((area.h - h) / 2.0).floor(), h, ..area }
-}
-
-/// Where the cursor is, from the start of the line.
-pub(crate) fn cursor_x(lines: &Buffer, at: usize) -> f32 {
-    lines.layout_runs().next().and_then(|r| r.cursor_position(&Cursor::new(0, at))).unwrap_or(0.0)
 }
 
 impl Ui {
@@ -556,7 +549,7 @@ impl Ui {
         let n = self.node(id);
         if let (Kind::Entry(f), None) = (&n.kind, &n.lines) {
             let (text, style) = (f.looks(), n.style.clone());
-            let lines = self.fonts.get().layout(&text, &[], &style, None);
+            let lines = self.fonts.lay_out(&text, &[], &style.font(), None, Fit::default());
             self.node_mut(id).lines = Some((None, lines));
         }
     }
@@ -568,7 +561,7 @@ impl Ui {
         let n = self.node(id);
         let (area, lines) = (n.content(), &n.lines.as_ref().unwrap().1);
         let Kind::Entry(f) = &n.kind else { return };
-        let (x, width) = (cursor_x(lines, f.place(f.shown().1)), text::size(lines).0);
+        let (x, width) = (lines.cursor(f.place(f.shown().1)), lines.size().0);
         // Room for the cursor itself at the end.
         let most = (width + 2.0 - area.w).max(0.0);
         let to = f.scroll.clamp((x + 2.0 - area.w).clamp(0.0, x.max(0.0)), x.max(0.0)).min(most);
@@ -600,7 +593,7 @@ impl Ui {
         let n = self.node(id);
         let lines = &n.lines.as_ref().unwrap().1;
         let Kind::Entry(f) = &n.kind else { return 0 };
-        let at = lines.hit(x - text_left(n.content(), lines) + f.scroll, 0.0).map_or(0, |c| c.index);
+        let at = lines.hit(x - text_left(n.content(), lines) + f.scroll, 0.0).map_or(0, |(_, at)| at);
         let at = f.unplace(at);
         // The laid out text may have a preedit in it.
         let at = if at > f.cursor { at.saturating_sub(f.preedit.0.len()).max(f.cursor) } else { at };
@@ -635,13 +628,10 @@ impl Ui {
             (m, _) => m,
         };
         let f = self.field(id);
-        let from = Cursor::new(0, f.place(f.cursor));
-        // Taken out, since the fonts are needed too.
-        let mut lines = self.node_mut(id).lines.take().unwrap();
-        let to = lines.1.cursor_motion(&mut self.fonts.get().system, from, None, motion);
-        self.node_mut(id).lines = Some(lines);
+        let from = f.place(f.cursor);
+        let to = self.node(id).lines.as_ref().unwrap().1.moved(from, motion);
         let f = self.field(id);
-        f.unplace(to.map_or(from.index, |(c, _)| c.index)).min(f.text.len())
+        f.unplace(to).min(f.text.len())
     }
 
     pub(crate) fn edit(&mut self, id: Id, key: Key, m: Modifiers) -> bool {
@@ -701,7 +691,7 @@ impl Ui {
             // Letting go of a selection goes to its end on that side.
             let lines = &self.node(id).lines.as_ref().unwrap().1;
             let Kind::Entry(f) = &self.node(id).kind else { return true };
-            let x = |at| cursor_x(lines, f.place(at));
+            let x = |at| lines.cursor(f.place(at));
             let start_is_left = x(selection.start) <= x(selection.end);
             let to = if start_is_left == (key == Key::Left) { selection.start } else { selection.end };
             self.move_cursor(id, to, false);
@@ -726,7 +716,7 @@ impl Ui {
         let n = self.node(id);
         let (area, lines) = (n.content(), &n.lines.as_ref().unwrap().1);
         let Kind::Entry(f) = &n.kind else { return None };
-        let x = text_left(area, lines) + cursor_x(lines, f.place(f.shown().1)) - f.scroll;
+        let x = text_left(area, lines) + lines.cursor(f.place(f.shown().1)) - f.scroll;
         let cursor = Rect { x, w: 1.0, ..line_in(area, lines) };
         Some(TextInput { entry: id, cursor, text: f.text.clone(), selection: f.selection() })
     }

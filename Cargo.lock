@@ -90,6 +90,7 @@ dependencies = [
  "bw-abi",
  "bwbus",
  "bwos",
+ "bwtext",
  "bwwm",
 ]
 
@@ -350,6 +351,25 @@ dependencies = [
  "wayland-protocols",
  "x11rb",
  "yaml-rust2",
+]
+
+[[package]]
+name = "bwtext"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "stabby",
+]
+
+[[package]]
+name = "bwtext-shared"
+version = "0.1.0"
+dependencies = [
+ "bw-abi",
+ "bwtext",
+ "cosmic-text",
+ "stabby",
+ "unicode-linebreak",
 ]
 
 [[package]]
@@ -731,6 +751,7 @@ name = "knight"
 version = "0.1.0"
 dependencies = [
  "bw-abi",
+ "bwtext",
  "stabby",
 ]
 
@@ -748,9 +769,8 @@ name = "knight-engine"
 version = "0.1.0"
 dependencies = [
  "accesskit",
- "cosmic-text",
+ "bwtext",
  "knight",
- "unicode-linebreak",
 ]
 
 [[package]]

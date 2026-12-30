@@ -13,7 +13,7 @@ have, or as a session of its own that drives the screen, keyboard and mouse itse
 
 ## Try it
 
-Needs Rust and a C compiler on Linux 5.4 or later, a font, and libxkbcommon, libinput 1.19, libseat and libudev.
+Needs Rust and a C compiler on Linux 5.4 or later, and libxkbcommon, libinput 1.19, libseat and libudev.
 [DEPENDS.md](DEPENDS.md) lists everything, also for Arch, and what is optional. On Debian and Ubuntu:
 
 ```bash
@@ -120,8 +120,9 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `libs/bw-abi` | Finds and loads our shared libraries, and checks that they fit |
 | `libs/bwbus` | Messages and client for systemb's bus. `shared` in it is the library itself, `libbwbus.so` |
 | `libs/bwwm` | Shared memory protocol between compositor and interface layers: `libbwwm.so`. The other libraries below consist of an interface and `shared` too |
+| `libs/bwtext` | `libbwtext.so`: fonts, laying text out and drawing it, for libknight and the compositor's debug window. It brings a font for systems without any |
 | `libs/bw-app` | `libbw_app.so`: connects the engine to a window, the keyboard and the user's settings |
-| `knight/core` | libknight for our own programs. `engine` in it has the widgets, CSS, layout, text, drawing, input and accessibility, and `shared` makes `libknight.so` of it |
+| `knight/core` | libknight for our own programs. `engine` in it has the widgets, CSS, layout, drawing, input and accessibility, and `shared` makes `libknight.so` of it |
 | `knight/layers/c` | The part of `libknight.so` for toolkits in other languages: plain C functions that check everything |
 | `knight/layers/wayland` | `libknight_wayland.so`: windows for those toolkits |
 | `knight/layers/gtk4` | A stand-in for GTK 4 that draws with `libknight.so` (being written) |

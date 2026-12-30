@@ -857,8 +857,8 @@ impl Library {
         let file = format!("lib{name}.so");
         let here = here().ok_or("can't find out where this program is")?;
         let mut folders = vec![here.clone(), here.with_file_name("lib")];
-        // Tests are one folder further down.
-        if here.ends_with("deps") {
+        // Tests and examples are one folder further down.
+        if here.ends_with("deps") || here.ends_with("examples") {
             folders.extend(here.parent().map(Into::into));
         }
         let path = folders.iter().map(|f| f.join(&file)).find(|p| p.is_file());

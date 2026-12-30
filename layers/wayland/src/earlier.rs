@@ -163,7 +163,6 @@ impl State {
         for (name, _) in FIXED.iter().flat_map(|l| l.iter()) {
             let can = match *name {
                 gpu::NAME => self.card.is_some(),
-                decoration::NAME => self.look.is_some(),
                 _ => true,
             };
             if can && self.count_globals(name) == 0 {

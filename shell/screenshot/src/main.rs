@@ -639,7 +639,7 @@ fn start() -> Result<()> {
         bus,
         display,
         monitors: Monitors::default(),
-        labels: Labels::new()?,
+        labels: Labels::new(),
         accent: 0,
         open: None,
         shape: Pointer::Shape(Shape::Arrow),

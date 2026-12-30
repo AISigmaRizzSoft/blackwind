@@ -49,6 +49,7 @@ use bwwm::{
     TOP,
 };
 use earlier::Earlier;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -431,6 +432,7 @@ pub struct Desktop {
     look: Look,
     /// Whether to show information about the hovered window.
     debug_window: bool,
+    debug: RefCell<debug::Debug>,
     /// Until when, and how much, to enlarge the pointer after a shake.
     shake: Option<(Instant, u32)>,
     /// The last pointer movement and how many rapid reversals followed it.

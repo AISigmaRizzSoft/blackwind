@@ -28,7 +28,7 @@ expect 1 "libbw_app.so: file too short"
 fake "int nothing;"
 expect 1 "isn't a library of BlackWind"
 fake "unsigned bw_abi_major(void) { return 999; }"
-expect 1 "has ABI version 999, but version 19 is needed"
+expect 1 "has ABI version 999, but version 20 is needed"
 # The right one, in the folder where the installer puts it. That one needs others.
 cp target/debug/libbw_app.so "$here/lib/"
 expect 1 "bw-settings: libbwbus.so is missing"
@@ -55,6 +55,8 @@ done
 cp target/debug/libknight.so "$here/lib/"
 cc -o "$here/bin/bw-settings" testing/apps/knight.c -L"$here/lib" -lknight -Wl,-rpath,'$ORIGIN/../lib'
 export KNIGHT_FONTS=testing/fonts
+expect 1 "libknight: kn_open: libbwtext.so is missing"
+cp target/debug/libbwtext.so "$here/lib/"
 expect 1 "libknight: kn_open: libknight_wayland.so is missing"
 fake "unsigned bw_abi_major(void) { return 999; }" knight_wayland
 expect 1 "libknight_wayland.so has ABI version 999, but version 1 is needed"
@@ -71,7 +73,8 @@ only_in() {
     echo "$found" >&2
     exit 1
 }
-only_in knight cosmic_text
+only_in bwtext cosmic_text
+only_in knight "the widget isn't a KN_TEXT"
 only_in bwwm "compositor speaks a different protocol version"
 only_in bw_native "window size out of range"
 only_in bw_app "neither XDG_CONFIG_HOME nor HOME is set"

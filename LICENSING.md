@@ -46,9 +46,10 @@ Our own libraries use [stabby](https://github.com/ZettaScaleLabs/stabby) between
 FSF considers that incompatible with GPL-2.0-only, so the GTK and Qt replacements, which apps link to, don't use it.
 Neither does the driver for Wine. What they load, `libknight.so` and `libbw32.so`, does.
 
-## The X11 layer's font
+## The built-in font
 
-`layers/x11/src/fixed.bin` is the 6x13 `fixed` font that X servers have always had. It is in the public domain.
+`libs/bwtext/shared/src/fixed.bin` is the 6x13 `fixed` font that X servers have always had. It is in the public domain.
+Text uses it on systems without any fonts, and the X11 layer for apps that let the server draw text.
 
 ## Fonts for tests
 

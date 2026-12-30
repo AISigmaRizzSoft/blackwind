@@ -10,8 +10,7 @@ use bwbus::{Bus, Call, Value};
 use interface::{News, Settings};
 use knight::{Action, Event, Fonts, Key, Origin, Ui};
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{Error, Result};
-use std::path::Path;
+use std::io::Result;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -72,16 +71,11 @@ impl Session {
     pub fn new(css: &str) -> Result<Session> {
         let mut bus = Bus::connect()?;
         let display = Display::open(&mut bus)?;
-        let fonts = match std::env::var_os("KNIGHT_FONTS") {
-            Some(folder) => Fonts::in_folder(Path::new(&folder)),
-            None => Fonts::installed(),
-        }
-        .ok_or_else(|| Error::other("no fonts found"))?;
         let settings = load();
         Ok(Session {
             bus,
             display,
-            fonts,
+            fonts: Fonts::installed(),
             css: css.into(),
             kana: settings.kana.then(Kana::default),
             settings,

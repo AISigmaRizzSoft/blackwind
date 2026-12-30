@@ -99,7 +99,7 @@ struct State {
     /// What apps may do, and what waits for the user to say so.
     permissions: permissions::Permissions,
     /// For title bars, with their height.
-    look: Option<(Look, i32)>,
+    look: (Look, i32),
     /// Frame callbacks of things that aren't in a window, such as cursors.
     later: Vec<WlCallback>,
     started: Instant,

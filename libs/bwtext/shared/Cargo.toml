@@ -1,0 +1,19 @@
+[package]
+name = "bwtext-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "bwtext"
+crate-type = ["cdylib"]
+doc = false
+doctest = false
+
+[dependencies]
+interface = { package = "bwtext", path = ".." }
+bw-abi.workspace = true
+cosmic-text.workspace = true
+stabby.workspace = true
+unicode-linebreak.workspace = true

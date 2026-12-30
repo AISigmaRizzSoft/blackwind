@@ -14,6 +14,7 @@ publish = false
 bwos = { path = "libs/bwos" }
 bw-abi = { path = "libs/bw-abi" }
 bwbus = { path = "libs/bwbus" }
+bwtext = { path = "libs/bwtext" }
 bwwm = { path = "libs/bwwm" }
 bw32 = { path = "libs/bw32" }
 bw-app = { path = "libs/bw-app" }

@@ -1,0 +1,16 @@
+# The compositor's window about the window under the pointer.
+session: ../sessions/debug-window.yaml
+steps:
+  - wait-focus: "Őrült ablak, Окно"
+  - move: [500, 350]
+  - key-down: 125
+  - key-down: 29
+  - key-down: 56
+  - key-down: 42
+  - key: 32
+  # It finds its fonts without the pointer moving.
+  - pause: 1000
+  - expect-screen: shown
+  - key: 32
+  - pause: 200
+  - expect-screen: gone

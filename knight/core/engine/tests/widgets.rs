@@ -5,7 +5,7 @@ use knight_engine::*;
 use std::path::Path;
 
 fn ui() -> Ui {
-    Ui::new(Fonts::in_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testing/fonts")).unwrap(), "Test")
+    Ui::new(Fonts::in_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testing/fonts")), "Test")
 }
 
 fn click(ui: &mut Ui, x: f32, y: f32) {

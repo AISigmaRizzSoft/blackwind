@@ -3,7 +3,7 @@
 //!
 //! Current apps bring their own. The rest, such as xterm when it isn't told
 //! otherwise, want a font called `fixed`. This is the traditional one, a 6 by 13
-//! bitmap font that is in the public domain.
+//! bitmap font that is in the public domain. Our own text uses it too if no fonts are installed.
 use std::collections::HashMap;
 
 pub const WIDTH: i32 = 6;
@@ -18,7 +18,7 @@ pub struct Glyphs(HashMap<u16, [u8; ROWS]>);
 
 impl Glyphs {
     pub fn load() -> Glyphs {
-        let entries = include_bytes!("fixed.bin").as_chunks::<{ ROWS + 2 }>().0;
+        let entries = include_bytes!("../../../libs/bwtext/shared/src/fixed.bin").as_chunks::<{ ROWS + 2 }>().0;
         Glyphs(entries.iter().map(|e| (u16::from_le_bytes([e[0], e[1]]), e[2..].try_into().unwrap())).collect())
     }
 

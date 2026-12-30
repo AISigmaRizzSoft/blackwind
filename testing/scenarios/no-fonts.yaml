@@ -1,0 +1,14 @@
+# On a system without any fonts, everything uses the one that BlackWind brings.
+session: ../sessions/no-fonts.yaml
+steps:
+  - wait-focus: Settings
+  - pause: 1000
+  - expect-screen: settings
+  - move: [300, 300]
+  - key-down: 125
+  - key-down: 29
+  - key-down: 56
+  - key-down: 42
+  - key: 32
+  - pause: 500
+  - expect-screen: debug-window

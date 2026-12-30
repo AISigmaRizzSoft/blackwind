@@ -1,0 +1,13 @@
+# For debug-window.yaml
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1000x700"]
+    essential: true
+    env: {KNIGHT_FONTS: testing/fonts}
+  window:
+    run: bw-test-window
+    args: ["Őrült ablak, Окно", 27483a]
+    after: [compositor]
+    grants: [layer]

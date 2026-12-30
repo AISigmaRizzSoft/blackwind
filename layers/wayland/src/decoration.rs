@@ -10,7 +10,6 @@ use bw_abi::keep;
 use bw_app::titlebar::{Button, Look, TitleBar, Used};
 use bwwm::{Shape, MAXIMIZED, MINIMIZED};
 use knight::Fonts;
-use std::path::Path;
 use std::rc::Rc;
 use wayland_protocols::xdg::decoration::zv1::server::{
     zxdg_decoration_manager_v1::{self, ZxdgDecorationManagerV1},
@@ -20,19 +19,14 @@ use wayland_server::{
     backend::ClientId, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
 };
 
-/// Only with fonts.
 pub const NAME: &str = "zxdg_decoration_manager_v1";
 pub const GLOBALS: Globals = &[(NAME, |d, _| d.create_global::<State, ZxdgDecorationManagerV1, ()>(2, ()))];
 
-/// How title bars look here, and how high they are. None if there are no fonts.
-pub fn load() -> Option<(Look, i32)> {
-    let fonts = match std::env::var_os("KNIGHT_FONTS") {
-        Some(folder) => Fonts::in_folder(Path::new(&folder)),
-        None => Fonts::installed(),
-    };
-    let look = Look::new(fonts?);
+/// How title bars look here, and how high they are.
+pub fn load() -> (Look, i32) {
+    let look = Look::new(Fonts::installed());
     let height = TitleBar::new(&look, "", &Button::ALL, None).height;
-    Some((look, height))
+    (look, height)
 }
 
 /// What an app and we have agreed on.
@@ -98,13 +92,17 @@ impl State {
     /// How much is on top of the app's part of a window.
     pub fn bar_height(&self, id: Id) -> i32 {
         let on = self.windows.get(&id).is_some_and(|w| w.bar.on);
-        self.look.as_ref().filter(|_| on).map_or(0, |l| l.1)
+        if on {
+            self.look.1
+        } else {
+            0
+        }
     }
 
     fn title_bar(&mut self, id: Id) -> Option<&mut TitleBar> {
         let (title, state) = self.windows.get(&id)?.title_and_state()?;
         let (maximized, title) = (state & MAXIMIZED != 0, title.to_string());
-        let look = &self.look.as_ref()?.0;
+        let look = &self.look.0;
         let Bar { bar, at, .. } = &mut self.windows.get_mut(&id).filter(|w| w.bar.on)?.bar;
         Some(bar.get_or_insert_with(|| {
             let mut bar = TitleBar::new(look, &title, &Button::ALL, None);

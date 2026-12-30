@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn one_in_all_windows() {
-        let fonts = Fonts::in_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testing/fonts")).unwrap();
+        let fonts = Fonts::in_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testing/fonts"));
         let (mut a, row_a, entry_a, other_a) = window(&fonts);
         let (mut b, row_b, entry_b, other_b) = window(&fonts);
 

@@ -1,0 +1,20 @@
+# For no-fonts.yaml
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["1100x800"]
+    essential: true
+    env: {KNIGHT_FONTS: /none}
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: /none}
+  settings:
+    run: bw-settings
+    args: [--size, 960x640, --add-ons, none]
+    after: [shell]
+    grants: [layer, permissions]
+    env: {KNIGHT_FONTS: /none, HOME: /none, XDG_DATA_DIRS: /none}

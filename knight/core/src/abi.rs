@@ -115,12 +115,7 @@ ui_functions!([bw_abi::table]);
 
 #[stabby::stabby]
 pub struct Functions {
-    /// Null if there are none
-    pub fonts_installed: extern "C" fn() -> *mut (),
-    /// The folder's name in the system's own form
-    pub fonts_in_folder: extern "C" fn(SVec<u8>) -> *mut (),
-    pub fonts_share: extern "C" fn(*mut ()) -> *mut (),
-    pub fonts_drop: extern "C" fn(*mut ()),
+    /// It gets the fonts, which are from `libbwtext.so`, for good.
     pub ui_new: extern "C" fn(*mut (), SString) -> *mut (),
     pub ui_drop: extern "C" fn(*mut ()),
     pub text_of: extern "C" fn(*mut (), u64) -> Text,
@@ -132,7 +127,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "knight";
-    const MAJOR: u32 = 2;
+    const MAJOR: u32 = 3;
 }
 
 pub(crate) fn functions() -> &'static Functions {

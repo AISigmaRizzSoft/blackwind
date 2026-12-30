@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! The widget tree and the interface for building it.
 use crate::css::{Element, Problem, States};
-use crate::driven::{Drawing, Lines, Span};
+use crate::driven::{Drawing, Lines};
 use crate::input::Action;
 use crate::style::{Origin, Style, Styles};
-use crate::text::Fonts;
-use cosmic_text::Buffer;
+use bwtext::{Fonts, Span, Text};
 pub use knight::{Align, Id, Image, Press, Rect};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -113,7 +112,7 @@ pub(crate) struct Node {
     pub stale: bool,
     pub listed: bool,
     /// Laid out text, and the width it was laid out for.
-    pub lines: Option<(Option<f32>, Buffer)>,
+    pub lines: Option<(Option<f32>, Text)>,
     pub widths: Option<(f32, f32)>,
 }
 

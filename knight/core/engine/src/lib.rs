@@ -8,9 +8,9 @@
 //!
 //! Only `libknight.so` contains it. Programs use the crate `knight`, which has the types that both share.
 //!
-//! ```
+//! ```no_run
 //! use knight_engine::*;
-//! let mut ui = Ui::new(Fonts::installed().unwrap(), "Example");
+//! let mut ui = Ui::new(Fonts::installed(), "Example");
 //! let button = ui.button("Press me");
 //! ui.add(ui.root(), button);
 //! ui.layout(200.0, 100.0);
@@ -27,19 +27,19 @@ mod input;
 mod layout;
 mod paint;
 pub mod style;
-mod text;
 mod tree;
 mod unity;
 
 pub use access::describe;
 pub use accesskit;
+pub use bwtext::abi::ready;
+pub use bwtext::{Cut, Fonts, Span, Underline};
 pub use css::{Problem, States};
-pub use driven::{Cut, Drawing, Lines, Span, Underline};
+pub use driven::{Drawing, Lines};
 pub use input::{Action, Event, Key, Modifiers, TextInput};
 pub use knight::Origin;
 pub use paint::cover;
 pub use style::Style;
-pub use text::Fonts;
 pub use tree::{Align, Id, Image, Press, Rect, Ui};
 
 /// The look that comes with the engine.

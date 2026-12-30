@@ -442,6 +442,7 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
         }
         desktop.select_hovered();
         desktop.end_shake();
+        desktop.find_fonts();
         desktop.watch_panels();
         desktop.go_on_unseen();
         desktop.watch_idle();
@@ -496,6 +497,7 @@ fn run(earlier: Option<Compositor>, areas: &[Area]) -> std::io::Result<()> {
             .chain(desktop.locks_at())
             .chain(desktop.tells_used_at())
             .chain(desktop.shrinks_at())
+            .chain(desktop.finds_fonts_at())
             .chain(desktop.gives_in_at())
             .min();
         let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));

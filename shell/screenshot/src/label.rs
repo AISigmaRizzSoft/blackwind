@@ -3,8 +3,6 @@
 use crate::view::Picture;
 use knight::{Fonts, Origin, Ui};
 use std::collections::BTreeMap;
-use std::io::{Error, Result};
-use std::path::Path;
 
 pub struct Labels {
     fonts: Fonts,
@@ -13,12 +11,8 @@ pub struct Labels {
 }
 
 impl Labels {
-    pub fn new() -> Result<Labels> {
-        let fonts = match std::env::var_os("KNIGHT_FONTS") {
-            Some(folder) => Fonts::in_folder(Path::new(&folder)),
-            None => Fonts::installed(),
-        };
-        Ok(Labels { fonts: fonts.ok_or_else(|| Error::other("no fonts found"))?, drawn: BTreeMap::new() })
+    pub fn new() -> Labels {
+        Labels { fonts: Fonts::installed(), drawn: BTreeMap::new() }
     }
 
     pub fn button(&mut self, text: &str, color: u32) -> &Picture {

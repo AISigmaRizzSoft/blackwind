@@ -39,4 +39,4 @@ keep!(struct Desktop {
     hover, grab, pressed_on, drag, buttons, keys, swapped, swallowed, cycle, offers, last_offer, carry, look,
     debug_window = false, shake = None, motion = None, holding = None, shifted = (0, 0), device = None, ahead = (0, 0),
     gesture = None, awake = None, film = false, kept = BTreeMap::new(), shortcuts = shortcuts::Shortcuts::default()
-} new { dirty: true });
+} new { dirty: true, debug: Default::default() });

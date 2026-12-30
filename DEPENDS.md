@@ -60,7 +60,7 @@ The last three are for `bw-screen`, but the build has no way to leave that out y
 | What | Debian, Ubuntu | Arch | For |
 |---|---|---|---|
 | libxkbcommon, with the keyboard layouts | `libxkbcommon0`, `xkb-data` | `libxkbcommon`, `xkeyboard-config` | Everything that has a keyboard |
-| A font | `fonts-dejavu-core` | `ttf-dejavu` | Everything that shows text. Any TrueType or OpenType font will do. Without one, no window of BlackWind opens |
+| A font | `fonts-dejavu-core` | `ttf-dejavu` | Everything that shows text. Any TrueType or OpenType font will do. Without one, everything uses a pixel font that BlackWind brings, with European, Greek, Cyrillic and Hebrew letters, but no emoji, Arabic or East Asian ones |
 | libgcc | `libgcc-s1` | `libgcc` | All programs. Practically every system has it |
 
 To drive the screen itself, instead of running in a window on another desktop:

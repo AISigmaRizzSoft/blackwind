@@ -216,6 +216,16 @@ impl Default for Style {
 }
 
 impl Style {
+    pub(crate) fn font(&self) -> bwtext::Font {
+        bwtext::Font {
+            family: self.font_family.to_vec(),
+            size: self.font_size,
+            weight: self.font_weight,
+            italic: self.italic,
+            line_height: (self.line_height != NORMAL).then_some(self.line_height),
+        }
+    }
+
     /// The style of a child nothing is said about.
     fn inherit(&self) -> Style {
         Style {

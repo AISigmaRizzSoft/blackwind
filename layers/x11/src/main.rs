@@ -251,14 +251,6 @@ struct Whole {
 }
 bw_abi::keep!(struct Whole { bus, call, listener, server, framed });
 
-fn load_look() -> Result<Look> {
-    let fonts = match std::env::var_os("KNIGHT_FONTS") {
-        Some(folder) => Fonts::in_folder(Path::new(&folder)),
-        None => Fonts::installed(),
-    };
-    Ok(Look::new(fonts.ok_or_else(|| Error::other("no fonts found"))?))
-}
-
 fn begin() -> Result<(Bus, Watch<UnixListener>, Server)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (name, device) = match &args[..] {
@@ -276,7 +268,7 @@ fn begin() -> Result<(Bus, Watch<UnixListener>, Server)> {
             None => display.wait(&bus)?,
         }
     }
-    let look = load_look()?;
+    let look = Look::new(Fonts::installed());
     let device = device.map_or_else(RenderDevice::find, RenderDevice::at);
     match &device {
         Ok(d) => eprintln!("x11: apps draw with {}", d.path().display()),

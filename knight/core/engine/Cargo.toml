@@ -6,7 +6,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bwtext.workspace = true
 knight.workspace = true
 accesskit.workspace = true
-cosmic-text.workspace = true
-unicode-linebreak.workspace = true

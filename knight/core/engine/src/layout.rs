@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Sizes and positions. Widths are settled first, then the height each widget
 //! needs at its width, since text gets taller as it gets narrower.
-use crate::driven::Cut;
-use crate::text;
 use crate::tree::{Align, Id, Kind, Rect, Ui};
+use bwtext::{Cut, Fit};
 
 /// How wide an entry or slider would like to be.
 const FIELD_WIDTH: f32 = 180.0;
@@ -97,7 +96,7 @@ impl Ui {
                     Some(w) => w,
                     None => {
                         let (text, style) = (text.clone(), n.style.clone());
-                        self.fonts.get().widths(&text, &[], &style)
+                        self.fonts.widths(&text, &[], &style.font())
                     }
                 };
                 self.node_mut(id).widths = Some((min, natural));
@@ -149,7 +148,7 @@ impl Ui {
         let inner = match &self.node(id).kind {
             Kind::Label { .. } => {
                 self.lay_out_text(id, inside);
-                Want::fixed(text::size(&self.node(id).lines.as_ref().unwrap().1).1)
+                Want::fixed(self.node(id).lines.as_ref().unwrap().1.size().1)
             }
             Kind::Switch { .. } => {
                 let p = self.node(id).part("slider");
@@ -160,10 +159,7 @@ impl Ui {
                 Want::fixed(n.part("slider").min_height.max(n.part("trough").min_height))
             }
             Kind::Image { size, .. } => Want::fixed(size.1),
-            Kind::Entry(_) => {
-                let line = self.fonts.get().lines_of(&s);
-                Want::fixed(line(s.font_size))
-            }
+            Kind::Entry(_) => Want::fixed(self.fonts.line_height(&s.font())),
             Kind::Flow { .. } => {
                 let rows = self.flow_rows(id, inside, &children);
                 Want::fixed(rows.last().map_or(0.0, |r| r.y + r.h))
@@ -220,10 +216,11 @@ impl Ui {
             return;
         }
         let (text, style) = (text.clone(), n.style.clone());
-        let lines = match cut {
-            Some(w) => self.fonts.get().layout_cut(&text, &style, w),
-            None => self.fonts.get().layout(&text, &[], &style, width),
+        let fit = match cut {
+            Some(_) => Fit { cut: Cut::End, ..Fit::default() },
+            None => Fit { wrap: true, anywhere: true, ..Fit::default() },
         };
+        let lines = self.fonts.lay_out(&text, &[], &style.font(), cut.or(width), fit);
         self.node_mut(id).lines = Some((width, lines));
     }
 
@@ -236,7 +233,7 @@ impl Ui {
             return;
         }
         let (text, spans, how, style) = (text.clone(), spans.clone(), *how, n.style.clone());
-        let lines = self.fonts.get().layout_lines(&text, &spans, &style, width, &how);
+        let lines = self.fonts.lay_out(&text, &spans, &style.font(), width, how.fit());
         self.node_mut(id).lines = Some((width, lines));
     }
 

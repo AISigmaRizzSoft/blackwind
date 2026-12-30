@@ -8,61 +8,9 @@
 use crate::css::States;
 use crate::input::{Action, Key, Modifiers};
 use crate::style::Style;
-use crate::text;
 use crate::tree::{Id, Image, Kind, Rect, Ui};
-use cosmic_text::Cursor;
-use std::ops::Range;
+use bwtext::{Cut, Fit, Span};
 use std::rc::Rc;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Underline {
-    #[default]
-    No,
-    Single,
-    Double,
-    /// Below everything that hangs down
-    Low,
-    /// What a spelling error has
-    Wave,
-}
-
-/// How a part of a text differs from the rest.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Span {
-    /// In bytes.
-    pub range: Range<usize>,
-    pub weight: Option<u16>,
-    pub italic: Option<bool>,
-    /// Fonts to use, best first.
-    pub family: Vec<String>,
-    pub underline: Underline,
-    /// 0xAARRGGBB, not premultiplied. The same as the letters if there is none.
-    pub underline_color: Option<u32>,
-    pub strike: bool,
-    pub overline: bool,
-    /// How much higher it is than the rest, compared to the font size.
-    pub rise: f32,
-    /// Room between letters, compared to the font size.
-    pub spacing: f32,
-    /// How high its lines are, compared to usual.
-    pub high: Option<f32>,
-    /// Compared to the rest.
-    pub scale: Option<f32>,
-    /// 0xAARRGGBB, not premultiplied.
-    pub color: Option<u32>,
-    /// What is behind it, in the same way.
-    pub background: Option<u32>,
-}
-
-/// What to leave out of a text that doesn't fit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Cut {
-    #[default]
-    Nothing,
-    Start,
-    Middle,
-    End,
-}
 
 /// How a text is laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -80,6 +28,10 @@ pub struct Lines {
 }
 
 impl Lines {
+    pub(crate) fn fit(&self) -> Fit {
+        Fit { wrap: self.wrap, anywhere: self.anywhere, cut: self.cut, most: self.most }
+    }
+
     /// How far from the left a line of a text is.
     pub(crate) fn left(&self, room: f32, text: f32, line: f32) -> f32 {
         ((room - text).max(0.0) * self.at.0).round() + ((text - line).max(0.0) * self.justify).round()
@@ -213,7 +165,7 @@ impl Ui {
         let n = self.node(id);
         let Kind::Label { text, spans, .. } = &n.kind else { return (0.0, 0.0) };
         let (text, spans, style) = (text.clone(), spans.clone(), n.style.clone());
-        let widths = self.fonts.get().widths(&text, &spans, &style);
+        let widths = self.fonts.widths(&text, &spans, &style.font());
         self.node_mut(id).widths = Some(widths);
         widths
     }
@@ -224,21 +176,21 @@ impl Ui {
         self.update_one(id);
         self.lay_out_lines(id, width);
         let Some((_, b)) = &self.node(id).lines else { return (0.0, 0.0, 0.0) };
-        let (w, h) = text::size(b);
-        (w, h, b.layout_runs().next().map_or(0.0, |r| r.line_y))
+        let (w, h) = b.size();
+        (w, h, b.lines().first().map_or(0.0, |l| l.base))
     }
 
     /// The width of this text in a widget's font.
     pub fn width_of(&mut self, id: Id, text: &str) -> f32 {
         let style = self.style(id);
-        text::size(&self.fonts.get().layout(text, &[], &style, None)).0
+        self.fonts.lay_out(text, &[], &style.font(), None, Fit::default()).size().0
     }
 
     /// The height of a line, and where letters stand in it.
     pub fn line_height(&mut self, id: Id) -> (f32, f32) {
         let style = self.style(id);
-        let b = self.fonts.get().layout("X", &[], &style, None);
-        (text::size(&b).1, b.layout_runs().next().map_or(0.0, |r| r.line_y))
+        let b = self.fonts.lay_out("X", &[], &style.font(), None, Fit::default());
+        (b.size().1, b.lines().first().map_or(0.0, |l| l.base))
     }
 
     /// The place in a label's text at this point in its content, in bytes.
@@ -248,12 +200,12 @@ impl Ui {
         let n = self.node(id);
         let (Kind::Label { text, lines, .. }, Some((_, b))) = (&n.kind, &n.lines) else { return 0 };
         // The text may not be at the corner of its room.
-        let (how, (wide, high)) = (lines.unwrap_or_default(), text::size(b));
+        let (how, (wide, high)) = (lines.unwrap_or_default(), b.size());
         let y = y - ((area.h - high) * how.at.1).round();
-        let run = b.layout_runs().find(|r| y < r.line_top + r.line_height).or(b.layout_runs().last());
-        let x = x - run.map_or(0.0, |r| how.left(area.w, wide, r.line_w));
-        let Some(c) = b.hit(x, y) else { return 0 };
-        (text.split_inclusive('\n').take(c.line).map(str::len).sum::<usize>() + c.index).min(text.len())
+        let line = b.lines().iter().find(|l| y < l.top + l.height).or(b.lines().last());
+        let x = x - line.map_or(0.0, |l| how.left(area.w, wide, l.width));
+        let Some((line, at)) = b.hit(x, y) else { return 0 };
+        (text.split_inclusive('\n').take(line).map(str::len).sum::<usize>() + at).min(text.len())
     }
 
     // Showing.
@@ -408,7 +360,7 @@ impl Ui {
     pub fn entry_width(&mut self, id: Id) -> f32 {
         self.update_one(id);
         self.lay_out_entry(id);
-        self.node(id).lines.as_ref().map_or(0.0, |l| text::size(&l.1).0)
+        self.node(id).lines.as_ref().map_or(0.0, |l| l.1.size().0)
     }
 
     /// Where the cursor of an entry is in the window.
@@ -418,7 +370,7 @@ impl Ui {
         let (area, Kind::Entry(f)) = (n.content(), &n.kind) else { return Rect::default() };
         let lines = &n.lines.as_ref().unwrap().1;
         let at = f.place(f.shown().1);
-        let x = lines.layout_runs().next().and_then(|r| r.cursor_position(&Cursor::new(0, at))).unwrap_or(0.0);
+        let x = lines.cursor(at);
         Rect { x: crate::input::text_left(area, lines) + x - f.scroll, w: 1.0, ..crate::input::line_in(area, lines) }
     }
 }
@@ -427,10 +379,10 @@ impl Ui {
 mod tests {
     use super::*;
     use crate::style::Origin;
-    use crate::Fonts;
+    use bwtext::{Fonts, Underline};
 
     fn ui() -> Ui {
-        Ui::new(Fonts::in_folder(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../testing/fonts").as_ref()).unwrap(), "x")
+        Ui::new(Fonts::in_folder(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../testing/fonts").as_ref()), "x")
     }
 
     fn at(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -549,10 +501,6 @@ mod tests {
         assert!(ui.text_widths(t).1 > all);
         // Not on the border of a character, and beyond the end.
         ui.set_text(t, "é");
-        // What goes along with letters comes out as it went in.
-        let more =
-            crate::text::Extra { behind: 0x80112233, rise: -2.5, line: Underline::Wave, overline: true, strike: false };
-        assert_eq!(crate::text::Extra::unpack(more.pack()), more);
         ui.set_spans(t, vec![Span { range: 1..400, underline: Underline::Single, ..Default::default() }]);
         ui.text_size(t, None);
         ui.set_text(t, "a long text that is cut");

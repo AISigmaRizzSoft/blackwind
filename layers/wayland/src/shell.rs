@@ -429,7 +429,7 @@ impl State {
     pub fn send_configure(&mut self, id: Id) {
         let (serial, focused) = (self.serial(), self.has_focus(id));
         let ((.., all_w, all_h), (.., free_w, free_h)) = (self.on(id).place(), self.on(id).work());
-        let bar = self.look.as_ref().map_or(0, |l| l.1);
+        let bar = self.look.1;
         let Some(w) = self.windows.get_mut(&id) else { return };
         let full = w.title_and_state().is_some_and(|t| t.1 & FULLSCREEN != 0);
         let bar = if w.bar.tell(serial, full) { bar } else { 0 };

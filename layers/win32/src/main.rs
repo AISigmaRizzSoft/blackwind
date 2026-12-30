@@ -26,7 +26,6 @@ use bwwm::monitors::Monitors;
 use knight::Fonts;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, Read, Result};
-use std::path::Path;
 use std::time::Instant;
 use view::View;
 use window::Window;
@@ -83,7 +82,7 @@ bw_abi::keep!(struct Session { secret, view, mode_by, clipboard });
 bw_abi::keep!(
     struct Layer {
         display, monitors, programs, sessions, last_id, windows, stacked, slots, input, transfers
-    } new { look: load_look().map_err(|e| e.to_string())?, lost: None }
+    } new { look: Look::new(Fonts::installed()), lost: None }
 );
 bw_abi::keep!(struct Whole { speaks, bus, call, listener, layer });
 
@@ -409,14 +408,6 @@ impl Layer {
     }
 }
 
-fn load_look() -> Result<Look> {
-    let fonts = match std::env::var_os("KNIGHT_FONTS") {
-        Some(folder) => Fonts::in_folder(Path::new(&folder)),
-        None => Fonts::installed(),
-    };
-    Ok(Look::new(fonts.ok_or_else(|| Error::other("no fonts found"))?))
-}
-
 fn begin() -> Result<(Bus, Listener, Layer)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [name] = &args[..] else { return Err(Error::other("usage: bw-win32 NAME")) };
@@ -433,7 +424,7 @@ fn begin() -> Result<(Bus, Listener, Layer)> {
     }
     let layer = Layer {
         display,
-        look: load_look()?,
+        look: Look::new(Fonts::installed()),
         monitors,
         programs: BTreeMap::new(),
         sessions: BTreeMap::new(),

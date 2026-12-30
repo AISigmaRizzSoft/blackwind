@@ -10,8 +10,8 @@ fn main() {
         println!("{name:<32} {:8.2} ms", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
     };
     let mut fonts = None;
-    time("find installed fonts", 1, &mut || fonts = Fonts::installed());
-    let mut ui = Ui::new(fonts.expect("no fonts"), "Speed");
+    time("find installed fonts", 1, &mut || fonts = Some(Fonts::installed()));
+    let mut ui = Ui::new(fonts.unwrap(), "Speed");
     let mut last = None;
     for i in 0..20 {
         let row = ui.row(8.0);

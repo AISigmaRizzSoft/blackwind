@@ -8,7 +8,7 @@
 //!
 //! ```no_run
 //! use knight::*;
-//! let mut ui = Ui::new(Fonts::installed().unwrap(), "Example");
+//! let mut ui = Ui::new(Fonts::installed(), "Example");
 //! let button = ui.button("Press me");
 //! ui.add(ui.root(), button);
 //! ui.layout(200.0, 100.0);
@@ -21,60 +21,8 @@
 #![recursion_limit = "512"]
 pub mod abi;
 mod types;
+pub use bwtext::Fonts;
 pub use types::*;
-
-use std::path::Path;
-
-/// Copies share the same fonts, so that a program's windows don't each load
-/// them.
-pub struct Fonts {
-    /// In the shared library
-    raw: *mut (),
-}
-
-impl Fonts {
-    /// All fonts installed on this system, or None if there are none. Slow, so
-    /// do it once per program.
-    pub fn installed() -> Option<Fonts> {
-        Fonts::some((abi::functions().fonts_installed)())
-    }
-
-    /// Only the fonts in a folder. The result looks the same everywhere.
-    pub fn in_folder(folder: &Path) -> Option<Fonts> {
-        // Names of folders don't have to be text.
-        let name = folder.as_os_str().as_encoded_bytes();
-        Fonts::some((abi::functions().fonts_in_folder)(name.into()))
-    }
-
-    /// Give them to another of our libraries.
-    #[doc(hidden)]
-    pub fn into_raw(self) -> *mut () {
-        std::mem::ManuallyDrop::new(self).raw
-    }
-
-    /// # Safety
-    /// The pointer has to come from [`Fonts::into_raw`], and be used once.
-    #[doc(hidden)]
-    pub unsafe fn from_raw(raw: *mut ()) -> Fonts {
-        Fonts { raw }
-    }
-
-    fn some(raw: *mut ()) -> Option<Fonts> {
-        (!raw.is_null()).then(|| Fonts { raw })
-    }
-}
-
-impl Clone for Fonts {
-    fn clone(&self) -> Fonts {
-        Fonts { raw: (abi::functions().fonts_share)(self.raw) }
-    }
-}
-
-impl Drop for Fonts {
-    fn drop(&mut self) {
-        (abi::functions().fonts_drop)(self.raw)
-    }
-}
 
 /// A window with its widgets
 pub struct Ui {
@@ -85,7 +33,7 @@ pub struct Ui {
 impl Ui {
     /// A window with a vertical box in it.
     pub fn new(fonts: Fonts, title: &str) -> Ui {
-        Ui { raw: (abi::functions().ui_new)(fonts.raw, title.into()) }
+        Ui { raw: (abi::functions().ui_new)(fonts.into_raw(), title.into()) }
     }
 
     /// For a program to use a window that another of our libraries has.

@@ -5,8 +5,7 @@ use bw_app::keyboard::Keyboard;
 use bw_app::{Key, Level, Settings, Shell};
 use bw_native::{Display, Event};
 use knight::{Action, Align, Event as Input, Fonts, Id, Image, Origin, Ui};
-use std::io::{Error, Result};
-use std::path::Path;
+use std::io::Result;
 
 const WIDTH: i32 = 380;
 /// It scrolls if the texts need more.
@@ -96,11 +95,7 @@ impl Popup {
         (mx, my, mw, mh): (i32, i32, i32, i32),
         marked: usize,
     ) -> Result<Popup> {
-        let fonts = match std::env::var_os("KNIGHT_FONTS") {
-            Some(folder) => Fonts::in_folder(Path::new(&folder)),
-            None => Fonts::installed(),
-        };
-        let fonts = fonts.ok_or_else(|| Error::other("no fonts found"))?;
+        let fonts = Fonts::installed();
         // As high as the texts, up to a point.
         let (mut ui, mut entries) = widgets(fonts.clone(), history, false);
         ui.layout(WIDTH as f32, HEIGHT as f32);

@@ -218,7 +218,7 @@ keep!(
         input, screen, monitors, coming, started, slots, leaving, device, presenting, damages = vec![],
         composed = vec![], pressed = vec![], used = Use::default(), keys = Keys::default(),
         hotkeys = Hotkeys::earlier()
-    } new { glyphs: Glyphs::load(), look: crate::load_look().map_err(|e| e.to_string())?, visible: Default::default(), lost: None }
+    } new { glyphs: Glyphs::load(), look: Look::new(knight::Fonts::installed()), visible: Default::default(), lost: None }
 );
 
 /// The parser makes room for as many things as a request says it has, before it

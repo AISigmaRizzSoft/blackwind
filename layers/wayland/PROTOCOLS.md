@@ -25,7 +25,7 @@ implemented. Source links point to the implementation in this directory.
 | `wp_single_pixel_buffer_manager_v1` | 1 | Supported | Buffers of one color, with 8 bits for each channel. |
 | `wp_fractional_scale_manager_v1` | 1 | Supported | Always says 1, the scale of all BlackWind monitors so far. |
 | `zxdg_output_manager_v1` | 3 | Supported | Place, size and name of monitors. The same as in `wl_output`, as the scale is 1. |
-| `zxdg_decoration_manager_v1` | 2 | Supported | Our title bars for apps that want them. Only with fonts installed. See [`src/decoration.rs`](src/decoration.rs). |
+| `zxdg_decoration_manager_v1` | 2 | Supported | Our title bars for apps that want them. See [`src/decoration.rs`](src/decoration.rs). |
 | `xdg_activation_v1` | 1 | Partial | An app in use lets another Wayland app come to the front. See [`src/activation.rs`](src/activation.rs). |
 | `wp_presentation` | 2 | Partial | When pictures were seen, but not how often the monitor shows new ones. See [`src/presentation.rs`](src/presentation.rs). |
 | `zwp_idle_inhibit_manager_v1` | 1 | Supported | Apps keep the screen from locking while their window can be seen. See [`src/awake.rs`](src/awake.rs). |

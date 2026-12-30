@@ -15,7 +15,6 @@ use engine::{Cut, Drawing, Fonts, Lines, Span, Ui, Underline};
 use knight_wayland::{Place, Windows};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
-use std::path::Path;
 use std::sync::OnceLock;
 use std::thread::ThreadId;
 
@@ -110,11 +109,9 @@ fn window<T>(number: c_int, f: impl FnOnce(&mut Windows) -> T) -> Checked<T> {
 }
 
 fn open(app: &str) -> Checked<Library> {
-    let fonts = match std::env::var_os("KNIGHT_FONTS") {
-        Some(folder) => Fonts::in_folder(Path::new(&folder)),
-        None => Fonts::installed(),
-    };
-    let mut ui = Ui::new(fonts.ok_or_else(|| Refused(SYSTEM, "there are no fonts".into()))?, app);
+    // Otherwise the whole program would end.
+    engine::ready().map_err(|e| Refused(SYSTEM, e))?;
+    let mut ui = Ui::new(Fonts::installed(), app);
     // As other toolkits have it.
     ui.use_font_lines();
     let settings = Settings::load();
