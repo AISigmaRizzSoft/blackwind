@@ -18,7 +18,7 @@ steps:
   - release: left
   - expect-screen: larger
   # The pen, on the left.
-  - move: [110, 260]
+  - move: [122, 191]
   - click: left
   - move: [250, 180]
   - press: left

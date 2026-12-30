@@ -629,6 +629,15 @@ impl Desktop {
         self.windows.iter().filter(there).map(|w| (w, self.focus == Some(w.key)))
     }
 
+    /// Where those are that somebody may want a picture of, front to back: windows of apps with their menus, and panels.
+    pub fn pictured(&self) -> Vec<Rect> {
+        let is_one = |w: &&Window| {
+            let is_ours = w.record.shell.is_none_or(|s| s.level == Level::Panel);
+            is_ours && !w.record.passive && !self.is_away(w)
+        };
+        self.windows.iter().rev().filter(is_one).map(|w| w.rect).collect()
+    }
+
     // The lock.
 
     pub fn is_locked(&self) -> bool {

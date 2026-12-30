@@ -1,0 +1,28 @@
+# For testing/scenarios/screenshot-tools.yaml.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["900x600"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  screenshot:
+    run: bw-screenshot
+    after: [compositor]
+    grants: [layer, screenshot]
+    env: {KNIGHT_FONTS: testing/fonts}
+  one:
+    run: bw-test-window
+    args: [One, 2f2748]
+    after: [shell]
+    grants: [layer]
+  two:
+    run: bw-test-window
+    args: [Two, 27483a]
+    after: [one]
+    grants: [layer]

@@ -449,13 +449,25 @@ was copied over.
 
 ## Screenshots
 
-![Choosing a part of the screen](testing/scenarios/screenshot-larger.png)
+![Writing and drawing on a screenshot](testing/scenarios/screenshot-tools-writing.png)
 
-Press Print Screen. Every monitor stands still and darkens: drag over an area, which may reach from one to the next, adjust it by its handles,
-then **Copy** it or **Save** it. Esc cancels. With **Draw**, on the left, you draw on the screen in your accent color, of which the chosen area is kept: the
-scroll wheel makes the line thicker or thinner, and Ctrl+Z takes the last one back. It doesn't ask for permission, because it is part of BlackWind: the session
-grants it `screenshot`, which lets a program take pictures and cover the screen, and nothing more. Shapes, text, hiding
-parts of the picture and choosing a window aren't there yet.
+Press Print Screen. Every monitor stands still and darkens. Click a window to choose it, or the desktop for the whole monitor, or drag over an
+area, which may reach from one monitor to the next. Adjust it by its handles, then copy or save it with the buttons below. Esc cancels.
+
+The buttons on the left are for changing the picture, also outside of the chosen area:
+
+| Tool | What it does | Scroll wheel |
+|---|---|---|
+| Move | Moves the area and its edges | |
+| Draw | Draws freely | How thick |
+| Text | Click where to write. Enter begins another line, and Esc or a click elsewhere ends the text | How large |
+| Shape | Drag from one corner or end to the other. Another click on the button changes from rectangle to ellipse, arrow and line | How thick |
+| Pixelate | Drag over what nobody should see. For a password, use large squares or draw over it: small ones can sometimes be guessed | How large the squares are |
+
+All of it is in your accent color. Ctrl+Z takes the last thing back.
+
+The tool doesn't ask for permission, because it is part of BlackWind: the session grants it `screenshot`, which lets a program take pictures,
+know where windows are, and cover the screen, and nothing more. A window is chosen as it is on the screen, with what covers it.
 
 ### Apps that take screenshots
 

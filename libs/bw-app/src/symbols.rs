@@ -20,13 +20,22 @@ pub enum Symbol {
     Lock,
     Restart,
     Leave,
+    Move,
+    Text,
+    Rectangle,
+    Ellipse,
+    Arrow,
+    Line,
+    Pixels,
+    Save,
 }
 
 impl Symbol {
     #[rustfmt::skip]
-    pub const ALL: [Symbol; 15] = {
+    pub const ALL: [Symbol; 23] = {
         use Symbol::*;
-        [Speaker, SpeakerOff, Microphone, MicrophoneOff, More, Sliders, Tiles, Moon, Camera, Clipboard, Gear, Pencil, Lock, Restart, Leave]
+        [Speaker, SpeakerOff, Microphone, MicrophoneOff, More, Sliders, Tiles, Moon, Camera, Clipboard, Gear, Pencil, Lock, Restart, Leave,
+         Move, Text, Rectangle, Ellipse, Arrow, Line, Pixels, Save]
     };
 
     /// In white, and larger than it is shown.

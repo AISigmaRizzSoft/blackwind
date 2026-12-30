@@ -5,26 +5,37 @@
 //!
 //! It is always there, but has windows only while it is used. The compositor says when the user wants a picture, which
 //! needs the `screenshot` grant. The screen stands still then, on every monitor, and the user chooses a part
-//! to save or copy, which can go from one monitor to the next. Saving asks `bw-files` where to.
+//! to save or copy, which can go from one monitor to the next, or a window. Saving asks `bw-files` where to.
 mod label;
+mod marks;
 mod view;
 
 use bw_app::keyboard::Keyboard;
 use bw_app::settings::ACCENTS;
+use bw_app::symbols::Symbol;
 use bw_app::{map, Key, Settings, Value};
 use bw_native::monitors::Monitors;
 use bw_native::{Display, Event, Kind, Level, Outgoing, Shape, Shell};
 use bwbus::{Bus, Call};
 use bwos::{Access, SharedMemory};
-use label::Labels;
+use label::{Labels, BUTTON};
+use marks::{Kind as Figure, Mark, Text};
 use std::collections::BTreeMap;
 use std::io::{Error, Result};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use view::{Hold, Picture, Rect};
 
-/// How thick the pen can be.
+/// How thick lines can be, how large letters, and how wide the squares that hide something.
 const WIDTHS: std::ops::RangeInclusive<u32> = 1..=96;
+const LETTERS: std::ops::RangeInclusive<u32> = 10..=96;
+const SQUARES: std::ops::RangeInclusive<u32> = 4..=96;
+/// A pointer that moves less than this while a button is down is a click.
+const STILL: i32 = 5;
+/// When a key that is held types again, and how often.
+const REPEAT_DELAY: Duration = Duration::from_millis(500);
+const REPEAT_EVERY: Duration = Duration::from_millis(33);
 const LEFT_BUTTON: u32 = 1;
 const PNG: &str = "image/png";
 
@@ -38,20 +49,19 @@ struct Monitor {
     version: u32,
 }
 
-/// What the pen drew in one go.
-struct Line {
-    width: u32,
-    color: u32,
-    points: Vec<(i32, i32)>,
-}
-
 /// What the user is working on. Positions are on the screen.
 struct Shot {
     /// The screen as it was.
     clean: Picture,
-    /// The same with what was drawn on it.
+    /// The same with what was put on it.
     whole: Picture,
-    lines: Vec<Line>,
+    marks: Vec<Mark>,
+    /// The same without the last one, while that still changes.
+    before: Option<Picture>,
+    /// Where windows are, front to back.
+    windows: Vec<Rect>,
+    /// Where the pointer was.
+    pointer: (i32, i32),
     monitors: Vec<Monitor>,
     /// The one that had the pointer.
     first: usize,
@@ -59,14 +69,44 @@ struct Shot {
 }
 
 impl Shot {
+    /// Begin something new. With `changes`, it can be another one until [`Shot::finish`].
+    fn put(&mut self, mark: Mark, changes: bool) {
+        self.before = changes.then(|| self.whole.clone());
+        mark.put_on(&mut self.whole);
+        self.shade(mark.bounds());
+        self.marks.push(mark);
+    }
+
+    /// Do something to the last one.
+    fn change(&mut self, how: impl FnOnce(&mut Mark)) {
+        let (Some(mark), Some(before)) = (self.marks.last_mut(), &self.before) else { return };
+        let old = mark.bounds();
+        self.whole.show(before, old, (0, 0));
+        how(mark);
+        mark.put_on(&mut self.whole);
+        let all = old.with(mark.bounds());
+        self.shade(all);
+    }
+
+    fn finish(&mut self) {
+        self.before = None;
+    }
+
     /// The pen went here, from where it was.
     fn draw_to(&mut self, to: (i32, i32)) {
-        let Some(line) = self.lines.last_mut() else { return };
-        let from = *line.points.last().expect("it began somewhere");
-        line.points.push(to);
-        self.whole.line(from, to, line.width, line.color);
-        let around = Rect::between(from, to).grown(line.width as i32 / 2 + 2);
+        let Some(Mark::Pen { width, color, points }) = self.marks.last_mut() else { return };
+        let from = *points.last().expect("it began somewhere");
+        points.push(to);
+        self.whole.line(from, to, *width, *color);
+        let around = Rect::between(from, to).grown(*width as i32 / 2 + 2);
         self.shade(around);
+    }
+
+    /// The window here, or the monitor if there is none, and whether it is a window.
+    fn target(&self, at: (i32, i32)) -> Option<(Rect, bool)> {
+        let window =
+            self.windows.iter().find(|w| w.has(at)).and_then(|w| self.whole.whole().overlap(*w)).map(|w| (w, true));
+        window.or_else(|| self.monitors.iter().map(|m| m.area).find(|a| a.has(at)).map(|a| (a, false)))
     }
 
     /// What is on the darker monitors, again for this part of the screen.
@@ -81,15 +121,12 @@ impl Shot {
     }
 
     fn undo(&mut self) {
-        if self.lines.pop().is_none() {
+        self.before = None;
+        if self.marks.pop().is_none() {
             return;
         }
         self.whole = self.clean.clone();
-        for line in &self.lines {
-            for pair in line.points.windows(2) {
-                self.whole.line(pair[0], pair[1], line.width, line.color);
-            }
-        }
+        self.marks.iter().for_each(|m| m.put_on(&mut self.whole));
         self.shade(self.whole.whole());
     }
 }
@@ -103,8 +140,18 @@ struct Window {
     drawn: Option<Shows>,
 }
 
-/// The part that is on a window, the version of the pixels, and the buttons that are on it.
-type Shows = (Option<Rect>, u32, Vec<(Button, Rect)>);
+/// What is on a window.
+#[derive(PartialEq)]
+struct Shows {
+    /// The part, whether it is as bright as before, and whether it can be taken by its handles
+    part: Option<(Rect, bool, bool)>,
+    /// Of the pixels
+    version: u32,
+    buttons: Vec<(Symbol, u32, Rect)>,
+    /// The name of a button
+    name: Option<(&'static str, Rect)>,
+    cursor: Option<Rect>,
+}
 
 struct Open {
     shot: Shot,
@@ -114,13 +161,52 @@ struct Open {
     /// The button that went down, until it goes up.
     pressed: Option<Button>,
     pointer: (i32, i32),
-    /// [`Button::Move`] or [`Button::Draw`].
+    /// Not [`Button::Save`] or [`Button::Copy`].
     tool: Button,
+    /// The pointer moved since the last mark was drawn. Once for each picture is enough.
+    lags: bool,
+    /// The last mark is a text that the user is writing.
+    writes: bool,
+    /// The key that types again and when, if it is still down.
+    held: Option<(u32, Instant)>,
 }
 
 impl Open {
     fn changed(&mut self) {
         self.windows.iter_mut().for_each(|w| w.stale = true);
+    }
+
+    /// Draw the last mark up to where the pointer is.
+    fn catch_up(&mut self) {
+        if !std::mem::take(&mut self.lags) {
+            return;
+        }
+        let here = self.pointer;
+        self.shot.change(|m| {
+            if let Mark::Shape { to, .. } | Mark::Pixels { to, .. } = m {
+                *to = here;
+            }
+        });
+        self.changed();
+    }
+
+    /// What a click would choose, if that would choose something.
+    fn target(&self) -> Option<(Rect, bool)> {
+        let is_free = self.shot.part.is_none() && self.hold.is_none();
+        is_free.then(|| self.shot.target(self.pointer)).flatten()
+    }
+
+    fn stop_writing(&mut self) {
+        self.held = None;
+        if !std::mem::take(&mut self.writes) {
+            return;
+        }
+        let is_empty = matches!(self.shot.marks.last(), Some(Mark::Text(t)) if t.is_empty());
+        if is_empty {
+            self.shot.undo();
+        }
+        self.shot.finish();
+        self.changed();
     }
 
     /// Where on the screen this is, if the window is ours.
@@ -135,26 +221,52 @@ impl Open {
 enum Button {
     Move,
     Draw,
+    Text,
+    Shape,
+    Pixelate,
     Save,
     Copy,
 }
 
+/// From top to bottom.
+const TOOLS: [Button; 5] = [Button::Move, Button::Draw, Button::Text, Button::Shape, Button::Pixelate];
+
 impl Button {
-    fn name(self) -> &'static str {
+    /// With what the shape tool draws.
+    fn look(self, figure: Figure) -> (Symbol, &'static str) {
         match self {
-            Button::Move => "Move",
-            Button::Draw => "Draw",
-            Button::Save => "Save",
-            Button::Copy => "Copy",
+            Button::Move => (Symbol::Move, "Move"),
+            Button::Draw => (Symbol::Pencil, "Draw"),
+            Button::Text => (Symbol::Text, "Text"),
+            Button::Shape => match figure {
+                Figure::Rectangle => (Symbol::Rectangle, "Rectangle"),
+                Figure::Ellipse => (Symbol::Ellipse, "Ellipse"),
+                Figure::Arrow => (Symbol::Arrow, "Arrow"),
+                Figure::Line => (Symbol::Line, "Line"),
+            },
+            Button::Pixelate => (Symbol::Pixels, "Pixelate"),
+            Button::Save => (Symbol::Save, "Save"),
+            Button::Copy => (Symbol::Clipboard, "Copy"),
         }
     }
 }
 
-/// What the pointer looks like: a shape, or a ring of this width.
+/// What the pointer looks like: a shape, or something with this size.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pointer {
     Shape(Shape),
     Ring(u32),
+    Bar(u32),
+    Square(u32),
+}
+
+/// What the tools do, which the wheel and further clicks on them change.
+struct Sizes {
+    /// Of lines
+    width: u32,
+    letters: u32,
+    squares: u32,
+    figure: Figure,
 }
 
 struct Tool {
@@ -166,8 +278,9 @@ struct Tool {
     open: Option<Open>,
     shape: Pointer,
     keyboard: Keyboard,
-    /// How thick the pen is.
-    width: u32,
+    sizes: Sizes,
+    /// Which locks are on, for typing.
+    locks: u32,
     /// Turns of the wheel that didn't make a notch yet.
     turned: i32,
     /// Those that the user is choosing a file for.
@@ -221,7 +334,13 @@ impl Tool {
         }
         memory.copy_out(0, &mut whole.pixels);
         whole.pixels.iter_mut().for_each(|p| *p |= 0xff00_0000);
-        let first = self.monitors.at(number("x"), number("y"));
+        let pointer = (number("x"), number("y"));
+        let first = self.monitors.at(pointer.0, pointer.1);
+        let place = |w: &Value| {
+            let number = |key: &str| i32::try_from(w.get(key).and_then(Value::int)?).ok();
+            Some(Rect { x: number("x")?, y: number("y")?, w: number("width")?, h: number("height")? })
+        };
+        let windows = about.get("windows").and_then(Value::list).unwrap_or_default().iter().filter_map(place).collect();
         let areas = self.monitors.all().iter().map(|m| {
             let (x, y, w, h) = m.place();
             Rect { x, y, w, h }
@@ -235,7 +354,7 @@ impl Tool {
         }
         let first = first.min(monitors.len() - 1);
         let clean = whole.clone();
-        Ok(Shot { clean, whole, lines: vec![], monitors, first, part: None })
+        Ok(Shot { clean, whole, marks: vec![], before: None, windows, pointer, monitors, first, part: None })
     }
 
     fn open(&mut self, shot: Shot) -> Result<()> {
@@ -248,12 +367,16 @@ impl Tool {
             self.display.place(id, Shell { level: Level::Overlay, x, y, keyboard, hides: 0, held: false })?;
             windows.push(Window { id, stale: true, drawn: None });
         }
-        self.open = Some(Open { shot, windows, hold: None, pressed: None, pointer: (0, 0), tool: Button::Move });
+        let pointer = shot.pointer;
+        let (hold, pressed, held, tool) = (None, None, None, Button::Move);
+        self.open = Some(Open { shot, windows, hold, pressed, pointer, tool, lags: false, writes: false, held });
         Ok(())
     }
 
     fn close(&mut self) -> Result<Option<Shot>> {
-        let Some(open) = self.open.take() else { return Ok(None) };
+        let Some(mut open) = self.open.take() else { return Ok(None) };
+        open.stop_writing();
+        open.shot.pointer = open.pointer;
         for w in &open.windows {
             self.display.destroy(w.id)?;
         }
@@ -262,13 +385,8 @@ impl Tool {
         Ok(Some(open.shot))
     }
 
-    fn size(&mut self, button: Button) -> (i32, i32) {
-        let picture = self.labels.button(button.name(), self.accent);
-        (picture.w, picture.h)
-    }
-
     /// Where the buttons are: Save and Copy below the part, the tools left of it. Inside of it if there is no room.
-    fn buttons(&mut self, shot: &Shot) -> Vec<(Button, Rect)> {
+    fn buttons(shot: &Shot) -> Vec<(Button, Rect)> {
         const GAP: i32 = 10;
         let Some(p) = shot.part else { return vec![] };
         // The monitor that has this point of the part.
@@ -279,45 +397,79 @@ impl Tool {
             area.unwrap_or(&monitors[shot.first]).area
         };
 
-        let (save, copy) = (self.size(Button::Save), self.size(Button::Copy));
-        let (width, height) = (save.0 + GAP + copy.0, save.1.max(copy.1));
+        // As many as that in a row.
+        let long = |n: usize| n as i32 * (BUTTON + GAP) - GAP;
         let area = on((p.x + p.w / 2, p.bottom() - 1));
-        let x = (p.x + (p.w - width) / 2).clamp(area.x, (area.right() - width).max(area.x));
+        let x = (p.x + (p.w - long(2)) / 2).clamp(area.x, (area.right() - long(2)).max(area.x));
         let below = p.bottom() + GAP;
-        let y = if below + height <= area.bottom() { below } else { (p.bottom() - GAP - height).max(area.y) };
-        let mut buttons = vec![
-            (Button::Save, Rect { x, y, w: save.0, h: save.1 }),
-            (Button::Copy, Rect { x: x + save.0 + GAP, y, w: copy.0, h: copy.1 }),
-        ];
+        let y = if below + BUTTON <= area.bottom() { below } else { (p.bottom() - GAP - BUTTON).max(area.y) };
+        let at = |x, y| Rect { x, y, w: BUTTON, h: BUTTON };
+        let mut buttons = vec![(Button::Save, at(x, y)), (Button::Copy, at(x + BUTTON + GAP, y))];
 
-        let tools = [Button::Move, Button::Draw].map(|b| (b, self.size(b)));
-        let width = tools.iter().map(|(_, s)| s.0).max().unwrap_or(0);
-        let height = tools.iter().map(|(_, s)| s.1).sum::<i32>() + GAP;
+        let high = long(TOOLS.len());
         let area = on((p.x, p.y + p.h / 2));
-        let left = p.x - GAP - width;
+        let left = p.x - GAP - BUTTON;
         let x = if left >= area.x { left } else { p.x + GAP };
-        let mut y = (p.y + (p.h - height) / 2).clamp(area.y, (area.bottom() - height).max(area.y));
-        for (tool, (_, h)) in tools {
-            buttons.push((tool, Rect { x, y, w: width, h }));
-            y += h + GAP;
+        let y = (p.y + (p.h - high) / 2).clamp(area.y, (area.bottom() - high).max(area.y));
+        buttons.extend(TOOLS.iter().enumerate().map(|(i, tool)| (*tool, at(x, y + i as i32 * (BUTTON + GAP)))));
+        // In a corner of the screen, both can be in the same place.
+        let (tools, others) = (Rect { h: high, ..at(x, y) }, buttons[0].1.with(buttons[1].1));
+        if let Some(both) = tools.overlap(others) {
+            let by = both.w + GAP;
+            buttons[..2].iter_mut().for_each(|(_, r)| r.x += by);
         }
         buttons
     }
 
+    /// The name of the button under the pointer, and where to show it: away from the part if there is room.
+    fn name(&mut self, open: &Open, buttons: &[(Button, Rect)]) -> Option<(&'static str, Rect)> {
+        const GAP: i32 = 8;
+        let (button, r) = buttons.iter().find(|(_, r)| r.has(open.pointer))?;
+        let area = open.shot.monitors.iter().map(|m| m.area).find(|a| a.has(open.pointer))?;
+        let name = button.look(self.sizes.figure).1;
+        let (w, h) = { (self.labels.name(name).w, self.labels.name(name).h) };
+        let (x, y) = if TOOLS.contains(button) {
+            let left = r.x - GAP - w;
+            (if left >= area.x { left } else { r.right() + GAP }, r.y + (r.h - h) / 2)
+        } else {
+            let below = r.bottom() + GAP;
+            (r.x + (r.w - w) / 2, if below + h <= area.bottom() { below } else { r.y - GAP - h })
+        };
+        Some((name, Rect { x: x.clamp(area.x, (area.right() - w).max(area.x)), y, w, h }))
+    }
+
     fn draw(&mut self) -> Result<()> {
         let Some(mut open) = self.open.take() else { return Ok(()) };
+        open.catch_up();
         // They would be in the way while the part changes.
-        let buttons = if open.hold.is_none() { self.buttons(&open.shot) } else { vec![] };
+        let buttons = if open.hold.is_none() { Self::buttons(&open.shot) } else { vec![] };
+        let name = self.name(&open, &buttons);
+        // Without a part, the one that a click would choose. Only the move tool takes hold of it.
+        let part = open.shot.part.map(|p| (p, true, open.tool == Button::Move));
+        let part = part.or(open.target().map(|(t, is_window)| (t, is_window, false)));
+        let cursor = match open.shot.marks.last() {
+            Some(Mark::Text(t)) if open.writes => Some(t.cursor()),
+            _ => None,
+        };
         for (i, (w, m)) in open.windows.iter_mut().zip(&open.shot.monitors).enumerate() {
             if !w.stale {
                 continue;
             }
-            let part = open.shot.part.map(|p| p.from((m.area.x, m.area.y)));
-            let here: Vec<_> = buttons.iter().copied().filter(|(_, at)| m.area.overlap(*at).is_some()).collect();
-            // With room for the handles.
-            let around = Rect { x: -8, y: -8, w: m.area.w + 16, h: m.area.h + 16 };
-            let part = part.filter(|p| around.overlap(*p).is_some());
-            let shows: Shows = (part, m.version, here);
+            let corner = (m.area.x, m.area.y);
+            let buttons = buttons.iter().filter(|(_, at)| m.area.overlap(*at).is_some()).map(|(button, at)| {
+                let color = if *button == open.tool { selected(self.accent) } else { self.accent };
+                (button.look(self.sizes.figure).0, color, at.from(corner))
+            });
+            let shows = Shows {
+                // With room for the handles.
+                part: part
+                    .filter(|(p, ..)| m.area.grown(8).overlap(*p).is_some())
+                    .map(|(p, b, h)| (p.from(corner), b, h)),
+                version: m.version,
+                buttons: buttons.collect(),
+                name: name.filter(|(_, at)| m.area.overlap(*at).is_some()).map(|(n, at)| (n, at.from(corner))),
+                cursor: cursor.map(|c| c.from(corner)),
+            };
             let hint = open.shot.part.is_none() && i == open.shot.first;
             // Drawing a whole monitor again for nothing would slow down the others.
             if w.drawn.as_ref() == Some(&shows) {
@@ -325,17 +477,23 @@ impl Tool {
                 continue;
             }
             let mut frame = m.dark.clone();
-            if let Some(part) = shows.0 {
-                frame.show(&open.shot.whole, part, (m.area.x, m.area.y));
-                // Only the move tool takes hold of it.
-                frame.frame(part, self.accent, open.tool == Button::Move);
+            if let Some((part, is_bright, handles)) = shows.part {
+                if is_bright {
+                    frame.show(&open.shot.whole, part, corner);
+                }
+                frame.frame(part, self.accent, handles);
             }
-            for (button, at) in &shows.2 {
-                let color = if *button == open.tool { selected(self.accent) } else { self.accent };
-                frame.put(self.labels.button(button.name(), color), (at.x - m.area.x, at.y - m.area.y));
+            if let Some(cursor) = shows.cursor {
+                frame.fill(cursor, self.accent);
+            }
+            for (symbol, color, at) in &shows.buttons {
+                frame.put(self.labels.button(*symbol, *color), (at.x, at.y));
+            }
+            if let Some((name, at)) = shows.name {
+                frame.put(self.labels.name(name), (at.x, at.y));
             }
             if hint {
-                let hint = self.labels.hint("Select an area\nEsc to cancel\nTODO: window selector");
+                let hint = self.labels.hint("Click a window, or drag over an area\nEsc to cancel");
                 frame.put(hint, ((frame.w - hint.w) / 2, (frame.h - hint.h) / 2));
             }
             w.stale = !self.display.draw(w.id, &frame.pixels)?;
@@ -351,34 +509,39 @@ impl Tool {
     /// What a button that goes down here takes hold of, if not of a button on the screen.
     fn hold_at(open: &Open) -> Hold {
         match open.tool {
-            // The pen draws anywhere.
-            Button::Draw => Hold::Draw,
-            _ => Hold::at(open.shot.part, open.pointer),
+            Button::Move => Hold::at(open.shot.part, open.pointer),
+            // The others work anywhere.
+            _ => Hold::Draw,
         }
     }
 
     /// Make the pointer look like what a press would do.
     fn show_pointer(&mut self) -> Result<()> {
         let Some(open) = self.open.take() else { return Ok(()) };
-        let buttons = self.buttons(&open.shot);
+        let buttons = Self::buttons(&open.shot);
         let hold = open.hold.or_else(|| {
             let on_button = buttons.iter().any(|(_, r)| r.has(open.pointer));
             (!on_button).then(|| Self::hold_at(&open))
         });
+        let tool = open.tool;
         self.open = Some(open);
         let pointer = match hold {
-            Some(Hold::Draw) => Pointer::Ring(self.width),
+            Some(Hold::Draw) => match tool {
+                Button::Text => Pointer::Bar(self.sizes.letters),
+                Button::Pixelate => Pointer::Square(self.sizes.squares),
+                _ => Pointer::Ring(self.sizes.width),
+            },
             Some(hold) => Pointer::Shape(hold.shape()),
             None => Pointer::Shape(Shape::Arrow),
         };
         if std::mem::replace(&mut self.shape, pointer) != pointer {
-            match pointer {
-                Pointer::Shape(shape) => self.display.pointer(shape)?,
-                Pointer::Ring(width) => {
-                    let (ring, hot) = Picture::ring(width, self.accent);
-                    self.display.pointer_image(&ring.pixels, (ring.w as u32, ring.h as u32), hot)?;
-                }
-            }
+            let (picture, middle) = match pointer {
+                Pointer::Shape(shape) => return self.display.pointer(shape),
+                Pointer::Ring(width) => Picture::ring(width, self.accent),
+                Pointer::Bar(height) => Picture::bar(height, self.accent),
+                Pointer::Square(side) => Picture::square(side, self.accent),
+            };
+            self.display.pointer_image(&picture.pixels, (picture.w as u32, picture.h as u32), middle)?;
         }
         Ok(())
     }
@@ -388,8 +551,12 @@ impl Tool {
         let Some(open) = &mut self.open else { return Ok(()) };
         match &mut open.hold {
             Some(Hold::Draw) => {
-                open.shot.draw_to(open.pointer);
-                open.changed();
+                if open.tool == Button::Draw {
+                    open.shot.draw_to(open.pointer);
+                    open.changed();
+                } else {
+                    open.lags = true;
+                }
             }
             Some(hold) => {
                 let size = (open.shot.whole.w, open.shot.whole.h);
@@ -399,26 +566,39 @@ impl Tool {
                     open.changed();
                 }
             }
-            None => {}
+            // It can be on another button or window now. Drawing finds out.
+            None => open.changed(),
         }
         self.show_pointer()
     }
 
     fn press(&mut self, pressed: bool) -> Result<()> {
         let Some(mut open) = self.open.take() else { return Ok(()) };
-        let buttons = self.buttons(&open.shot);
+        let buttons = Self::buttons(&open.shot);
         let on = buttons.iter().find(|(_, r)| r.has(open.pointer)).map(|(b, _)| *b);
         if pressed {
             open.pressed = on;
-            if on.is_none() {
+            if open.writes && on.is_none_or(|b| b != Button::Text) {
+                open.stop_writing();
+            } else if on.is_none() && open.tool == Button::Text {
+                let text = Text::new(&self.labels.fonts, self.sizes.letters, self.accent, open.pointer);
+                open.shot.put(Mark::Text(text), true);
+                open.writes = true;
+                open.changed();
+            } else if on.is_none() {
                 let hold = Self::hold_at(&open);
                 match hold {
                     Hold::New(..) => open.shot.part = None,
                     Hold::Draw => {
-                        let line = Line { width: self.width, color: self.accent, points: vec![open.pointer] };
-                        open.shot.lines.push(line);
-                        // A press alone makes a dot.
-                        open.shot.draw_to(open.pointer);
+                        let (from, to) = (open.pointer, open.pointer);
+                        let (width, color) = (self.sizes.width, self.accent);
+                        let mark = match open.tool {
+                            Button::Shape => Mark::Shape { kind: self.sizes.figure, width, color, from, to },
+                            Button::Pixelate => Mark::Pixels { side: self.sizes.squares, from, to },
+                            // A press alone makes a dot.
+                            _ => Mark::Pen { width, color, points: vec![from, to] },
+                        };
+                        open.shot.put(mark, open.tool != Button::Draw);
                     }
                     _ => {}
                 }
@@ -429,14 +609,30 @@ impl Tool {
             return Ok(());
         }
         let clicked = open.pressed.take().filter(|b| on == Some(*b));
-        if open.hold.take().is_some() {
-            open.changed();
+        open.catch_up();
+        match open.hold.take() {
+            Some(Hold::New(..)) if open.shot.part.is_none_or(|p| p.w <= STILL && p.h <= STILL) => {
+                open.shot.part = open.shot.target(open.pointer).map(|(r, _)| r);
+                open.changed();
+            }
+            // A click makes no shape.
+            Some(Hold::Draw) if matches!(open.shot.marks.last(), Some(Mark::Shape { from, to, .. } | Mark::Pixels { from, to, .. }) if from == to) =>
+            {
+                open.shot.undo();
+                open.changed();
+            }
+            Some(_) => {
+                open.shot.finish();
+                open.changed();
+            }
+            None => {}
         }
-        // A click that didn't drag chooses nothing.
-        open.shot.part = open.shot.part.filter(|p| p.w > 1 && p.h > 1);
-        if let Some(tool @ (Button::Move | Button::Draw)) = clicked {
+        if let Some(tool) = clicked.filter(|b| TOOLS.contains(b)) {
+            if tool == Button::Shape && open.tool == tool {
+                self.sizes.figure = self.sizes.figure.next();
+            }
             open.tool = tool;
-            open.windows.iter_mut().for_each(|w| (w.stale, w.drawn) = (true, None));
+            open.changed();
         }
         self.open = Some(open);
         match clicked {
@@ -446,27 +642,91 @@ impl Tool {
         }
     }
 
-    /// The wheel turned: the pen gets thicker or thinner.
+    /// The wheel turned: what the tool makes gets larger or smaller.
     fn turn(&mut self, by: i32) -> Result<()> {
-        if self.open.as_ref().is_none_or(|o| o.tool != Button::Draw) {
-            return Ok(());
-        }
+        let Some(open) = &mut self.open else { return Ok(()) };
+        let (size, range) = match open.tool {
+            Button::Draw | Button::Shape => (&mut self.sizes.width, WIDTHS),
+            Button::Text => (&mut self.sizes.letters, LETTERS),
+            Button::Pixelate => (&mut self.sizes.squares, SQUARES),
+            _ => return Ok(()),
+        };
         self.turned += by;
         // 120 is one notch, and up is negative.
         let notches = self.turned / 120;
         self.turned -= notches * 120;
         for _ in 0..notches.unsigned_abs() {
-            // Larger steps for thicker ones.
-            let step = (self.width / 6).max(1);
-            let width = if notches < 0 { self.width + step } else { self.width.saturating_sub(step) };
-            self.width = width.clamp(*WIDTHS.start(), *WIDTHS.end());
+            // Larger steps for larger ones.
+            let step = (*size / 6).max(1);
+            let new = if notches < 0 { *size + step } else { size.saturating_sub(step) };
+            *size = new.clamp(*range.start(), *range.end());
+        }
+        let new = *size;
+        // Also what is being made just now.
+        if notches != 0 && open.shot.before.is_some() {
+            open.shot.change(|m| match m {
+                Mark::Shape { width, .. } => *width = new,
+                Mark::Pixels { side, .. } => *side = new,
+                Mark::Text(t) => t.resize(new),
+                Mark::Pen { .. } => {}
+            });
+            open.changed();
         }
         self.show_pointer()
+    }
+
+    /// A key for the text that is being written. False if it isn't for that.
+    fn write(&mut self, code: u32) -> bool {
+        let Some(open) = self.open.as_mut().filter(|o| o.writes) else { return false };
+        let stroke = self.keyboard.stroke(code);
+        let more = match stroke.key {
+            Some(Key::Escape) => {
+                open.stop_writing();
+                return true;
+            }
+            Some(Key::Letter(_)) => return false,
+            Some(Key::Backspace) => None,
+            Some(Key::Enter) => Some("\n".to_string()),
+            _ if stroke.text.is_empty() => return true,
+            _ => Some(stroke.text),
+        };
+        open.shot.change(|m| {
+            if let Mark::Text(t) = m {
+                match &more {
+                    Some(more) => t.write(more),
+                    None => t.take_back(),
+                }
+            }
+        });
+        open.changed();
+        true
+    }
+
+    /// The key that is held types again.
+    fn repeat(&mut self) {
+        let due = self.open.as_ref().and_then(|o| o.held).filter(|(_, at)| *at <= Instant::now());
+        if let Some((code, _)) = due {
+            self.write(code);
+            if let Some(held) = self.open.as_mut().and_then(|o| o.held.as_mut()) {
+                held.1 = Instant::now() + REPEAT_EVERY;
+            }
+        }
     }
 
     fn key(&mut self, window: u32, code: u32, pressed: bool) -> Result<()> {
         if !pressed {
             self.keyboard.update(code, false);
+            if let Some(open) = &mut self.open {
+                open.held.take_if(|h| h.0 == code);
+            }
+            return Ok(());
+        }
+        if self.is_ours(window) && self.write(code) {
+            self.keyboard.update(code, true);
+            let repeats = self.keyboard.repeats(code);
+            if let Some(open) = self.open.as_mut().filter(|o| o.writes) {
+                open.held = repeats.then(|| (code, Instant::now() + REPEAT_DELAY));
+            }
             return Ok(());
         }
         // A modifier affects the keys after it, not itself.
@@ -481,6 +741,7 @@ impl Tool {
             }
             Some(Key::Letter('z')) if stroke.modifiers.ctrl => {
                 if let Some(open) = self.open.as_mut().filter(|o| o.hold.is_none()) {
+                    (open.writes, open.held) = (false, None);
                     open.shot.undo();
                     open.changed();
                 }
@@ -585,7 +846,17 @@ impl Tool {
             Event::Scroll { window, y, .. } if self.is_ours(window) => self.turn(y)?,
             Event::Key { window, code, pressed } => self.key(window, code, pressed)?,
             Event::Held { code, .. } => self.keyboard.update(code, true),
-            Event::Focus { .. } => self.keyboard.reset(),
+            Event::Locks { on } => {
+                self.locks = on;
+                self.keyboard.set_locks(on);
+            }
+            Event::Focus { .. } => {
+                self.keyboard.reset();
+                self.keyboard.set_locks(self.locks);
+                if let Some(open) = &mut self.open {
+                    open.held = None;
+                }
+            }
             Event::Close { window } if self.is_ours(window) => {
                 self.close()?;
             }
@@ -614,8 +885,11 @@ impl Tool {
             while let Some(call) = self.bus.next_call()? {
                 self.call(call)?;
             }
+            self.repeat();
             self.draw()?;
-            self.display.wait_with(&self.bus, self.outgoing.waits().collect(), None)?;
+            let next =
+                self.open.as_ref().and_then(|o| o.held).map(|(_, at)| at.saturating_duration_since(Instant::now()));
+            self.display.wait_with(&self.bus, self.outgoing.waits().collect(), next)?;
         }
     }
 }
@@ -644,7 +918,8 @@ fn start() -> Result<()> {
         open: None,
         shape: Pointer::Shape(Shape::Arrow),
         keyboard: Keyboard::new()?,
-        width: 4,
+        sizes: Sizes { width: 4, letters: 24, squares: 12, figure: Figure::Rectangle },
+        locks: 0,
         turned: 0,
         saving: BTreeMap::new(),
         asked: 0,

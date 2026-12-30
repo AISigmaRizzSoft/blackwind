@@ -1,0 +1,91 @@
+# Print Screen: choose a window by clicking it, then write, draw shapes and hide something on the picture.
+session: ../sessions/screenshot-tools.yaml
+steps:
+  - wait-window: One
+  - wait-window: Two
+  - pause: 1200
+  - move: [380, 370]
+  - key: 99
+  - wait-window: Screenshot
+  - pause: 300
+  - expect-screen: window
+  # The one behind it.
+  - move: [340, 230]
+  - expect-screen: behind
+  - click: left
+  - move: [310, 187]
+  - expect-screen: chosen
+  # Another part, by dragging outside of it.
+  - move: [100, 60]
+  - press: left
+  - move: [860, 590]
+  - release: left
+  # Shapes: a rectangle, and with more clicks on the button an ellipse, an arrow and a line.
+  - move: [72, 368]
+  - click: left
+  - move: [130, 90]
+  - press: left
+  - move: [260, 170]
+  - release: left
+  - move: [72, 368]
+  - click: left
+  - move: [420, 170]
+  - press: left
+  - move: [290, 90]
+  - release: left
+  - move: [72, 368]
+  - click: left
+  - move: [450, 170]
+  - press: left
+  - move: [560, 100]
+  - release: left
+  # A thicker one.
+  - scroll: [0, -4]
+  - move: [72, 368]
+  - click: left
+  - move: [600, 100]
+  - press: left
+  - move: [700, 160]
+  - release: left
+  # A click makes nothing, so there is nothing to undo but the line, later.
+  - move: [650, 300]
+  - click: left
+  - expect-screen: shapes
+  # Hide what the panel says about the time.
+  - move: [72, 414]
+  - click: left
+  - move: [690, 565]
+  - press: left
+  - move: [850, 588]
+  - release: left
+  # Write two lines, with a wrong letter and larger letters.
+  - move: [72, 322]
+  - click: left
+  - move: [130, 420]
+  - click: left
+  - key-down: 42
+  - key: 35
+  - key-up: 42
+  - key: 23
+  - key: 45
+  - key: 14
+  - key: 28
+  - key: 57
+  - key: 30
+  - scroll: [0, -3]
+  - pause: 1500
+  - expect-screen: writing
+  - expect-pointer: letters
+  # Esc ends only the text, and the next one everything.
+  - key: 1
+  - move: [650, 420]
+  - expect-screen: written
+  - key-down: 29
+  - key: 44
+  - key: 44
+  - key: 44
+  - key-up: 29
+  - expect-screen: undone
+  - key: 1
+  - pause: 500
+  - wait-no-window: Screenshot

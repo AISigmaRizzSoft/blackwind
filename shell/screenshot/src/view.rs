@@ -33,6 +33,12 @@ impl Rect {
         Rect { x: ax.min(bx), y: ay.min(by), w: (ax - bx).abs() + 1, h: (ay - by).abs() + 1 }
     }
 
+    /// The smallest one with both in it.
+    pub fn with(&self, o: Rect) -> Rect {
+        let last = (self.right().max(o.right()) - 1, self.bottom().max(o.bottom()) - 1);
+        Rect::between((self.x.min(o.x), self.y.min(o.y)), last)
+    }
+
     pub fn right(&self) -> i32 {
         self.x + self.w
     }
@@ -77,7 +83,7 @@ pub enum Hold {
     Move(i32, i32),
     /// Some of its edges.
     Edges(u32),
-    /// The pen: the part stays.
+    /// A pen or the like: the part stays.
     Draw,
 }
 
@@ -186,22 +192,17 @@ impl Picture {
         }
     }
 
-    /// A line with round ends, this thick.
-    pub fn line(&mut self, a: (i32, i32), b: (i32, i32), width: u32, color: u32) {
-        let half = width as f32 / 2.0;
-        let reach = half.ceil() as i32 + 1;
-        let (from, to) = (Rect::between(a, b), self.whole());
-        let around = Rect { x: from.x - reach, y: from.y - reach, w: from.w + 2 * reach, h: from.h + 2 * reach };
-        let Some(r) = to.overlap(around) else { return };
-        let (ax, ay) = (a.0 as f32, a.1 as f32);
-        let (dx, dy) = (b.0 as f32 - ax, b.1 as f32 - ay);
-        let long = dx * dx + dy * dy;
+    /// Paint what is less than half a pixel from a shape. `off` says how far a point is outside of it, or
+    /// something less if it is far away.
+    fn paint(&mut self, around: Rect, color: u32, off: impl Fn(f32, f32) -> f32) {
+        let Some(r) = self.whole().overlap(around) else { return };
         for y in r.y..r.bottom() {
-            for x in r.x..r.right() {
-                let (px, py) = (x as f32 - ax, y as f32 - ay);
-                // The nearest point of the line.
-                let t = if long == 0.0 { 0.0 } else { ((px * dx + py * dy) / long).clamp(0.0, 1.0) };
-                let cover = (half + 0.5 - (px - t * dx).hypot(py - t * dy)).clamp(0.0, 1.0);
+            let mut next = r.x;
+            while next < r.right() {
+                let (x, off) = (next, off(next as f32, y as f32));
+                // Nothing can be nearer than that.
+                next += (off as i32).max(1);
+                let cover = (0.5 - off).clamp(0.0, 1.0);
                 if cover > 0.0 {
                     let under = &mut self.pixels[(y * self.w + x) as usize];
                     let mix = |shift: u32| {
@@ -214,14 +215,83 @@ impl Picture {
         }
     }
 
-    /// A ring as wide as the pen, to point with, and its middle.
-    pub fn ring(width: u32, color: u32) -> (Picture, (u32, u32)) {
-        let radius = (width as f32 / 2.0).max(2.0);
-        let middle = radius.ceil() as i32 + 2;
-        let mut ring = Picture::empty(2 * middle + 1, 2 * middle + 1);
-        for (i, p) in ring.pixels.iter_mut().enumerate() {
-            let (x, y) = ((i as i32 % ring.w - middle) as f32, (i as i32 / ring.w - middle) as f32);
-            let off = (x.hypot(y) - radius).abs();
+    /// A line with round ends, this thick.
+    pub fn line(&mut self, a: (i32, i32), b: (i32, i32), width: u32, color: u32) {
+        let half = width as f32 / 2.0;
+        let around = Rect::between(a, b).grown(half.ceil() as i32 + 1);
+        let (ax, ay) = (a.0 as f32, a.1 as f32);
+        let (dx, dy) = (b.0 as f32 - ax, b.1 as f32 - ay);
+        let long = dx * dx + dy * dy;
+        self.paint(around, color, |x, y| {
+            let (px, py) = (x - ax, y - ay);
+            // The nearest point of the line.
+            let t = if long == 0.0 { 0.0 } else { ((px * dx + py * dy) / long).clamp(0.0, 1.0) };
+            (px - t * dx).hypot(py - t * dy) - half
+        });
+    }
+
+    /// The largest one that fits in there, as a line this thick.
+    pub fn ellipse(&mut self, r: Rect, width: u32, color: u32) {
+        let (a, b) = ((r.w - 1) as f32 / 2.0, (r.h - 1) as f32 / 2.0);
+        if a < 1.0 || b < 1.0 {
+            return self.line((r.x, r.y), (r.right() - 1, r.bottom() - 1), width, color);
+        }
+        let (cx, cy, half) = (r.x as f32 + a, r.y as f32 + b, width as f32 / 2.0);
+        self.paint(r.grown(half.ceil() as i32 + 1), color, |x, y| {
+            let (x, y) = ((x - cx) / a, (y - cy) / b);
+            // How far from the middle, where 1 is on the line, and how fast that changes here.
+            let far = x.hypot(y);
+            // The rest is only right close to the line.
+            let least = (far - 1.0).abs() * a.min(b) - half;
+            if least > 2.0 {
+                return least;
+            }
+            let change = (x / a).hypot(y / b).max(1e-6);
+            (far * (far - 1.0) / change).abs() - half
+        });
+    }
+
+    /// Squares with this side in one color each, instead of what is there. They are on a grid of the whole picture, so
+    /// that they stay the same while the part changes. A square that is only partly in there still has the color of all
+    /// that it would cover, as less of it would say more about single pixels.
+    pub fn pixelate(&mut self, r: Rect, side: i32) {
+        let Some(r) = self.whole().overlap(r) else { return };
+        let (from, corner) = self.clone_part(Rect::between(
+            (r.x / side * side, r.y / side * side),
+            ((r.right() - 1) / side * side + side - 1, (r.bottom() - 1) / side * side + side - 1),
+        ));
+        for top in (corner.1..r.bottom()).step_by(side as usize) {
+            for left in (corner.0..r.right()).step_by(side as usize) {
+                let block = Rect { x: left, y: top, w: side, h: side };
+                let there = from.whole().overlap(block.from(corner)).expect("it begins there");
+                let (mut sums, count) = ([0u64; 3], (there.w * there.h) as u64);
+                for y in there.y..there.bottom() {
+                    let at = (y * from.w + there.x) as usize;
+                    for p in &from.pixels[at..at + there.w as usize] {
+                        [16, 8, 0].iter().zip(&mut sums).for_each(|(shift, s)| *s += u64::from(p >> shift & 0xff));
+                    }
+                }
+                let [red, green, blue] = sums.map(|s| (s / count) as u32);
+                self.fill(
+                    block.overlap(r).unwrap_or(Rect { w: 0, ..block }),
+                    0xff00_0000 | red << 16 | green << 8 | blue,
+                );
+            }
+        }
+    }
+
+    /// A copy of what there is of this part, and where that begins.
+    fn clone_part(&self, r: Rect) -> (Picture, (i32, i32)) {
+        let r = self.whole().overlap(r).unwrap_or(Rect { x: 0, y: 0, w: 0, h: 0 });
+        (self.cut(r), (r.x, r.y))
+    }
+
+    /// An outline to point with, and its middle, from how far a point is from it. It reaches this far from the middle.
+    fn outline(reach: f32, color: u32, off: impl Fn(f32, f32) -> f32) -> (Picture, (u32, u32)) {
+        let middle = reach.ceil() as i32 + 2;
+        let mut picture = Picture::empty(2 * middle + 1, 2 * middle + 1);
+        for (i, p) in picture.pixels.iter_mut().enumerate() {
+            let off = off((i as i32 % picture.w - middle) as f32, (i as i32 / picture.w - middle) as f32);
             // Dark outside of the color, so that it shows on anything.
             if off <= 0.7 {
                 *p = color;
@@ -229,10 +299,32 @@ impl Picture {
                 *p = 0xa000_0000;
             }
         }
-        (ring, (middle as u32, middle as u32))
+        (picture, (middle as u32, middle as u32))
     }
 
-    fn fill(&mut self, r: Rect, color: u32) {
+    /// A ring as wide as the pen.
+    pub fn ring(width: u32, color: u32) -> (Picture, (u32, u32)) {
+        let radius = (width as f32 / 2.0).max(2.0);
+        Self::outline(radius, color, |x, y| (x.hypot(y) - radius).abs())
+    }
+
+    /// A square with this side.
+    pub fn square(side: u32, color: u32) -> (Picture, (u32, u32)) {
+        let half = (side as f32 / 2.0).max(2.0);
+        Self::outline(half, color, |x, y| (x.abs().max(y.abs()) - half).abs())
+    }
+
+    /// A line as high as letters, with ends like that of an I.
+    pub fn bar(height: u32, color: u32) -> (Picture, (u32, u32)) {
+        let half = height as f32 / 2.0;
+        Self::outline(half, color, |x, y| {
+            let line = x.abs().max(y.abs() - half);
+            let ends = (y.abs() - half).abs().max(x.abs() - 3.0);
+            line.min(ends)
+        })
+    }
+
+    pub fn fill(&mut self, r: Rect, color: u32) {
         let (x, y) = (r.x.max(0), r.y.max(0));
         let (w, h) = (r.right().min(self.w) - x, r.bottom().min(self.h) - y);
         for y in y..y + h.max(0) {
@@ -325,6 +417,15 @@ mod tests {
         assert_eq!((at(5, 5), at(10, 6), at(3, 5), at(10, 9)), (0xffff_ffff, 0xffff_ffff, 0xff80_8080, 0));
         // Off the picture, nothing happens.
         p.line((-50, -50), (-40, -40), 8, 0xffff_ffff);
+    }
+
+    #[test]
+    fn pixelating() {
+        let mut p = Picture { w: 8, h: 4, pixels: (0..32).map(|i| 0xff00_0000 | (i % 8 * 8)).collect() };
+        p.pixelate(Rect { x: 2, y: 1, w: 3, h: 9 }, 4);
+        // Twice the average of a whole square, and nothing outside.
+        assert_eq!(p.pixels[..8], [0, 8, 16, 24, 32, 40, 48, 56].map(|v| 0xff00_0000 | v));
+        assert_eq!(p.pixels[8..16], [0, 8, 12, 12, 44, 40, 48, 56].map(|v| 0xff00_0000 | v));
     }
 
     #[test]

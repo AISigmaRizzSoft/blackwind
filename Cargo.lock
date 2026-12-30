@@ -198,6 +198,7 @@ dependencies = [
  "bw-native",
  "bwbus",
  "bwos",
+ "bwtext",
  "knight",
  "png",
 ]

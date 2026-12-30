@@ -19,6 +19,8 @@ enum Shape {
     Dot(f32, f32, f32),
     /// Left, top, width, height, and how round the corners are
     Frame(f32, f32, f32, f32, f32),
+    /// The left and top of a filled square
+    Tile(f32, f32),
     /// Takes away a dot from what came before.
     Hole(f32, f32, f32),
 }
@@ -91,6 +93,30 @@ fn shapes(symbol: Symbol) -> Vec<Shape> {
             Line(&[(10.0, 12.0), (20.0, 12.0)]),
             Line(&[(15.5, 7.5), (20.0, 12.0), (15.5, 16.5)]),
         ],
+        Symbol::Move => vec![
+            Line(&[(12.0, 3.0), (12.0, 21.0)]),
+            Line(&[(3.0, 12.0), (21.0, 12.0)]),
+            Line(&[(9.2, 5.8), (12.0, 3.0), (14.8, 5.8)]),
+            Line(&[(9.2, 18.2), (12.0, 21.0), (14.8, 18.2)]),
+            Line(&[(5.8, 9.2), (3.0, 12.0), (5.8, 14.8)]),
+            Line(&[(18.2, 9.2), (21.0, 12.0), (18.2, 14.8)]),
+        ],
+        Symbol::Text => vec![
+            Line(&[(5.0, 8.0), (5.0, 5.0), (19.0, 5.0), (19.0, 8.0)]),
+            Line(&[(12.0, 5.0), (12.0, 19.5)]),
+            Line(&[(9.0, 19.5), (15.0, 19.5)]),
+        ],
+        Symbol::Rectangle => vec![Frame(3.5, 5.5, 17.0, 13.0, 0.5)],
+        Symbol::Ellipse => vec![Circle(12.0, 12.0, 8.0)],
+        Symbol::Arrow => vec![Line(&[(4.5, 19.5), (19.0, 5.0)]), Line(&[(10.0, 5.0), (19.0, 5.0), (19.0, 14.0)])],
+        Symbol::Line => vec![Line(&[(4.5, 19.5), (19.5, 4.5)])],
+        // Like a chessboard
+        Symbol::Pixels => vec![Tile(4.0, 4.0), Tile(14.7, 4.0), Tile(9.35, 9.35), Tile(4.0, 14.7), Tile(14.7, 14.7)],
+        Symbol::Save => vec![
+            Line(&[(12.0, 3.5), (12.0, 14.5)]),
+            Line(&[(7.5, 10.0), (12.0, 14.5), (16.5, 10.0)]),
+            Line(&[(4.0, 15.5), (4.0, 20.0), (20.0, 20.0), (20.0, 15.5)]),
+        ],
     }
 }
 
@@ -115,6 +141,7 @@ fn distance(shape: &Shape, x: f32, y: f32) -> f32 {
             far - THICK / 2.0
         }
         Dot(cx, cy, r) | Hole(cx, cy, r) => to(cx, cy) - r,
+        Tile(left, top) => (x - left - 2.65).abs().max((y - top - 2.65).abs()) - 2.65,
         Frame(left, top, w, h, round) => {
             let outside = |at: f32, start: f32, size: f32| (at - start - size / 2.0).abs() - size / 2.0 + round;
             let (dx, dy) = (outside(x, left, w), outside(y, top, h));

@@ -10,5 +10,6 @@ bwos.workspace = true
 bwbus.workspace = true
 bw-app.workspace = true
 bw-native.workspace = true
+bwtext.workspace = true
 knight.workspace = true
 png.workspace = true

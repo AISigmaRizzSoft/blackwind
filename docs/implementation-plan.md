@@ -144,11 +144,9 @@ bugs. Keep its `[DONE]` markings in sync when fixes land.
   `sound` itself, and `bw-pipewire` goes.
 - Build a native screenshot tool, part of the shell and reached by a shortcut. It covers every monitor,
   in front of everything, full-screen windows and panels too, which apps such as
-  Flameshot can't do reliably on Wayland. It needs neither portals nor D-Bus. Choosing an area,
-  drawing,
-  saving and copying are there ([design](../design/screenshot-tool.png)). Still to do: the shape,
-  text and pixelate tools, the tool properties, choosing a window, and the portal's question using the
-  same interface.
+  Flameshot can't do reliably on Wayland. It needs neither portals nor D-Bus. Choosing an area or a window, drawing,
+  text, shapes, pixelating, saving and copying are there ([design](../design/screenshot-tool.png)). Still to do: the
+  tool properties and "magic" operations, once they are designed, and the portal's question using the same interface.
 - D-Bus services start on demand: `bw-dbus` finds them, systemb starts them. Apps need that to save
   their settings (dconf).
 - Build the remaining daily-use controls and integrations: notification history and controls,

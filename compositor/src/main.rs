@@ -208,7 +208,16 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             let handle = screen.capture(pointer).and_then(|m| m.handle()).map_err(|e| e.to_string())?;
             let (x, y) = desktop.pointer().0;
             let about = [("width", screen.w), ("height", screen.h), ("x", x), ("y", y)];
-            return Ok((map(about.map(|(k, v)| (k, i64::from(v).into()))), vec![handle]));
+            let mut about = map(about.map(|(k, v)| (k, i64::from(v).into())));
+            if let (Value::Map(about), true) = (&mut about, call.granted("shell") || call.granted("screenshot")) {
+                // Where the windows on it are, front to back.
+                let place = |r: screen::Rect| {
+                    map([("x", r.x), ("y", r.y), ("width", r.w), ("height", r.h)]
+                        .map(|(k, v)| (k, i64::from(v).into())))
+                };
+                about.insert("windows".into(), Value::List(desktop.pictured().into_iter().map(place).collect()));
+            }
+            return Ok((about, vec![handle]));
         }
         "thumbnail" => {
             let side = |key| unsigned(key).map(|v| v.clamp(1, 1024));
