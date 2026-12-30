@@ -31,6 +31,12 @@ steps:
   - click: left
   - wait-program: {name: check, state: exited, code: 0}
   - expect-screen: color
+  # One of them as it was before
+  - call: {program: settings, member: show, section: org.example.editor/view}
+  - key: 15
+  - key: 57
+  - pause: 200
+  - expect-screen: undone
   # Back to where the link was.
   - call: {program: settings, member: show, section: apps}
   - pause: 200

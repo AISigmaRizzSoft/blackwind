@@ -38,12 +38,8 @@ steps:
   - key: 1
   - pause: 200
   - expect-screen: list
-  # Each section can be reset, after a question.
-  - move: [943, 505]
-  - click: left
-  - pause: 200
-  - expect-screen: asks
-  - move: [943, 505]
+  # Each setting that was changed can be reset.
+  - move: [661, 280]
   - click: left
   - pause: 200
   - expect-screen: reset

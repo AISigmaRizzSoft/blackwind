@@ -1,50 +1,89 @@
 // SPDX-License-Identifier: MIT
-//! Takes the settings of one section back to what they were at first, after asking.
-use bw_app::{Align, Id, Settings, Ui};
+//! Takes settings back to what they were at first.
+use crate::search;
+use bw_app::symbols::Symbol;
+use bw_app::{Align, Id, Press, Settings, Ui};
 use bwbus::shortcuts::START;
 
-/// Sections that have something to reset. The rest is things that the user has made or chosen, like a wallpaper.
-pub const SECTIONS: [&str; 11] = [
-    "accent",
-    "app-list",
-    "desktop",
-    "lock",
-    "lock-keys",
-    "login",
-    "other-apps",
-    "shortcuts",
-    "style",
-    "typing",
-    "windows",
-];
-
-/// The settings with those of this section as they were at first
-pub fn without(section: &str, s: &Settings) -> Settings {
+/// The settings with this one as it was at first
+pub fn without(setting: &str, s: &Settings) -> Settings {
     let (mut s, first) = (s.clone(), Settings::default());
-    match section {
+    match setting {
         "accent" => s.accent = first.accent,
-        "app-list" => s.xdg_apps = first.xdg_apps,
-        "desktop" => s.desktop_icons = first.desktop_icons,
-        "lock" => (s.lock_after, s.lock_asleep) = (first.lock_after, first.lock_asleep),
-        "lock-keys" => {
-            (s.caps_lock, s.num_lock, s.scroll_lock) = (first.caps_lock, first.num_lock, first.scroll_lock);
-        }
-        "login" => (s.reopen, s.terminal) = (first.reopen, first.terminal),
-        "other-apps" => (s.front_ends, s.wine_driver) = (first.front_ends, first.wine_driver),
+        "caps-lock" => s.caps_lock = first.caps_lock,
+        "dark" => s.dark = first.dark,
+        "desktop-icons" => s.desktop_icons = first.desktop_icons,
+        "front-ends" => s.front_ends = first.front_ends,
+        "hover" => s.hover = first.hover,
+        "hover-delay" => s.hover_delay = first.hover_delay,
+        "hover-margin" => s.hover_margin = first.hover_margin,
+        "kana" => s.kana = first.kana,
+        "lock-after" => s.lock_after = first.lock_after,
+        "lock-asleep" => s.lock_asleep = first.lock_asleep,
+        "num-lock" => s.num_lock = first.num_lock,
+        "reopen" => s.reopen = first.reopen,
+        "scroll-lock" => s.scroll_lock = first.scroll_lock,
         // Those that start an app are the user's own.
         "shortcuts" => s.shortcuts.retain(|what, _| what.starts_with(START)),
-        "style" => (s.dark, s.text_size) = (first.dark, first.text_size),
-        "typing" => (s.kana, s.swap_escape) = (first.kana, first.swap_escape),
-        "windows" => {
-            (s.hover, s.hover_delay, s.hover_margin) = (first.hover, first.hover_delay, first.hover_margin);
-            s.tiling = first.tiling;
-        }
-        _ => {}
+        "swap-escape" => s.swap_escape = first.swap_escape,
+        "terminal" => s.terminal = first.terminal,
+        "text-size" => s.text_size = first.text_size,
+        "tiling" => s.tiling = first.tiling,
+        "wine-driver" => s.wine_driver = first.wine_driver,
+        "xdg-apps" => s.xdg_apps = first.xdg_apps,
+        _ => unreachable!("{setting} can't be reset"),
     }
     s
 }
 
-/// The button for it, which is only there if something was changed
+/// The button that resets one setting, which is only there if that was changed. Where there is little room, it is only
+/// a symbol.
+pub struct Undo {
+    pub button: Id,
+    /// The line that it is in
+    pub row: Id,
+    word: Id,
+    symbol: Id,
+}
+
+impl Undo {
+    /// Goes to the end of a row.
+    pub fn new(ui: &mut Ui, row: Id, name: &str) -> Undo {
+        let button = ui.empty_button(Press::Click);
+        ui.set_class(button, "small", true);
+        ui.set_label(button, &format!("Reset {name}"));
+        ui.set_align(button, Align::End, Align::Center);
+        let word = ui.text("Reset");
+        let symbol = Symbol::Restart.show(ui, 14.0);
+        for part in [word, symbol] {
+            ui.set_align(part, Align::Center, Align::Center);
+            ui.add(button, part);
+        }
+        ui.set_visible(symbol, false);
+        ui.set_visible(button, false);
+        ui.add(row, button);
+        Undo { button, row, word, symbol }
+    }
+
+    /// Goes before the control in a line.
+    pub fn in_line(ui: &mut Ui, row: Id) -> Undo {
+        let undo = Undo::new(ui, row, &search::name_of(row));
+        let last = ui.children(row).len() - 1;
+        ui.move_to(undo.button, last - 1);
+        undo
+    }
+
+    pub fn show(&self, ui: &mut Ui, is_changed: bool) {
+        ui.set_visible(self.button, is_changed);
+    }
+
+    pub fn set_narrow(&self, ui: &mut Ui, is_narrow: bool) {
+        ui.set_visible(self.word, !is_narrow);
+        ui.set_visible(self.symbol, is_narrow);
+    }
+}
+
+/// The button that resets many at once after asking, which is only there if something was changed
 pub struct Reset {
     ask: Id,
     /// Holds what the user is asked.
@@ -112,7 +151,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sections() {
+    fn one_at_a_time() {
         let changed = Settings {
             dark: false,
             num_lock: true,
@@ -120,16 +159,8 @@ mod tests {
             shortcuts: [("lock".to_string(), "Super+K".to_string()), (format!("{START}term"), "Super+T".into())].into(),
             ..Default::default()
         };
-        for section in SECTIONS {
-            assert!(crate::spec::UNITS.iter().any(|u| u.0 == section), "{section}");
-            let is_same = without(section, &changed) == changed;
-            assert_eq!(is_same, !["style", "lock-keys", "shortcuts"].contains(&section), "{section}");
-        }
-        let all = SECTIONS.iter().fold(changed.clone(), |s, section| without(section, &s));
-        assert_eq!(all.shortcuts.len(), 1);
-        assert_eq!(
-            Settings { shortcuts: Default::default(), ..all },
-            Settings { wallpaper: "/x".into(), ..Default::default() }
-        );
+        assert_eq!(without("dark", &changed), Settings { dark: true, ..changed.clone() });
+        assert!(without("caps-lock", &changed) == changed);
+        assert!(without("shortcuts", &changed).shortcuts.keys().eq([&format!("{START}term")]));
     }
 }

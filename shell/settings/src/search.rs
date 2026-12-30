@@ -18,6 +18,11 @@ pub fn note(id: Id, name: &str, about: &str) {
     LINES.with_borrow_mut(|l| l.insert((id.index, id.age), (name.into(), about.into())));
 }
 
+/// What a line was noted with
+pub fn name_of(id: Id) -> String {
+    LINES.with_borrow(|l| l.get(&(id.index, id.age)).map(|l| l.0.clone()).unwrap_or_default())
+}
+
 /// Where a result leads
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
@@ -67,6 +72,7 @@ fn title_of<'a>(page: &Page, sections: &'a [(Section, Id)]) -> &'a str {
     match page {
         Page::Tag(tag) => TAGS.iter().find(|t| t.0 == *tag).map_or("", |t| t.1),
         Page::Sub(id) => sections.iter().find(|(s, _)| s.id == *id).map_or("", |(s, _)| &s.title),
+        Page::Group(_) => "",
     }
 }
 

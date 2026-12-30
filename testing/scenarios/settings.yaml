@@ -31,8 +31,9 @@ steps:
   - key: 106
   - key: 106
   - expect-screen: large
-  # Shift+Tab goes back to the switch.
+  # Shift+Tab goes back to the switch, past the slider's button to reset.
   - key-down: 42
+  - key: 15
   - key: 15
   - key-up: 42
   - key: 57
@@ -136,9 +137,9 @@ steps:
   - call: {program: settings, member: show, section: style}
   - pause: 200
   - expect-screen: look
-  - move: [416, 382]
+  - move: [416, 283]
   - press: left
-  - move: [180, 382]
+  - move: [180, 283]
   - release: left
   - expect-screen: small
   # Front ends for other apps, and the driver for Wine.

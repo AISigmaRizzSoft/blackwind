@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Settings that apps have described in a file. Each app has a file for what the user chose.
 use crate::spec::{Kind, Setting, Value, What};
-use crate::{line, pages::Pages, reset::Reset, titled, Slider};
+use crate::{line, pages::Pages, reset::Undo, Slider};
 use bw_app::{map, Action, Align, App, Id, Press, Ui};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
@@ -22,12 +22,11 @@ enum Control {
 
 struct One {
     app: usize,
-    /// By its place in [`Card::resets`]
-    section: usize,
     setting: Setting,
     /// Everything about it
     rows: Vec<Id>,
     control: Control,
+    undo: Undo,
 }
 
 struct AppFile {
@@ -40,7 +39,6 @@ struct AppFile {
 pub struct Card {
     apps: Vec<AppFile>,
     all: Vec<One>,
-    resets: Vec<Reset>,
 }
 
 /// Where the values of an app are
@@ -89,7 +87,7 @@ fn write(path: &Path, key: &str, value: Option<&Value>) -> Result<()> {
 impl Card {
     /// Fill the sections that belong to apps.
     pub fn new(ui: &mut Ui, pages: &Pages) -> Card {
-        let mut this = Card { apps: vec![], all: vec![], resets: vec![] };
+        let mut this = Card { apps: vec![], all: vec![] };
         for (section, holder) in pages.sections() {
             match &section.what {
                 What::Broken(why) => {
@@ -106,11 +104,10 @@ impl Card {
                     if !program.is_empty() && !this.apps[at].programs.contains(program) {
                         this.apps[at].programs.push(program.clone());
                     }
-                    let (card, reset) = titled(ui, *holder, &section.title);
-                    this.all.extend(all.iter().map(|s| one(ui, card, (at, this.resets.len()), s)));
-                    this.resets.push(reset);
+                    let card = crate::card(ui, *holder, &section.title);
+                    this.all.extend(all.iter().map(|s| one(ui, card, at, s)));
                 }
-                What::Unit | What::Link => {}
+                What::Unit | What::Link | What::Group => {}
             }
         }
         this.load();
@@ -135,16 +132,13 @@ impl Card {
     }
 
     fn show(&self, ui: &mut Ui) {
-        for (i, reset) in self.resets.iter().enumerate() {
-            let is_changed = |one: &One| self.apps[one.app].values[&one.setting.key] != one.setting.default;
-            reset.show(ui, self.all.iter().any(|one| one.section == i && is_changed(one)));
-        }
         for one in &self.all {
             let values = &self.apps[one.app].values;
             let is_shown = one.setting.needs.is_empty() || values.get(&one.setting.needs) == Some(&Value::On(true));
             for row in &one.rows {
                 ui.set_visible(*row, is_shown);
             }
+            one.undo.show(ui, values[&one.setting.key] != one.setting.default);
             match (&one.control, &values[&one.setting.key]) {
                 (Control::Switch(id), Value::On(on)) => ui.set_on(*id, *on),
                 (Control::Slider(slider, unit), Value::Number(n)) => slider.show(ui, *n, unit),
@@ -166,14 +160,8 @@ impl Card {
         }
     }
 
-    fn reset(&mut self, app: &mut App, section: usize) -> Result<()> {
-        let mut at = 0;
-        for one in self.all.iter().filter(|one| one.section == section) {
-            at = one.app;
-            write(&path_of(&self.apps[at].id)?, &one.setting.key, None)?;
-        }
-        self.changed(app, at);
-        Ok(())
+    pub fn undos(&self) -> impl Iterator<Item = &Undo> {
+        self.all.iter().map(|one| &one.undo)
     }
 
     fn changed(&mut self, app: &mut App, at: usize) {
@@ -189,8 +177,11 @@ impl Card {
     pub fn action(&mut self, app: &mut App, action: &Action) -> Option<std::result::Result<(), String>> {
         let failed = |e| format!("Can't save it: {e}");
         if let Action::Clicked(id) = *action {
-            let (i, yes) = self.resets.iter().enumerate().find_map(|(i, r)| Some((i, r.clicked(app.ui(), id)?)))?;
-            return Some(if yes { self.reset(app, i).map_err(failed) } else { Ok(()) });
+            let one = self.all.iter().find(|one| one.undo.button == id)?;
+            let (at, key) = (one.app, &one.setting.key);
+            let saved = path_of(&self.apps[at].id).and_then(|p| write(&p, key, None));
+            self.changed(app, at);
+            return Some(saved.map_err(failed));
         }
         let (Action::Toggled(id, _) | Action::Changed(id)) = *action else { return None };
         let ui = app.ui();
@@ -214,17 +205,20 @@ impl Card {
     }
 }
 
-fn one(ui: &mut Ui, card: Id, (app, section): (usize, usize), s: &Setting) -> One {
+fn one(ui: &mut Ui, card: Id, app: usize, s: &Setting) -> One {
     let mut rows = vec![];
+    let undo;
     let control = match &s.kind {
         Kind::Switch => {
             let switch = ui.switch(false);
             rows.push(line(ui, card, &s.name, &s.about, switch));
+            undo = Undo::in_line(ui, rows[0]);
             Control::Switch(switch)
         }
         Kind::Slider { min, max, step, unit } => {
             let slider = Slider::new(ui, card, (&s.name, &s.about), *min..=*max, *step as f64);
             rows.push(slider.row);
+            undo = Undo::in_line(ui, slider.row);
             Control::Slider(slider, unit.clone())
         }
         Kind::Choice(all) => {
@@ -243,8 +237,11 @@ fn one(ui: &mut Ui, card: Id, (app, section): (usize, usize), s: &Setting) -> On
             let buttons = buttons.collect();
             if is_short {
                 rows.push(line(ui, card, &s.name, &s.about, choices));
+                undo = Undo::in_line(ui, rows[0]);
             } else {
-                rows.push(below(ui, card, s, choices).0);
+                let (all, row, _) = below(ui, card, s, choices);
+                rows.push(all);
+                undo = Undo::in_line(ui, row);
             }
             Control::Choice(buttons)
         }
@@ -252,28 +249,30 @@ fn one(ui: &mut Ui, card: Id, (app, section): (usize, usize), s: &Setting) -> On
             let entry = ui.entry("", placeholder);
             ui.set_align(entry, Align::Fill, Align::Center);
             rows.push(line(ui, card, &s.name, &s.about, entry));
+            undo = Undo::in_line(ui, rows[0]);
             Control::Text(entry)
         }
         Kind::Color => {
             let field = ui.color_picker(0);
-            let (row, name) = below(ui, card, s, field);
-            rows.push(row);
+            let (all, row, name) = below(ui, card, s, field);
+            rows.push(all);
+            undo = Undo::in_line(ui, row);
             Control::Color { field, name }
         }
     };
-    One { app, section, setting: s.clone(), rows, control }
+    One { app, setting: s.clone(), rows, control, undo }
 }
 
-/// Like [`line`], but with the control under the text. Returns also a place for its value.
-fn below(ui: &mut Ui, card: Id, s: &Setting, control: Id) -> (Id, Id) {
+/// Like [`line`], but with the control under the text. Returns also the line above it, and a place there for its value.
+fn below(ui: &mut Ui, card: Id, s: &Setting, control: Id) -> (Id, Id, Id) {
     let all = ui.column(8.0);
     let value = ui.text("");
     ui.set_align(value, Align::End, Align::Center);
-    line(ui, all, &s.name, &s.about, value);
+    let row = line(ui, all, &s.name, &s.about, value);
     ui.set_label(control, &s.name);
     ui.add(all, control);
     ui.add(card, all);
-    (all, value)
+    (all, row, value)
 }
 
 #[cfg(test)]

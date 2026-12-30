@@ -1,29 +1,34 @@
 # Where the sections of BlackWind's own settings are. The settings window has them in its code, so all there is to
 # choose are their tags: main, appearance, apps, display, input, integration, privacy, session, shortcuts and windows.
+# Those with `tag` make another one, for sections that belong together on a page.
+# With `header: false`, a section doesn't show its title where a page or group begins with it.
 # To change them for yourself, copy this file to ~/.local/share/blackwind/settings/blackwind.yaml. A section with
 # `tags: []` isn't shown, and one that isn't in the copy stays where it is here.
 sections:
-  - {shell-unit: accent, tags: [appearance, main]}
+  - {tag: colors, title: Colors and text, tags: [appearance]}
+  - {tag: desktop, title: Desktop, tags: [appearance]}
+  - {tag: themes, title: Themes, tags: [appearance]}
+  - {shell-unit: accent, tags: [colors, main], header: false}
   - {shell-unit: app-list, tags: [integration]}
   - {shell-unit: common, tags: [main]}
-  - {shell-unit: desktop, tags: [appearance]}
-  - {shell-unit: layouts, tags: [appearance]}
+  - {shell-unit: desktop, tags: [desktop], header: false}
+  - {shell-unit: layouts, tags: [themes]}
   - {shell-unit: lock-keys, tags: [input, session]}
   - {shell-unit: login, tags: [session]}
-  - {shell-unit: monitors, tags: [display]}
+  - {shell-unit: monitors, tags: [display], header: false}
   - {shell-unit: other-apps, tags: [integration]}
   - {shell-unit: permissions, tags: [privacy]}
   - {shell-unit: shortcuts, tags: [shortcuts]}
-  - {shell-unit: style, tags: [appearance]}
-  - {shell-unit: themes, tags: [appearance, main]}
+  - {shell-unit: style, tags: [colors], header: false}
+  - {shell-unit: themes, tags: [themes, main], header: false}
   - {shell-unit: typing, tags: [input]}
-  - {shell-unit: windows, tags: [windows]}
+  - {shell-unit: windows, tags: [windows], header: false}
 subpages:
   - id: lock-screen
     title: Lock screen
-    tags: [appearance, privacy, session]
-    sections: [{shell-unit: lock}, {shell-unit: lock-widgets}]
+    tags: [desktop, privacy, session]
+    sections: [{shell-unit: lock, header: false}, {shell-unit: lock-widgets}]
   - id: wallpaper
     title: Wallpaper
-    tags: [appearance]
-    sections: [{shell-unit: wallpaper}]
+    tags: [desktop]
+    sections: [{shell-unit: wallpaper, header: false}]

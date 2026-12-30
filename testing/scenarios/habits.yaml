@@ -33,9 +33,8 @@ steps:
   - key: 58
   - wait-no-window: Launcher
   - wait-focus: Settings
-  # Past the button that resets it, back to the entry, where Escape is Caps Lock now.
+  # Back to the entry, where Escape is Caps Lock now.
   - call: {program: settings, member: show, section: typing}
-  - key: 15
   - key: 15
   - key: 15
   - key: 1

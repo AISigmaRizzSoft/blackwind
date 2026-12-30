@@ -245,8 +245,8 @@ names of keys are those of a US keyboard.
 
 ![Settings that an app describes](testing/scenarios/app-settings-changed.png)
 
-The search in the settings window finds settings on all pages by name or description, and Enter opens the first one. A
-section with changed settings has a **Reset** button next to its title.
+The search in the settings window finds settings on all pages by name or description, and Enter opens the first one.
+Each setting that was changed has a **Reset** button next to it, which is only a symbol in a narrow window.
 
 An app can have its settings in the settings window, without any code there. It installs a file `APP.yaml` in
 `blackwind/settings`, in `~/.local/share` or in another folder where the system keeps data (`XDG_DATA_DIRS`):
@@ -273,6 +273,12 @@ subpages:
   `integration`, `privacy`, `session`, `shortcuts` and `windows`. It can have several. Without any, or with one that
   isn't known, it is `apps`. The main page is only for BlackWind's own. Pages are sorted by title,
   and settings stay in their order.
+- A section can also be a group: `{tag: brushes, title: Brushes, tags: [appearance]}`. Sections with the tag `brushes`
+  are together on the pages of the group then, below its title. Without a `title`, there is only a line. The groups of
+  BlackWind can be used too (`colors`, `desktop` and `themes`, all in Appearance), and those of other apps as `APP/TAG`.
+  A group can't be in another one.
+- On a page, sections without a group come first, then the groups, and then under "Apps" what apps have there without a
+  group.
 - `type` is `switch`, `slider` (whole numbers), `choice`, `text` (it can have a `placeholder`) or `color` (`"#RRGGBB"`).
   Each needs a `default`. With `if`, a setting is only shown while that switch, above it, is on.
 - What the user chooses is in `~/.config/blackwind/apps/APP.yaml`, as `key: value`. What isn't there has its default.
@@ -282,6 +288,7 @@ A file that is wrong is listed under "Apps", with the reason.
 
 BlackWind's own sections are in the code, and [a file](shell/settings/src/blackwind.yaml) says where they are, by their
 `shell-unit`. A copy in `~/.local/share/blackwind/settings/blackwind.yaml` counts instead, for other tags.
+With `header: false`, one of these sections doesn't show its title where a page or a group begins with it.
 
 Programs of the session can show a page or section with the call `show` to `settings`, with `section: APP/ID`.
 

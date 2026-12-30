@@ -30,7 +30,7 @@ pub const UNITS: [(&str, &str); 18] = [
     ("accent", "Accent color"),
     ("app-list", "App list"),
     ("common", "Common settings"),
-    ("desktop", "Desktop"),
+    ("desktop", "Desktop icons"),
     ("layouts", "Layouts"),
     ("lock", "Locking"),
     ("lock-keys", "After logging in"),
@@ -62,6 +62,8 @@ pub enum Page {
     Tag(&'static str),
     /// A page of its own, by the id that its link has
     Sub(String),
+    /// Where a tag from a file is, by its name there. Only until all files are read.
+    Group(String),
 }
 
 /// Something that is on pages
@@ -71,6 +73,10 @@ pub struct Section {
     pub id: String,
     pub title: String,
     pub on: Vec<Page>,
+    /// Those that it is in, by their ids
+    pub groups: Vec<String>,
+    /// Whether a page or group that begins with it says enough about it
+    pub bare: bool,
     pub what: What,
 }
 
@@ -80,6 +86,8 @@ pub enum What {
     Unit,
     /// A link to the page [`Page::Sub`] with the same id
     Link,
+    /// A tag for sections, which are together on its pages then. The title is above them, if it has one.
+    Group,
     Settings {
         app: String,
         /// The program that wants to know about changes. Empty for none.
@@ -194,14 +202,18 @@ fn id(y: &Yaml, key: &str, of: &str) -> Res<String> {
     is_id(&id).then_some(id).ok_or_else(|| format!("{of}: {key} can only have letters, digits, \".\", \"_\" and \"-\""))
 }
 
-/// Unknown ones count as [`OTHER`], since a later version may know them.
+/// Those that aren't pages are groups, perhaps from another file.
 fn tags(app: &str, y: &Yaml) -> Res<Vec<Page>> {
     let mut on = vec![];
     for tag in list(y, "tags")? {
         let tag = tag.as_str().ok_or("tags must be text")?;
-        let known = TAGS.iter().find(|(id, _)| *id == tag && (tag != MAIN || app == OURS)).map_or(OTHER, |(id, _)| id);
-        if !on.contains(&Page::Tag(known)) {
-            on.push(Page::Tag(known));
+        let page = match TAGS.iter().find(|(id, _)| *id == tag) {
+            Some((MAIN, _)) if app != OURS => Page::Tag(OTHER),
+            Some((id, _)) => Page::Tag(id),
+            None => Page::Group(tag.into()),
+        };
+        if !on.contains(&page) {
+            on.push(page);
         }
     }
     Ok(on)
@@ -275,7 +287,8 @@ fn parse(app: &str, source: &str) -> Res<Vec<Section>> {
         for s in list(sub, "sections")? {
             all.push(section(app, &name, &program, s, Some(&id))?);
         }
-        all.push(Section { title: needed(sub, "title", &short)?, on: tags_or_other(app, sub)?, what: What::Link, id });
+        let (title, on) = (needed(sub, "title", &short)?, tags_or_other(app, sub)?);
+        all.push(Section { id, title, on, groups: vec![], bare: false, what: What::Link });
     }
     let mut keys = vec![];
     for (i, s) in all.iter().enumerate() {
@@ -311,12 +324,32 @@ fn section(app: &str, name: &str, program: &str, y: &Yaml, sub: Option<&str>) ->
     on.extend(sub.map(|s| Page::Sub(s.into())));
     if !y["shell-unit"].is_badvalue() {
         let unit = needed(y, "shell-unit", "a section")?;
-        known(y, &unit, &["shell-unit", "tags"])?;
+        known(y, &unit, &["shell-unit", "tags", "header"])?;
+        let bare = match &y["header"] {
+            Yaml::BadValue => false,
+            other => !other.as_bool().ok_or_else(|| format!("{unit}: header must be true or false"))?,
+        };
         if app != OURS {
             return Err("shell-unit is only for BlackWind's own settings".into());
         }
         let (id, title) = UNITS.iter().find(|(id, _)| *id == unit).ok_or(format!("there is no shell-unit {unit}"))?;
-        return Ok(Section { id: id.to_string(), title: title.to_string(), on, what: What::Unit });
+        return Ok(Section {
+            id: id.to_string(),
+            title: title.to_string(),
+            on,
+            groups: vec![],
+            bare,
+            what: What::Unit,
+        });
+    }
+    if !y["tag"].is_badvalue() {
+        let tag = id(y, "tag", "a section")?;
+        known(y, &tag, &["tag", "title", "tags"])?;
+        if TAGS.iter().any(|(id, _)| *id == tag) {
+            return Err(format!("{tag} is the tag of a page"));
+        }
+        let title = text(y, "title")?.trim().to_string();
+        return Ok(Section { id: format!("{app}/{tag}"), title, on, groups: vec![], bare: false, what: What::Group });
     }
     let short = id(y, "id", "a section")?;
     known(y, &short, &["id", "title", "tags", "settings"])?;
@@ -327,7 +360,7 @@ fn section(app: &str, name: &str, program: &str, y: &Yaml, sub: Option<&str>) ->
         title = format!("{name}: {title}");
     }
     let what = What::Settings { app: app.into(), program: program.into(), all };
-    Ok(Section { id: format!("{app}/{short}"), title, on, what })
+    Ok(Section { id: format!("{app}/{short}"), title, on, groups: vec![], bare: false, what })
 }
 
 /// The files in these folders, by their names. One in an earlier folder counts instead of those in later ones.
@@ -360,7 +393,8 @@ pub fn all(folders: &[impl AsRef<Path>]) -> Vec<Section> {
             Err(why) => {
                 eprintln!("bw-settings: {app}.yaml: {why}");
                 let (id, title) = (format!("{app}/"), format!("{app}.yaml"));
-                all.push(Section { id, title, on: vec![Page::Tag(OTHER)], what: What::Broken(why) });
+                let on = vec![Page::Tag(OTHER)];
+                all.push(Section { id, title, on, groups: vec![], bare: false, what: What::Broken(why) });
             }
         }
     }
@@ -370,11 +404,125 @@ pub fn all(folders: &[impl AsRef<Path>]) -> Vec<Section> {
             all.push(section);
         }
     }
-    // The user's file may have taken all from one of our subpages.
-    let used: Vec<Page> = all.iter().flat_map(|s| s.on.clone()).collect();
-    all.retain(|s| s.what != What::Link || used.contains(&Page::Sub(s.id.clone())));
-    all.sort_by_cached_key(|s| (s.title.to_lowercase(), s.id.clone()));
+    join_groups(&mut all);
+    // The user's file may have taken all from one of our subpages or groups.
+    let used: Vec<Page> = all.iter().filter(|s| s.what != What::Group).flat_map(|s| s.on.clone()).collect();
+    let joined: Vec<String> = all.iter().flat_map(|s| s.groups.clone()).collect();
+    all.retain(|s| match s.what {
+        What::Link => used.contains(&Page::Sub(s.id.clone())),
+        What::Group => joined.contains(&s.id),
+        _ => true,
+    });
+    all.sort_by_cached_key(|s| {
+        // Without a title, a group is sorted by its tag.
+        let name = if s.title.is_empty() { s.id.split('/').next_back().unwrap_or_default() } else { &s.title };
+        (name.to_lowercase(), s.id.clone())
+    });
     all
+}
+
+/// Whether it is one of our own, and not of an app
+fn is_ours(id: &str) -> bool {
+    id.split_once('/').is_none_or(|(app, _)| app == OURS)
+}
+
+/// Find the groups that sections want to be in, and put them on the pages of those. A tag that nobody makes counts as
+/// [`OTHER`], since a later version may know it.
+fn join_groups(all: &mut [Section]) {
+    let other = |on: &mut Vec<Page>, page: Page| {
+        if !on.contains(&page) {
+            on.push(page);
+        }
+    };
+    // Groups can't be in others.
+    let mut made = BTreeMap::new();
+    for group in all.iter_mut().filter(|s| s.what == What::Group) {
+        let mut on = vec![];
+        for page in std::mem::take(&mut group.on) {
+            other(&mut on, if let Page::Group(_) = page { Page::Tag(OTHER) } else { page });
+        }
+        group.on = on.clone();
+        made.insert(group.id.clone(), on);
+    }
+    for s in all.iter_mut().filter(|s| s.what != What::Group) {
+        let app = s.id.split_once('/').map_or(OURS, |(app, _)| app).to_string();
+        let mut on = vec![];
+        for page in std::mem::take(&mut s.on) {
+            let Page::Group(tag) = &page else {
+                other(&mut on, page);
+                continue;
+            };
+            // Its own one, one of ours, or one of another app with that in front
+            let names = [format!("{app}/{tag}"), format!("{OURS}/{tag}"), tag.clone()];
+            match names.into_iter().find_map(|n| made.get_key_value(&n)) {
+                Some((id, pages)) => {
+                    pages.iter().for_each(|p| other(&mut on, p.clone()));
+                    s.groups.push(id.clone());
+                }
+                None => other(&mut on, Page::Tag(OTHER)),
+            }
+        }
+        s.on = on;
+    }
+}
+
+/// Something in the order of a page
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    /// One of the sections, by its place among all, or a group whose title is to be shown
+    At(usize),
+    /// A section without its title, since the header above is enough
+    Bare(usize),
+    /// What is above the sections of apps when there are groups
+    Apps,
+}
+
+/// What is on a page: what is in no group, then the groups, and then what apps have there without a group.
+pub fn on_page(all: &[&Section], page: &Page) -> Vec<Part> {
+    let here: Vec<(usize, &Section)> = all.iter().copied().enumerate().filter(|(_, s)| s.on.contains(page)).collect();
+    if *page == Page::Tag(MAIN) {
+        let mut parts: Vec<_> = here.iter().filter(|(_, s)| s.what != What::Group).collect();
+        parts.sort_by_key(|(_, s)| FIRST.iter().position(|f| *f == s.id).unwrap_or(FIRST.len()));
+        return parts.into_iter().map(|(i, _)| Part::At(*i)).collect();
+    }
+    let (groups, sections): (Vec<_>, Vec<_>) = here.into_iter().partition(|(_, s)| s.what == What::Group);
+    // The first one counts if it is in several here.
+    let group_of = |s: &Section| groups.iter().find(|(_, g)| s.groups.contains(&g.id)).map(|(i, _)| *i);
+    // Only what comes right after the header
+    let bare = |parts: Vec<Part>| {
+        let mut first = true;
+        let one = |part| match part {
+            Part::At(i) if first && all[i].bare => Part::Bare(i),
+            part => {
+                first = false;
+                part
+            }
+        };
+        parts.into_iter().map(one).collect::<Vec<_>>()
+    };
+    let within = |group: Option<usize>, ours: Option<bool>| {
+        let is_it = move |s: &Section| group_of(s) == group && ours.is_none_or(|o| o == is_ours(&s.id));
+        sections.iter().filter(move |(_, s)| is_it(s)).map(|(i, _)| Part::At(*i)).collect::<Vec<_>>()
+    };
+    if groups.is_empty() {
+        return bare(within(None, None));
+    }
+    let mut parts = bare(within(None, Some(true)));
+    for (i, group) in &groups {
+        let its = within(Some(*i), None);
+        let its = if group.title.is_empty() { its } else { bare(its) };
+        // Without a title there is only a line, which has to be between something.
+        if !its.is_empty() && !(group.title.is_empty() && parts.is_empty()) {
+            parts.push(Part::At(*i));
+        }
+        parts.extend(its);
+    }
+    let apps = within(None, Some(false));
+    if !apps.is_empty() {
+        parts.push(Part::Apps);
+        parts.extend(apps);
+    }
+    parts
 }
 
 #[cfg(test)]
@@ -393,8 +541,8 @@ mod tests {
     fn our_own() {
         let none: [&str; 0] = [];
         let all = all(&none);
-        // Two are links to subpages.
-        assert_eq!(all.len(), UNITS.len() + 2);
+        // Two are links to subpages, and three are groups.
+        assert_eq!(all.len(), UNITS.len() + 5);
         assert_eq!(titles(&all, &Page::Sub("blackwind/lock-screen".into())), ["Locking", "Widgets"]);
         assert_eq!(titles(&all, &Page::Tag("input")), ["After logging in", "Typing"]);
         assert!(titles(&all, &Page::Tag("session")).contains(&"After logging in"));
@@ -418,7 +566,7 @@ mod tests {
         std::fs::write(system.join("c.txt"), "x").unwrap();
         let all = all(&[&own, &system]);
         std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(all.len(), UNITS.len() + 3);
+        assert_eq!(all.len(), UNITS.len() + 6);
         assert_eq!(titles(&all, &Page::Tag("input")), ["After logging in"]);
         assert_eq!(titles(&all, &Page::Tag(OTHER)), ["b.yaml", "Mine", "Typing"]);
         assert!(!all.iter().any(|s| s.id == "blackwind/lock-screen"));
@@ -462,6 +610,52 @@ subpages:
         assert_eq!(settings[1].kind.read(&Yaml::Integer(201)), None);
         let What::Settings { all: settings, .. } = &all[1].what else { panic!() };
         assert_eq!(settings[0].default, Value::Text("#AABBCC".into()));
+    }
+
+    #[test]
+    fn groups() {
+        let mut all = parse(
+            "app",
+            "
+sections:
+  - {tag: b, title: Beta, tags: [windows]}
+  - {tag: a, tags: [windows, more]}
+  - {tag: none, title: None, tags: [windows]}
+  - {id: z, title: Z, tags: [a]}
+  - {id: y, title: Y, tags: [input, b, a]}
+  - {id: x, title: X, tags: [windows]}
+  - {id: w, title: W, tags: [unheard-of]}
+",
+        )
+        .unwrap();
+        all.extend(
+            parse(
+                OURS,
+                "
+sections:
+  - {shell-unit: windows, tags: [windows, main], header: false}
+  - {shell-unit: login, tags: [app/b, a], header: false}
+  - {shell-unit: style, tags: [app/b], header: false}
+",
+            )
+            .unwrap(),
+        );
+        join_groups(&mut all);
+        let names = |page: &str| {
+            let page = Page::Tag(TAGS.iter().find(|t| t.0 == page).unwrap().0);
+            let name = |part| match part {
+                Part::At(i) => all[i].id.trim_start_matches("app/").to_string(),
+                Part::Bare(i) => format!("({})", all[i].id),
+                Part::Apps => "Apps".into(),
+            };
+            on_page(&all.iter().collect::<Vec<_>>(), &page).into_iter().map(name).collect::<Vec<_>>()
+        };
+        assert_eq!(names("windows"), ["(windows)", "b", "y", "login", "style", "a", "z", "Apps", "x"]);
+        assert_eq!((names("input"), names("main")), (vec!["y".into()], vec!["windows".into()]));
+        // Nobody but the app itself can say "a" for its tag.
+        assert_eq!(names("apps"), ["(login)", "a", "z", "y", "Apps", "w"]);
+        assert_eq!(why("sections: [{tag: input, title: A}]"), "input is the tag of a page");
+        assert_eq!(why("sections: [{tag: a, settings: []}]"), "a can't have \"settings\"");
     }
 
     #[test]

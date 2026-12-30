@@ -2,7 +2,7 @@
 //! Which sections are on which page, and the bar on the left that leads there. All of them are in one column, as they
 //! are in the same order on every page.
 use crate::search::{self, To};
-use crate::spec::{Page, Section, What, FIRST, MAIN, TAGS};
+use crate::spec::{on_page, Page, Part, Section, What, MAIN, TAGS};
 use bw_app::symbols::Symbol;
 use bw_app::{Action, Align, App, Id, Press, Ui};
 
@@ -43,6 +43,22 @@ fn link(ui: &mut Ui, title: &str) -> Id {
     ui.add(row, arrow);
     ui.add(link, row);
     link
+}
+
+/// What is above some sections that belong together
+fn group(ui: &mut Ui, title: &str) -> Id {
+    let row = ui.row(10.0);
+    ui.set_class(row, "group", true);
+    if !title.is_empty() {
+        let name = ui.text(title);
+        ui.add(row, name);
+    }
+    let rule = ui.row(0.0);
+    ui.set_class(rule, "rule", true);
+    ui.set_expand(rule, true, false);
+    ui.set_align(rule, Align::Fill, Align::Center);
+    ui.add(row, rule);
+    row
 }
 
 /// The bar on the left
@@ -198,6 +214,8 @@ pub struct Pages {
     header: Id,
     /// Each with what holds it
     sections: Vec<(Section, Id)>,
+    /// What is above the sections of apps
+    apps: Id,
     links: Vec<(Id, To)>,
     shown: Page,
     /// Where the back button leads
@@ -255,8 +273,14 @@ impl Pages {
                 ui.add(holder, link);
                 links.push((link, To::Page(Page::Sub(section.id.clone()))));
             }
+            if section.what == What::Group {
+                let group = group(ui, &section.title);
+                ui.add(holder, group);
+            }
             held.push((section, holder));
         }
+        let apps = group(ui, "Apps");
+        ui.add(column, apps);
         let mut pages = Pages {
             bar,
             tabs,
@@ -264,6 +288,7 @@ impl Pages {
             title,
             header,
             sections: held,
+            apps,
             links,
             shown: Page::Tag(MAIN),
             before: None,
@@ -285,8 +310,10 @@ impl Pages {
         self.bar.content
     }
 
-    pub fn set_width(&mut self, ui: &mut Ui, width: u32, text_size: i64) {
+    /// Returns whether there is little room.
+    pub fn set_width(&mut self, ui: &mut Ui, width: u32, text_size: i64) -> bool {
         self.bar.set_width(ui, width, text_size);
+        self.bar.is_narrow
     }
 
     /// Add something that leads to a section, unless that is on no page.
@@ -299,12 +326,33 @@ impl Pages {
     }
 
     /// What is on this page, in order
-    fn on<'a>(&'a self, page: &Page) -> Vec<&'a (Section, Id)> {
-        let mut all: Vec<_> = self.sections.iter().filter(|(s, _)| s.on.contains(page)).collect();
-        if *page == Page::Tag(MAIN) {
-            all.sort_by_key(|(s, _)| FIRST.iter().position(|f| *f == s.id).unwrap_or(FIRST.len()));
+    fn parts(&self, page: &Page) -> Vec<Part> {
+        on_page(&self.sections.iter().map(|s| &s.0).collect::<Vec<_>>(), page)
+    }
+
+    fn on(&self, page: &Page) -> Vec<Id> {
+        self.parts(page).into_iter().map(|p| self.holder_of(p)).collect()
+    }
+
+    fn holder_of(&self, part: Part) -> Id {
+        match part {
+            Part::At(i) | Part::Bare(i) => self.sections[i].1,
+            Part::Apps => self.apps,
         }
-        all
+    }
+
+    /// The header that has to be seen too when this section is shown
+    fn above(&self, holder: Id) -> Option<Id> {
+        let parts = self.parts(&self.shown);
+        let at = parts.iter().position(|p| self.holder_of(*p) == holder)?;
+        match parts[at] {
+            Part::Bare(_) => {
+                let header = parts[..at].iter().rev().find(|p| !matches!(p, Part::Bare(_)));
+                Some(header.map_or(self.title, |p| self.holder_of(*p)))
+            }
+            // With the way back, if that's all that is above it
+            _ => (at == 0 && matches!(self.shown, Page::Sub(_))).then_some(self.title),
+        }
     }
 
     pub fn sections(&self) -> impl Iterator<Item = &(Section, Id)> {
@@ -318,23 +366,30 @@ impl Pages {
         let title = match &page {
             Page::Tag(tag) => TAGS.iter().find(|(id, _)| id == tag).map_or("", |(_, name)| name),
             Page::Sub(id) => self.sections.iter().find(|(s, _)| s.id == *id).map_or("", |(s, _)| &s.title),
+            Page::Group(_) => "",
         };
         ui.set_text(self.title, title);
         ui.set_visible(self.back, matches!(page, Page::Sub(_)));
         // The first page needs no name.
         ui.set_visible(self.header, page != Page::Tag(MAIN));
-        for (section, holder) in &self.sections {
-            ui.set_visible(*holder, section.on.contains(&page));
-            // One of ours may be all that its subpage is about. It doesn't need the same title twice.
-            if section.what == What::Unit && section.on.iter().any(|p| matches!(p, Page::Sub(_))) {
-                let twice = matches!(page, Page::Sub(_)) && section.title == title;
-                if let Some(first) = ui.children(*holder).first() {
-                    ui.set_visible(*first, !twice);
+        let parts = self.parts(&page);
+        let on = self.on(&page);
+        ui.set_visible(self.apps, on.contains(&self.apps));
+        for (i, (section, holder)) in self.sections.iter().enumerate() {
+            ui.set_visible(*holder, on.contains(holder));
+            if section.bare {
+                // Its title comes first, maybe within something else.
+                let mut title = *holder;
+                while let Some(first) = ui.children(title).first() {
+                    title = *first;
+                }
+                if title != *holder {
+                    ui.set_visible(title, !parts.contains(&Part::Bare(i)));
                 }
             }
         }
-        for (i, (_, holder)) in self.on(&page).into_iter().enumerate() {
-            ui.move_to(*holder, i + 1);
+        for (i, holder) in on.into_iter().enumerate() {
+            ui.move_to(holder, i + 1);
         }
         self.shown = page;
     }
@@ -353,7 +408,7 @@ impl Pages {
     /// What the page begins with
     fn top(&self) -> Id {
         match self.shown {
-            Page::Tag(MAIN) => self.on(&self.shown).first().map_or(self.title, |s| s.1),
+            Page::Tag(MAIN) => self.on(&self.shown).first().copied().unwrap_or(self.title),
             _ => self.title,
         }
     }
@@ -424,20 +479,19 @@ impl Pages {
         if !found.0.on.contains(&self.shown) {
             self.open(app, on);
         }
-        let last = self.on(&self.shown).last().map(|(_, holder)| *holder);
+        let last = self.on(&self.shown).last().copied();
         // From below, so that its beginning is at the top.
         app.reveal(last.unwrap_or(holder));
         app.reveal(holder);
-        // With the way back, if that's all that is above it
-        if matches!(self.shown, Page::Sub(_)) && self.on(&self.shown).first().is_some_and(|s| s.1 == holder) {
-            app.reveal(self.top());
+        if let Some(above) = self.above(holder) {
+            app.reveal(above);
         }
         self.begin(app.ui(), holder);
         Ok(())
     }
 
     /// Tab goes on from here.
-    fn begin(&mut self, ui: &mut Ui, at: Id) {
+    pub fn begin(&mut self, ui: &mut Ui, at: Id) {
         if let Some(old) = self.begins.replace(at).filter(|old| ui.exists(*old)) {
             ui.set_focusable(old, false);
         }

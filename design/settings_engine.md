@@ -15,7 +15,10 @@ Example: the current "lock key state after logging in" panel would be a section 
   README describes the format under "Settings of apps".
 - BlackWind's own sections stay in the code of the settings window. `shell/settings/src/blackwind.yaml` places them by
   their `shell-unit`, and a copy in `~/.local/share/blackwind/settings` can give them other tags.
-- The high level tags are fixed, and what doesn't fit goes to "Apps". There are no lower level tags yet.
+- The high level tags are fixed, and what doesn't fit goes to "Apps".
+- The lower level tags are made by "tag sections" in the files, with `tag` and optionally `title` for a header. Sections
+  with such a tag are together below it, on the pages that the tag section is on. Ours come first if they have none,
+  and those of apps last, below "Apps". Each level is sorted alphabetically.
 - All sections are in one column, sorted by title. A page only shows those with its tag, so one that is on several pages
   exists once.
 - The lock screen and the wallpaper have subpages, because they are so large.
@@ -23,5 +26,7 @@ Example: the current "lock key state after logging in" panel would be a section 
   also in Appearance. `blackwind.yaml` can put more of our own sections there with the tag `main`, but apps can't.
 - In a narrow window the sidebar shows only the icons. The menu button opens it over the page.
 - Search looks in the names and descriptions of settings, and in the titles of sections and pages, on all pages.
-- A section whose settings differ from the defaults has a "Reset" button next to its title, which asks first. It leaves
-  alone what the user made or chose, such as wallpapers, layouts and shortcuts that start apps.
+- Sections whose title says no more than the page or the group they begin have `header: false`, and show it only
+  elsewhere, such as on the main page.
+- Each setting that differs from its default has a "Reset" button in its line. Only the shortcuts can also be reset all
+  at once, after a question, and that leaves alone those that start apps.

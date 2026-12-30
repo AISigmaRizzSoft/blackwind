@@ -6,16 +6,16 @@ steps:
   - pause: 200
   - expect-screen: opened
   # Drag the left one to the right of the other. A bar shows where it goes.
-  - move: [267, 296]
+  - move: [267, 256]
   - press: left
-  - move: [417, 301]
-  - move: [487, 301]
+  - move: [417, 261]
+  - move: [487, 261]
   - expect-screen: dragged
   # The window stays on its monitor, which is now on the right.
   - release: left
   - expect-screen: swapped
   # The other one becomes the main one.
-  - move: [1082, 296]
+  - move: [1082, 256]
   - click: left
   - scroll: [0, 8]
   - pause: 200
