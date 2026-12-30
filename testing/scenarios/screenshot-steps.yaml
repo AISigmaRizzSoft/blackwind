@@ -85,6 +85,51 @@ steps:
   - pause: 200
   - move: [640, 250]
   - expect-screen: other
+  # A double click edits a text that is there: "hi" becomes "hey", larger, in one step.
+  - move: [172, 272]
+  - click: left
+  - move: [240, 260]
+  - click: left
+  - key: 35
+  - key: 23
+  - key: 1
+  - move: [172, 180]
+  - click: left
+  - move: [249, 260]
+  - click: left
+  - click: left
+  - key: 107
+  - key: 14
+  - key: 18
+  - key: 21
+  - scroll: [0, -2]
+  - key: 105
+  - pause: 100
+  - expect-screen: editing
+  - key: 1
+  - key: 1
+  - move: [640, 250]
+  - expect-screen: edited
+  # With the text tool one click is enough, and a text with nothing left is deleted.
+  - move: [172, 272]
+  - click: left
+  - move: [250, 260]
+  - click: left
+  - key: 107
+  - key: 14
+  - key: 14
+  - key: 14
+  - key: 1
+  - move: [640, 250]
+  - expect-screen: emptied
+  # Back to before all of this.
+  - key-down: 29
+  - key: 44
+  - key: 44
+  - key: 44
+  - key-up: 29
+  - move: [172, 180]
+  - click: left
   # Esc while something moves puts it back, and it isn't a step.
   - move: [260, 180]
   - press: left

@@ -21,7 +21,7 @@ use bwbus::{Bus, Call};
 use bwos::{Access, SharedMemory};
 use history::{Deed, Item, Look, Steps};
 use label::{Labels, BUTTON};
-use marks::{Kind as Figure, Mark, Text};
+use marks::{Go, Kind as Figure, Mark, Text};
 use std::collections::BTreeMap;
 use std::io::{Error, Result};
 use std::path::PathBuf;
@@ -42,6 +42,8 @@ const REPEAT_EVERY: Duration = Duration::from_millis(33);
 const OFF: u32 = 0xff5b_5866;
 /// The color around a mark that a click would select.
 const HOVERED: u32 = 0xff9a_97a6;
+/// Two clicks in this time are a double click.
+const DOUBLE: Duration = Duration::from_millis(400);
 const LEFT_BUTTON: u32 = 1;
 const PNG: &str = "image/png";
 
@@ -201,6 +203,14 @@ struct Shows {
     history: Vec<Item>,
 }
 
+/// A text that the user is writing or changing
+struct Writing {
+    /// Which mark it is
+    at: usize,
+    /// What it was before, if it isn't new.
+    was: Option<Rc<Mark>>,
+}
+
 struct Open {
     shot: Shot,
     /// One for each monitor, in the same order.
@@ -213,8 +223,10 @@ struct Open {
     tool: Button,
     /// The pointer moved since the last mark was drawn. Once for each picture is enough.
     lags: bool,
-    /// The last mark is a text that the user is writing.
-    writes: bool,
+    /// The text that the user is writing.
+    writes: Option<Writing>,
+    /// The text that was clicked last, and when.
+    clicked: Option<(usize, Instant)>,
     /// The key that types again and when, if it is still down.
     held: Option<(u32, Instant)>,
     /// What is on the screen of the steps, and around marks.
@@ -269,12 +281,14 @@ impl Open {
 
     /// The mark that a press here would select.
     fn edit_at(&self, buttons: &[(Button, Rect)]) -> Option<usize> {
-        let is_free = self.tool == Button::Move && self.hold.is_none() && self.moves.is_none();
+        let is_free = matches!(self.tool, Button::Move | Button::Text) && self.hold.is_none() && self.moves.is_none();
         let is_covered = self.on_history().is_some() || buttons.iter().any(|(_, r)| r.has(self.pointer));
         // The edges of the part come first, as they are smaller.
-        let on_edge = matches!(Hold::at(self.shot.part, self.pointer), Hold::Edges(_));
+        let on_edge = self.tool == Button::Move && matches!(Hold::at(self.shot.part, self.pointer), Hold::Edges(_));
         let can = is_free && !is_covered && !on_edge && self.shot.part.is_some();
-        can.then(|| self.shot.mark_at(self.pointer)).flatten()
+        let here = can.then(|| self.shot.mark_at(self.pointer)).flatten();
+        // The text tool is only for texts.
+        here.filter(|i| self.tool == Button::Move || matches!(*self.shot.marks[*i], Mark::Text(_)))
     }
 
     /// The step that a click on the list goes to, if any, if the pointer is on the list.
@@ -284,17 +298,55 @@ impl Open {
         here.next().map(|i| i.step)
     }
 
-    fn stop_writing(&mut self) {
-        self.held = None;
-        if !std::mem::take(&mut self.writes) {
-            return;
+    /// Do something to the text that the user is writing.
+    fn edit(&mut self, how: impl FnOnce(&mut Text)) {
+        let Some(at) = self.writes.as_ref().map(|w| w.at) else { return };
+        let mut mark = Mark::clone(&self.shot.marks[at]);
+        if let Mark::Text(t) = &mut mark {
+            how(t);
         }
-        let is_empty = matches!(self.shot.marks.last().map(|m| &**m), Some(Mark::Text(t)) if t.is_empty());
-        if is_empty {
-            self.shot.discard();
-        }
-        self.shot.finish();
+        self.shot.replace(at, Rc::new(mark));
         self.changed();
+    }
+
+    /// Change a text that is there already, with the cursor where the pointer is.
+    fn begin_editing(&mut self, at: usize) {
+        self.selected = Some(at);
+        self.writes = Some(Writing { at, was: Some(self.shot.marks[at].clone()) });
+        let here = self.pointer;
+        self.edit(|t| t.go_to(here));
+    }
+
+    /// Is this text the one being written?
+    fn writes_here(&self) -> bool {
+        self.writes.as_ref().is_some_and(|w| self.shot.marks[w.at].has(self.pointer))
+    }
+
+    /// The text is finished. False if it was a new one with nothing in it, which is gone then.
+    fn stop_writing(&mut self) -> bool {
+        self.held = None;
+        let Some(Writing { at, was }) = self.writes.take() else { return true };
+        self.changed();
+        let Mark::Text(text) = &*self.shot.marks[at] else { return true };
+        let is_empty = text.is_empty();
+        match was {
+            None if is_empty => {
+                self.shot.discard();
+                return false;
+            }
+            None => self.shot.finish(),
+            Some(was) if is_empty => {
+                self.selected = None;
+                self.shot.replace(at, was);
+                self.shot.delete(at);
+            }
+            Some(was) => {
+                if matches!(&*was, Mark::Text(old) if !text.is_same(old)) {
+                    self.shot.did(Deed::Edited, at);
+                }
+            }
+        }
+        true
     }
 
     /// Where on the screen this is, if the window is ours.
@@ -494,7 +546,8 @@ impl Tool {
             pointer,
             tool,
             lags: false,
-            writes: false,
+            writes: None,
+            clicked: None,
             held,
             history: vec![],
             selected: None,
@@ -581,10 +634,10 @@ impl Tool {
         // Without a part, the one that a click would choose. Only the move tool takes hold of it.
         let part = open.shot.part.map(|p| (p, true, open.tool == Button::Move));
         let part = part.or(open.target().map(|(t, is_window)| (t, is_window, false)));
-        let cursor = match open.shot.marks.last().map(|m| &**m) {
-            Some(Mark::Text(t)) if open.writes => Some(t.cursor()),
+        let cursor = open.writes.as_ref().and_then(|w| match &*open.shot.marks[w.at] {
+            Mark::Text(t) => Some(t.cursor()),
             _ => None,
-        };
+        });
         for (i, (w, m)) in open.windows.iter_mut().zip(&open.shot.monitors).enumerate() {
             if !w.stale {
                 continue;
@@ -592,7 +645,7 @@ impl Tool {
             let corner = (m.area.x, m.area.y);
             let buttons = buttons.iter().filter(|(_, at)| m.area.overlap(*at).is_some()).map(|(button, at)| {
                 let color = match button {
-                    Button::Undo if !open.shot.steps.can_undo() && !open.writes => OFF,
+                    Button::Undo if !open.shot.steps.can_undo() && open.writes.is_none() => OFF,
                     Button::Redo if !open.shot.steps.can_redo() => OFF,
                     Button::History if self.lists => selected(self.accent),
                     _ if *button == open.tool => selected(self.accent),
@@ -662,7 +715,11 @@ impl Tool {
     fn history(&self, open: &Open, buttons: &[(Button, Rect)]) -> Vec<Item> {
         let marks = &open.shot.marks;
         let around = |i: usize, color| marks.get(i).map(|m| (Look::Around(color), m.outline()));
-        let hovered = open.edit_at(buttons).filter(|i| Some(*i) != open.selected).and_then(|i| around(i, HOVERED));
+        // While a text is written, a click elsewhere only ends it.
+        let hovered = open
+            .edit_at(buttons)
+            .filter(|i| Some(*i) != open.selected && open.writes.is_none())
+            .and_then(|i| around(i, HOVERED));
         let selected = open.selected.and_then(|i| around(i, 0xffff_ffff));
         let items = hovered.into_iter().chain(selected).map(|(look, at)| Item { look, at, step: None });
         let mut items = items.collect::<Vec<_>>();
@@ -689,7 +746,8 @@ impl Tool {
     fn show_pointer(&mut self) -> Result<()> {
         let Some(open) = self.open.take() else { return Ok(()) };
         let buttons = Self::buttons(&open.shot);
-        let on_edit = open.moves.is_some() || open.edit_at(&buttons).is_some();
+        let on_text = open.writes_here() && open.hold.is_none();
+        let on_edit = open.moves.is_some() || open.tool == Button::Move && open.edit_at(&buttons).is_some();
         let hold = open.hold.or_else(|| {
             let on_button = buttons.iter().any(|(_, r)| r.has(open.pointer)) || open.on_history().is_some();
             (!on_button).then(|| Self::hold_at(&open))
@@ -697,6 +755,7 @@ impl Tool {
         let tool = open.tool;
         self.open = Some(open);
         let pointer = match hold {
+            _ if on_text => Pointer::Bar(self.sizes.letters),
             _ if on_edit => Pointer::Shape(Shape::Move),
             Some(Hold::Draw) => match tool {
                 Button::Text => Pointer::Bar(self.sizes.letters),
@@ -761,15 +820,29 @@ impl Tool {
         let on = buttons.iter().find(|(_, r)| r.has(open.pointer)).map(|(b, _)| *b);
         if pressed {
             open.pressed = on;
-            if open.writes && on.is_none_or(|b| b != Button::Text) {
+            // Only if the last click was on the same one.
+            let last = open.clicked.take().filter(|(_, when)| when.elapsed() < DOUBLE).map(|(at, _)| at);
+            if on.is_none() && open.writes_here() {
+                let here = open.pointer;
+                open.edit(|t| t.go_to(here));
+            } else if open.writes.is_some() && on.is_none_or(|b| b != Button::Text) {
                 open.stop_writing();
+            } else if let Some(at) = open.edit_at(&buttons).filter(|at| open.tool == Button::Text || last == Some(*at))
+            {
+                open.stop_writing();
+                match *open.shot.marks[at] {
+                    Mark::Text(_) => open.begin_editing(at),
+                    _ => open.moves = Some((open.pointer, open.shot.marks[at].clone())),
+                }
             } else if on.is_none() && open.tool == Button::Text {
                 let text = Text::new(&self.labels.fonts, self.sizes.letters, self.accent, open.pointer);
-                open.shot.put(Mark::Text(text), true);
-                open.writes = true;
+                open.selected = None;
+                open.shot.put(Mark::Text(text), false);
+                open.writes = Some(Writing { at: open.shot.marks.len() - 1, was: None });
                 open.changed();
             } else if let Some(at) = open.edit_at(&buttons) {
                 open.selected = Some(at);
+                open.clicked = Some((at, Instant::now()));
                 open.moves = Some((open.pointer, open.shot.marks[at].clone()));
                 open.changed();
             } else if on.is_none() {
@@ -859,6 +932,15 @@ impl Tool {
             open.go(open.shot.steps.now().saturating_add_signed(notches as isize));
             return Ok(());
         }
+        if open.writes.is_some() {
+            let mut size = self.sizes.letters;
+            open.edit(|t| {
+                size = resized(t.size(), notches, LETTERS);
+                t.resize(size);
+            });
+            self.sizes.letters = size;
+            return self.show_pointer();
+        }
         if let (Button::Move, None, Some(at)) = (open.tool, &open.moves, open.selected) {
             let mut mark = Mark::clone(&open.shot.marks[at]);
             let range = match mark {
@@ -890,28 +972,37 @@ impl Tool {
 
     /// A key for the text that is being written. False if it isn't for that.
     fn write(&mut self, code: u32) -> bool {
-        let Some(open) = self.open.as_mut().filter(|o| o.writes) else { return false };
+        let Some(open) = self.open.as_mut().filter(|o| o.writes.is_some()) else { return false };
         let stroke = self.keyboard.stroke(code);
-        let more = match stroke.key {
+        let ctrl = stroke.modifiers.ctrl;
+        let go = match stroke.key {
             Some(Key::Escape) => {
                 open.stop_writing();
                 return true;
             }
             Some(Key::Letter(_)) => return false,
-            Some(Key::Backspace) => None,
-            Some(Key::Enter) => Some("\n".to_string()),
-            _ if stroke.text.is_empty() => return true,
-            _ => Some(stroke.text),
-        };
-        open.shot.change(|m| {
-            if let Mark::Text(t) = m {
-                match &more {
-                    Some(more) => t.write(more),
-                    None => t.take_back(),
-                }
+            Some(Key::Backspace) => {
+                open.edit(Text::take_back);
+                return true;
             }
-        });
-        open.changed();
+            Some(Key::Delete) => {
+                open.edit(Text::delete);
+                return true;
+            }
+            Some(Key::Left) => Some(if ctrl { Go::LeftWord } else { Go::Left }),
+            Some(Key::Right) => Some(if ctrl { Go::RightWord } else { Go::Right }),
+            Some(Key::Up) => Some(Go::Up),
+            Some(Key::Down) => Some(Go::Down),
+            Some(Key::Home) => Some(Go::Home),
+            Some(Key::End) => Some(Go::End),
+            _ => None,
+        };
+        let more = if stroke.key == Some(Key::Enter) { "\n" } else { &stroke.text };
+        match go {
+            Some(go) => open.edit(|t| t.go(go)),
+            None if more.is_empty() => {}
+            None => open.edit(|t| t.write(more)),
+        }
         true
     }
 
@@ -937,7 +1028,7 @@ impl Tool {
         if self.is_ours(window) && self.write(code) {
             self.keyboard.update(code, true);
             let repeats = self.keyboard.repeats(code);
-            if let Some(open) = self.open.as_mut().filter(|o| o.writes) {
+            if let Some(open) = self.open.as_mut().filter(|o| o.writes.is_some()) {
                 open.held = repeats.then(|| (code, Instant::now() + REPEAT_DELAY));
             }
             return Ok(());
@@ -972,10 +1063,8 @@ impl Tool {
             }
             Some(Key::Letter(letter @ ('z' | 'y'))) if stroke.modifiers.ctrl => {
                 if let Some(open) = self.open.as_mut().filter(|o| o.hold.is_none() && o.moves.is_none()) {
-                    let steps = open.shot.marks.len();
-                    open.stop_writing();
                     // An empty text is gone by that alone.
-                    if open.shot.marks.len() == steps {
+                    if open.stop_writing() {
                         let redoes = letter == 'y' || stroke.modifiers.shift;
                         open.go(open.shot.steps.now().saturating_add_signed(if redoes { 1 } else { -1 }));
                     }

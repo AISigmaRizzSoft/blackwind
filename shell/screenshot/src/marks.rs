@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What the user puts on a picture. Positions are on the picture.
 use crate::view::{Picture, Rect};
-use bwtext::{Fit, Font, Fonts, Ink};
+use bwtext::{Fit, Font, Fonts, Ink, Motion};
 use std::rc::Rc;
 
 type Point = (i32, i32);
@@ -58,13 +58,30 @@ pub struct Text {
     /// Its corner
     at: Point,
     laid: bwtext::Text,
+    /// Where the next letter goes, in bytes
+    next: usize,
+}
+
+/// Where the cursor of a text can go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Go {
+    Left,
+    Right,
+    LeftWord,
+    RightWord,
+    Up,
+    Down,
+    /// To the start or end of the line
+    Home,
+    End,
 }
 
 impl Text {
     /// The first line will be in the middle of this height.
     pub fn new(fonts: &Fonts, size: u32, color: u32, (x, y): Point) -> Text {
         let laid = lay_out(fonts, "", size as f32);
-        let mut t = Text { fonts: fonts.clone(), text: String::new(), size: size as f32, color, at: (x, y), laid };
+        let mut t =
+            Text { fonts: fonts.clone(), text: String::new(), size: size as f32, color, at: (x, y), laid, next: 0 };
         t.at.1 -= t.line_height() as i32 / 2;
         t
     }
@@ -73,23 +90,95 @@ impl Text {
         self.text.trim().is_empty()
     }
 
+    pub fn size(&self) -> u32 {
+        self.size as u32
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    pub fn write(&mut self, more: &str) {
-        self.text.push_str(more);
+    fn lay_out(&mut self) {
         self.laid = lay_out(&self.fonts, &self.text, self.size);
     }
 
+    /// Write this where the cursor is.
+    pub fn write(&mut self, more: &str) {
+        self.text.insert_str(self.next, more);
+        self.next += more.len();
+        self.lay_out();
+    }
+
+    /// Remove the letter before the cursor.
     pub fn take_back(&mut self) {
-        self.text.pop();
-        self.write("");
+        if let Some(last) = self.text[..self.next].chars().next_back() {
+            self.next -= last.len_utf8();
+            self.text.remove(self.next);
+            self.lay_out();
+        }
+    }
+
+    /// Remove the letter after the cursor.
+    pub fn delete(&mut self) {
+        let from = self.next;
+        self.go(Go::Right);
+        self.text.replace_range(from..self.next, "");
+        self.next = from;
+        self.lay_out();
+    }
+
+    /// The line with the cursor: its number, where it starts, and what is in it.
+    fn line(&self) -> (usize, usize, &str) {
+        let start = self.text[..self.next].rfind('\n').map_or(0, |i| i + 1);
+        let line = self.text[start..].split('\n').next().unwrap_or_default();
+        (self.text[..start].matches('\n').count(), start, line)
+    }
+
+    /// Move the cursor.
+    pub fn go(&mut self, to: Go) {
+        let (number, start, line) = self.line();
+        let (end, at) = (start + line.len(), self.next - start);
+        let along = |motion| {
+            let there = start + lay_out(&self.fonts, line, self.size).moved(at, motion);
+            // Past an end of the line is the next one.
+            match motion {
+                Motion::Left | Motion::LeftWord if self.next == start => start.saturating_sub(1),
+                Motion::Right | Motion::RightWord if self.next == end => (end + 1).min(self.text.len()),
+                _ => there,
+            }
+        };
+        self.next = match to {
+            Go::Left => along(Motion::Left),
+            Go::Right => along(Motion::Right),
+            Go::LeftWord => along(Motion::LeftWord),
+            Go::RightWord => along(Motion::RightWord),
+            Go::Home => start,
+            Go::End => end,
+            Go::Up if number == 0 => 0,
+            Go::Down if end == self.text.len() => end,
+            Go::Up | Go::Down => {
+                let (c, high) = (self.cursor(), self.line_height());
+                let by = if to == Go::Up { -high } else { high };
+                return self.go_to((c.x, (c.y as f32 + high / 2.0 + by) as i32));
+            }
+        };
+    }
+
+    /// Move the cursor to this point of the picture.
+    pub fn go_to(&mut self, (x, y): Point) {
+        let Some((line, at)) = self.laid.hit((x - self.at.0) as f32, (y - self.at.1) as f32) else { return };
+        let start = self.text.split('\n').take(line).map(|l| l.len() + 1).sum::<usize>();
+        self.next = (start + at).min(self.text.len());
+    }
+
+    /// It says the same and looks the same.
+    pub fn is_same(&self, other: &Text) -> bool {
+        self.text == other.text && self.size == other.size
     }
 
     pub fn resize(&mut self, size: u32) {
         self.size = size as f32;
-        self.write("");
+        self.lay_out();
     }
 
     fn line_height(&self) -> f32 {
@@ -98,9 +187,9 @@ impl Text {
 
     /// Where the next letter goes: a thin line.
     pub fn cursor(&self) -> Rect {
-        let last = self.text.rsplit('\n').next().unwrap_or_default();
-        let x = lay_out(&self.fonts, last, self.size).cursor(last.len());
-        let (above, high) = (self.text.matches('\n').count() as f32, self.line_height());
+        let (number, start, line) = self.line();
+        let x = lay_out(&self.fonts, line, self.size).cursor(self.next - start);
+        let (above, high) = (number as f32, self.line_height());
         Rect { x: self.at.0 + x.round() as i32, y: self.at.1 + (above * high) as i32, w: 2, h: high.ceil() as i32 }
     }
 }
@@ -371,5 +460,35 @@ mod tests {
         assert_eq!((t.cursor().x, t.cursor().y > start.y), (10, true));
         t.take_back();
         assert_eq!(t.cursor(), after);
+    }
+
+    #[test]
+    fn moving_the_cursor() {
+        let mut t = Text::new(&Fonts::built_in(), 20, WHITE, (10, 50));
+        t.write("one two\nfä");
+        let go = |t: &mut Text, all: &[Go]| all.iter().for_each(|to| t.go(*to));
+        go(&mut t, &[Go::Left, Go::Left]);
+        t.write("x");
+        assert_eq!(t.text(), "one two\nxfä");
+        // Over the ends of lines, and not out of the text
+        go(&mut t, &[Go::Home, Go::Left]);
+        t.write("!");
+        go(&mut t, &[Go::LeftWord, Go::Home, Go::Left, Go::Up]);
+        t.delete();
+        assert_eq!(t.text(), "ne two!\nxfä");
+        go(&mut t, &[Go::Down, Go::End, Go::Right, Go::Down]);
+        t.take_back();
+        t.delete();
+        assert_eq!(t.text(), "ne two!\nxf");
+        // A line's end is something to delete as well.
+        go(&mut t, &[Go::Up, Go::End]);
+        t.delete();
+        assert_eq!(t.text(), "ne two!xf");
+        // At a point: the start, and far to the right
+        t.go_to((0, 50));
+        t.write("O");
+        t.go_to((900, 50));
+        t.write(".");
+        assert_eq!(t.text(), "One two!xf.");
     }
 }

@@ -458,9 +458,9 @@ The buttons on the left are for changing the picture, also outside of the chosen
 
 | Tool | What it does | Scroll wheel |
 |---|---|---|
-| Select and move | Moves the area and its edges. Click something that you put on the picture to select it, drag it to move it, and press Delete to remove it. Of shapes, that means their lines | How thick or large the selected one is |
+| Select and move | Moves the area and its edges. Click something that you put on the picture to select it, drag it to move it, and press Delete to remove it. Of shapes, that means their lines. Double-click a text to change it | How thick or large the selected one is |
 | Draw | Draws freely | How thick |
-| Text | Click where to write. Enter begins another line, and Esc or a click elsewhere ends the text | How large |
+| Text | Click where to write, or on a text to change it. Enter begins another line, and Esc or a click elsewhere ends the text | How large |
 | Shape | Drag from one corner or end to the other. Another click on the button changes from rectangle to ellipse, arrow and line | How thick |
 | Pixelate | Drag over what nobody should see. For a password, use large squares or draw over it: small ones can sometimes be guessed | How large the squares are |
 

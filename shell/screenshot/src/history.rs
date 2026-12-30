@@ -11,6 +11,7 @@ pub enum Deed {
     New,
     Moved,
     Resized,
+    Edited,
     Deleted,
 }
 
