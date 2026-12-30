@@ -3,8 +3,8 @@
 use bw_native::{Shape, BOTTOM, LEFT, RIGHT, TOP};
 
 /// How close to a handle or edge the pointer takes hold of it.
-const REACH: i32 = 10;
-const HANDLE: i32 = 6;
+pub const REACH: i32 = 10;
+pub const HANDLE: i32 = 6;
 
 /// Pixels, 0xAARRGGBB with colors premultiplied.
 #[derive(Clone)]
@@ -345,7 +345,8 @@ impl Picture {
         }
     }
 
-    fn dot(&mut self, (cx, cy): (i32, i32), color: u32) {
+    /// A handle
+    pub fn dot(&mut self, (cx, cy): (i32, i32), color: u32) {
         for y in -HANDLE..=HANDLE {
             let half = f64::from(HANDLE * HANDLE - y * y).sqrt() as i32;
             self.fill(Rect { x: cx - half, y: cy + y, w: 2 * half + 1, h: 1 }, color);

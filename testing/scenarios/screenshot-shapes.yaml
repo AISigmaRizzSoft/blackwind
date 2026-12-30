@@ -1,0 +1,89 @@
+# A selected shape has handles: at its corners and sides, or at the ends of a line.
+session: ../sessions/screenshot-tools.yaml
+steps:
+  - wait-window: One
+  - wait-window: Two
+  - pause: 1200
+  - key: 99
+  - wait-window: Screenshot
+  - pause: 300
+  - move: [100, 60]
+  - press: left
+  - move: [860, 530]
+  - release: left
+  - move: [72, 341]
+  - click: left
+  - move: [150, 100]
+  - press: left
+  - move: [300, 200]
+  - release: left
+  - move: [72, 341]
+  - click: left
+  - move: [72, 341]
+  - click: left
+  - move: [350, 100]
+  - press: left
+  - move: [500, 180]
+  - release: left
+  - move: [72, 387]
+  - click: left
+  - move: [420, 300]
+  - press: left
+  - move: [500, 370]
+  - release: left
+  - move: [72, 203]
+  - click: left
+  # The rectangle, by the corner at its bottom right
+  - move: [150, 150]
+  - click: left
+  - expect-screen: handles
+  - move: [306, 206]
+  - expect-pointer: corner
+  - press: left
+  - move: [286, 246]
+  - expect-screen: corner-drag
+  - release: left
+  # Its right side past the left one. The pointer still fits.
+  - move: [286, 170]
+  - press: left
+  - move: [126, 170]
+  - pause: 100
+  - expect-screen: turned
+  - move: [246, 300]
+  - release: left
+  # The tip of the arrow
+  - move: [425, 140]
+  - click: left
+  - move: [500, 180]
+  - expect-pointer: end
+  - move: [425, 141]
+  - expect-screen: arrow
+  - move: [500, 180]
+  - press: left
+  - move: [560, 220]
+  - release: left
+  # The pixels by a corner, and the same with Esc on the way, which changes nothing.
+  - move: [460, 335]
+  - click: left
+  - move: [420, 370]
+  - press: left
+  - move: [380, 400]
+  - release: left
+  - move: [380, 400]
+  - press: left
+  - move: [200, 480]
+  - key: 1
+  - release: left
+  - expect-screen: put-back
+  - move: [640, 480]
+  - expect-screen: reshaped
+  - key-down: 29
+  - key: 44
+  - key-up: 29
+  - key-down: 29
+  - key: 44
+  - key-up: 29
+  - key-down: 29
+  - key: 44
+  - key-up: 29
+  - expect-screen: undone

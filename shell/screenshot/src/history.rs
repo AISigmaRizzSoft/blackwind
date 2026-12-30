@@ -12,6 +12,7 @@ pub enum Deed {
     Moved,
     Resized,
     Edited,
+    Reshaped,
     Deleted,
 }
 
@@ -115,6 +116,8 @@ pub enum Look {
     Row(Symbol, String, State),
     /// Around a mark, in this color
     Around(u32),
+    /// Something to take a mark by, in the middle of this place
+    Handle,
 }
 
 /// Something to draw.

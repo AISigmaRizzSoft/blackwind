@@ -21,13 +21,13 @@ use bwbus::{Bus, Call};
 use bwos::{Access, SharedMemory};
 use history::{Deed, Item, Look, Steps};
 use label::{Labels, BUTTON};
-use marks::{Go, Kind as Figure, Mark, Text};
+use marks::{Go, Grip, Kind as Figure, Mark, Text};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, Result};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use view::{Hold, Picture, Rect};
+use view::{Hold, Picture, Rect, HANDLE, REACH};
 
 /// How thick lines can be, how large letters, and how wide the squares that hide something.
 const WIDTHS: std::ops::RangeInclusive<u32> = 1..=96;
@@ -220,6 +220,9 @@ struct Writing {
     was: Option<Rc<Mark>>,
 }
 
+/// Where the pointer took a mark, what that was like, and which part of it, if not all
+type Moving = ((i32, i32), Rc<Mark>, Option<Grip>);
+
 struct Open {
     shot: Shot,
     /// One for each monitor, in the same order.
@@ -242,8 +245,8 @@ struct Open {
     history: Vec<Item>,
     /// The mark that the user clicked
     selected: Option<usize>,
-    /// The selected one goes with the pointer: from here, where it was like that.
-    moves: Option<((i32, i32), Rc<Mark>)>,
+    /// The selected one, or what this grip holds, goes with the pointer: from here, where it was like that.
+    moves: Option<Moving>,
     /// The button went down here on the text that is written, and what the pointer goes over is chosen once it moves.
     chooses: Option<((i32, i32), bool)>,
 }
@@ -259,11 +262,15 @@ impl Open {
             return;
         }
         let here = self.pointer;
-        if let (Some((from, mark)), Some(at)) = (&self.moves, self.selected) {
+        if let (Some((from, mark, grip)), Some(at)) = (&self.moves, self.selected) {
             let by = (here.0 - from.0, here.1 - from.1);
             // A click only selects it.
             let is_click = by.0.abs() < STILL && by.1.abs() < STILL;
-            let new = if is_click { mark.clone() } else { Rc::new(mark.moved(by)) };
+            let new = match grip {
+                _ if is_click => mark.clone(),
+                Some(grip) => Rc::new(mark.reshaped(*grip, by)),
+                None => Rc::new(mark.moved(by)),
+            };
             self.shot.replace(at, new);
             self.changed();
             return;
@@ -294,6 +301,19 @@ impl Open {
         self.changed();
     }
 
+    /// What of the selected mark a press here would take, to change its shape.
+    fn grip_at(&self, buttons: &[(Button, Rect)]) -> Option<Grip> {
+        let is_free = self.tool == Button::Move && self.hold.is_none() && self.moves.is_none() && self.writes.is_none();
+        if !is_free || self.on_history().is_some() || buttons.iter().any(|(_, r)| r.has(self.pointer)) {
+            return None;
+        }
+        let far = |(x, y): (i32, i32)| (x - self.pointer.0).abs().max((y - self.pointer.1).abs());
+        let grips = self.shot.marks.get(self.selected?)?.grips();
+        // They can be close to each other.
+        let nearest = grips.into_iter().min_by_key(|(at, _)| far(*at))?;
+        (far(nearest.0) < REACH).then_some(nearest.1)
+    }
+
     /// The mark that a press here would select.
     fn edit_at(&self, buttons: &[(Button, Rect)]) -> Option<usize> {
         let is_free = matches!(self.tool, Button::Move | Button::Text) && self.hold.is_none() && self.moves.is_none();
@@ -308,8 +328,11 @@ impl Open {
 
     /// The step that a click on the list goes to, if any, if the pointer is on the list.
     fn on_history(&self) -> Option<Option<usize>> {
-        let mut here =
-            self.history.iter().rev().filter(|i| !matches!(i.look, Look::Around(_)) && i.at.has(self.pointer));
+        let mut here = self
+            .history
+            .iter()
+            .rev()
+            .filter(|i| !matches!(i.look, Look::Around(_) | Look::Handle) && i.at.has(self.pointer));
         here.next().map(|i| i.step)
     }
 
@@ -722,6 +745,7 @@ impl Tool {
                         frame.put(self.labels.row(*symbol, text, *state, self.accent, (at.w, at.h)), (at.x, at.y));
                     }
                     Look::Around(color) => frame.frame(*at, *color, false),
+                    Look::Handle => frame.dot((at.x + at.w / 2, at.y + at.h / 2), 0xffff_ffff),
                 }
             }
             if let Some((name, at)) = shows.name {
@@ -750,8 +774,15 @@ impl Tool {
             .edit_at(buttons)
             .filter(|i| Some(*i) != open.selected && open.writes.is_none())
             .and_then(|i| around(i, HOVERED));
-        let selected = open.selected.and_then(|i| around(i, 0xffff_ffff));
-        let items = hovered.into_iter().chain(selected).map(|(look, at)| Item { look, at, step: None });
+        // The handles at its ends say enough about a line.
+        let boxed = open.selected.filter(|i| marks.get(*i).is_some_and(|m| !m.is_line()));
+        let selected = boxed.and_then(|i| around(i, 0xffff_ffff));
+        let grips = open.selected.filter(|_| open.tool == Button::Move).and_then(|i| marks.get(i)).map(|m| m.grips());
+        let handles = grips.into_iter().flatten().map(|((x, y), _)| {
+            let side = 2 * HANDLE + 1;
+            (Look::Handle, Rect { x: x - HANDLE, y: y - HANDLE, w: side, h: side })
+        });
+        let items = hovered.into_iter().chain(selected).chain(handles).map(|(look, at)| Item { look, at, step: None });
         let mut items = items.collect::<Vec<_>>();
         let mut commons = buttons.iter().filter(|(b, _)| COMMONS.contains(b)).map(|(_, r)| *r);
         if let (true, Some(first)) = (self.lists, commons.next()) {
@@ -787,6 +818,10 @@ impl Tool {
         let Some(open) = self.open.take() else { return Ok(()) };
         let buttons = Self::buttons(&open.shot);
         let on_text = open.writes_here() && open.hold.is_none();
+        // The shape of the mark can have turned around on the way.
+        let grip = open.moves.as_ref().and_then(|m| m.2).or_else(|| open.grip_at(&buttons));
+        let mark = open.selected.and_then(|i| open.shot.marks.get(i));
+        let edges = grip.zip(mark).map(|(g, m)| m.edges(g));
         let on_edit = open.moves.is_some()
             || open.tool == Button::Move && open.edit_at(&buttons).is_some()
             || self.movable_text(&open, &buttons).is_some();
@@ -797,6 +832,8 @@ impl Tool {
         let tool = open.tool;
         self.open = Some(open);
         let pointer = match hold {
+            _ if edges.is_some_and(|e| e != 0) => Pointer::Shape(Shape::for_edges(edges.unwrap_or(0))),
+            _ if edges.is_some() => Pointer::Shape(Shape::Cross),
             _ if on_edit => Pointer::Shape(Shape::Move),
             _ if on_text => Pointer::Bar(self.sizes.letters),
             Some(Hold::Draw) => match tool {
@@ -824,7 +861,7 @@ impl Tool {
         let Some(open) = &mut self.open else { return Ok(()) };
         if open.moves.is_some() {
             open.lags = true;
-            return Ok(());
+            return self.show_pointer();
         }
         if let Some((from, goes)) = &mut open.chooses {
             // The hand can shake a little in a click.
@@ -870,14 +907,17 @@ impl Tool {
             open.pressed = on;
             // Only if the last click was on the same one.
             let last = open.clicked.take().filter(|(_, when)| when.elapsed() < DOUBLE).map(|(at, _)| at);
-            if self.movable_text(&open, &buttons).is_some() {
+            if let (Some(grip), Some(at)) = (open.grip_at(&buttons), open.selected) {
+                open.moves = Some((open.pointer, open.shot.marks[at].clone(), Some(grip)));
+                open.changed();
+            } else if self.movable_text(&open, &buttons).is_some() {
                 // The one that is being written stays so. Another one ends it, which can change their numbers.
                 if !open.writes_here() {
                     open.stop_writing();
                 }
                 if let Some(at) = self.movable_text(&open, &buttons) {
                     open.selected = Some(at);
-                    open.moves = Some((open.pointer, open.shot.marks[at].clone()));
+                    open.moves = Some((open.pointer, open.shot.marks[at].clone(), None));
                 }
                 open.changed();
             } else if on.is_none() && open.writes_here() {
@@ -896,7 +936,7 @@ impl Tool {
                 open.stop_writing();
                 match *open.shot.marks[at] {
                     Mark::Text(_) => open.begin_editing(at),
-                    _ => open.moves = Some((open.pointer, open.shot.marks[at].clone())),
+                    _ => open.moves = Some((open.pointer, open.shot.marks[at].clone(), None)),
                 }
             } else if on.is_none() && open.tool == Button::Text {
                 let text = Text::new(&self.labels.fonts, self.sizes.letters, self.accent, open.pointer);
@@ -907,7 +947,7 @@ impl Tool {
             } else if let Some(at) = open.edit_at(&buttons) {
                 open.selected = Some(at);
                 open.clicked = Some((at, Instant::now()));
-                open.moves = Some((open.pointer, open.shot.marks[at].clone()));
+                open.moves = Some((open.pointer, open.shot.marks[at].clone(), None));
                 open.changed();
             } else if on.is_none() {
                 open.selected = None;
@@ -936,10 +976,10 @@ impl Tool {
         let clicked = open.pressed.take().filter(|b| on == Some(*b));
         open.catch_up();
         open.chooses = None;
-        if let (Some((_, was)), Some(at)) = (open.moves.take(), open.selected) {
+        if let (Some((_, was, grip)), Some(at)) = (open.moves.take(), open.selected) {
             // For a text that is still being written, that is part of the same step.
             if open.writes.is_none() && !Rc::ptr_eq(&was, &open.shot.marks[at]) {
-                open.shot.did(Deed::Moved, at);
+                open.shot.did(if grip.is_some() { Deed::Reshaped } else { Deed::Moved }, at);
             }
             open.changed();
         }
@@ -1045,7 +1085,7 @@ impl Tool {
         let stroke = self.keyboard.stroke(code);
         // It can't change while it is on its way. Esc puts it back.
         if open.moves.is_some() {
-            if let (Some(Key::Escape), Some((_, was)), Some(at)) =
+            if let (Some(Key::Escape), Some((_, was, _)), Some(at)) =
                 (stroke.key, open.moves.take_if(|_| stroke.key == Some(Key::Escape)), open.selected)
             {
                 open.shot.replace(at, was);
@@ -1190,7 +1230,7 @@ impl Tool {
             Some(Key::Escape) => match self.open.as_mut().filter(|o| o.selected.is_some()) {
                 Some(open) => {
                     // Back to where it was, if it is on its way.
-                    if let (Some(at), Some((_, was))) = (open.selected.take(), open.moves.take()) {
+                    if let (Some(at), Some((_, was, _))) = (open.selected.take(), open.moves.take()) {
                         open.shot.replace(at, was);
                     }
                     open.lags = false;

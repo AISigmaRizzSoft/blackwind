@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What the user puts on a picture. Positions are on the picture.
 use crate::view::{Picture, Rect};
+use bw_native::{BOTTOM, LEFT, RIGHT, TOP};
 use bwtext::{Fit, Font, Fonts, Ink, Motion};
 use std::rc::Rc;
 
@@ -23,6 +24,20 @@ impl Kind {
             Kind::Line => Kind::Rectangle,
         }
     }
+}
+
+/// One of the two points that a shape is made of
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    From,
+    To,
+}
+
+/// Where a shape can be taken to change it: at which point's place from the left and from the top, if at any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grip {
+    x: Option<End>,
+    y: Option<End>,
 }
 
 #[derive(Clone)]
@@ -355,6 +370,63 @@ impl Mark {
         new
     }
 
+    /// It has two ends instead of corners.
+    pub fn is_line(&self) -> bool {
+        matches!(self, Mark::Shape { kind: Kind::Line | Kind::Arrow, .. })
+    }
+
+    /// Where it can be taken to change its shape, and where on the picture that is.
+    pub fn grips(&self) -> Vec<(Point, Grip)> {
+        let (Mark::Shape { from, to, .. } | Mark::Pixels { from, to, .. }) = self else { return vec![] };
+        if self.is_line() {
+            return [(*from, End::From), (*to, End::To)].map(|(p, e)| (p, Grip { x: Some(e), y: Some(e) })).to_vec();
+        }
+        // The nearer one to the left or top, and the other one.
+        let ends = |from: i32, to: i32| if from <= to { (End::From, End::To) } else { (End::To, End::From) };
+        let ((left, right), (top, bottom)) = (ends(from.0, to.0), ends(from.1, to.1));
+        let r = self.outline();
+        // No room for those in the middle of short sides.
+        let sides = |start: i32, long: i32, a: End, b: End| {
+            let all = [(start, Some(a)), (start + long / 2, None), (start + long - 1, Some(b))];
+            all.into_iter().filter(move |(_, end)| end.is_some() || long >= 60)
+        };
+        let columns = sides(r.x, r.w, left, right).collect::<Vec<_>>();
+        let rows = sides(r.y, r.h, top, bottom);
+        let all =
+            rows.flat_map(|(y, down)| columns.iter().map(move |(x, along)| ((*x, y), Grip { x: *along, y: down })));
+        all.filter(|(_, g)| g.x.is_some() || g.y.is_some()).collect()
+    }
+
+    /// The same with what this grip holds this far away.
+    pub fn reshaped(&self, grip: Grip, (dx, dy): Point) -> Mark {
+        let mut new = self.clone();
+        if let Mark::Shape { from, to, .. } | Mark::Pixels { from, to, .. } = &mut new {
+            match grip.x {
+                Some(End::From) => from.0 += dx,
+                Some(End::To) => to.0 += dx,
+                None => {}
+            }
+            match grip.y {
+                Some(End::From) => from.1 += dy,
+                Some(End::To) => to.1 += dy,
+                None => {}
+            }
+        }
+        new
+    }
+
+    /// The edges of it that this grip is at, for the pointer. None for the end of a line.
+    pub fn edges(&self, grip: Grip) -> u32 {
+        if self.is_line() {
+            return 0;
+        }
+        let r = self.outline();
+        let Some(((x, y), _)) = self.grips().into_iter().find(|(_, g)| *g == grip) else { return 0 };
+        let along = [(x == r.x, LEFT), (x == r.right() - 1, RIGHT)];
+        let down = [(y == r.y, TOP), (y == r.bottom() - 1, BOTTOM)];
+        along.into_iter().chain(down).filter(|(is, _)| *is).fold(0, |all, (_, edge)| all | edge)
+    }
+
     /// How thick its lines are, or how large its letters or squares.
     pub fn size(&self) -> u32 {
         match self {
@@ -568,6 +640,30 @@ mod tests {
         t.go_to((900, 50), false);
         t.write(".");
         assert_eq!(t.text(), "One two!xf.");
+    }
+
+    #[test]
+    fn taking_shapes_by_grips() {
+        let shape = |kind, from, to| Mark::Shape { kind, width: 4, color: WHITE, from, to };
+        // Drawn from the right to the left
+        let r = shape(Kind::Rectangle, (120, 20), (20, 100));
+        let grips = r.grips();
+        assert_eq!(grips.len(), 8);
+        let ((x, y), corner) = grips[0];
+        assert!((x, y) == (r.outline().x, r.outline().y) && r.edges(corner) == LEFT | TOP);
+        // It goes past the other corner, and is another one then.
+        let new = r.reshaped(corner, (150, 10));
+        assert_eq!(new.outline(), Rect::between((120, 30), (170, 100)).grown(6));
+        assert_eq!(new.edges(corner), RIGHT | TOP);
+        // Sides move only in one direction.
+        let (_, side) = grips.iter().find(|(_, g)| r.edges(*g) == BOTTOM).unwrap();
+        assert_eq!(r.reshaped(*side, (99, 9)).outline(), Rect::between((20, 20), (120, 109)).grown(6));
+        // A small one has only corners, a line has ends, and a text nothing.
+        assert_eq!(shape(Kind::Ellipse, (0, 0), (30, 30)).grips().len(), 4);
+        let line = shape(Kind::Arrow, (0, 0), (90, 50));
+        assert_eq!(line.grips().iter().map(|g| g.0).collect::<Vec<_>>(), [(0, 0), (90, 50)]);
+        assert_eq!(line.reshaped(line.grips()[1].1, (-9, 5)).grips()[1].0, (81, 55));
+        assert!(Mark::Text(Text::new(&Fonts::built_in(), 20, WHITE, (0, 0))).grips().is_empty());
     }
 
     #[test]
