@@ -32,6 +32,12 @@ macro_rules! ui_functions {
         fn button[&mut](text: str) -> Id;
         fn switch[&mut](on: bool) -> Id;
         fn slider[&mut](min: f64, max: f64, step: f64, value: f64) -> Id;
+        /// A field to pick a color from. Give it 0xRRGGBB. It reports [`Action::Changed`].
+        fn color_picker[&mut](color: u32) -> Id;
+        /// The color of a color picker: 0xffRRGGBB. Black if it is something else.
+        fn color[&](id: Id) -> u32;
+        /// Returns whether that changed it.
+        fn set_color[&mut](id: Id, to: u32) -> bool;
         fn entry[&mut](text: str, placeholder: str) -> Id;
         /// Shows its child, and scrolls when that is too tall.
         fn scroll[&mut]() -> Id;
@@ -127,7 +133,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "knight";
-    const MAJOR: u32 = 3;
+    const MAJOR: u32 = 4;
 }
 
 pub(crate) fn functions() -> &'static Functions {

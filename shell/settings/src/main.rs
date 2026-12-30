@@ -28,6 +28,7 @@ const CSS: &str = "
 .footer { padding: 6px 12px }
 .swatch { padding: 0; min-width: 26px; min-height: 26px; border-radius: 13px }
 .swatch:checked { outline: 2px solid @window_fg }
+.own-color { margin: 12px 0 9px }
 .picker-preview { padding: 0; min-width: 28px; min-height: 28px; border-radius: 6px }
 .violet, .violet:hover, .violet:checked { background: #8b6cff }
 .blue, .blue:hover, .blue:checked { background: #3b82f6 }
@@ -74,51 +75,43 @@ struct Slider {
     value: Id,
 }
 
-struct ColorPicker {
-    red: Slider,
-    green: Slider,
-    blue: Slider,
-    preview_text: Id,
+/// The user's own accent color
+struct Custom {
+    field: Id,
+    /// What the color is called
+    name: Id,
     add: Id,
 }
 
-impl ColorPicker {
-    fn new(ui: &mut Ui, card: Id) -> ColorPicker {
-        let red = Slider::new(ui, card, ("Red", ""), 0..=255, 1.0);
-        let green = Slider::new(ui, card, ("Green", ""), 0..=255, 1.0);
-        let blue = Slider::new(ui, card, ("Blue", ""), 0..=255, 1.0);
-        let sample = ui.row(8.0);
+impl Custom {
+    fn new(ui: &mut Ui, card: Id) -> Custom {
+        let field = ui.color_picker(0);
+        ui.set_label(field, "Custom accent");
+        ui.set_class(field, "own-color", true);
+        ui.add(card, field);
+        let row = ui.row(8.0);
         let preview = ui.text("");
         ui.set_class(preview, "picker-preview", true);
-        let preview_text = ui.text("");
-        ui.add(sample, preview);
-        ui.add(sample, preview_text);
-        line(ui, card, "Preview", "", sample);
+        let name = ui.text("");
+        ui.set_expand(name, true, false);
+        ui.set_align(name, Align::Fill, Align::Center);
         let add = ui.button("Add custom color");
-        ui.set_align(add, Align::End, Align::Center);
-        ui.add(card, add);
-        ColorPicker { red, green, blue, preview_text, add }
-    }
-
-    fn has_slider(&self, id: Id) -> bool {
-        [self.red.slider, self.green.slider, self.blue.slider].contains(&id)
+        for part in [preview, name, add] {
+            ui.add(row, part);
+        }
+        ui.add(card, row);
+        Custom { field, name, add }
     }
 
     fn color(&self, ui: &Ui) -> String {
-        let [red, green, blue] = [&self.red, &self.green, &self.blue].map(|s| ui.value(s.slider) as u8);
-        format!("#{red:02X}{green:02X}{blue:02X}")
+        format!("#{:06X}", ui.color(self.field) & 0xff_ffff)
     }
 
     fn show(&self, ui: &mut Ui, accent: &str) {
         let color = ACCENTS.iter().find(|(name, _)| *name == accent).map_or(accent, |(_, color)| *color);
-        let digits = color.strip_prefix('#').unwrap_or("8B6CFF");
-        let byte = |at| u8::from_str_radix(digits.get(at..at + 2).unwrap_or("8B"), 16).unwrap_or(0);
-        let (red, green, blue) = (byte(0) as i64, byte(2) as i64, byte(4) as i64);
-        self.red.show(ui, red, "");
-        self.green.show(ui, green, "");
-        self.blue.show(ui, blue, "");
-        let color = format!("#{red:02X}{green:02X}{blue:02X}");
-        ui.set_text(self.preview_text, &color);
+        let digits = color.trim_start_matches('#');
+        ui.set_color(self.field, u32::from_str_radix(digits, 16).unwrap_or(0x8b_6cff));
+        ui.set_text(self.name, &self.color(ui));
     }
 }
 
@@ -157,7 +150,7 @@ struct Window {
     accents: Vec<Id>,
     custom_accents: Vec<String>,
     custom_buttons: Vec<Id>,
-    picker: ColorPicker,
+    custom: Custom,
     size: Slider,
     kana: Id,
     swap_escape: Id,
@@ -306,7 +299,7 @@ fn picker_css(ui: &mut Ui, w: &Window, settings: &Settings) {
             ".custom-accent-{i}, .custom-accent-{i}:hover, .custom-accent-{i}:checked {{ background: {color} }}\n"
         ));
     }
-    css.push_str(&format!(".picker-preview {{ background: {} }}\n", w.picker.color(ui)));
+    css.push_str(&format!(".picker-preview {{ background: {} }}\n", w.custom.color(ui)));
     for (i, button) in w.custom_buttons.iter().enumerate() {
         ui.set_visible(*button, i < w.custom_accents.len());
     }
@@ -419,7 +412,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     line(ui, look, "Accent color", "Your last four custom colors stay here.", swatches);
     let size = Slider::new(ui, look, ("Text size", ""), TEXT_SIZES, 1.0);
     let custom = card(ui, appearance, "Custom accent");
-    let picker = ColorPicker::new(ui, custom);
+    let custom = Custom::new(ui, custom);
     let wallpaper = wallpaper::Card::new(ui, appearance);
 
     let desktop = card(ui, appearance, "Desktop");
@@ -508,7 +501,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
         accents,
         custom_accents,
         custom_buttons,
-        picker,
+        custom,
         size,
         kana,
         swap_escape,
@@ -598,7 +591,7 @@ fn show(ui: &mut Ui, w: &Window, s: &Settings) {
     for (i, button) in w.custom_buttons.iter().enumerate() {
         ui.set_on(*button, w.custom_accents.get(i).is_some_and(|color| color == &s.accent));
     }
-    w.picker.show(ui, &s.accent);
+    w.custom.show(ui, &s.accent);
 }
 
 /// Show what went wrong, if anything did.
@@ -733,8 +726,8 @@ fn run() -> std::io::Result<()> {
                 select_page(app.ui(), &w, selected);
                 continue;
             }
-            Action::Clicked(id) if id == w.picker.add => {
-                let color = w.picker.color(app.ui());
+            Action::Clicked(id) if id == w.custom.add => {
+                let color = w.custom.color(app.ui());
                 let mut recent = w.custom_accents.clone();
                 recent.retain(|old| old != &color);
                 recent.insert(0, color.clone());
@@ -803,9 +796,9 @@ fn run() -> std::io::Result<()> {
                     Err(e) => status = Some(format!("Can't use {name}: {e}")),
                 }
             }
-            Action::Changed(id) if w.picker.has_slider(id) => {
-                let color = w.picker.color(app.ui());
-                app.ui().set_text(w.picker.preview_text, &color);
+            Action::Changed(id) if id == w.custom.field => {
+                let color = w.custom.color(app.ui());
+                app.ui().set_text(w.custom.name, &color);
                 picker_css(app.ui(), &w, &old);
                 continue;
             }

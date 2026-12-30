@@ -226,7 +226,7 @@ pub enum Action {
     Drop(Id, f32, f32),
     /// A switch or toggle, turned on or off by the user.
     Toggled(Id, bool),
-    /// Another slider value or entry text.
+    /// Another slider value, color or entry text.
     Changed(Id),
     /// Enter was pressed in an entry.
     Submitted(Id),

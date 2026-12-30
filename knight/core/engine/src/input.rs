@@ -158,7 +158,10 @@ impl Ui {
     fn is_control(&self, id: Id) -> bool {
         let node = self.node(id);
         node.focusable
-            || matches!(node.kind, Kind::Button { .. } | Kind::Switch { .. } | Kind::Slider { .. } | Kind::Entry(_))
+            || matches!(
+                node.kind,
+                Kind::Button { .. } | Kind::Switch { .. } | Kind::Slider { .. } | Kind::Colors { .. } | Kind::Entry(_)
+            )
     }
 
     // Pointer.
@@ -222,6 +225,7 @@ impl Ui {
         }
         match self.node(grab).kind {
             Kind::Slider { .. } => self.drag_slider(grab, x),
+            Kind::Colors { .. } => self.drag_color(grab, x, y),
             Kind::Entry(_) => {
                 let to = self.position_at(grab, x);
                 self.move_cursor(grab, to, true);
@@ -261,6 +265,7 @@ impl Ui {
         self.set_state(id, States::ACTIVE, true);
         match self.node(id).kind {
             Kind::Slider { .. } => self.drag_slider(id, x),
+            Kind::Colors { .. } => self.hold_color(id, x, y),
             Kind::Entry(_) => {
                 let to = self.position_at(id, x);
                 self.move_cursor(id, to, false);
@@ -464,6 +469,7 @@ impl Ui {
                 self.slide(id, to);
                 true
             }
+            Kind::Colors { .. } => self.color_key(id, key),
             Kind::Button { .. } | Kind::Switch { .. } => match key {
                 Key::Enter | Key::Space => {
                     if !repeat {

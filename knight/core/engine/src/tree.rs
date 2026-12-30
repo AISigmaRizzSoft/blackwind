@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The widget tree and the interface for building it.
+use crate::colors::Hsv;
 use crate::css::{Element, Problem, States};
 use crate::driven::{Drawing, Lines};
 use crate::input::Action;
@@ -60,6 +61,11 @@ pub(crate) enum Kind {
         max: f64,
         step: f64,
         value: f64,
+    },
+    Colors {
+        hsv: Hsv,
+        /// The user holds the strip, not the field.
+        hues: bool,
     },
     Entry(Field),
     Scroll {
@@ -175,6 +181,7 @@ fn parts_of(kind: &Kind) -> &'static [&'static str] {
     match kind {
         Kind::Switch { .. } => &["slider"],
         Kind::Slider { .. } => &["trough", "highlight", "slider"],
+        Kind::Colors { .. } => &["field", "hues", "handle"],
         Kind::Entry(_) => &["selection", "placeholder"],
         _ => &[],
     }
@@ -218,7 +225,7 @@ impl Ui {
         self.root
     }
 
-    fn create(&mut self, name: &str, kind: Kind) -> Id {
+    pub(crate) fn create(&mut self, name: &str, kind: Kind) -> Id {
         let node = Node {
             parent: None,
             children: vec![],

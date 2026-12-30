@@ -21,6 +21,7 @@
 //! assert_eq!(ui.take_actions(), [Action::Clicked(button)]);
 //! ```
 mod access;
+mod colors;
 pub mod css;
 mod driven;
 mod input;

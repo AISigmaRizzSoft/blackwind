@@ -3,6 +3,7 @@
 use crate::label::{Labels, BUTTON};
 use crate::view::{Picture, Rect};
 use bw_app::symbols::Symbol;
+use knight::{Action, Event, Fonts, Id, Origin, Press, Ui};
 use std::ops::RangeInclusive;
 
 /// What the user can take hold of or click
@@ -15,28 +16,15 @@ pub enum Choice {
     /// Shows the size, and opens the slider.
     Size,
     Slider,
-    /// The colors of one hue: more of it to the right, and lighter to the top
-    Shades,
-    Hues,
-    Swatch(usize),
-    /// What is under the fields and swatches
+    /// The color picker, all of it
     Picker,
 }
-
-/// Hue from 0 to 360, how much of it there is, and how light it is, both from 0 to 1
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Hsv(pub f32, pub f32, pub f32);
 
 const GAP: i32 = 10;
 const SLIDER: i32 = 180;
 const KNOB: i32 = 30;
-/// Around what is in the picker
-const EDGE: i32 = 12;
-const SHADES: i32 = 180;
-const HUES: i32 = 18;
-const SWATCH: i32 = 19;
-/// In a row
-const COLUMNS: usize = 8;
+/// What the picker needs, with 12 around it
+const PICKER: (i32, i32) = (232, 260);
 const PANEL: u32 = 0xff2a_2736;
 const TRACK: u32 = 0xff5b_5866;
 const WHITE: u32 = 0xffff_ffff;
@@ -60,54 +48,88 @@ const SWATCHES: [u32; 15] = [
     0xffec_407a,
 ];
 
-pub fn swatch(i: usize, accent: u32) -> u32 {
-    i.checked_sub(1).and_then(|i| SWATCHES.get(i)).copied().unwrap_or(accent)
+/// The field to pick a color from, and small ones to click. It lives in the middle of our picture of the screen.
+pub struct Picker {
+    ui: Ui,
+    field: Id,
+    /// With their colors. The first one is the accent.
+    swatches: Vec<(Id, u32)>,
+    pub picture: Picture,
+    /// One more with each new picture
+    pub version: u32,
 }
 
-impl Hsv {
-    pub fn color(self) -> u32 {
-        let Hsv(hue, much, light) = self;
-        let part = |n: f32, shift: u32| {
-            let k = (n + hue / 60.0) % 6.0;
-            let v = light - light * much * k.min(4.0 - k).clamp(0.0, 1.0);
-            ((v * 255.0).round() as u32) << shift
-        };
-        0xff00_0000 | part(5.0, 16) | part(3.0, 8) | part(1.0, 0)
+impl Picker {
+    pub fn new(fonts: &Fonts, accent: u32) -> Picker {
+        let mut ui = Ui::new(fonts.clone(), "Color");
+        let mut css = "
+            window { background: rgba(42, 39, 54, 0.96); border: none; border-radius: 12px; padding: 12px }
+            .swatches { margin-top: 10px }
+            .swatches button { padding: 0; min-width: 19px; min-height: 19px; border-radius: 10px }
+            .swatches button { outline: 1px solid rgba(255, 255, 255, 0.25); outline-offset: -1px }
+            .swatches button:checked { outline: 2px solid white; outline-offset: 0 }
+        "
+        .to_string();
+        let field = ui.color_picker(accent);
+        ui.set_label(field, "Color");
+        ui.add(ui.root(), field);
+        let row = ui.flow(8.0);
+        ui.set_class(row, "swatches", true);
+        ui.add(ui.root(), row);
+        let mut swatches = vec![];
+        for (i, color) in std::iter::once(accent).chain(SWATCHES).enumerate() {
+            let button = ui.empty_button(Press::Radio);
+            ui.set_class(button, &format!("c{i}"), true);
+            let digits = color & 0xff_ffff;
+            css += &format!(".c{i}, .c{i}:hover, .c{i}:active, .c{i}:checked {{ background: #{digits:06x} }}\n");
+            ui.add(row, button);
+            swatches.push((button, color));
+        }
+        for problem in ui.set_css(Origin::App, &css) {
+            eprintln!("bw-screenshot: {problem}");
+        }
+        Picker { ui, field, swatches, picture: Picture::empty(PICKER.0, PICKER.1), version: 0 }
     }
 
-    /// Of this color. What that doesn't say, like the hue of gray, stays as it was.
-    pub fn of(color: u32, was: Option<Hsv>) -> Hsv {
-        if let Some(was) = was.filter(|w| w.color() == color) {
-            return was;
+    /// Have this color, and a picture of all of it.
+    pub fn show(&mut self, color: u32) {
+        self.ui.set_color(self.field, color);
+        for (button, own) in &self.swatches {
+            if self.ui.is_on(*button) != (*own == color) {
+                self.ui.set_on(*button, *own == color);
+            }
         }
-        let was = was.unwrap_or(Hsv(0.0, 0.0, 0.0));
-        let [r, g, b] = [16, 8, 0].map(|shift| (color >> shift & 0xff) as f32 / 255.0);
-        let (most, least) = (r.max(g).max(b), r.min(g).min(b));
-        let range = most - least;
-        let hue = match range {
-            0.0 => was.0,
-            _ if most == r => (60.0 * (g - b) / range).rem_euclid(360.0),
-            _ if most == g => 60.0 * (b - r) / range + 120.0,
-            _ => 60.0 * (r - g) / range + 240.0,
-        };
-        Hsv(hue, if most == 0.0 { was.1 } else { range / most }, most)
+        self.ui.layout(PICKER.0 as f32, PICKER.1 as f32);
+        if self.ui.needs_paint() || self.version == 0 {
+            self.ui.paint(&mut self.picture.pixels, PICKER.0 as usize, 1.0);
+            self.version += 1;
+        }
     }
 
-    /// The same after the pointer went here on one of the two fields.
-    pub fn at(self, choice: Choice, r: Rect, (x, y): (i32, i32)) -> Hsv {
-        let along = |at: i32, start: i32, long: i32| ((at - start) as f32 / (long - 1) as f32).clamp(0.0, 1.0);
-        match choice {
-            Choice::Hues => Hsv(along(y, r.y, r.h) * 360.0, self.1, self.2),
-            _ => Hsv(self.0, along(x, r.x, r.w), 1.0 - along(y, r.y, r.h)),
+    /// The button went down or up here, or else the pointer moved. Returns the color if that chose one.
+    pub fn point(&mut self, (x, y): (i32, i32), pressed: Option<bool>) -> Option<u32> {
+        let (x, y) = (x as f32, y as f32);
+        self.ui.event(match pressed {
+            Some(pressed) => Event::Button { button: 1, pressed, x, y },
+            None => Event::PointerMove { x, y },
+        });
+        let last = self.ui.take_actions().into_iter().rev().find_map(|action| match action {
+            Action::Changed(_) => Some(self.ui.color(self.field)),
+            Action::Toggled(id, _) => self.swatches.iter().find(|s| s.0 == id).map(|s| s.1),
+            _ => None,
+        });
+        if pressed == Some(false) {
+            // Nothing in it is under the pointer any more, as far as it knows.
+            self.ui.event(Event::PointerLeave);
         }
+        last
     }
 }
 
 /// What opens next to the buttons
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Popup {
-    /// With what is in it
-    Picker(Hsv),
+    Picker,
     Slider,
 }
 
@@ -134,19 +156,8 @@ pub fn place(part: Rect, area: Rect, row: Rect, tools: Rect, color: bool, popup:
     };
     let mut places = vec![];
     match popup {
-        Some(Popup::Picker(_)) if color => {
-            let (w, h) = (2 * EDGE + SHADES + GAP + HUES, 2 * EDGE + SHADES + GAP + 2 * SWATCH + 8);
-            let panel = beside(w, h, column.y + high / 2);
-            let shades = Rect { x: panel.x + EDGE, y: panel.y + EDGE, w: SHADES, h: SHADES };
-            places.push((Choice::Shades, shades));
-            places.push((Choice::Hues, Rect { x: shades.right() + GAP, w: HUES, ..shades }));
-            let step = (w - 2 * EDGE - SWATCH) / (COLUMNS as i32 - 1);
-            places.extend((0..=SWATCHES.len()).map(|i| {
-                let (along, down) = ((i % COLUMNS) as i32, (i / COLUMNS) as i32);
-                let (x, y) = (shades.x + along * step, shades.bottom() + GAP + down * (SWATCH + 8));
-                (Choice::Swatch(i), Rect { x, y, w: SWATCH, h: SWATCH })
-            }));
-            places.push((Choice::Picker, panel));
+        Some(Popup::Picker) if color => {
+            places.push((Choice::Picker, beside(PICKER.0, PICKER.1, column.y + high / 2)));
         }
         Some(Popup::Slider) => places.push((Choice::Slider, beside(BUTTON, SLIDER, column.bottom() - BUTTON / 2))),
         _ => {}
@@ -188,13 +199,14 @@ pub struct Shown {
     pub color: u32,
     /// What it opens is there.
     pub is_open: bool,
-    pub hsv: Hsv,
+    /// Of the picker's picture
+    pub version: u32,
     pub size: u32,
     pub sizes: RangeInclusive<u32>,
 }
 
 impl Shown {
-    pub fn draw(&self, frame: &mut Picture, labels: &mut Labels, accent: u32, bright: u32) {
+    pub fn draw(&self, frame: &mut Picture, labels: &mut Labels, picker: &Picture, accent: u32, bright: u32) {
         let r = self.at;
         let middle = (r.x + (r.w - 1) / 2, r.y + (r.h - 1) / 2);
         let back = if self.is_open { bright } else { accent };
@@ -204,13 +216,6 @@ impl Shown {
                 disc(middle, 35, back);
                 disc(middle, 25, WHITE);
                 disc(middle, 21, self.color);
-            }
-            Choice::Swatch(i) => {
-                let color = swatch(i, accent);
-                // On the chosen one, and a thin one so that dark ones can be seen.
-                let ring = if color == self.color { WHITE } else { TRACK };
-                disc(middle, SWATCH as u32 + if color == self.color { 4 } else { 0 }, ring);
-                disc(middle, SWATCH as u32 - 2, color);
             }
             Choice::Eyedropper => frame.put(labels.button(Symbol::Eyedropper, back), (r.x, r.y)),
             Choice::Size => {
@@ -228,29 +233,7 @@ impl Shown {
                 let number = labels.number(self.size);
                 frame.put(number, (x - (number.w - 1) / 2, y - (number.h - 1) / 2));
             }
-            Choice::Picker => frame.put(labels.back(r.w, r.h), (r.x, r.y)),
-            Choice::Shades | Choice::Hues => {
-                for y in 0..r.h {
-                    for x in 0..r.w {
-                        let at = (r.x + x, r.y + y);
-                        let hsv = if self.choice == Choice::Hues { Hsv(0.0, 1.0, 1.0) } else { self.hsv };
-                        frame.fill(Rect { x: at.0, y: at.1, w: 1, h: 1 }, hsv.at(self.choice, r, at).color());
-                    }
-                }
-                let Hsv(hue, much, light) = self.hsv;
-                let along = |part: f32, long: i32| (part * (long - 1) as f32).round() as i32;
-                if self.choice == Choice::Hues {
-                    let y = r.y + along(hue / 360.0, r.h);
-                    frame.fill(Rect { x: r.x - 3, y: y - 3, w: r.w + 6, h: 7 }, PANEL);
-                    frame.fill(Rect { x: r.x - 2, y: y - 2, w: r.w + 4, h: 5 }, WHITE);
-                    frame.fill(Rect { x: r.x, y: y - 1, w: r.w, h: 3 }, Hsv(hue, 1.0, 1.0).color());
-                } else {
-                    let at = (r.x + along(much, r.w), r.y + along(1.0 - light, r.h));
-                    frame.line(at, at, 17, PANEL);
-                    frame.line(at, at, 15, WHITE);
-                    frame.line(at, at, 11, self.color);
-                }
-            }
+            Choice::Picker => frame.put(picker, (r.x, r.y)),
         }
     }
 }
@@ -260,15 +243,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colors() {
-        for color in SWATCHES.into_iter().chain([0xff8b_6cff, 0xffff_0000, 0xff00_ff01]) {
-            assert_eq!(Hsv::of(color, None).color(), color, "{color:x}");
-        }
-        assert_eq!(Hsv(360.0, 1.0, 1.0).color(), 0xffff_0000);
-        // Gray and black have no hue of their own.
-        let blue = Some(Hsv(240.0, 0.5, 0.5));
-        assert_eq!(Hsv::of(0xff80_8080, blue).0, 240.0);
-        assert_eq!(Hsv::of(0xff00_0000, blue), Hsv(240.0, 0.5, 0.0));
+    fn picking() {
+        let mut p = Picker::new(&Fonts::built_in(), 0xff8b_6cff);
+        p.show(0xffff_0000);
+        let shown = p.version;
+        p.show(0xffff_0000);
+        assert_eq!(p.version, shown);
+        // Two rows of swatches fit below the field, and no more.
+        let at = |p: &Picker, i: usize| {
+            let r = p.ui.rect(p.swatches[i].0);
+            ((r.x + r.w / 2.0) as i32, (r.y + r.h / 2.0) as i32)
+        };
+        assert_eq!((at(&p, 0), at(&p, 7).0, at(&p, 15)), ((21, 211), 210, (210, 238)));
+        // The last one, when the button goes up. Then a drag on the field.
+        let last = at(&p, 15);
+        assert_eq!((p.point(last, Some(true)), p.point(last, Some(false))), (None, Some(SWATCHES[14])));
+        p.show(SWATCHES[14]);
+        assert!(p.version > shown && p.point((14, 14), Some(true)) == Some(0xffff_ffff));
+        assert_eq!((p.point((14, 400), None), p.point((14, 400), Some(false))), (Some(0xff00_0000), None));
     }
 
     #[test]
@@ -289,7 +281,7 @@ mod tests {
     fn placing() {
         let area = Rect { x: 0, y: 0, w: 900, h: 600 };
         let column = |part, row, tools| {
-            for popup in [Popup::Picker(Hsv(0.0, 0.0, 0.0)), Popup::Slider] {
+            for popup in [Popup::Picker, Popup::Slider] {
                 let all = place(part, area, row, tools, true, Some(popup));
                 assert!(all.iter().all(|(_, r)| area.overlap(*r) == Some(*r)), "{all:?}");
             }

@@ -5,6 +5,7 @@
 //!
 //! A window takes up what happened in another at its next event or layout, so whoever draws only has to lay out all of
 //! them before looking which need painting.
+use crate::colors::Hsv;
 use crate::tree::{Id, Kind, Ui};
 use crate::States;
 use std::cell::{Cell, RefCell};
@@ -37,6 +38,7 @@ enum Content {
     },
     On(bool),
     Value(f64),
+    Color(Hsv),
 }
 
 #[derive(Clone, Default)]
@@ -109,6 +111,7 @@ impl Ui {
             }
             Kind::Switch { on } | Kind::Button { on, .. } => Content::On(*on),
             Kind::Slider { value, .. } => Content::Value(*value),
+            Kind::Colors { hsv, .. } => Content::Color(*hsv),
             _ => Content::None,
         };
         let shared = Shared { content, classes: node.classes.clone(), disabled: !node.enabled() };
@@ -195,6 +198,9 @@ impl Ui {
             }
             Content::Value(to) => {
                 self.set_value(id, to);
+            }
+            Content::Color(to) => {
+                self.set_hsv(id, to);
             }
             Content::None => {}
         }

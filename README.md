@@ -471,6 +471,9 @@ write, a color is for the letters that you have chosen, or for the next ones, so
 color or the size opens and closes the color picker or a slider. The first of the small colors is your accent color, which everything has
 until you pick another one.
 
+The picker is a libknight widget. *Settings* → *Appearance* → *Custom accent* has the same one for an accent color of your own. There the
+arrow keys work too, and Page Up and Page Down change the hue.
+
 The eyedropper takes a color from anywhere on the screen. The ring around the pointer shows it in its upper half, and the color that you
 have now in the lower one. Everything else is out of the way until you click, or press Esc.
 

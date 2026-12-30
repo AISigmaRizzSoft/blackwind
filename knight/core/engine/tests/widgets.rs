@@ -486,3 +486,43 @@ fn moving_away_from_a_resting_pointer() {
     ui.event(Event::PointerLeave);
     assert!(!large(&mut ui, first));
 }
+
+#[test]
+fn picking_colors() {
+    let mut ui = ui();
+    let p = ui.color_picker(0x80_8080);
+    ui.set_label(p, "Accent");
+    ui.add(ui.root(), p);
+    ui.layout(300.0, 300.0);
+    let r = ui.rect(p);
+    let button = |ui: &mut Ui, pressed, x, y| {
+        ui.event(Event::Button { button: 1, pressed, x, y });
+    };
+    // The hue of gray can be chosen, though that is the same gray.
+    button(&mut ui, true, r.x + r.w - 5.0, r.y + r.h / 2.0);
+    // Beside the strip, it is still held.
+    button(&mut ui, false, r.x, r.y + r.h / 2.0);
+    assert_eq!((ui.color(p), ui.take_actions()), (0xff80_8080, vec![]));
+    // The top right of the field is all of that hue: cyan.
+    button(&mut ui, true, r.x + 100.0, r.y + 50.0);
+    button(&mut ui, false, r.x + r.w - 29.0, r.y - 20.0);
+    assert_eq!((ui.color(p), ui.take_actions()), (0xff00_ffff, vec![Action::Changed(p); 2]));
+    // With the keys: a little darker, and more blue.
+    press(&mut ui, Key::Down, "");
+    press(&mut ui, Key::PageDown, "");
+    assert_eq!(ui.color(p), 0xff00_e1fa);
+    assert_eq!(ui.take_actions(), vec![Action::Changed(p); 2]);
+    // The program sets it without being told.
+    assert!(ui.set_color(p, 0xff_0000) && !ui.set_color(p, 0xffff_0000) && ui.take_actions().is_empty());
+
+    let tree = ui.accessibility();
+    assert!(describe(&tree).contains("ColorWell \"Accent\" \"#ff0000\" focused"), "{}", describe(&tree));
+    let target_node = tree.nodes.iter().find(|(_, n)| n.label() == Some("Accent")).unwrap().0;
+    let mut say = |text: &str| {
+        let data = Some(ActionData::Value(text.into()));
+        let action = accesskit::Action::SetValue;
+        ui.accessibility_action(&ActionRequest { action, target_tree: TreeId::ROOT, target_node, data })
+    };
+    assert!(!say("red") && say("#0000ff"));
+    assert_eq!((ui.color(p), ui.take_actions()), (0xff00_00ff, vec![Action::Changed(p)]));
+}

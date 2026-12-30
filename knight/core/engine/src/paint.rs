@@ -29,11 +29,11 @@ fn over(top: u32, below: u32) -> u32 {
     [0, 8, 16, 24].iter().map(|s| part(*s).min(255) << s).sum()
 }
 
-struct Canvas<'a> {
+pub(crate) struct Canvas<'a> {
     pixels: &'a mut [u32],
     width: i32,
     height: i32,
-    scale: f32,
+    pub scale: f32,
 }
 
 /// How much of a pixel is inside an edge this far away. Positive is outside.
@@ -228,6 +228,13 @@ impl Canvas<'_> {
         self.each(r.shrink([largest, 0.0, largest, 0.0]), clip, |x, y| (color(x, y), 1.0));
     }
 
+    /// Fill the place of a part with a color for each pixel, with the corners that its style says.
+    pub(crate) fn colors(&mut self, r: Rect, style: &Style, clip: Rect, color: impl Fn(f32, f32) -> Color) {
+        let r = self.scaled(r);
+        let radius = fit(style.radius.0.map(|v| v * self.scale), &r);
+        self.fill(r, radius, clip, color);
+    }
+
     /// The same with one color, which is much faster for large areas.
     fn fill_plain(&mut self, r: Rect, radius: [f32; 4], clip: Rect, color: Color) {
         let largest = radius.iter().fold(0.0, |a: f32, b| a.max(*b)).ceil();
@@ -311,7 +318,7 @@ impl Canvas<'_> {
     }
 
     /// Background, border, shadows and outline of a box given in layout units.
-    fn decorate(&mut self, r: Rect, s: &Style, clip: Rect, find: &dyn Fn(&str) -> Option<Image>) {
+    pub(crate) fn decorate(&mut self, r: Rect, s: &Style, clip: Rect, find: &dyn Fn(&str) -> Option<Image>) {
         let r = self.scaled(r);
         if r.w <= 0.0 || r.h <= 0.0 {
             return;
@@ -677,6 +684,7 @@ impl Ui {
                 canvas.decorate(line(0.0, at + half, trough.min_height), highlight, clip, &|_| None);
                 canvas.decorate(line(at, handle.min_width, handle.min_height), handle, clip, &|_| None);
             }
+            Kind::Colors { hsv, .. } => crate::colors::paint(n, *hsv, canvas, clip),
             Kind::Entry(f) => {
                 let (shown, cursor) = f.shown();
                 let lines = &n.lines.as_ref().unwrap().1;

@@ -1,0 +1,36 @@
+# An accent color of the user's own, from libknight's color picker.
+session: ../sessions/settings.yaml
+steps:
+  - wait-window: Settings
+  - wait-focus: Settings
+  - pause: 300
+  - move: [130, 123]
+  - click: left
+  - pause: 200
+  - move: [300, 250]
+  - scroll: [0, 5]
+  - pause: 200
+  - expect-screen: field
+  # Another hue, then a shade of it, dragged past the edge of the field.
+  - move: [535, 290]
+  - click: left
+  - move: [300, 300]
+  - press: left
+  - move: [518, 262]
+  - release: left
+  - pause: 150
+  - expect-screen: picked
+  # Tab leaves it for the button that adds the color, which makes it the accent.
+  - key: 15
+  - key: 57
+  - pause: 200
+  - expect-screen: added
+  # Back to the field: the arrows and Page Down work there.
+  - key-down: 42
+  - key: 15
+  - key-up: 42
+  - key: 105
+  - key: 105
+  - key: 109
+  - pause: 150
+  - expect-screen: keys

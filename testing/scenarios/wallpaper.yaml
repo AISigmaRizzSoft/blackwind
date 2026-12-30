@@ -7,7 +7,7 @@ steps:
   - click: left
   - move: [450, 300]
   - pause: 200
-  - scroll: [0, 11]
+  - scroll: [0, 12]
   - pause: 400
   # Day was taken with the camera on its side. Broken isn't a picture.
   - expect-screen: list

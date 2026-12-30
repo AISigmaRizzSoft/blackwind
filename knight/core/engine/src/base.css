@@ -85,6 +85,18 @@ scale slider {
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
+colorpicker { min-width: 208px; min-height: 180px; border-radius: 6px; outline-offset: 3px }
+colorpicker:focus-visible { outline: 2px solid @accent }
+colorpicker field { border-radius: 5px }
+colorpicker hues { border-radius: 5px; min-width: 18px; margin-left: 10px }
+colorpicker handle {
+    border: 2px solid white;
+    border-radius: 8px;
+    min-width: 16px;
+    min-height: 16px;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+}
+
 entry {
     background: @control;
     border: 1px solid @line;

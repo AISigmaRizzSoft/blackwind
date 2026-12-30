@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The widget tree as assistive technology sees it, in AccessKit's terms.
+use crate::colors::Hsv;
 use crate::css::States;
 use crate::input::{Action, Event};
 use crate::tree::{Id, Kind, Press, Ui};
@@ -40,6 +41,7 @@ impl Ui {
                 Kind::Button { .. } => Role::Button,
                 Kind::Switch { .. } => Role::Switch,
                 Kind::Slider { .. } => Role::Slider,
+                Kind::Colors { .. } => Role::ColorWell,
                 Kind::Entry(_) => Role::TextInput,
                 Kind::Scroll { .. } => Role::ScrollView,
             });
@@ -73,6 +75,10 @@ impl Ui {
                     out.set_numeric_value_step(*step);
                     out.set_numeric_value(*value);
                 }
+                Kind::Colors { hsv, .. } => {
+                    out.set_label(self.spoken_name(id));
+                    out.set_value(format!("#{:06x}", hsv.color() & 0xff_ffff));
+                }
                 Kind::Entry(f) => {
                     out.set_label(self.spoken_name(id));
                     out.set_value(f.text.as_str());
@@ -91,7 +97,7 @@ impl Ui {
                 let actions: &[accesskit::Action] = match &n.kind {
                     Kind::Button { .. } | Kind::Switch { .. } => &[Focus, Click],
                     Kind::Slider { .. } => &[Focus, Increment, Decrement, SetValue],
-                    Kind::Entry(_) => &[Focus, SetValue],
+                    Kind::Entry(_) | Kind::Colors { .. } => &[Focus, SetValue],
                     _ => &[],
                 };
                 actions.iter().for_each(|a| out.add_action(*a));
@@ -119,13 +125,24 @@ impl Ui {
         use accesskit::Action as A;
         match (&self.node(id).kind, r.action, &r.data) {
             (Kind::Button { .. } | Kind::Switch { .. }, A::Click, _) => self.activate(id),
-            (Kind::Button { .. } | Kind::Switch { .. } | Kind::Slider { .. } | Kind::Entry(_), A::Focus, _) => {
+            (
+                Kind::Button { .. } | Kind::Switch { .. } | Kind::Slider { .. } | Kind::Colors { .. } | Kind::Entry(_),
+                A::Focus,
+                _,
+            ) => {
                 self.show_focus = true;
                 self.focus(Some(id));
             }
             (Kind::Slider { step, value, .. }, A::Increment, _) => self.slide(id, value + step),
             (Kind::Slider { step, value, .. }, A::Decrement, _) => self.slide(id, value - step),
             (Kind::Slider { .. }, A::SetValue, Some(ActionData::NumericValue(v))) => self.slide(id, *v),
+            (Kind::Colors { hsv, .. }, A::SetValue, Some(ActionData::Value(v))) => {
+                let digits = v.trim().trim_start_matches('#');
+                let Some(color) = u32::from_str_radix(digits, 16).ok().filter(|_| digits.len() == 6) else {
+                    return false;
+                };
+                self.pick(id, Hsv::of(color, *hsv));
+            }
             (Kind::Entry(f), A::SetValue, Some(ActionData::Value(v))) => {
                 let end = f.text.len();
                 self.focus(Some(id));
