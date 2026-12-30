@@ -15,6 +15,7 @@
 //! - [`Library`]: functions from a shared library of ours.
 //! - [`wait`]: sleep until any [`Source`] is ready.
 //! - [`Naps`]: whether the computer was asleep.
+//! - [`confine()`]: giving up nearly all rights, to read files that may be hostile.
 //! - `auth`: whether a password is the user's.
 //! - `console`: the computer's own screen and input, if that feature is on.
 //! - [`successor`]: going on as a newer version of the same program.
@@ -26,6 +27,10 @@
 
 #[cfg(target_os = "linux")]
 pub mod auth;
+#[cfg(target_os = "linux")]
+mod confine;
+#[cfg(target_os = "linux")]
+pub use confine::{confine, program};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

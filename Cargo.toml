@@ -18,6 +18,7 @@ bwtext = { path = "libs/bwtext" }
 bwwm = { path = "libs/bwwm" }
 bw32 = { path = "libs/bw32" }
 bw-app = { path = "libs/bw-app" }
+cliche = { path = "libs/cliche" }
 dbus-messages = { path = "compat/dbus/messages" }
 bw-native = { path = "layers/native" }
 knight = { path = "knight/core" }
@@ -26,14 +27,17 @@ knight-c = { path = "knight/layers/c" }
 knight-wayland = { path = "knight/layers/wayland" }
 accesskit = "0.25"
 drm = "0.15"
+flate2 = "1.1"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 stabby = "72.1.16"
 unicode-linebreak = "0.1.5"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 input = { version = "0.10", default-features = false, features = ["udev", "libinput_1_19"] }
 libc = "0.2"
 libseat = "0.2"
 png = "0.18"
+resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
+tar = { version = "0.4", default-features = false }
 udev = "0.9"
 wayland-client = "0.31"
 wayland-protocols = "0.32"
@@ -43,6 +47,7 @@ x11rb = { version = "0.13", features = ["render", "shape", "shm", "xfixes", "ran
 x11rb-protocol = { version = "0.14", features = ["request-parsing", "render", "randr", "shape", "shm", "xfixes", "xinerama", "xinput", "xkb", "res", "sync", "dri3", "present", "xf86vidmode", "composite", "damage", "screensaver", "dpms", "xtest", "dbe"] }
 xkbcommon = { version = "0.9", default-features = false }
 yaml-rust2 = { version = "0.11", default-features = false }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
 [profile.dev]
 opt-level = 1

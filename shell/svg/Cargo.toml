@@ -1,0 +1,10 @@
+[package]
+name = "bw-svg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bwos.workspace = true
+resvg.workspace = true

@@ -6,6 +6,7 @@
 //! With `--add-ons`, exactly these count as installed. Both are for tests.
 mod lock;
 mod monitors;
+mod packs;
 mod permissions;
 mod shortcuts;
 mod wallpaper;
@@ -17,6 +18,7 @@ use bw_app::{map, themes, Action, Align, App, Id, News, Origin, Press, Settings,
 use bwbus::shortcuts::{keys_of, Chosen, START};
 use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 const CSS: &str = "
 .page { padding: 14px 20px 20px }
@@ -37,6 +39,10 @@ const CSS: &str = "
 .number { min-width: 4.2em }
 .themes { padding: 9px 0 }
 .themes button.chosen { background: @accent; color: @accent_fg }
+.question { padding: 12px 0; border-top: 1px solid @line }
+.question button.main { background: @accent; color: @accent_fg }
+.thumbnail { padding: 0; min-width: 142px; min-height: 80px; border-radius: 8px }
+.suggested-accent { padding: 0; min-width: 26px; min-height: 26px; border-radius: 13px }
 .status { margin: 0 2px }
 .map { padding: 14px 0 6px }
 .help { padding: 0 0 10px }
@@ -167,6 +173,7 @@ struct Window {
     reopen: Id,
     terminal: Id,
     wallpaper: wallpaper::Card,
+    packs: packs::Card,
     permissions: permissions::Card,
     /// In the order of [`DesktopIcons::ALL`].
     icons: Vec<Id>,
@@ -299,6 +306,7 @@ fn picker_css(ui: &mut Ui, w: &Window, settings: &Settings) {
             ".custom-accent-{i}, .custom-accent-{i}:hover, .custom-accent-{i}:checked {{ background: {color} }}\n"
         ));
     }
+    css.push_str(&w.packs.css());
     css.push_str(&format!(".picker-preview {{ background: {} }}\n", w.custom.color(ui)));
     for (i, button) in w.custom_buttons.iter().enumerate() {
         ui.set_visible(*button, i < w.custom_accents.len());
@@ -444,6 +452,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
     ui.add(saving, save);
     line(ui, theme, "Save the current look", "Colors, panels, wallpaper and style sheet", saving);
     ui.set_label(name, "Name of the theme");
+    let packs = packs::Card::new(ui, theme);
 
     let allowed = page(ui, &mut pages, "Permissions");
     let permissions = permissions::Card::new(ui, allowed);
@@ -518,6 +527,7 @@ fn build(ui: &mut Ui, custom_accents: Vec<String>, chosen: &Chosen, has: &dyn Fn
         reopen,
         terminal,
         wallpaper,
+        packs,
         permissions,
         icons,
         list,
@@ -639,12 +649,21 @@ fn run() -> std::io::Result<()> {
     w.on_lock.set_monitors(&mut app, w.monitors.in_use(), &settings.lock);
     w.wallpaper.show(app.ui(), &settings.wallpaper);
     picker_css(app.ui(), &w, &settings);
-    w.wallpaper.list(&mut app, wallpaper::recent(&settings.wallpaper))?;
+    w.wallpaper.list(&mut app)?;
+    w.packs.list(app.ui());
     loop {
         let (mut picture, mut recorded) = (None, None);
-        let action = match app.next_news()? {
+        let news = match w.packs.is_busy() {
+            true => app.session.next(Some(Instant::now() + Duration::from_millis(50)))?,
+            false => app.next_news()?,
+        };
+        if let Some(result) = w.packs.poll(&mut app)? {
+            say(&mut app, w.status, result);
+        }
+        let action = match news {
             News::Action(_, a) => a,
             News::Picture { path, image, .. } => {
+                w.packs.arrived(app.ui(), &path, &image);
                 // One from the entry is used once we know that it can be read.
                 let Some(result) = w.wallpaper.arrived(app.ui(), path, image) else { continue };
                 picture = Some(result);
@@ -667,6 +686,7 @@ fn run() -> std::io::Result<()> {
                 if is_answer {
                     match w.permissions.chosen(&mut app, &call.body)? {
                         Some(result) => say(&mut app, w.status, result),
+                        None if w.packs.chosen(&mut app, &call.body) => say(&mut app, w.status, Ok(())),
                         None => w.wallpaper.chosen(&mut app, &call.body)?,
                     }
                 }
@@ -697,6 +717,28 @@ fn run() -> std::io::Result<()> {
             say(&mut app, w.status, result);
             continue;
         }
+        let mut of_packs = false;
+        match w.packs.action(&mut app, &action)? {
+            Some(Ok(change)) => {
+                of_packs = true;
+                s.accent = change.accent.as_deref().and_then(custom_accent).unwrap_or(s.accent);
+                s.wallpaper = change.wallpaper.unwrap_or(s.wallpaper);
+                if change.themes {
+                    if packs::is_gone(&s.wallpaper) {
+                        s.wallpaper.clear();
+                    }
+                    w.wallpaper.show(app.ui(), &s.wallpaper);
+                    w.wallpaper.list(&mut app)?;
+                    // The page may have become longer.
+                    w.packs.reveal(&mut app);
+                    // The same wallpaper may look different now.
+                    drop(app.session.call("shell", "settings-changed", map([("pictures", true.into())])));
+                }
+                picker_css(app.ui(), &w, &old);
+            }
+            Some(Err(why)) => (of_packs, status) = (true, Some(why)),
+            None => {}
+        }
         let recorded_any = recorded.is_some();
         let mut of_keys = recorded_any;
         if let Some(body) = recorded {
@@ -710,7 +752,7 @@ fn run() -> std::io::Result<()> {
             picture = w.wallpaper.action(&mut app, &action)?;
         }
         match action {
-            _ if of_keys => {}
+            _ if of_keys || of_packs => {}
             _ if w.on_lock.action(&mut app, &action, &mut s.lock) => {}
             _ if picture.is_some() => match picture.unwrap() {
                 Ok(path) => {
@@ -836,5 +878,7 @@ fn run() -> std::io::Result<()> {
             app.reveal(w.status);
         }
     }
+    // What the user was asked about isn't wanted.
+    w.packs.close(app.ui());
     Ok(())
 }

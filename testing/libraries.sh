@@ -78,6 +78,7 @@ only_in knight "the widget isn't a KN_TEXT"
 only_in bwwm "compositor speaks a different protocol version"
 only_in bw_native "window size out of range"
 only_in bw_app "neither XDG_CONFIG_HOME nor HOME is set"
+only_in cliche "it isn't a ZIP or TAR file"
 only_in bw_dbus "ybnqiuxtdhsog"
 only_in bw32 "is no size for a window"
 if grep -q wayland_client target/debug/libknight.so; then

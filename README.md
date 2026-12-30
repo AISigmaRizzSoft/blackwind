@@ -122,6 +122,8 @@ knows about Wayland, X11, win32, D-Bus or `.desktop` files, and a session works 
 | `libs/bwwm` | Shared memory protocol between compositor and interface layers: `libbwwm.so`. The other libraries below consist of an interface and `shared` too |
 | `libs/bwtext` | `libbwtext.so`: fonts, laying text out and drawing it, for libknight and the compositor's debug window. It brings a font for systems without any, and `psf2rust.py` there makes any PSF2 console font that one |
 | `libs/bw-app` | `libbw_app.so`: connects the engine to a window, the keyboard and the user's settings |
+| `libs/cliche` | `libcliche.so`: checks, installs and finds themes in the [Cliché format](cliche/core.md) |
+| `shell/svg` | `bw-svg`, which draws SVG pictures for `libbw_app.so`. It locks itself in first, as SVG files can come from anyone |
 | `knight/core` | libknight for our own programs. `engine` in it has the widgets, CSS, layout, drawing, input and accessibility, and `shared` makes `libknight.so` of it |
 | `knight/layers/c` | The part of `libknight.so` for toolkits in other languages: plain C functions that check everything |
 | `knight/layers/wayland` | `libknight_wayland.so`: windows for those toolkits |
@@ -217,7 +219,7 @@ there, and `panels`.
 
 ![Choosing a wallpaper](testing/scenarios/wallpaper-day.png)
 
-`wallpaper` is the path of a PNG, JPEG or WebP file. The settings window lists those in your pictures folder, up to
+`wallpaper` is the path of a PNG, JPEG, WebP, GIF or SVG file, or a wallpaper of an [installed theme](#themes). Of a GIF you see the first picture, and SVG files without their text. The settings window lists those in your pictures folder, up to
 three folders deep, and in `backgrounds` where the system keeps data (`XDG_DATA_DIRS`). Each monitor shows as much of
 the picture as fits its shape. Color profiles are ignored, so photos in a wide gamut look a little pale.
 
@@ -556,9 +558,32 @@ any program of yours could change that file, for example. An app can also use a 
 
 The settings window has three layouts to begin with, and saves the current look under a name. That makes a folder
 in `~/.config/blackwind/themes`. To share the theme, hand on the folder; to use someone else's, put it there. It
-holds `theme.yaml` (colors and panels), and maybe `theme.css` and `wallpaper.png`, `.jpg` or `.webp`. Nothing in it is ever run.
+holds `theme.yaml` (colors and panels), and maybe `theme.css` and a picture called `wallpaper`. Nothing in it is ever run.
 
-This format is provisional: a specification for themes is being designed, and will replace it.
+This format is provisional, and [Cliché](cliche/core.md) will replace it. The settings window can already install Cliché
+themes from ZIP and TAR files and folders. They end up in `~/.local/share/blackwind/themes`. Before that, it shows who
+made the theme and what is in it, and which one it replaces. There are two kinds so far:
+
+- `cliche.global`, a pack of other themes. BlackWind uses its wallpaper, and its accent color if you want.
+- `blackwind.wallpapers`, an experiment that a kind of Cliché itself will replace. It may change at any time.
+
+![Installing a theme](testing/scenarios/cliche-install.png)
+
+[`testing/cliche`](testing/cliche/org.example.harbor) has an example of both. This is the one with wallpapers:
+
+```yaml
+theme_format: 0
+theme_kind: blackwind.wallpapers
+theme_id: org.example.harbor.wallpapers
+theme_name: Harbor wallpapers
+wallpapers:
+  - id: evening
+    name: Evening
+    author: Someone                       # Whoever made the theme if missing
+    images: [evening.svg, evening-tall.svg]
+```
+
+Each monitor shows the image whose shape is closest to its own, and of those the smallest that is large enough.
 
 ## Making a window
 

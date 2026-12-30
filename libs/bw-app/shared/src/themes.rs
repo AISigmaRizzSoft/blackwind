@@ -140,10 +140,15 @@ fn save_in(themes: &Path, name: &str, look: &Settings) -> Result<PathBuf> {
             std::fs::write(new.join("theme.css"), css)?;
         }
         if !look.wallpaper.is_empty() {
-            let end = Path::new(&look.wallpaper).extension().and_then(|e| e.to_str()).unwrap_or_default();
+            let picture = match look.wallpaper.starts_with('/') {
+                true => look.wallpaper.clone(),
+                // Of a theme that others may not have
+                false => cliche::wallpaper(&look.wallpaper)?.images.swap_remove(0),
+            };
+            let end = Path::new(&picture).extension().and_then(|e| e.to_str()).unwrap_or_default();
             // What is in it says what it really is.
             let end = TYPES.into_iter().find(|t| end.eq_ignore_ascii_case(t)).unwrap_or(TYPES[0]);
-            std::fs::copy(&look.wallpaper, new.join(format!("wallpaper.{end}")))
+            std::fs::copy(&picture, new.join(format!("wallpaper.{end}")))
                 .map_err(|e| Error::new(e.kind(), format!("the wallpaper: {e}")))?;
         }
         std::fs::rename(&new, &to)

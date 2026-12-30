@@ -9,3 +9,4 @@ publish.workspace = true
 bwos.workspace = true
 bwbus.workspace = true
 bw-app.workspace = true
+cliche.workspace = true

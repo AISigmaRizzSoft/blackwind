@@ -1240,7 +1240,13 @@ impl Desktop {
             "forget-screenshot" => self.forget_shot(|s| key.as_ref() == Some(s)),
             "shortcut" if good => self.start_by_keys(&call.body),
             "updated" if good => self.updated(&call.body),
-            "settings-changed" => self.use_settings(Settings::load()),
+            "settings-changed" => {
+                // A theme may have others under the same name now.
+                if call.body.get("pictures").and_then(Value::bool) == Some(true) {
+                    self.wallpaper = None;
+                }
+                self.use_settings(Settings::load())
+            }
             "tell-settings" => {
                 if !self.listeners.contains(&call.from) {
                     // So that it is forgotten when it goes.

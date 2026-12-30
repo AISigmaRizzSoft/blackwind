@@ -635,6 +635,12 @@ pub fn settings_folder() -> Option<PathBuf> {
     Some(folder.join("blackwind"))
 }
 
+/// The folder for what the user has installed or made. It may not exist yet.
+pub fn data_folder() -> Option<PathBuf> {
+    let folder = variable("XDG_DATA_HOME").map(PathBuf::from).filter(|f| f.is_absolute());
+    Some(folder.or_else(|| Some(home_folder()?.join(".local/share")))?.join("blackwind"))
+}
+
 /// A folder for what programs remember by themselves. Only the user can read it.
 pub fn state_folder() -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

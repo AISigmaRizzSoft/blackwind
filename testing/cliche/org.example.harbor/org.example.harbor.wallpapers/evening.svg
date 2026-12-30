@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#2b1b4d"/><stop offset=".7" stop-color="#d9534f"/><stop offset="1" stop-color="#ffb35c"/></linearGradient>
+<linearGradient id="sea" x2="0" y2="1"><stop stop-color="#b3475a"/><stop offset="1" stop-color="#1a1233"/></linearGradient></defs>
+<rect width="1600" height="558" fill="url(#sky)"/><rect y="558" width="1600" height="342" fill="url(#sea)"/>
+<path d="M650 558a150 150 0 0 1 300 0z" fill="#ffe3a8"/>
+<rect x="650" y="570" width="300" height="6" rx="3" fill="#ffe3a8" opacity="0.7"/>
+<rect x="668" y="612" width="264" height="6" rx="3" fill="#ffe3a8" opacity="0.6"/>
+<rect x="686" y="655" width="228" height="6" rx="3" fill="#ffe3a8" opacity="0.5"/>
+<rect x="704" y="698" width="192" height="6" rx="3" fill="#ffe3a8" opacity="0.4"/>
+<rect x="722" y="741" width="156" height="6" rx="3" fill="#ffe3a8" opacity="0.3"/>
+<rect x="740" y="783" width="120" height="6" rx="3" fill="#ffe3a8" opacity="0.2"/>
+<path d="M174 588h100l-18 22h-64zM222 582v-92l46 92zM216 582v-70l-34 70z" fill="#140d28"/>
+</svg>

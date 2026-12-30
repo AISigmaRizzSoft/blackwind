@@ -17,6 +17,7 @@ bw-abi.workspace = true
 bwos.workspace = true
 bwbus.workspace = true
 bw-native.workspace = true
+cliche.workspace = true
 image.workspace = true
 knight.workspace = true
 stabby.workspace = true

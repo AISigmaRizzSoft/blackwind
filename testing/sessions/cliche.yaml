@@ -1,0 +1,43 @@
+# For cliche.yaml. Someone else's theme is in the user's folder, in two versions.
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["900x600", "400x600"]
+    essential: true
+  shell:
+    run: bw-shell
+    args: [--clock, "Thu 24 Dec  09:41"]
+    after: [compositor]
+    grants: [layer, shell]
+    env: {KNIGHT_FONTS: testing/fonts}
+  files:
+    run: sh
+    args:
+      - -c
+      - |
+        export HOME="$XDG_CONFIG_HOME/home"
+        mkdir -p "$HOME"
+        cd testing/cliche
+        tar -czf "$HOME/harbor.tar.gz" org.example.harbor
+        # The next version is by someone else, and has a stray theme that can't be used.
+        cp -r org.example.harbor "$HOME/new"
+        sed -i 's/Example Author/Another Author/; s/1.10/2.0/' "$HOME/new/manifest.yml"
+        sed -i 's/#2b1b4d/#0b4d3a/' "$HOME"/new/*/evening*.svg
+        mkdir "$HOME/new/org.example.harbor.cursors"
+        printf 'theme_format: 0\ntheme_kind: cliche.cursors\ntheme_name: Cursors\ntheme_id: org.example.harbor.cursors\n' \
+            >"$HOME/new/org.example.harbor.cursors/manifest.yml"
+        tar -cf "$HOME/harbor-2.tar" -C "$HOME/new" .
+        rm -r "$HOME/new"
+        echo nothing >"$HOME/broken.zip"
+        cd ../..
+        exec bw-files --no-drives --size 600x440
+    after: [compositor]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts}
+  settings:
+    run: bw-settings
+    args: [--size, 620x500]
+    after: [shell, files]
+    grants: [layer]
+    env: {KNIGHT_FONTS: testing/fonts, HOME: /none, XDG_DATA_DIRS: /none}

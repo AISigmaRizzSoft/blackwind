@@ -82,7 +82,13 @@ impl Session {
         // Settings must not come from or end up in the user's own.
         let (dir, config) = (runtime.to_string_lossy(), runtime.join("config").to_string_lossy().into_owned());
         let state = runtime.join("state").to_string_lossy().into_owned();
-        let env = [("XDG_RUNTIME_DIR", &*dir), ("XDG_CONFIG_HOME", &config), ("XDG_STATE_HOME", &state)];
+        let data = runtime.join("data").to_string_lossy().into_owned();
+        let env = [
+            ("XDG_RUNTIME_DIR", &*dir),
+            ("XDG_CONFIG_HOME", &config),
+            ("XDG_STATE_HOME", &state),
+            ("XDG_DATA_HOME", &data),
+        ];
         let systemb = Process::spawn(&systemb, &args, &env, theirs, Some(log.try_clone().map_err(|e| e.to_string())?))
             .map_err(|e| format!("{}: {e}", systemb.display()))?;
         Ok((Bus::new(ours), systemb))

@@ -29,8 +29,8 @@ if [ -e "$dir" ] && [ ! -x "$dir/uninstall.sh" ]; then
 fi
 
 cargo build --release --workspace --locked
-# Exactly what the session starts.
-programs=$(sed -n 's/^ *run: *//p' sessions/*.yaml | sort -u)
+# What the session starts, and what those start themselves.
+programs="$(sed -n 's/^ *run: *//p' sessions/*.yaml | sort -u) bw-svg"
 for p in systemb $programs; do
     [ -x "target/release/$p" ] || fail "target/release/$p is missing"
 done

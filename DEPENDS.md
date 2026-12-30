@@ -95,7 +95,7 @@ BlackWind looks for these when it needs them, so they can be installed later. Wi
 
 ## Testing
 
-`cargo test` needs a font. The scenarios in `testing/scenarios` bring their own, but need Mesa with its driver for the
+`cargo test` needs a font, `tar` and Python 3. The scenarios in `testing/scenarios` bring their own, but need Mesa with its driver for the
 processor (`libgbm1`, `libegl1` and `libgl1-mesa-dri` on Ubuntu, `mesa` on Arch), and foot for one of them.
 `./check.sh` also uses what is installed of the following, and says what it skips. [`ci.yml`](.github/workflows/ci.yml) has a
 list of packages for Ubuntu.

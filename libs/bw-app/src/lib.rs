@@ -150,8 +150,8 @@ impl Session {
         self.look_for_pictures()
     }
 
-    /// Read a PNG, JPEG or WebP file, enlarged or shrunk to cover this many pixels
-    /// exactly. It comes as [`News::Picture`], since large ones take a while.
+    /// Read a PNG, JPEG, WebP, GIF or SVG file, enlarged or shrunk to cover this many pixels exactly. What doesn't
+    /// begin with `/` is a wallpaper of an installed theme. It comes as [`News::Picture`], since large ones take a while.
     pub fn read_picture(&mut self, path: &str, width: u32, height: u32) -> Result<()> {
         self.get_picture(path, width, height)
     }

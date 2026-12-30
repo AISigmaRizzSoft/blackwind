@@ -7,12 +7,13 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use interface::News;
 use knight::Image;
-use std::io::{BufReader, Error, Result};
+use std::io::{BufReader, Error, Read, Result};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 /// How the names of files end that we can read.
-pub const TYPES: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+pub const TYPES: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "svg"];
 /// Larger files, and pictures larger than this in memory, are not opened.
 const MAX_BYTES: u64 = 512 << 20;
 const MAX_SIDE: u32 = 32768;
@@ -75,7 +76,7 @@ impl Pictures {
 
 fn work(todo: Receiver<Job>, tell: Sender<Done>, wake: Pipe) {
     // Several monitors want the same one.
-    let mut last: Option<(String, Option<RgbaImage>)> = None;
+    let mut last: Option<(String, Option<Picture>)> = None;
     loop {
         let job = match todo.try_recv() {
             Ok(job) => job,
@@ -88,17 +89,35 @@ fn work(todo: Receiver<Job>, tell: Sender<Done>, wake: Pipe) {
         let done = match job {
             Job::Find => Done::Found(find(bwos::picture_folders())),
             Job::Read(path, size) => {
-                if last.as_ref().is_none_or(|l| l.0 != path) {
+                let (file, most) = match path.starts_with('/') {
+                    true => (path.clone(), MAX_SIDE),
+                    false => {
+                        let images = cliche::wallpaper(&path).map(|w| w.images);
+                        let images = images.inspect_err(|e| eprintln!("{e}")).unwrap_or_default();
+                        (best(images, size).unwrap_or_default(), cliche::MAX_SIDE)
+                    }
+                };
+                if last.as_ref().is_none_or(|l| l.0 != file) {
                     // Not two at once.
                     drop(last.take());
                     // Files can be anything, and a decoder may have mistakes.
-                    let image = std::panic::catch_unwind(|| decode(Path::new(&path)));
+                    let image = std::panic::catch_unwind(|| decode(Path::new(&file), most));
                     let image = image.unwrap_or_else(|_| Err(Error::other("it broke the decoder")));
-                    let image = image.inspect_err(|e| eprintln!("{path}: {e}")).ok();
-                    last = Some((path.clone(), image));
+                    let image = image.inspect_err(|e| eprintln!("{file}: {e}")).ok();
+                    last = Some((file.clone(), image));
                 }
                 let image = last.as_ref().and_then(|l| l.1.as_ref());
-                Done::Read(path, size, image.map(|i| cover(i, size)))
+                Done::Read(
+                    path,
+                    size,
+                    image.and_then(|i| match i {
+                        Picture::Pixels(i) => Some(cover(i, size)),
+                        Picture::Svg => draw_svg(Path::new(&file), size)
+                            .inspect_err(|e| eprintln!("{file}: {e}"))
+                            .ok()
+                            .map(|(_, pixels)| pixels),
+                    }),
+                )
             }
         };
         if tell.send(done).is_err() {
@@ -147,16 +166,89 @@ fn look_in(folder: &Path, depth: usize, found: &mut Vec<String>, left: &mut usiz
     }
 }
 
+enum Picture {
+    Pixels(RgbaImage),
+    /// Drawn again for each size
+    Svg,
+}
+
+/// The one with the most fitting shape, and of those the smallest that is large enough
+fn best(images: Vec<String>, wanted: (u32, u32)) -> Option<String> {
+    if images.len() < 2 {
+        return images.into_iter().next();
+    }
+    let shape = |(w, h): (u32, u32)| (w as f64 / h as f64).ln();
+    let rank = |path: &String| {
+        // Those that can't be read come last.
+        let (size, any_size) = size_of(Path::new(path)).unwrap_or(((0, 0), false));
+        if size.0 == 0 || size.1 == 0 {
+            return (u32::MAX, false, 0);
+        }
+        // Small differences don't count.
+        let off = ((shape(size) - shape(wanted)).abs() * 20.0).round() as u32;
+        let is_small = !any_size && (size.0 < wanted.0 || size.1 < wanted.1);
+        let pixels = size.0 as i64 * size.1 as i64;
+        (off, is_small, if is_small { -pixels } else { pixels })
+    };
+    images.into_iter().min_by_key(rank)
+}
+
+/// How large a picture is, and whether it could be any other size just as well
+fn size_of(path: &Path) -> Result<((u32, u32), bool)> {
+    if is_svg(path) {
+        return Ok((draw_svg(path, (0, 0))?.0, true));
+    }
+    let reader = ImageReader::new(BufReader::new(std::fs::File::open(path)?)).with_guessed_format()?;
+    let mut decoder = reader.into_decoder().map_err(Error::other)?;
+    let (w, h) = decoder.dimensions();
+    let is_turned = decoder.orientation().is_ok_and(|o| {
+        matches!(
+            o,
+            Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH
+        )
+    });
+    Ok((if is_turned { (h, w) } else { (w, h) }, false))
+}
+
+/// It has no fixed beginning.
+fn is_svg(path: &Path) -> bool {
+    let mut start = vec![];
+    let read = std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut start));
+    read.is_ok() && start.windows(4).any(|w| w == b"<svg") && image::guess_format(&start).is_err()
+}
+
+/// Another program draws it, which can do no harm. Returns the picture's own size and the pixels.
+fn draw_svg(path: &Path, (width, height): (u32, u32)) -> Result<((u32, u32), Vec<u32>)> {
+    let mut program = Command::new(bwos::program("bw-svg")?);
+    program.args([width.to_string(), height.to_string()]).env_clear().current_dir("/");
+    let made = program.stdin(std::fs::File::open(path)?).stderr(Stdio::inherit()).output()?;
+    let numbers = made.stdout.len() / 4;
+    if !made.status.success() || numbers != 2 + width as usize * height as usize {
+        return Err(Error::other(format!("it can't be drawn: {}", made.status)));
+    }
+    let mut numbers = made.stdout.chunks_exact(4).map(|n| [n[0], n[1], n[2], n[3]]);
+    let mut side = || numbers.next().map_or(0, u32::from_le_bytes);
+    let size = (side(), side());
+    Ok((size, numbers.map(|[r, g, b, a]| u32::from_be_bytes([a, r, g, b])).collect()))
+}
+
 /// Read a file, the way up that the camera was held. Colors come premultiplied.
-fn decode(path: &Path) -> Result<RgbaImage> {
+fn decode(path: &Path, most: u32) -> Result<Picture> {
     // Anything but a file could keep us waiting forever.
     let about = std::fs::metadata(path)?;
     if !about.is_file() || about.len() > MAX_BYTES {
         return Err(Error::other("not a file, or too large"));
     }
+    if is_svg(path) {
+        let ((w, h), _) = draw_svg(path, (0, 0))?;
+        return match w.max(h) <= most {
+            true => Ok(Picture::Svg),
+            false => Err(Error::other(format!("it is wider or higher than {most}"))),
+        };
+    }
     let mut reader = ImageReader::new(BufReader::new(std::fs::File::open(path)?)).with_guessed_format()?;
     let mut limits = Limits::default();
-    (limits.max_image_width, limits.max_image_height) = (Some(MAX_SIDE), Some(MAX_SIDE));
+    (limits.max_image_width, limits.max_image_height) = (Some(most), Some(most));
     limits.max_alloc = Some(MAX_BYTES);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(Error::other)?;
@@ -171,7 +263,7 @@ fn decode(path: &Path) -> Result<RgbaImage> {
             p.0[..3].iter_mut().for_each(|c| *c = ((*c as u32 * a + 127) / 255) as u8);
         }
     }
-    Ok(image)
+    Ok(Picture::Pixels(image))
 }
 
 /// The middle of a picture in this size, as 0xAARRGGBB.
@@ -251,17 +343,20 @@ mod tests {
         let (good, file) = (good.into_inner(), dir.join("x.jpg"));
         std::fs::write(&file, &good).unwrap();
         // The name may be wrong.
-        assert_eq!(decode(&file).unwrap().get_pixel(3, 3).0, [100, 50, 0, 128]);
+        let Ok(Picture::Pixels(image)) = decode(&file, MAX_SIDE) else { panic!("it is a picture") };
+        assert_eq!(image.get_pixel(3, 3).0, [100, 50, 0, 128]);
+        // Themes have a lower limit.
+        assert!(decode(&file, 39).is_err());
         for n in 0..good.len() - 12 {
             std::fs::write(&file, &good[..n]).unwrap();
-            assert!(decode(&file).is_err(), "{n}");
+            assert!(decode(&file, MAX_SIDE).is_err(), "{n}");
         }
         // 60000 pixels wide.
         let mut wide = good.clone();
         wide[16..20].copy_from_slice(&60000u32.to_be_bytes());
         std::fs::write(&file, &wide).unwrap();
-        assert!(decode(&file).is_err());
-        assert!(decode(&dir).is_err() && decode(Path::new("/dev/zero")).is_err());
+        assert!(decode(&file, MAX_SIDE).is_err());
+        assert!(decode(&dir, MAX_SIDE).is_err() && decode(Path::new("/dev/zero"), MAX_SIDE).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -273,5 +368,30 @@ mod tests {
         let news = pictures.next();
         assert!(matches!(news, Some(News::Picture { path, size: (3, 4), image: None }) if path == "/no/such.png"));
         assert!(pictures.next().is_none());
+    }
+
+    #[test]
+    fn the_best_of_several() {
+        let dir = std::env::temp_dir().join(format!("bw-best-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |(w, h): (u32, u32)| {
+            let path = dir.join(format!("{w}x{h}.png"));
+            RgbaImage::new(w, h).save(&path).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let mut all: Vec<_> = [(160, 90), (320, 180), (640, 360), (90, 160), (210, 90)].map(make).into();
+        all.push("/no/such.png".into());
+        for (wanted, name) in [
+            ((160, 90), "160x90"),
+            ((200, 112), "320x180"),
+            // None is large enough.
+            ((1920, 1080), "640x360"),
+            ((1080, 1920), "90x160"),
+            ((3440, 1440), "210x90"),
+        ] {
+            let found = best(all.clone(), wanted).unwrap();
+            assert!(found.ends_with(&format!("/{name}.png")), "{wanted:?}: {found}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

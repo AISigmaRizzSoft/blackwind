@@ -1,0 +1,10 @@
+# A global theme, for tests and as an example.
+theme_format: 0
+theme_kind: cliche.global
+theme_id: org.example.harbor
+theme_name: Harbor
+theme_author: Example Author
+theme_version: "1.10"
+theme_license: MIT
+theme_thumbnail: thumbnail.svg
+theme_suggested_accent: "#E8710A"

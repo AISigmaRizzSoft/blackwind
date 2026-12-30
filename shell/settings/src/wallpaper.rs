@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! The picture behind everything, chosen from built-ins and the user's saved picks.
+//! The picture behind everything, chosen from the user's saved picks and installed themes.
 use crate::{card, line};
 use bw_app::{map, Action, Align, App, Id, Image, Press, Ui, Value};
+use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,8 @@ pub struct Card {
     all: Vec<String>,
     page: usize,
     shown: Vec<(Id, String)>,
+    /// What those of themes are called
+    names: BTreeMap<String, String>,
     back: Id,
     /// Says which page this is.
     place: Id,
@@ -60,7 +63,7 @@ pub fn recent(current: &str) -> Vec<String> {
             break;
         }
     }
-    if !current.is_empty() && !paths.iter().any(|path| path == current) {
+    if current.starts_with('/') && !paths.iter().any(|path| path == current) {
         paths.insert(0, current.into());
         paths.truncate(MAX_RECENT);
     }
@@ -110,7 +113,7 @@ impl Card {
         ui.add(file, path);
         ui.add(file, browse);
         ui.add(file, choose);
-        line(ui, card, "Another file", "PNG, JPEG or WebP", file);
+        line(ui, card, "Another file", "PNG, JPEG, WebP, GIF or SVG", file);
         ui.set_label(path, "Path of a picture");
 
         let (all, shown, used) = (vec![], vec![], String::new());
@@ -119,6 +122,7 @@ impl Card {
             all,
             page: 0,
             shown,
+            names: BTreeMap::new(),
             back,
             place,
             on,
@@ -159,19 +163,37 @@ impl Card {
     /// Keep a newly chosen picture in the recent list.
     pub fn remember(&mut self, app: &mut App, path: &str, previous: &str) -> Result<()> {
         let mut all = recent(previous);
-        if !path.is_empty() {
+        // Those of themes have their own place.
+        let is_own = path.starts_with('/');
+        if is_own {
             all.retain(|old| old != path);
             all.insert(0, path.into());
         }
         all.truncate(MAX_RECENT);
         save_recent(&all)?;
+        if !is_own {
+            return Ok(());
+        }
         self.page = 0;
-        self.all = all;
+        self.all = self.with_themes(all);
         self.turn(app)
     }
 
-    /// These are all there are. Begin where the one in use is.
-    pub fn list(&mut self, app: &mut App, all: Vec<String>) -> Result<()> {
+    /// The user's own, and then those of installed themes
+    fn with_themes(&mut self, mut own: Vec<String>) -> Vec<String> {
+        let themes = cliche::wallpapers();
+        own.extend(themes.iter().map(|w| w.reference.clone()));
+        self.names = themes.into_iter().map(|w| (w.reference, format!("{}, by {}", w.name, w.author))).collect();
+        own
+    }
+
+    fn name(&self, path: &str) -> String {
+        self.names.get(path).cloned().unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).into())
+    }
+
+    /// Show all there are, beginning where the one in use is.
+    pub fn list(&mut self, app: &mut App) -> Result<()> {
+        let all = self.with_themes(recent(&self.used));
         self.page = all.iter().position(|p| *p == self.used).unwrap_or(0) / PER_PAGE;
         self.all = all;
         self.turn(app)
@@ -192,7 +214,7 @@ impl Card {
             let row = ui.row(9.0);
             for path in paths {
                 let button = ui.empty_button(Press::Click);
-                ui.set_label(button, path.rsplit('/').next().unwrap_or(path));
+                ui.set_label(button, &self.name(path));
                 ui.add(row, button);
                 self.shown.push((button, path.to_string()));
             }
@@ -210,7 +232,7 @@ impl Card {
     /// Have the user choose a file. The answer comes as a call, see [`Card::chosen`].
     fn browse(&mut self, app: &mut App) -> Result<std::result::Result<(), String>> {
         self.questions += 1;
-        let patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"].map(Value::from).to_vec();
+        let patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.svg"].map(Value::from).to_vec();
         let filter = map([("name", "Pictures".into()), ("patterns", Value::List(patterns))]);
         let own = bwos::picture_folders().into_iter().find(|f| f.is_dir()).unwrap_or_default();
         let folder = Path::new(&self.used).parent().filter(|f| f.is_dir()).unwrap_or(&own);
@@ -253,7 +275,7 @@ impl Card {
             match &image {
                 Some(_) => ui.set_backdrop(*button, image.clone()),
                 None => {
-                    let name = ui.short_text(path.rsplit('/').next().unwrap_or(&path));
+                    let name = ui.short_text(&self.name(&path));
                     ui.set_class(name, "short", true);
                     ui.set_align(name, Align::Center, Align::Center);
                     ui.set_expand(name, false, true);
@@ -264,7 +286,7 @@ impl Card {
         }
         self.asked.take_if(|a| *a == path)?;
         if image.is_none() {
-            return Some(Err(format!("Can't read {path}. It has to be a PNG, JPEG or WebP picture.")));
+            return Some(Err(format!("Can't read {path}. It has to be a PNG, JPEG, WebP, GIF or SVG picture.")));
         }
         ui.set_text(self.path, "");
         Some(Ok(path))

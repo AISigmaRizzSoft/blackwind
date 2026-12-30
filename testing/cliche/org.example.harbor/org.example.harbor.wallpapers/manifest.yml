@@ -1,0 +1,14 @@
+theme_format: 0
+theme_kind: blackwind.wallpapers
+theme_id: org.example.harbor.wallpapers
+theme_name: Harbor wallpapers
+theme_author: Example Author
+theme_license: MIT
+wallpapers:
+  - id: evening
+    name: Evening
+    images: [evening.svg, evening-tall.svg]
+  - id: stripes
+    name: Stripes
+    author: Someone Else
+    images: [stripes.gif]

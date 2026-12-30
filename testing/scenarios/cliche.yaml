@@ -1,0 +1,69 @@
+# Themes in the Cliché format: installing, using, replacing and removing one.
+session: ../sessions/cliche.yaml
+steps:
+  - wait-focus: Settings
+  - move: [650, 94]
+  - click: left
+  - move: [450, 300]
+  - scroll: [0, 90]
+  - pause: 200
+  # This file is no theme.
+  - move: [593, 429]
+  - click: left
+  - pause: 700
+  - move: [410, 240]
+  - click: left
+  - click: left
+  - pause: 500
+  - expect-screen: broken
+  # The next window opens a little further down.
+  - move: [593, 429]
+  - click: left
+  - pause: 700
+  - move: [410, 324]
+  - click: left
+  - click: left
+  - pause: 700
+  - expect-screen: install
+  - move: [687, 460]
+  - click: left
+  - pause: 700
+  - expect-screen: use
+  # With its accent color. Each monitor gets the picture with its shape.
+  - move: [698, 415]
+  - click: left
+  - move: [695, 460]
+  - click: left
+  - pause: 900
+  - expect-screen: used
+  # Someone else's theme with the same id, and a part that nobody knows
+  - move: [593, 349]
+  - click: left
+  - pause: 700
+  - move: [410, 296]
+  - click: left
+  - click: left
+  - pause: 700
+  - expect-screen: replace
+  # The picture on the screen is the new one right away.
+  - move: [680, 460]
+  - click: left
+  - pause: 900
+  - expect-screen: replaced
+  # Its other wallpaper, a GIF, from the list
+  - move: [621, 412]
+  - click: left
+  - scroll: [0, -7]
+  - pause: 300
+  - move: [398, 190]
+  - click: left
+  - pause: 700
+  - expect-screen: list
+  # It goes with its theme, but the accent color is the user's now.
+  - move: [450, 300]
+  - scroll: [0, 90]
+  - pause: 200
+  - move: [680, 420]
+  - click: left
+  - pause: 700
+  - expect-screen: removed
