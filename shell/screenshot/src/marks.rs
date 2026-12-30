@@ -171,9 +171,9 @@ impl Text {
         self.next = (start + at).min(self.text.len());
     }
 
-    /// It says the same and looks the same.
+    /// It says the same, looks the same and is in the same place.
     pub fn is_same(&self, other: &Text) -> bool {
-        self.text == other.text && self.size == other.size
+        self.text == other.text && self.size == other.size && self.at == other.at
     }
 
     pub fn resize(&mut self, size: u32) {

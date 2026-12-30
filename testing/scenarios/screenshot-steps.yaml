@@ -122,7 +122,38 @@ steps:
   - key: 1
   - move: [640, 250]
   - expect-screen: emptied
+  # Undone, it is back. Shift moves it, also while it is written, and that is one step with what is written.
+  - key-down: 29
+  - key: 44
+  - key-up: 29
+  - move: [250, 260]
+  - key-down: 42
+  - press: left
+  - move: [270, 330]
+  - release: left
+  - pause: 100
+  - expect-pointer: shift
+  - key-up: 42
+  - pause: 100
+  - expect-pointer: no-shift
+  - click: left
+  - key: 107
+  - key-down: 42
+  - press: left
+  - move: [290, 370]
+  - key: 30
+  - release: left
+  - key-up: 42
+  - key: 2
+  - pause: 100
+  - expect-screen: shifted
+  - key: 1
+  - move: [640, 250]
+  - expect-screen: shifted-steps
   # Back to before all of this.
+  - key-down: 29
+  - key: 44
+  - key-up: 29
   - key-down: 29
   - key: 44
   - key: 44

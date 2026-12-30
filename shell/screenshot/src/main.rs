@@ -44,6 +44,7 @@ const OFF: u32 = 0xff5b_5866;
 const HOVERED: u32 = 0xff9a_97a6;
 /// Two clicks in this time are a double click.
 const DOUBLE: Duration = Duration::from_millis(400);
+const LEFT_SHIFT: u32 = 42;
 const LEFT_BUTTON: u32 = 1;
 const PNG: &str = "image/png";
 
@@ -742,12 +743,24 @@ impl Tool {
         }
     }
 
+    /// The text that a press here with Shift takes along.
+    fn movable_text(&mut self, open: &Open, buttons: &[(Button, Rect)]) -> Option<usize> {
+        // Every key knows which others are down.
+        if !self.keyboard.stroke(LEFT_SHIFT).modifiers.shift || buttons.iter().any(|(_, r)| r.has(open.pointer)) {
+            return None;
+        }
+        let written = open.writes.as_ref().map(|w| w.at).filter(|_| open.writes_here());
+        written.or_else(|| open.edit_at(buttons).filter(|_| open.tool == Button::Text))
+    }
+
     /// Make the pointer look like what a press would do.
     fn show_pointer(&mut self) -> Result<()> {
         let Some(open) = self.open.take() else { return Ok(()) };
         let buttons = Self::buttons(&open.shot);
         let on_text = open.writes_here() && open.hold.is_none();
-        let on_edit = open.moves.is_some() || open.tool == Button::Move && open.edit_at(&buttons).is_some();
+        let on_edit = open.moves.is_some()
+            || open.tool == Button::Move && open.edit_at(&buttons).is_some()
+            || self.movable_text(&open, &buttons).is_some();
         let hold = open.hold.or_else(|| {
             let on_button = buttons.iter().any(|(_, r)| r.has(open.pointer)) || open.on_history().is_some();
             (!on_button).then(|| Self::hold_at(&open))
@@ -755,8 +768,8 @@ impl Tool {
         let tool = open.tool;
         self.open = Some(open);
         let pointer = match hold {
-            _ if on_text => Pointer::Bar(self.sizes.letters),
             _ if on_edit => Pointer::Shape(Shape::Move),
+            _ if on_text => Pointer::Bar(self.sizes.letters),
             Some(Hold::Draw) => match tool {
                 Button::Text => Pointer::Bar(self.sizes.letters),
                 Button::Pixelate => Pointer::Square(self.sizes.squares),
@@ -822,7 +835,17 @@ impl Tool {
             open.pressed = on;
             // Only if the last click was on the same one.
             let last = open.clicked.take().filter(|(_, when)| when.elapsed() < DOUBLE).map(|(at, _)| at);
-            if on.is_none() && open.writes_here() {
+            if self.movable_text(&open, &buttons).is_some() {
+                // The one that is being written stays so. Another one ends it, which can change their numbers.
+                if !open.writes_here() {
+                    open.stop_writing();
+                }
+                if let Some(at) = self.movable_text(&open, &buttons) {
+                    open.selected = Some(at);
+                    open.moves = Some((open.pointer, open.shot.marks[at].clone()));
+                }
+                open.changed();
+            } else if on.is_none() && open.writes_here() {
                 let here = open.pointer;
                 open.edit(|t| t.go_to(here));
             } else if open.writes.is_some() && on.is_none_or(|b| b != Button::Text) {
@@ -872,7 +895,8 @@ impl Tool {
         let clicked = open.pressed.take().filter(|b| on == Some(*b));
         open.catch_up();
         if let (Some((_, was)), Some(at)) = (open.moves.take(), open.selected) {
-            if !Rc::ptr_eq(&was, &open.shot.marks[at]) {
+            // For a text that is still being written, that is part of the same step.
+            if open.writes.is_none() && !Rc::ptr_eq(&was, &open.shot.marks[at]) {
                 open.shot.did(Deed::Moved, at);
             }
             open.changed();
@@ -932,6 +956,9 @@ impl Tool {
             open.go(open.shot.steps.now().saturating_add_signed(notches as isize));
             return Ok(());
         }
+        if open.moves.is_some() {
+            return Ok(());
+        }
         if open.writes.is_some() {
             let mut size = self.sizes.letters;
             open.edit(|t| {
@@ -974,6 +1001,17 @@ impl Tool {
     fn write(&mut self, code: u32) -> bool {
         let Some(open) = self.open.as_mut().filter(|o| o.writes.is_some()) else { return false };
         let stroke = self.keyboard.stroke(code);
+        // It can't change while it is on its way. Esc puts it back.
+        if open.moves.is_some() {
+            if let (Some(Key::Escape), Some((_, was)), Some(at)) =
+                (stroke.key, open.moves.take_if(|_| stroke.key == Some(Key::Escape)), open.selected)
+            {
+                open.shot.replace(at, was);
+                open.lags = false;
+                open.changed();
+            }
+            return true;
+        }
         let ctrl = stroke.modifiers.ctrl;
         let go = match stroke.key {
             Some(Key::Escape) => {
@@ -1020,6 +1058,8 @@ impl Tool {
     fn key(&mut self, window: u32, code: u32, pressed: bool) -> Result<()> {
         if !pressed {
             self.keyboard.update(code, false);
+            // Shift changes what a press does.
+            self.show_pointer()?;
             if let Some(open) = &mut self.open {
                 open.held.take_if(|h| h.0 == code);
             }
@@ -1031,7 +1071,7 @@ impl Tool {
             if let Some(open) = self.open.as_mut().filter(|o| o.writes.is_some()) {
                 open.held = repeats.then(|| (code, Instant::now() + REPEAT_DELAY));
             }
-            return Ok(());
+            return self.show_pointer();
         }
         // A modifier affects the keys after it, not itself.
         let stroke = self.keyboard.stroke(code);
@@ -1073,7 +1113,7 @@ impl Tool {
             }
             _ => {}
         }
-        Ok(())
+        self.show_pointer()
     }
 
     fn copy(&mut self) -> Result<()> {
