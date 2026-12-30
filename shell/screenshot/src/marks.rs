@@ -60,6 +60,8 @@ pub struct Text {
     laid: bwtext::Text,
     /// Where the next letter goes, in bytes
     next: usize,
+    /// The other end of what is chosen, if something is
+    other: usize,
 }
 
 /// Where the cursor of a text can go.
@@ -80,8 +82,16 @@ impl Text {
     /// The first line will be in the middle of this height.
     pub fn new(fonts: &Fonts, size: u32, color: u32, (x, y): Point) -> Text {
         let laid = lay_out(fonts, "", size as f32);
-        let mut t =
-            Text { fonts: fonts.clone(), text: String::new(), size: size as f32, color, at: (x, y), laid, next: 0 };
+        let mut t = Text {
+            fonts: fonts.clone(),
+            text: String::new(),
+            size: size as f32,
+            color,
+            at: (x, y),
+            laid,
+            next: 0,
+            other: 0,
+        };
         t.at.1 -= t.line_height() as i32 / 2;
         t
     }
@@ -102,29 +112,81 @@ impl Text {
         self.laid = lay_out(&self.fonts, &self.text, self.size);
     }
 
-    /// Write this where the cursor is.
+    /// What is chosen, which can be nothing.
+    fn range(&self) -> std::ops::Range<usize> {
+        self.next.min(self.other)..self.next.max(self.other)
+    }
+
+    pub fn chosen(&self) -> &str {
+        &self.text[self.range()]
+    }
+
+    /// Write this where the cursor is, instead of what is chosen.
     pub fn write(&mut self, more: &str) {
-        self.text.insert_str(self.next, more);
-        self.next += more.len();
+        let range = self.range();
+        self.next = range.start + more.len();
+        self.other = self.next;
+        self.text.replace_range(range, more);
         self.lay_out();
     }
 
-    /// Remove the letter before the cursor.
+    /// Remove what is chosen, or the letter before the cursor.
     pub fn take_back(&mut self) {
-        if let Some(last) = self.text[..self.next].chars().next_back() {
-            self.next -= last.len_utf8();
-            self.text.remove(self.next);
-            self.lay_out();
+        if self.next == self.other {
+            let last = self.text[..self.next].chars().next_back();
+            self.other = self.next - last.map_or(0, char::len_utf8);
         }
+        self.write("");
     }
 
-    /// Remove the letter after the cursor.
+    /// Remove what is chosen, or the letter after the cursor.
     pub fn delete(&mut self) {
-        let from = self.next;
-        self.go(Go::Right);
-        self.text.replace_range(from..self.next, "");
-        self.next = from;
-        self.lay_out();
+        if self.next == self.other {
+            self.step(Go::Right);
+        }
+        self.write("");
+    }
+
+    pub fn choose_all(&mut self) {
+        (self.other, self.next) = (0, self.text.len());
+    }
+
+    /// Choose the word at the cursor, or what is between words.
+    pub fn choose_word(&mut self) {
+        let (_, start, line) = self.line();
+        let end = start + line.len();
+        let kind = |c: char| (c.is_alphanumeric() || c == '_', c.is_whitespace());
+        let (before, after) = (&self.text[start..self.next], &self.text[self.next..end]);
+        // At the end of a line it is the last one.
+        let Some(at) = after.chars().next().or(before.chars().next_back()).map(kind) else { return };
+        let long = |c: &char| kind(*c) == at;
+        let (left, right) = (before.chars().rev().take_while(long), after.chars().take_while(long));
+        let (left, right) = (left.map(char::len_utf8).sum::<usize>(), right.map(char::len_utf8).sum::<usize>());
+        (self.other, self.next) = (self.next - left, self.next + right);
+    }
+
+    /// Where what is chosen is.
+    pub fn boxes(&self) -> Vec<Rect> {
+        let (range, high) = (self.range(), self.line_height());
+        let (mut start, mut all) = (0, vec![]);
+        for (i, line) in self.text.split('\n').enumerate() {
+            let end = start + line.len();
+            let (from, to) = (range.start.max(start), range.end.min(end));
+            let laid = lay_out(&self.fonts, line, self.size);
+            let mut parts = if from < to { laid.between(from - start, to - start) } else { vec![] };
+            if range.start <= end && range.end > end {
+                // The end of the line is chosen too.
+                parts.push((laid.cursor(line.len()), self.size / 3.0));
+            }
+            let y = self.at.1 + (i as f32 * high) as i32;
+            let bottom = self.at.1 + ((i + 1) as f32 * high) as i32;
+            all.extend(parts.into_iter().map(|(x, w)| {
+                let (left, right) = (x.round() as i32, (x + w).round() as i32);
+                Rect { x: self.at.0 + left, y, w: right - left, h: bottom - y }
+            }));
+            start = end + 1;
+        }
+        all
     }
 
     /// The line with the cursor: its number, where it starts, and what is in it.
@@ -134,8 +196,21 @@ impl Text {
         (self.text[..start].matches('\n').count(), start, line)
     }
 
-    /// Move the cursor.
-    pub fn go(&mut self, to: Go) {
+    /// Move the cursor, and choose what it goes over if it `chooses`.
+    pub fn go(&mut self, to: Go, chooses: bool) {
+        let range = self.range();
+        match to {
+            // Out of what is chosen, to that side.
+            Go::Left if !chooses && !range.is_empty() => self.next = range.start,
+            Go::Right if !chooses && !range.is_empty() => self.next = range.end,
+            _ => self.step(to),
+        }
+        if !chooses {
+            self.other = self.next;
+        }
+    }
+
+    fn step(&mut self, to: Go) {
         let (number, start, line) = self.line();
         let (end, at) = (start + line.len(), self.next - start);
         let along = |motion| {
@@ -159,16 +234,19 @@ impl Text {
             Go::Up | Go::Down => {
                 let (c, high) = (self.cursor(), self.line_height());
                 let by = if to == Go::Up { -high } else { high };
-                return self.go_to((c.x, (c.y as f32 + high / 2.0 + by) as i32));
+                return self.go_to((c.x, (c.y as f32 + high / 2.0 + by) as i32), true);
             }
         };
     }
 
     /// Move the cursor to this point of the picture.
-    pub fn go_to(&mut self, (x, y): Point) {
+    pub fn go_to(&mut self, (x, y): Point, chooses: bool) {
         let Some((line, at)) = self.laid.hit((x - self.at.0) as f32, (y - self.at.1) as f32) else { return };
         let start = self.text.split('\n').take(line).map(|l| l.len() + 1).sum::<usize>();
         self.next = (start + at).min(self.text.len());
+        if !chooses {
+            self.other = self.next;
+        }
     }
 
     /// It says the same, looks the same and is in the same place.
@@ -466,7 +544,7 @@ mod tests {
     fn moving_the_cursor() {
         let mut t = Text::new(&Fonts::built_in(), 20, WHITE, (10, 50));
         t.write("one two\nfä");
-        let go = |t: &mut Text, all: &[Go]| all.iter().for_each(|to| t.go(*to));
+        let go = |t: &mut Text, all: &[Go]| all.iter().for_each(|to| t.go(*to, false));
         go(&mut t, &[Go::Left, Go::Left]);
         t.write("x");
         assert_eq!(t.text(), "one two\nxfä");
@@ -485,10 +563,46 @@ mod tests {
         t.delete();
         assert_eq!(t.text(), "ne two!xf");
         // At a point: the start, and far to the right
-        t.go_to((0, 50));
+        t.go_to((0, 50), false);
         t.write("O");
-        t.go_to((900, 50));
+        t.go_to((900, 50), false);
         t.write(".");
         assert_eq!(t.text(), "One two!xf.");
+    }
+
+    #[test]
+    fn choosing() {
+        let mut t = Text::new(&Fonts::built_in(), 20, WHITE, (10, 50));
+        t.write("one two\nfä");
+        assert!(t.chosen().is_empty() && t.boxes().is_empty());
+        t.go(Go::Left, true);
+        assert_eq!(t.chosen(), "ä");
+        t.write("ed");
+        // Over the end of a line, which is chosen as well
+        [Go::Home, Go::Left, Go::Left].iter().for_each(|to| t.go(*to, *to != Go::Home));
+        assert_eq!((t.chosen(), t.boxes().len()), ("o\n", 2));
+        t.go(Go::Right, false);
+        assert_eq!((t.chosen(), t.cursor().x), ("", 10));
+        t.go(Go::Up, false);
+        t.go(Go::RightWord, true);
+        t.go(Go::Left, false);
+        t.write(".");
+        assert_eq!(t.text(), ".one two\nfed");
+
+        t.go_to((900, 50), false);
+        t.choose_word();
+        assert_eq!(t.chosen(), "two");
+        let all = t.boxes();
+        assert!(all.len() == 1 && all[0].x > 10 && all[0].right() - t.cursor().x <= 1, "{all:?}");
+        t.take_back();
+        t.choose_word();
+        assert_eq!(t.chosen(), " ");
+        t.delete();
+        t.go_to((900, 50), true);
+        t.choose_all();
+        assert_eq!((t.chosen(), t.boxes().len()), (".one\nfed", 3));
+        t.write("");
+        t.choose_word();
+        assert!(t.is_empty() && t.chosen().is_empty());
     }
 }

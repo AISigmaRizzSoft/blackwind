@@ -468,6 +468,9 @@ All of it is in your accent color. Esc ends a text or unselects something before
 
 ![The list of steps](testing/scenarios/screenshot-steps-list.png)
 
+Text that you write can be chosen, copied, cut and pasted as in any text field, and a double click chooses a word. Shift and drag moves the
+text instead, so with Shift only keys choose something.
+
 The buttons below the area are undo, redo, the list of steps, save and copy. In the list, a click on a step goes back or forward to it, the wheel
 goes one by one, and pointing at a step shows what it was about. Moving, resizing and deleting are steps too. Ctrl+Z is undo, and Ctrl+Y or
 Ctrl+Shift+Z is redo.

@@ -16,13 +16,13 @@ use bw_app::settings::ACCENTS;
 use bw_app::symbols::Symbol;
 use bw_app::{map, Key, Settings, Value};
 use bw_native::monitors::Monitors;
-use bw_native::{Display, Event, Kind, Level, Outgoing, Shape, Shell};
+use bw_native::{Display, Event, Incoming, Kind, Level, Outgoing, Shape, Shell};
 use bwbus::{Bus, Call};
 use bwos::{Access, SharedMemory};
 use history::{Deed, Item, Look, Steps};
 use label::{Labels, BUTTON};
 use marks::{Go, Kind as Figure, Mark, Text};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, Result};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -44,6 +44,12 @@ const OFF: u32 = 0xff5b_5866;
 const HOVERED: u32 = 0xff9a_97a6;
 /// Two clicks in this time are a double click.
 const DOUBLE: Duration = Duration::from_millis(400);
+/// What texts are copied and pasted as, best first.
+const TEXT: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
+/// More than that is no text for a picture.
+const MAX_PASTE: usize = 1 << 14;
+/// How long another program has for what is pasted.
+const PASTE_TIME: Duration = Duration::from_secs(2);
 const LEFT_SHIFT: u32 = 42;
 const LEFT_BUTTON: u32 = 1;
 const PNG: &str = "image/png";
@@ -201,6 +207,8 @@ struct Shows {
     /// The name of a button
     name: Option<(&'static str, Rect)>,
     cursor: Option<Rect>,
+    /// Chosen text
+    chosen: Vec<Rect>,
     history: Vec<Item>,
 }
 
@@ -236,6 +244,8 @@ struct Open {
     selected: Option<usize>,
     /// The selected one goes with the pointer: from here, where it was like that.
     moves: Option<((i32, i32), Rc<Mark>)>,
+    /// The button went down here on the text that is written, and what the pointer goes over is chosen once it moves.
+    chooses: Option<((i32, i32), bool)>,
 }
 
 impl Open {
@@ -256,6 +266,10 @@ impl Open {
             let new = if is_click { mark.clone() } else { Rc::new(mark.moved(by)) };
             self.shot.replace(at, new);
             self.changed();
+            return;
+        }
+        if self.chooses.is_some() {
+            self.edit(|t| t.go_to(here, true));
             return;
         }
         self.shot.change(|m| {
@@ -315,7 +329,9 @@ impl Open {
         self.selected = Some(at);
         self.writes = Some(Writing { at, was: Some(self.shot.marks[at].clone()) });
         let here = self.pointer;
-        self.edit(|t| t.go_to(here));
+        self.edit(|t| t.go_to(here, false));
+        self.chooses = Some((here, false));
+        self.clicked = Some((at, Instant::now()));
     }
 
     /// Is this text the one being written?
@@ -326,6 +342,7 @@ impl Open {
     /// The text is finished. False if it was a new one with nothing in it, which is gone then.
     fn stop_writing(&mut self) -> bool {
         self.held = None;
+        self.chooses = None;
         let Some(Writing { at, was }) = self.writes.take() else { return true };
         self.changed();
         let Mark::Text(text) = &*self.shot.marks[at] else { return true };
@@ -436,6 +453,14 @@ struct Tool {
     /// What was copied, and its number.
     copied: (u32, Rc<Vec<u8>>),
     outgoing: Outgoing,
+    /// The same, if it is a text and nobody has copied something since.
+    ours: Option<String>,
+    /// What can be pasted: the offer and its format.
+    offered: Option<(u32, &'static str)>,
+    /// What is being pasted, and when we stop waiting for it.
+    pasting: Option<(Incoming, Instant)>,
+    /// What happened since then. It belongs after it.
+    waiting: VecDeque<Event>,
 }
 
 /// The color of the chosen tool: the accent, lighter and with its hue a little further toward cyan.
@@ -553,6 +578,7 @@ impl Tool {
             history: vec![],
             selected: None,
             moves: None,
+            chooses: None,
         });
         Ok(())
     }
@@ -635,10 +661,11 @@ impl Tool {
         // Without a part, the one that a click would choose. Only the move tool takes hold of it.
         let part = open.shot.part.map(|p| (p, true, open.tool == Button::Move));
         let part = part.or(open.target().map(|(t, is_window)| (t, is_window, false)));
-        let cursor = open.writes.as_ref().and_then(|w| match &*open.shot.marks[w.at] {
-            Mark::Text(t) => Some(t.cursor()),
+        let written = open.writes.as_ref().and_then(|w| match &*open.shot.marks[w.at] {
+            Mark::Text(t) => Some(t),
             _ => None,
         });
+        let (cursor, chosen) = (written.map(Text::cursor), written.map(Text::boxes).unwrap_or_default());
         for (i, (w, m)) in open.windows.iter_mut().zip(&open.shot.monitors).enumerate() {
             if !w.stale {
                 continue;
@@ -663,6 +690,7 @@ impl Tool {
                 buttons: buttons.collect(),
                 name: name.filter(|(_, at)| m.area.overlap(*at).is_some()).map(|(n, at)| (n, at.from(corner))),
                 cursor: cursor.map(|c| c.from(corner)),
+                chosen: chosen.iter().map(|r| r.from(corner)).collect(),
                 history: (open.history.iter().filter(|i| m.area.overlap(i.at).is_some()))
                     .map(|i| Item { at: i.at.from(corner), ..i.clone() })
                     .collect(),
@@ -680,6 +708,7 @@ impl Tool {
                 }
                 frame.frame(part, self.accent, handles);
             }
+            shows.chosen.iter().for_each(|r| frame.tint(*r));
             if let Some(cursor) = shows.cursor {
                 frame.fill(cursor, self.accent);
             }
@@ -797,6 +826,12 @@ impl Tool {
             open.lags = true;
             return Ok(());
         }
+        if let Some((from, goes)) = &mut open.chooses {
+            // The hand can shake a little in a click.
+            *goes |= (open.pointer.0 - from.0).abs().max((open.pointer.1 - from.1).abs()) >= STILL;
+            open.lags |= *goes;
+            return Ok(());
+        }
         match &mut open.hold {
             Some(Hold::Draw) => {
                 if open.tool == Button::Draw {
@@ -846,8 +881,14 @@ impl Tool {
                 }
                 open.changed();
             } else if on.is_none() && open.writes_here() {
-                let here = open.pointer;
-                open.edit(|t| t.go_to(here));
+                let (here, at) = (open.pointer, open.writes.as_ref().map(|w| w.at));
+                open.edit(|t| t.go_to(here, false));
+                if last.is_some() && last == at {
+                    open.edit(Text::choose_word);
+                } else {
+                    open.clicked = at.map(|at| (at, Instant::now()));
+                }
+                open.chooses = Some((here, false));
             } else if open.writes.is_some() && on.is_none_or(|b| b != Button::Text) {
                 open.stop_writing();
             } else if let Some(at) = open.edit_at(&buttons).filter(|at| open.tool == Button::Text || last == Some(*at))
@@ -894,6 +935,7 @@ impl Tool {
         }
         let clicked = open.pressed.take().filter(|b| on == Some(*b));
         open.catch_up();
+        open.chooses = None;
         if let (Some((_, was)), Some(at)) = (open.moves.take(), open.selected) {
             // For a text that is still being written, that is part of the same step.
             if open.writes.is_none() && !Rc::ptr_eq(&was, &open.shot.marks[at]) {
@@ -1037,11 +1079,72 @@ impl Tool {
         };
         let more = if stroke.key == Some(Key::Enter) { "\n" } else { &stroke.text };
         match go {
-            Some(go) => open.edit(|t| t.go(go)),
+            Some(go) => open.edit(|t| t.go(go, stroke.modifiers.shift)),
             None if more.is_empty() => {}
             None => open.edit(|t| t.write(more)),
         }
         true
+    }
+
+    /// Ctrl with A, C, X or V while a text is written. False for all else.
+    fn clip(&mut self, code: u32) -> Result<bool> {
+        let Some(open) = self.open.as_mut().filter(|o| o.writes.is_some() && o.moves.is_none()) else {
+            return Ok(false);
+        };
+        let stroke = self.keyboard.stroke(code);
+        let Some(Key::Letter(letter)) = stroke.key.filter(|_| stroke.modifiers.ctrl) else { return Ok(false) };
+        match letter {
+            'a' => open.edit(Text::choose_all),
+            'c' | 'x' => {
+                let mut text = String::new();
+                open.edit(|t| {
+                    text = t.chosen().to_string();
+                    if letter == 'x' && !text.is_empty() {
+                        t.write("");
+                    }
+                });
+                if !text.is_empty() {
+                    self.offer(text.clone().into_bytes(), &TEXT)?;
+                    self.ours = Some(text);
+                }
+            }
+            'v' => {
+                if let Some(text) = &self.ours {
+                    open.edit(|t| t.write(text));
+                } else if let Some((offer, format)) = self.offered {
+                    let (text, to) = Incoming::new(MAX_PASTE)?;
+                    self.display.paste(offer, format, &to)?;
+                    self.pasting = Some((text, Instant::now() + PASTE_TIME));
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// What was asked for has come, or won't.
+    fn paste(&mut self) {
+        let Some((text, until)) = &mut self.pasting else { return };
+        if !text.go_on() && *until > Instant::now() {
+            return;
+        }
+        let bytes = text.take();
+        self.pasting = None;
+        // The end may be cut off in the middle of a letter.
+        let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+        let text = text.trim_end_matches('\u{fffd}').replace('\t', "    ");
+        let text = text.chars().filter(|c| *c == '\n' || !c.is_control()).collect::<String>();
+        if let Some(open) = self.open.as_mut().filter(|_| !text.is_empty()) {
+            open.edit(|t| t.write(&text));
+        }
+    }
+
+    /// Have this ready for pasting. Only while our window has the keyboard.
+    fn offer(&mut self, data: Vec<u8>, formats: &[&str]) -> Result<()> {
+        self.copied = (self.copied.0.wrapping_add(1).max(1), Rc::new(data));
+        self.ours = None;
+        let formats = formats.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        self.display.offer(Kind::Copied, self.copied.0, &formats)
     }
 
     /// The key that is held types again.
@@ -1063,6 +1166,10 @@ impl Tool {
             if let Some(open) = &mut self.open {
                 open.held.take_if(|h| h.0 == code);
             }
+            return Ok(());
+        }
+        if self.is_ours(window) && self.clip(code)? {
+            self.keyboard.update(code, true);
             return Ok(());
         }
         if self.is_ours(window) && self.write(code) {
@@ -1119,9 +1226,8 @@ impl Tool {
     fn copy(&mut self) -> Result<()> {
         let Some(open) = &self.open else { return Ok(()) };
         let Some(part) = open.shot.part else { return Ok(()) };
-        self.copied = (self.copied.0.wrapping_add(1).max(1), Rc::new(open.shot.whole.cut(part).png()?));
-        // While our window still has the keyboard: only then may we.
-        self.display.offer(Kind::Copied, self.copied.0, &[PNG.to_string()])?;
+        let picture = open.shot.whole.cut(part).png()?;
+        self.offer(picture, &[PNG])?;
         self.close()?;
         Ok(())
     }
@@ -1225,7 +1331,13 @@ impl Tool {
             Event::Close { window } if self.is_ours(window) => {
                 self.close()?;
             }
-            Event::Cancelled { kind: Kind::Copied, source } if source == self.copied.0 => self.copied.1 = Rc::default(),
+            Event::Offer { kind: Kind::Copied, offer, .. } => {
+                let formats = self.display.formats(Kind::Copied, offer).unwrap_or_default();
+                self.offered = TEXT.into_iter().find(|t| formats.iter().any(|f| f == t)).map(|t| (offer, t));
+            }
+            Event::Cancelled { kind: Kind::Copied, source } if source == self.copied.0 => {
+                (self.copied.1, self.ours) = (Rc::default(), None);
+            }
             _ => {}
         }
         Ok(())
@@ -1239,8 +1351,17 @@ impl Tool {
         self.bus.ready()?;
         loop {
             self.outgoing.go_on();
-            while let Some(event) = self.display.next_event()? {
+            self.paste();
+            while self.pasting.is_none() {
+                let Some(event) = self.waiting.pop_front() else { break };
                 self.event(event)?;
+            }
+            while let Some(event) = self.display.next_event()? {
+                if self.pasting.is_some() {
+                    self.waiting.push_back(event);
+                } else {
+                    self.event(event)?;
+                }
             }
             while let Some(paste) = self.display.next_paste() {
                 if paste.source == self.copied.0 {
@@ -1252,9 +1373,10 @@ impl Tool {
             }
             self.repeat();
             self.draw()?;
-            let next =
-                self.open.as_ref().and_then(|o| o.held).map(|(_, at)| at.saturating_duration_since(Instant::now()));
-            self.display.wait_with(&self.bus, self.outgoing.waits().collect(), next)?;
+            let held = self.open.as_ref().and_then(|o| o.held).map(|(_, at)| at);
+            let next = held.into_iter().chain(self.pasting.as_ref().map(|p| p.1)).min();
+            let more = self.outgoing.waits().chain(self.pasting.as_ref().map(|p| p.0.wait())).collect();
+            self.display.wait_with(&self.bus, more, next.map(|at| at.saturating_duration_since(Instant::now())))?;
         }
     }
 }
@@ -1291,6 +1413,10 @@ fn start() -> Result<()> {
         lists: false,
         copied: (0, Rc::default()),
         outgoing: Outgoing::default(),
+        ours: None,
+        offered: None,
+        pasting: None,
+        waiting: VecDeque::new(),
     };
     tool.run()
 }

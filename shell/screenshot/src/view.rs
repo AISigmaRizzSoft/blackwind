@@ -334,6 +334,17 @@ impl Picture {
         }
     }
 
+    /// Lighten this part, for text that is chosen.
+    pub fn tint(&mut self, r: Rect) {
+        let Some(r) = self.whole().overlap(r) else { return };
+        for y in r.y..r.bottom() {
+            for p in self.row(r.x, y, r.w) {
+                let mix = |shift: u32| ((*p >> shift & 0xff) * 2 / 3 + 0xff / 3) << shift;
+                *p = 0xff00_0000 | mix(16) | mix(8) | mix(0);
+            }
+        }
+    }
+
     fn dot(&mut self, (cx, cy): (i32, i32), color: u32) {
         for y in -HANDLE..=HANDLE {
             let half = f64::from(HANDLE * HANDLE - y * y).sqrt() as i32;
