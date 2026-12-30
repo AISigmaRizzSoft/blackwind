@@ -4,7 +4,13 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn draw(size: [&str; 2], inside: &str) -> Option<Vec<u8>> {
+    draw_with(size, inside, None)
+}
+
+fn draw_with(size: [&str; 2], inside: &str, fonts: Option<&str>) -> Option<Vec<u8>> {
     let mut c = Command::new(env!("CARGO_BIN_EXE_bw-svg"));
+    // As libbw_app.so does it
+    c.env_clear().envs(fonts.map(|f| ("KNIGHT_FONTS", f)));
     let mut c = c.args(size).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     // It may end before it has read everything.
     let _ = c.stdin.take().unwrap().write_all(inside.as_bytes());
@@ -45,6 +51,31 @@ fn nothing_from_outside() {
         let made = draw(["2", "2"], &svg(&format!(r#"<image xlink:href="{href}" width="20" height="10"/>"#))).unwrap();
         assert!(made[8..].iter().all(|b| *b == 0), "{href}");
     }
+}
+
+#[test]
+fn text() {
+    let drawn = |inside: &str, fonts: Option<&str>| {
+        let made = draw_with(["80", "40"], &svg(inside), fonts).unwrap();
+        made[8..].chunks(4).filter(|p| p[3] > 128).count()
+    };
+    let ours = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testing/fonts");
+    for family in ["DejaVu Sans", "serif", "sans-serif", "monospace", "cursive", "No Such Font"] {
+        let text = format!(r#"<text y="9" font-size="10" font-family="{family}">Hi</text>"#);
+        assert!(drawn(&text, Some(ours)) > 50, "{family}");
+        assert_eq!(drawn(&text, Some("/none")), 0);
+    }
+    // From another font than the rest
+    let kana = r#"<text y="9" font-size="10" font-family="DejaVu Sans">か</text>"#;
+    assert!(drawn(kana, Some(ours)) > 50);
+    // Fonts that aren't installed are none.
+    let own = format!(
+        r#"<style>@font-face {{ font-family: Own; src: url("file://{ours}/DejaVuSans.ttf") }}</style>
+        <text y="9" font-family="Own">Hi</text>"#
+    );
+    assert_eq!(drawn(&own, Some("/none")), 0);
+    // It works with those of this system, whatever they are.
+    drawn(kana, None);
 }
 
 #[test]

@@ -221,6 +221,8 @@ fn is_svg(path: &Path) -> bool {
 fn draw_svg(path: &Path, (width, height): (u32, u32)) -> Result<((u32, u32), Vec<u32>)> {
     let mut program = Command::new(bwos::program("bw-svg")?);
     program.args([width.to_string(), height.to_string()]).env_clear().current_dir("/");
+    // Tests have their own fonts.
+    program.envs(std::env::var_os("KNIGHT_FONTS").and_then(|f| Some(("KNIGHT_FONTS", std::path::absolute(f).ok()?))));
     let made = program.stdin(std::fs::File::open(path)?).stderr(Stdio::inherit()).output()?;
     let numbers = made.stdout.len() / 4;
     if !made.status.success() || numbers != 2 + width as usize * height as usize {

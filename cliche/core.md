@@ -59,7 +59,7 @@ Themes for an applied global theme must only be looked up in that global theme, 
 For the file types below, support for the following common formats is mandatory:
 * Image: PNG, JPEG, WebP, SVG and GIF. Animated files only show the first frame unless stated otherwise.
     - Images other than SVG must not be wider or higher than 8192 pixels. An implementation must check this before it decodes the image.
-    - SVG files must be sandboxed: an implementation must not run scripts in them, load anything from outside the file, or expand entities that the file defines.
+    - SVG files must be sandboxed: an implementation must not run scripts in them, load anything from outside the file other than installed fonts, or expand entities that the file defines. Text in them must be rendered.
 
 Other documents may also mandate format support, that shall be interpreted as in addition to the ones described above.
 

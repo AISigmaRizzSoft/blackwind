@@ -219,7 +219,7 @@ there, and `panels`.
 
 ![Choosing a wallpaper](testing/scenarios/wallpaper-day.png)
 
-`wallpaper` is the path of a PNG, JPEG, WebP, GIF or SVG file, or a wallpaper of an [installed theme](#themes). Of a GIF you see the first picture, and SVG files without their text. The settings window lists those in your pictures folder, up to
+`wallpaper` is the path of a PNG, JPEG, WebP, GIF or SVG file, or a wallpaper of an [installed theme](#themes). Of a GIF you see the first picture. Text in SVG files needs fonts that are installed for all users. The settings window lists those in your pictures folder, up to
 three folders deep, and in `backgrounds` where the system keeps data (`XDG_DATA_DIRS`). Each monitor shows as much of
 the picture as fits its shape. Color profiles are ignored, so photos in a wide gamut look a little pale.
 

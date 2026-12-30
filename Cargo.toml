@@ -36,7 +36,7 @@ input = { version = "0.10", default-features = false, features = ["udev", "libin
 libc = "0.2"
 libseat = "0.2"
 png = "0.18"
-resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
+resvg = { version = "0.51", default-features = false, features = ["memmap-fonts", "raster-images", "system-fonts"] }
 tar = { version = "0.4", default-features = false }
 udev = "0.9"
 wayland-client = "0.31"
