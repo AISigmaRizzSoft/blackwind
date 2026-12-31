@@ -11,12 +11,28 @@ use bwos::gpu::{GraphicsMemory, Layout};
 use bwos::unix::sealed_file;
 use std::fs::File;
 use std::os::fd::AsFd;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use wayland_client::protocol::{
-    wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_data_device::WlDataDevice,
-    wl_data_device_manager::DndAction, wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer,
-    wl_data_source::WlDataSource, wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer,
-    wl_region::WlRegion, wl_registry, wl_seat::WlSeat, wl_shm::Format, wl_shm::WlShm, wl_shm_pool::WlShmPool,
-    wl_subcompositor::WlSubcompositor, wl_subsurface::WlSubsurface, wl_surface::WlSurface,
+    wl_buffer::WlBuffer,
+    wl_callback::WlCallback,
+    wl_compositor::WlCompositor,
+    wl_data_device::WlDataDevice,
+    wl_data_device_manager::DndAction,
+    wl_data_device_manager::WlDataDeviceManager,
+    wl_data_offer::WlDataOffer,
+    wl_data_source::WlDataSource,
+    wl_keyboard::WlKeyboard,
+    wl_output::WlOutput,
+    wl_pointer::{self, WlPointer},
+    wl_region::WlRegion,
+    wl_registry,
+    wl_seat::WlSeat,
+    wl_shm::Format,
+    wl_shm::WlShm,
+    wl_shm_pool::WlShmPool,
+    wl_subcompositor::WlSubcompositor,
+    wl_subsurface::WlSubsurface,
+    wl_surface::WlSurface,
 };
 use wayland_client::{delegate_noop, event_created_child, globals::*, Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::ext::idle_notify::v1::client::{
@@ -113,6 +129,17 @@ impl Random {
     }
 }
 
+/// Of the last time the pointer came to a window. Others don't change what it looks like.
+static ENTERED: AtomicU32 = AtomicU32::new(0);
+
+impl Dispatch<WlPointer, ()> for Quiet {
+    fn event(_: &mut Self, _: &WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_pointer::Event::Enter { serial, .. } = e {
+            ENTERED.store(serial, Relaxed);
+        }
+    }
+}
+
 /// Acknowledges configures, so that windows get to appear.
 struct Quiet;
 
@@ -178,7 +205,7 @@ impl Dispatch<ZwpLinuxBufferParamsV1, ()> for Quiet {
 delegate_noop!(Quiet: ignore ZwpLinuxDmabufV1);
 macro_rules! ignore { ($($t:ty),*) => { $(delegate_noop!(Quiet: ignore $t);)* } }
 ignore!(WlBuffer, WlCallback, WlCompositor, WlDataDeviceManager, WlDataOffer, WlDataSource, WlKeyboard);
-ignore!(WlOutput, WlPointer, WlRegion, WlSeat, WlShm, WlShmPool, WlSubcompositor, WlSubsurface, WlSurface);
+ignore!(WlOutput, WlRegion, WlSeat, WlShm, WlShmPool, WlSubcompositor, WlSubsurface, WlSurface);
 ignore!(WpCursorShapeDeviceV1, WpCursorShapeManagerV1, ZwpPrimarySelectionDeviceManagerV1);
 ignore!(ZwpPrimarySelectionOfferV1, ZwpPrimarySelectionSourceV1);
 ignore!(ZwpIdleInhibitManagerV1, ZwpIdleInhibitorV1);
@@ -375,7 +402,7 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
                     source.destroy();
                 }
             }
-            24 if slip => drop(r.pick(&surfaces).map(|s| pointer.set_cursor(0, Some(&s), 0, 0))),
+            24 if slip => drop(r.pick(&surfaces).map(|s| pointer.set_cursor(ENTERED.load(Relaxed), Some(&s), 0, 0))),
             25 if slip => drop(shm.create_pool(File::open("/dev/zero")?.as_fd(), r.number(), &q, ())),
             28 => {
                 let source = clipboard.create_data_source(&q, ());
@@ -399,11 +426,13 @@ fn abuse(r: &mut Random) -> Result<usize, Box<dyn std::error::Error>> {
                     source.destroy();
                 }
             }
-            30 => shape
-                .set_shape(0, Shape::try_from(1 + r.below(if slip { 60 } else { 34 }) as u32).unwrap_or(Shape::Text)),
+            30 => shape.set_shape(
+                ENTERED.load(Relaxed),
+                Shape::try_from(1 + r.below(if slip { 60 } else { 34 }) as u32).unwrap_or(Shape::Text),
+            ),
             31 => {
                 let s = if slip { r.pick(&surfaces) } else { Some(compositor.create_surface(&q, ())) };
-                pointer.set_cursor(0, s.as_ref(), r.number(), r.number());
+                pointer.set_cursor(ENTERED.load(Relaxed), s.as_ref(), r.number(), r.number());
                 if let (Some(s), Some(b)) = (s, r.pick(&buffers)) {
                     s.attach(Some(&b), r.number() * slip as i32, 0);
                     s.commit();

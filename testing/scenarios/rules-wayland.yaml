@@ -1,0 +1,6 @@
+# The finer rules of Wayland: what windows are told, and what happens to apps that break a rule. The program checks all
+# of it.
+session: ../sessions/rules-wayland.yaml
+steps:
+  - wait-program: {name: screen, state: exited, code: 0}
+  - wait-program: {name: wayland, state: ready}

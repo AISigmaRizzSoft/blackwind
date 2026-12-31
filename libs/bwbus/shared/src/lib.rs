@@ -3,7 +3,7 @@
 mod value;
 
 use bw_abi::Outcome;
-use bwos::{wait, Channel, Handle, Received, Wait};
+use bwos::{pipe, wait, Channel, Handle, Pipe, Received, Wait};
 use interface::abi::{unflatten, Answer, Functions, Node, Packet};
 use interface::{Kind, Message, Value};
 use stabby::{string::String as SString, vec::Vec as SVec};
@@ -70,6 +70,9 @@ struct Bus {
     channel: Channel,
     serial: u32,
     calls: VecDeque<(Message, Vec<Handle>)>,
+    /// Always has something to read. To wait for while there are calls that came during one of ours: they aren't in the
+    /// channel any more, and whoever waits has to get to them.
+    ready: Option<(Pipe, Pipe)>,
 }
 
 impl Bus {
@@ -136,13 +139,21 @@ impl Bus {
         }
     }
 
+    fn source(&mut self) -> i64 {
+        if !self.calls.is_empty() && self.ready.is_none() {
+            self.ready = pipe().and_then(|(from, to)| to.write(&[1]).map(|_| (from, to))).ok();
+        }
+        let ready = self.ready.as_ref().filter(|_| !self.calls.is_empty());
+        ready.map_or_else(|| bwos::number_of(&self.channel), |(from, _)| bwos::number_of(from))
+    }
+
     fn queue(&mut self, m: Message, handles: Vec<Handle>) {
         self.calls.push_back((m, handles));
     }
 }
 
 fn boxed(channel: Channel, serial: u32) -> *mut () {
-    Box::into_raw(Box::new(Bus { channel, serial, calls: VecDeque::new() })).cast()
+    Box::into_raw(Box::new(Bus { channel, serial, calls: VecDeque::new(), ready: None })).cast()
 }
 
 /// # Safety
@@ -190,7 +201,7 @@ extern "C" fn close(raw: *mut ()) {
 }
 
 extern "C" fn source(raw: *mut ()) -> i64 {
-    bwos::number_of(&unsafe { bus(raw) }.channel)
+    unsafe { bus(raw) }.source()
 }
 
 extern "C" fn call(
@@ -238,6 +249,28 @@ extern "C" fn unpack(bytes: SVec<u8>) -> Outcome<Packet> {
 mod tests {
     use super::*;
     use interface::map;
+
+    #[test]
+    fn a_call_during_ours_is_not_forgotten() {
+        let (ours, theirs) = Channel::pair().unwrap();
+        let send = |kind, serial| {
+            let m = Message { kind, serial, peer: "a".into(), member: "b".into(), grants: vec![], body: map([]) };
+            theirs.send(&encode(&m), &[]).unwrap();
+        };
+        let mut bus = Bus { channel: ours, serial: 0, calls: VecDeque::new(), ready: None };
+        let is_ready = |bus: &mut Bus| {
+            let source = bwos::Elsewhere::new(bus.source());
+            wait(&[Wait::read(&source)], Some(std::time::Duration::ZERO)).unwrap()[0]
+        };
+        send(Kind::Call, 7);
+        send(Kind::Reply, 1);
+        bus.call("a", "c", map([]), &[]).unwrap();
+        assert!(is_ready(&mut bus));
+        assert_eq!(bus.next_call().unwrap().unwrap().0.serial, 7);
+        assert!(!is_ready(&mut bus));
+        send(Kind::Call, 8);
+        assert!(is_ready(&mut bus));
+    }
 
     #[test]
     fn message_round_trip_and_damage() {

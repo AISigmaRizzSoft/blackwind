@@ -316,7 +316,11 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
                 tiling: on("tiling")?,
             };
         }
-        "pointer" => desktop.point_at(int("x")?, int("y")?, false),
+        // A mouse goes on from where the pointer is, which something may have kept in its place.
+        "pointer" => {
+            let is_mouse = call.body.get("mouse").and_then(Value::bool) == Some(true);
+            desktop.point_at(int("x")?, int("y")?, is_mouse);
+        }
         "button" => match unsigned("button")? {
             b @ 1..=3 => desktop.press_button(b, pressed()?),
             _ => return Err("button must be 1, 2 or 3".into()),

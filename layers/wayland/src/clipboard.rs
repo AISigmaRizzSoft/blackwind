@@ -439,7 +439,9 @@ impl Dispatch<WlDataDevice, ()> for State {
             }
             wl_data_device::Request::StartDrag { source, origin, icon, .. } => {
                 if let Some(icon) = icon.and_then(|i| i.data::<Id>().copied()) {
-                    state.not_a_window(icon);
+                    if !state.not_a_window(icon) {
+                        return device.post_error(wl_data_device::Error::Role, "the icon has another role already");
+                    }
                 }
                 // Without a source it stays within the app, which can do that
                 // without us.

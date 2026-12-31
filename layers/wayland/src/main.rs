@@ -9,6 +9,10 @@
 //! layout comes from the usual `XKB_DEFAULT_LAYOUT` and related variables. The
 //! graphics card for apps is the computer's main one, if not said otherwise.
 //!
+//! For tests, `place-window {app, surface, x, y}` (needs `debug`) puts the window with this surface there, and says whether
+//! it is `there` already. Apps have numbers in the order that they came, and surfaces the ones that their app knows.
+//! `is-drawing` says whether anything still has to get on screen.
+//!
 //! One process serves all Wayland apps, so nothing an app does may crash it or
 //! make the compositor drop it.
 mod activation;
@@ -103,6 +107,8 @@ struct State {
     permissions: permissions::Permissions,
     /// For title bars, with their height.
     look: (Look, i32),
+    /// Menus that a click may close, until it is clear where that was
+    closing: Vec<Id>,
     /// Frame callbacks of things that aren't in a window, such as cursors.
     later: Vec<WlCallback>,
     started: Instant,
@@ -142,6 +148,7 @@ impl State {
             typing: Default::default(),
             permissions: Default::default(),
             look: decoration::load(),
+            closing: vec![],
             later: vec![],
             started: Instant::now(),
             last_app: 0,
@@ -229,6 +236,9 @@ impl State {
             Event::Motion { by, .. } => self.mouse_moved(by),
             Event::Holding { on, .. } => self.now_holds(on),
             Event::Button { button, pressed, x, y, .. } => {
+                if pressed {
+                    self.keep_menus(id);
+                }
                 self.pointer_moved(id, x, y);
                 self.button(button, pressed);
             }
@@ -236,6 +246,7 @@ impl State {
             Event::Key { code, pressed, .. } => self.key(code, pressed),
             Event::Held { code, .. } => self.key_held(code),
             Event::Focus { focused, .. } => self.focus(id, focused),
+            Event::Close { .. } if self.is_menu(id) => self.closing.push(id),
             Event::Close { .. } => self.close(id),
             Event::DragMove { x, y, .. } => self.drag_moved(id, x, y),
             Event::DragLeave { .. } => self.drag_left(),
@@ -246,6 +257,7 @@ impl State {
                     w.at = (x, y);
                 }
                 self.look_where();
+                self.place_again();
             }
             _ => {}
         }
@@ -403,12 +415,18 @@ fn turn(bus: &mut Bus, door: &Door, session: &mut Session, settled: Instant) -> 
             hands_over = Some(call);
             continue;
         }
-        let known = state.permissions_told(&call);
-        bus.reply(&call, known.then(|| (map([]), vec![])).ok_or("no methods here".into()))?;
+        let answer = match call.member.as_str() {
+            "place-window" if call.granted("debug") => state.place_window(&call.body),
+            "is-drawing" if call.granted("debug") => Ok(map([("drawing", state.is_drawing().into())])),
+            _ if state.permissions_told(&call) => Ok(map([])),
+            _ => Err("no methods here".into()),
+        };
+        bus.reply(&call, answer.map(|a| (a, vec![])))?;
     }
     while let Some(event) = state.compositor.next_event()? {
         state.event(event);
     }
+    state.close_clicked_away();
     while let Some(p) = state.compositor.next_paste() {
         state.paste(p);
     }

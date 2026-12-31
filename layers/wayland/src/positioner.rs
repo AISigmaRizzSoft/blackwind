@@ -22,8 +22,10 @@ pub struct Placement {
     gravity: (i32, i32),
     offset: (i32, i32),
     adjust: ConstraintAdjustment,
+    /// To be placed again when the parent moves
+    pub reactive: bool,
 }
-keep!(struct Placement { size, anchor_rect, anchor, gravity, offset, adjust with adjustment });
+keep!(struct Placement { size, anchor_rect, anchor, gravity, offset, adjust with adjustment, reactive = false });
 
 mod adjustment {
     use super::ConstraintAdjustment;
@@ -46,6 +48,7 @@ impl Default for Placement {
             gravity: (0, 0),
             offset: (0, 0),
             adjust: ConstraintAdjustment::empty(),
+            reactive: false,
         }
     }
 }
@@ -99,7 +102,7 @@ impl Placement {
         let near = |v: i32| v.clamp(-LIMIT, LIMIT);
         let anchor_rect = Rect { x: near(text.x), y: near(text.y), w: near(text.w), h: near(text.h) };
         let adjust = ConstraintAdjustment::FlipY | ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY;
-        Placement { size, anchor_rect, anchor: (-1, 1), gravity: (1, 1), offset: (0, 0), adjust }
+        Placement { size, anchor_rect, anchor: (-1, 1), gravity: (1, 1), offset: (0, 0), adjust, reactive: false }
     }
 
     pub fn is_complete(&self) -> bool {
@@ -137,6 +140,7 @@ impl Dispatch<XdgPositioner, Mutex<Placement>> for State {
         let fail = |why: &str| resource.post_error(xdg_positioner::Error::InvalidInput, why);
         let near = |v: i32| v.clamp(-LIMIT, LIMIT);
         match request {
+            xdg_positioner::Request::SetReactive => p.reactive = true,
             xdg_positioner::Request::SetSize { width, height } => {
                 if width < 1 || height < 1 {
                     return fail("size must be positive");
@@ -198,6 +202,7 @@ mod tests {
             gravity: (1, 1),
             offset: (0, 2),
             adjust,
+            reactive: false,
         }
     }
 

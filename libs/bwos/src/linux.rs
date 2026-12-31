@@ -61,6 +61,15 @@ impl Source for Elsewhere {
     }
 }
 
+/// Something in a shared library that says what to wait for each time.
+pub struct Live(pub Box<dyn Fn() -> i64>);
+
+impl Source for Live {
+    fn raw(&self) -> RawFd {
+        self.0() as RawFd
+    }
+}
+
 /// The other way round, for [`Elsewhere`].
 pub fn number_of(source: &dyn Source) -> i64 {
     source.raw().into()

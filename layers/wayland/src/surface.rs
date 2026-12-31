@@ -464,6 +464,13 @@ fn blend(content: &Content, opaque: Option<&Region>, offset: (i32, i32), x: i32,
     }
 }
 
+impl Surface {
+    /// There, or to be there with the next commit
+    pub fn has_buffer(&self) -> bool {
+        self.buffer.as_ref().map_or(self.content.is_some(), |b| b.is_some())
+    }
+}
+
 impl State {
     /// The surface at the bottom of a pile of subsurfaces.
     pub fn root(&self, mut id: Id) -> Id {
@@ -878,11 +885,14 @@ impl Dispatch<WlSurface, Id> for State {
         _: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
+        let too_early = state.is_too_early(*id);
         let Some(s) = state.surfaces.get_mut(id) else { return };
         match request {
             wl_surface::Request::Attach { buffer, x, y } => {
                 if resource.version() >= 5 && (x != 0 || y != 0) {
                     resource.post_error(wl_surface::Error::InvalidOffset, "attach offsets require wl_surface.offset");
+                } else if buffer.is_some() && too_early {
+                    state.complain_early(*id);
                 } else {
                     s.buffer = Some(buffer);
                     if resource.version() < 5 {

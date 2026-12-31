@@ -14,7 +14,7 @@ pub use permits::{May, Permits};
 pub use value::{map, Value};
 
 use bw_abi::{In, Keep, Out, State};
-use bwos::{Channel, Elsewhere, Handle, Source};
+use bwos::{Channel, Handle, Live, Source};
 use std::io::{ErrorKind, Result};
 
 /// The call by which systemb asks a program to become the version at the path `program`.
@@ -93,7 +93,7 @@ impl Call {
 pub struct Bus {
     /// In the shared library
     raw: *mut (),
-    source: Elsewhere,
+    source: Live,
 }
 
 // SAFETY: only one thread at a time can have it, and nothing in it is tied to one.
@@ -121,7 +121,7 @@ impl Bus {
     }
 
     fn from_raw(raw: *mut ()) -> Bus {
-        Bus { raw, source: Elsewhere::new((abi::functions().source)(raw)) }
+        Bus { raw, source: Live(Box::new(move || (abi::functions().source)(raw))) }
     }
 
     /// Go on as the version of this program that is installed at the path in this call, which is the one for that. The

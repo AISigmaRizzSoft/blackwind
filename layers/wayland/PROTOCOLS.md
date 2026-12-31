@@ -73,7 +73,7 @@ implemented. Source links point to the implementation in this directory.
 - Toplevel and popup creation, initial configure/acknowledgement, title and app id, parent, min/max
   size, maximize, minimize, and fullscreen requests.
 - Popup placement uses the xdg-positioner size, anchor, gravity, constraint adjustments, and
-  offset. Popups are tied to a parent window.
+  offset. Popups are tied to a parent window. Reactive ones are placed again when it moves.
 - Window move/resize requests are routed through BlackWind's compositor policy.
 
 ### Title bars, activation and presentation

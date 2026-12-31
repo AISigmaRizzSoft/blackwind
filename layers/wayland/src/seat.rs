@@ -58,7 +58,13 @@ pub struct Seat {
     /// The window whose title bar the pointer is on, and where on that.
     pub on_bar: Option<(Id, i32, i32)>,
     told: Vec<Told>,
+    /// The number of the last time that the pointer came to a surface
+    pub entered: Option<u32>,
+    /// The window that the pointer is on, where on its main surface, and where the corner of the window was then
+    pointed: Option<(Id, Point, Point)>,
 }
+
+type Point = (i32, i32);
 
 /// The modifiers and layouts that are held, latched and locked. The layouts themselves are loaded again.
 const MODS: [xkb::StateComponent; 3] = [xkb::STATE_MODS_DEPRESSED, xkb::STATE_MODS_LATCHED, xkb::STATE_MODS_LOCKED];
@@ -75,10 +81,11 @@ impl Keep for Seat {
             objects::write(&self.keyboards, out),
             (self.focus, self.keyboard_on, self.pointer_on, self.buttons.clone(), self.last_serial).write(out),
             self.told.write(out),
+            (self.entered, self.pointed).write(out),
         ])
     }
     fn read(state: &Written, from: &mut In) -> std::result::Result<Self, String> {
-        let [keys, pointers, keyboards, on, told] = state.list()? else { return Err("not a seat".into()) };
+        let [keys, pointers, keyboards, on, told, newer @ ..] = state.list()? else { return Err("not a seat".into()) };
         let mut s = Seat::new().map_err(|e| e.to_string())?;
         let ([held, latched, locked], [a, b, c]): ([u32; 3], [u32; 3]);
         (s.held, [held, latched, locked], [a, b, c]) = Keep::read(keys, from)?;
@@ -88,6 +95,9 @@ impl Keep for Seat {
         (s.pointers, s.keyboards) = (objects::read(pointers, from)?, objects::read(keyboards, from)?);
         (s.focus, s.keyboard_on, s.pointer_on, s.buttons, s.last_serial) = Keep::read(on, from)?;
         s.told = Keep::read(told, from)?;
+        if let [newer] = newer {
+            (s.entered, s.pointed) = Keep::read(newer, from)?;
+        }
         Ok(s)
     }
 }
@@ -115,6 +125,8 @@ impl Seat {
             last_serial: 0,
             on_bar: None,
             told: vec![],
+            entered: None,
+            pointed: None,
         })
     }
 
@@ -298,8 +310,26 @@ impl State {
 
     /// The pointer is at this point of a window's pixels.
     pub fn pointer_moved(&mut self, window: Id, x: i32, y: i32) {
-        let Some(area) = self.windows.get(&window).map(|w| w.area) else { return };
-        let (x, y) = (x + area.x, y + area.y);
+        let Some(w) = self.windows.get(&window) else { return };
+        let (x, y) = (x + w.area.x, y + w.area.y);
+        self.seat.pointed = Some((window, (x, y), w.corner()));
+        self.point(window, x, y);
+    }
+
+    /// Something may have moved to or from under the pointer in this window, while that stays where it is.
+    pub fn point_again(&mut self, window: Id) {
+        let Some((on, (x, y), corner)) = self.seat.pointed.filter(|p| p.0 == window) else { return };
+        // While a button is held, apps that move what is under the pointer would only hear of what they did.
+        if !self.seat.buttons.is_empty() || self.seat.on_bar.is_some() {
+            return;
+        }
+        let Some(w) = self.windows.get(&on) else { return };
+        // The compositor keeps the corner in its place.
+        let new = w.corner();
+        self.point(on, x.saturating_add(new.0 - corner.0), y.saturating_add(new.1 - corner.1));
+    }
+
+    fn point(&mut self, window: Id, x: i32, y: i32) {
         if self.seat.buttons.is_empty() {
             if self.point_at_bar(window, x, y) {
                 return self.leave_pointer();
@@ -326,6 +356,7 @@ impl State {
             self.seat.pointer_on = target;
             let serial = self.serial();
             let Some((id, x, y)) = target else { return };
+            self.seat.entered = Some(serial);
             if let (Some(s), pointers) = self.pointers_on(id) {
                 for p in pointers {
                     p.enter(serial, s, x as f64, y as f64);
@@ -413,8 +444,18 @@ impl State {
         // The compositor only takes the pointer away from a held button when it
         // starts a move or resize. The release won't come.
         self.seat.buttons.clear();
+        self.seat.pointed = None;
         self.leave_bar();
         self.leave_pointer();
+    }
+
+    /// This window isn't shown any more.
+    pub fn pointer_without(&mut self, window: Id) {
+        self.seat.pointed.take_if(|p| p.0 == window);
+        // The release of a button that is down still goes there.
+        if self.seat.buttons.is_empty() && self.seat.pointer_on.is_some_and(|on| self.root(on.0) == window) {
+            self.leave_pointer();
+        }
     }
 
     pub fn button(&mut self, button: u32, pressed: bool) {
@@ -433,6 +474,11 @@ impl State {
         for p in self.pointers_on(id).1 {
             p.button(serial, time, code, state);
             frame(p);
+        }
+        // Closed while the button was down
+        let root = self.root(id);
+        if self.windows.get(&root).is_some_and(|w| !w.is_shown()) {
+            self.pointer_without(root);
         }
     }
 
@@ -508,7 +554,8 @@ impl Dispatch<WlSeat, ()> for State {
         match request {
             wl_seat::Request::GetPointer { id } => {
                 let p = init.init(id, ());
-                let serial = state.serial();
+                // The same as for others that this app has.
+                let serial = state.seat.entered.unwrap_or(state.seat.last_serial);
                 if let Some((id, x, y)) = state.seat.pointer_on {
                     if let Some(s) = state.surfaces.get(&id).filter(|s| same_client(&p, &s.resource)) {
                         p.enter(serial, &s.resource, x as f64, y as f64);
@@ -552,8 +599,8 @@ impl Dispatch<WlPointer, ()> for State {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
-        if let wl_pointer::Request::SetCursor { surface, hotspot_x, hotspot_y, .. } = request {
-            state.set_cursor(pointer, surface, (hotspot_x, hotspot_y));
+        if let wl_pointer::Request::SetCursor { serial, surface, hotspot_x, hotspot_y } = request {
+            state.set_cursor(pointer, surface, (hotspot_x, hotspot_y), serial);
         }
     }
 }

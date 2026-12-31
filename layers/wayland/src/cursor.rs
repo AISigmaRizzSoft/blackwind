@@ -54,9 +54,18 @@ impl State {
         }
     }
 
-    pub fn set_cursor(&mut self, pointer: &WlPointer, surface: Option<WlSurface>, hot: (i32, i32)) {
+    pub fn set_cursor(&mut self, pointer: &WlPointer, surface: Option<WlSurface>, hot: (i32, i32), serial: u32) {
+        let entered = self.seat.entered.unwrap_or(serial);
+        // It was for the time before, when the pointer had left and come back.
+        if entered.wrapping_sub(serial) as i32 > 0 {
+            return;
+        }
         let id = surface.and_then(|s| s.data::<Id>().copied());
         if id.is_some_and(|id| !self.not_a_window(id)) {
+            // The protocol wants exactly that number, but some apps give a later one, as other compositors take those.
+            if serial != entered {
+                return;
+            }
             return pointer.post_error(wl_pointer::Error::Role, "surface already has a role");
         }
         if !self.pointer_belongs_to(pointer) {

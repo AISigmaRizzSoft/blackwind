@@ -124,7 +124,28 @@ impl Mouse {
         self.settle()
     }
 
+    /// Put a window of a Wayland app there, by the number of the app.
+    #[allow(dead_code)]
+    pub fn place(&mut self, app: i64, surface: &impl wayland_client::Proxy, (x, y): (i32, i32)) -> Res {
+        let surface = i64::from(surface.id().protocol_id());
+        for _ in 0..10 {
+            let to = map([
+                ("app", app.into()),
+                ("surface", surface.into()),
+                ("x", i64::from(x).into()),
+                ("y", i64::from(y).into()),
+            ]);
+            let (body, _) = self.bus.call("wayland", "place-window", to, &[])?;
+            if body.get("there").and_then(Value::bool) == Some(true) {
+                return Ok(());
+            }
+            self.settle()?;
+        }
+        Err("the window doesn't get there".into())
+    }
+
     /// Let everything go on as the installed version, but not this.
+    #[allow(dead_code)]
     pub fn update(&mut self) -> Res {
         self.bus.call("systemb", "update", map([]), &[])?;
         loop {

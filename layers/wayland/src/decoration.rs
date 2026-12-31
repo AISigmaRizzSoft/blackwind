@@ -231,6 +231,15 @@ impl State {
     }
 }
 
+impl Bar {
+    /// The app takes the window away, which may not leave its decoration behind.
+    pub fn check_end(&self) {
+        if let Some(d) = self.decoration.as_ref().filter(|d| d.resource.is_alive()) {
+            d.resource.post_error(zxdg_toplevel_decoration_v1::Error::Orphaned, "its window is gone");
+        }
+    }
+}
+
 impl GlobalDispatch<ZxdgDecorationManagerV1, ()> for State {
     fn bind(
         _: &mut Self,
@@ -248,7 +257,7 @@ impl Dispatch<ZxdgDecorationManagerV1, ()> for State {
     fn request(
         state: &mut Self,
         _: &Client,
-        _: &ZxdgDecorationManagerV1,
+        manager: &ZxdgDecorationManagerV1,
         request: zxdg_decoration_manager_v1::Request,
         _: &(),
         _: &DisplayHandle,
@@ -262,6 +271,10 @@ impl Dispatch<ZxdgDecorationManagerV1, ()> for State {
         if w.bar.decoration.is_some() {
             let error = zxdg_toplevel_decoration_v1::Error::AlreadyConstructed;
             return resource.post_error(error, "window has a decoration already");
+        }
+        if manager.version() < 2 && state.surfaces.get(&id).is_some_and(|s| s.has_buffer()) {
+            let error = zxdg_toplevel_decoration_v1::Error::UnconfiguredBuffer;
+            return resource.post_error(error, "too late, the window has a buffer");
         }
         w.bar.decoration = Some(Decoration { resource, ours: true, told: None });
         // Those that have a preference say so before they commit.

@@ -6,9 +6,10 @@ use crate::gpu::Pixels;
 use crate::icon::Picture;
 use crate::positioner::Placement;
 use crate::presentation::discard;
-use crate::surface::{Rect, Role};
+use crate::surface::{Rect, Role, Surface};
 use crate::{output, App, Id, State};
 use bw_abi::keep;
+use bwbus::{map, Value};
 use bwos::gpu::GraphicsMemory;
 use bwos::SharedMemory;
 use bwwm::changes::{catch_up, difference, write};
@@ -137,6 +138,8 @@ pub struct Window {
     /// The app has been told a size, and has agreed to it.
     configured: bool,
     agreed: bool,
+    /// The numbers of what it was told and may still agree to. None if a version before told it more than we know of.
+    told: Option<Vec<u32>>,
 
     /// Its record. None while the window isn't shown.
     slot: Option<u32>,
@@ -169,6 +172,8 @@ pub struct Window {
     pub area: Rect,
     /// Where the geometry of a toplevel is on screen.
     pub at: (i32, i32),
+    /// Where a test wants it
+    placed: Option<bwwm::Place>,
     /// The monitors that it was told to be on, each as a bit.
     on: u32,
     /// The smallest and largest size. Zero is no limit.
@@ -185,7 +190,7 @@ keep!(
         resource with handle, kind, geometry, next_geometry, configured, agreed, slot, buffers, front, serial, content,
         drawn, fresh, painted, behind, inlaid, presented, changed, redraw, alpha, waiting with objects, area, at, on,
         least, most, icon = None, new_icon = false, feedback with objects = vec![],
-        bar = Bar::default(),
+        bar = Bar::default(), placed = None, told = None,
     }
 );
 
@@ -197,6 +202,15 @@ impl Window {
         self.slot.filter(|_| self.serial > 0).map(|s| s as usize)
     }
 
+    pub fn is_shown(&self) -> bool {
+        self.slot.is_some()
+    }
+
+    /// What stays in place on screen while the window changes its shape
+    pub fn corner(&self) -> (i32, i32) {
+        self.geometry.map_or((self.area.x, self.area.y), |g| (g.x, g.y))
+    }
+
     fn new(resource: Handle) -> Window {
         Window {
             resource,
@@ -205,6 +219,7 @@ impl Window {
             next_geometry: None,
             configured: false,
             agreed: false,
+            told: Some(vec![]),
             slot: None,
             buffers: [None, None],
             front: 0,
@@ -213,6 +228,7 @@ impl Window {
             drawn: vec![],
             fresh: Area::default(),
             painted: vec![],
+            placed: None,
             behind: None,
             inlaid: false,
             presented: true,
@@ -299,6 +315,9 @@ impl State {
         w.redraw |= redraw;
         if w.slot.is_none() {
             self.show(id);
+        }
+        if redraw {
+            self.point_again(id);
         }
     }
 
@@ -413,7 +432,12 @@ impl State {
             let r = self.compositor.detach(n);
             self.sent(r);
         }
+        let on = self.windows.get_mut(&id).map_or(0, |w| std::mem::take(&mut w.on));
+        if let Some(s) = self.surfaces.get(&id) {
+            output::tell(&self.outputs, &s.resource, on, 0);
+        }
         self.dismiss_popups(id);
+        self.pointer_without(id);
         self.seat.on_bar.take_if(|b| b.0 == id);
         if self.has_focus(id) {
             self.set_focus(id, false);
@@ -456,6 +480,40 @@ impl State {
             Some(Kind::Method { .. }) => self.hide(id),
             _ => {}
         }
+    }
+
+    /// A window has moved. Some popups want to get out of the way of the edges of the screen again.
+    pub fn place_again(&mut self) {
+        let reactive = |w: &Window| matches!(w.kind, Kind::Popup { placement, .. } if placement.reactive);
+        let all: Vec<Id> = self.windows.iter().filter(|(_, w)| w.slot.is_some() && reactive(w)).map(|w| *w.0).collect();
+        for id in all {
+            let Kind::Popup { parent, placement, rect, .. } = &self.windows[&id].kind else { continue };
+            let (old, new) = (*rect, placement.place(self.origin(*parent), self.monitor_of(*parent)));
+            if let Some(Kind::Popup { rect, .. }) =
+                self.windows.get_mut(&id).map(|w| &mut w.kind).filter(|_| new != old)
+            {
+                *rect = new;
+                self.send_configure(id);
+            }
+        }
+    }
+
+    pub fn is_menu(&self, id: Id) -> bool {
+        self.windows.get(&id).is_some_and(|w| matches!(w.kind, Kind::Popup { .. }))
+    }
+
+    /// A button goes down on this window. Its app sees that, also while it has a menu open, and closes that itself if it
+    /// should go.
+    pub fn keep_menus(&mut self, on: Id) {
+        let app = |id: Id| self.surfaces.get(&id).and_then(|s| App::of(&s.resource));
+        let mut closing = std::mem::take(&mut self.closing);
+        closing.retain(|menu| app(*menu) != app(on));
+        self.closing = closing;
+    }
+
+    /// Those that nobody kept
+    pub fn close_clicked_away(&mut self) {
+        std::mem::take(&mut self.closing).into_iter().for_each(|menu| self.close(menu));
     }
 
     pub fn remove_window(&mut self, id: Id) {
@@ -527,6 +585,7 @@ impl State {
         }
         if let Handle::Shell(resource) = &w.resource {
             resource.configure(serial);
+            w.told.iter_mut().for_each(|t| t.push(serial));
         }
     }
 
@@ -684,6 +743,55 @@ impl State {
         }
     }
 
+    /// For tests: whether anything still has to get on screen.
+    pub fn is_drawing(&self) -> bool {
+        self.windows.values().any(|w| w.changed || w.slot.is_some() && !w.presented)
+    }
+
+    /// Whether a window is this one, or a dialog of it at any depth.
+    fn belongs_to(&self, mut id: Id, to: Id) -> bool {
+        // Loops can't be made, but a version before may have left one.
+        for _ in 0..=self.windows.len() {
+            if id == to {
+                return true;
+            }
+            match self.windows.get(&id).map(|w| &w.kind) {
+                Some(Kind::Toplevel { parent: Some(parent), .. }) => id = *parent,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Whether an app may not draw on this yet, as it doesn't know anything about its window.
+    pub fn is_too_early(&self, id: Id) -> bool {
+        self.windows.get(&id).is_some_and(|w| !w.configured && matches!(w.resource, Handle::Shell(_)))
+    }
+
+    pub fn complain_early(&self, id: Id) {
+        if let Some(w) = self.windows.get(&id) {
+            w.resource.post_error(xdg_surface::Error::UnconfiguredBuffer, "drew before the first configure");
+        }
+    }
+
+    /// For tests: put a window somewhere. The place is for its corner, without shadows.
+    pub fn place_window(&mut self, body: &Value) -> Result<Value, String> {
+        let number = |key: &str| body.get(key).and_then(Value::int).ok_or(format!("{key} must be a number"));
+        let (app, surface) = (number("app")?, number("surface")?);
+        let [x, y] = ["x", "y"].map(|k| number(k).and_then(|v| i32::try_from(v).map_err(|e| e.to_string())));
+        let (x, y) = (x?, y?);
+        let is_it = |s: &Surface| {
+            s.resource.id().protocol_id() as i64 == surface && App::of(&s.resource).map(i64::from) == Some(app)
+        };
+        let id = *self.surfaces.iter().find(|(_, s)| is_it(s)).ok_or("no such surface")?.0;
+        let w = self.windows.get_mut(&id).ok_or("it has no window")?;
+        if w.placed.is_none_or(|p| (p.x, p.y) != (x, y)) {
+            w.placed = Some(bwwm::Place { x, y, count: w.placed.map_or(1, |p| p.count.wrapping_add(1)) });
+            w.changed = true;
+        }
+        Ok(map([("there", (w.shown_slot().is_some() && w.at == (x, y)).into())]))
+    }
+
     fn draw(&mut self, id: Id) {
         let parts = self.parts(id);
         let Some(area) = self.bounds(&parts) else { return };
@@ -708,6 +816,7 @@ impl State {
                 let above = |h: i32| if h > 0 { h.saturating_add(bar_height) } else { 0 };
                 let size = |(w, h): (i32, i32)| (w.max(0) as u32, above(h) as u32);
                 (record.least, record.most) = (size(w.least), size(w.most));
+                record.place = w.placed;
                 record.grip = geometry == area && (w.least != w.most || w.most == (0, 0));
             }
             kind @ (Kind::Popup { .. } | Kind::Method { .. }) => {
@@ -868,6 +977,9 @@ impl Dispatch<XdgWmBase, ()> for State {
                     Some(role @ (Role::None | Role::Window)) if !taken => *role = Role::Window,
                     _ => return base.post_error(xdg_wm_base::Error::Role, "surface already has a role"),
                 }
+                if state.surfaces[&n].has_buffer() {
+                    return base.post_error(xdg_wm_base::Error::InvalidSurfaceState, "surface has a buffer already");
+                }
                 state.windows.insert(n, Window::new(Handle::Shell(resource)));
             }
             _ => {}
@@ -940,8 +1052,18 @@ impl Dispatch<XdgSurface, Id> for State {
             }
             xdg_surface::Request::AckConfigure { serial } => {
                 if let Some(w) = state.windows.get_mut(id) {
+                    if let Some(told) = &mut w.told {
+                        let Some(i) = told.iter().position(|t| *t == serial) else {
+                            return resource
+                                .post_error(xdg_surface::Error::InvalidSerial, "that isn't to be agreed to");
+                        };
+                        // Those before it are settled too.
+                        told.drain(..=i);
+                    }
                     w.bar.agreed(serial);
                     w.agreed = w.configured;
+                    // It may have a new place, for which nothing has to be drawn.
+                    w.changed |= w.slot.is_some() && matches!(w.kind, Kind::Popup { .. });
                 }
             }
             _ => {}
@@ -963,7 +1085,8 @@ fn strip(state: &mut State, id: Id) {
     state.hide(id);
     if let Some(w) = state.windows.get_mut(&id) {
         if let Handle::Shell(resource) = &w.resource {
-            *w = Window::new(Handle::Shell(resource.clone()));
+            // It may still agree to what it was told as the old one.
+            *w = Window { told: w.told.take(), ..Window::new(Handle::Shell(resource.clone())) };
         }
     }
 }
@@ -972,7 +1095,7 @@ impl Dispatch<XdgToplevel, Id> for State {
     fn request(
         state: &mut Self,
         _: &Client,
-        _: &XdgToplevel,
+        resource: &XdgToplevel,
         request: xdg_toplevel::Request,
         id: &Id,
         _: &DisplayHandle,
@@ -1020,14 +1143,21 @@ impl Dispatch<XdgToplevel, Id> for State {
                 }
             }
             xdg_toplevel::Request::SetParent { parent: new } => {
+                let new = new.and_then(|p| p.data::<Id>().copied());
+                if new.is_some_and(|p| state.belongs_to(p, *id)) {
+                    return resource
+                        .post_error(xdg_toplevel::Error::InvalidParent, "that is the window or one of its own");
+                }
+                let Some(w) = state.windows.get_mut(id) else { return };
                 if let Kind::Toplevel { parent, .. } = &mut w.kind {
-                    *parent = new.and_then(|p| p.data::<Id>().copied()).filter(|p| p != id);
+                    *parent = new;
                     w.changed |= slot.is_some();
                 }
             }
             // They count from the next commit on, but nobody would notice.
             xdg_toplevel::Request::SetMinSize { width, height } => w.least = (width, height),
             xdg_toplevel::Request::SetMaxSize { width, height } => w.most = (width, height),
+            xdg_toplevel::Request::Destroy => w.bar.check_end(),
             _ => {}
         }
     }
