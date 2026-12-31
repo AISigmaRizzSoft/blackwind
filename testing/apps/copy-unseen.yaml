@@ -1,0 +1,10 @@
+# An app can copy while another is in use, as password managers do, and read that back, but not what others copied.
+# Needs xterm and xclip.
+session: ../sessions/copy-unseen.yaml
+steps:
+  - wait-focus: copied
+  - wait-program: {name: unseen, state: exited, code: 0}
+  - key: 28
+  - wait-window: pasted secret
+  - key: 28
+  - wait-program: {name: terminal, state: exited, code: 0}

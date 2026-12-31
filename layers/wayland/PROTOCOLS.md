@@ -149,7 +149,8 @@ implemented. Source links point to the implementation in this directory.
 ### Clipboard, selection, and drag-and-drop
 
 - Clipboard and primary-selection offers carry MIME types and file-descriptor based transfers.
-- Through `wl_data_device`, selection changes are accepted only from the app with keyboard focus. Through
+- Any app may change the clipboard and the primary selection, whichever has the keyboard focus. Through `wl_data_device`,
+  only the app with the focus can read them, as the protocol says. Through
   `ext-data-control` any app may read, replace and clear both selections at any time, though nothing is pasted while the
   screen is locked. A drag must start from a
   pressed pointer button and a surface belonging to that client.

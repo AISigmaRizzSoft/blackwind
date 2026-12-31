@@ -35,7 +35,7 @@ keep!(struct Place { order, app, title, space, rect, fixed, maximized, minimized
 keep!(struct Earlier { places, plans, until });
 keep!(struct Desktop {
     locked, active, direct, locks, unlocks, locks_begun, layers, next_layer, windows, placed, last_id, last_icon = 0, monitors, ids, work, changed, told, tapped, focus,
-    left, used, last_used, spaces, trees, aside, earlier, restored, unseen, habits, over, selects, pointer, pressed_at,
+    used, last_used, spaces, trees, aside, earlier, restored, unseen, habits, over, selects, pointer, pressed_at,
     hover, hover_at = (0, 0), grab, pressed_on, drag, buttons, keys, swapped, swallowed, cycle, offers, last_offer, carry, look,
     debug_window = false, shake = None, motion = None, holding = None, shifted = (0, 0), device = None, ahead = (0, 0),
     gesture = None, awake = None, film = false, kept = BTreeMap::new(), shortcuts = shortcuts::Shortcuts::default()

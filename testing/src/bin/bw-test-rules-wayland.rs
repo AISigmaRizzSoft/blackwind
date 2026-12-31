@@ -9,13 +9,19 @@ use std::error::Error;
 use wayland_client::protocol::{
     wl_buffer::WlBuffer,
     wl_compositor::WlCompositor,
+    wl_data_device::{self, WlDataDevice},
+    wl_data_device_manager::WlDataDeviceManager,
+    wl_data_offer::{self, WlDataOffer},
+    wl_data_source::{self, WlDataSource},
     wl_output::WlOutput,
     wl_pointer::{self, WlPointer},
     wl_registry,
     wl_seat::WlSeat,
     wl_surface::{self, WlSurface},
 };
-use wayland_client::{delegate_noop, globals::*, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_client::{
+    delegate_noop, event_created_child, globals::*, Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+};
 use wayland_protocols::wp::{
     single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
@@ -51,6 +57,9 @@ struct Heard {
     is_on: Vec<WlOutput>,
     /// The surface that has the pointer.
     under: Option<WlSurface>,
+    /// What can be pasted, and whether what this app copied was refused or replaced.
+    offered: Vec<String>,
+    cancelled: bool,
 }
 
 struct App {
@@ -63,6 +72,8 @@ struct App {
     decorations: ZxdgDecorationManagerV1,
     colors: WpSinglePixelBufferManagerV1,
     viewporter: WpViewporter,
+    clipboard: WlDataDeviceManager,
+    device: WlDataDevice,
 }
 
 impl App {
@@ -72,6 +83,8 @@ impl App {
         let q = queue.handle();
         let seat: WlSeat = globals.bind(&q, 5..=7, ())?;
         seat.get_pointer(&q, ());
+        let clipboard: WlDataDeviceManager = globals.bind(&q, 1..=3, ())?;
+        let device = clipboard.get_data_device(&seat, &q, ());
         let _output: WlOutput = globals.bind(&q, 1..=4, ())?;
         Ok(App {
             compositor: globals.bind(&q, 4..=5, ())?,
@@ -79,6 +92,8 @@ impl App {
             decorations: globals.bind(&q, 1..=1, ())?,
             colors: globals.bind(&q, 1..=1, ())?,
             viewporter: globals.bind(&q, 1..=1, ())?,
+            clipboard,
+            device,
             heard: Heard::default(),
             connection,
             queue,
@@ -170,6 +185,20 @@ fn moves() -> Res {
     check!(app.heard.is_on.is_empty(), "which isn't on any monitor");
     app.show(&surface)?;
     check!(app.until(mouse, |h| h.is_on.len() == 1)?, "until it is back");
+
+    // This has no window, so it is never in use.
+    let mut unseen = App::new()?;
+    let source = unseen.clipboard.create_data_source(&unseen.q, ());
+    source.offer("text/secret".into());
+    unseen.device.set_selection(Some(&source), 0);
+    unseen.sync()?;
+    let is_offered = |h: &Heard| h.offered.iter().any(|t| t == "text/secret");
+    check!(app.until(mouse, is_offered)?, "an app can copy while another is in use");
+    unseen.sync()?;
+    check!(!unseen.heard.cancelled, "and it isn't refused");
+    unseen.device.set_selection(None, 0);
+    unseen.sync()?;
+    check!(app.until(mouse, |h| h.offered.is_empty())?, "and it can clear that again");
     Ok(())
 }
 
@@ -276,6 +305,35 @@ hears!(WlPointer, |heard, _, event| match event {
     wl_pointer::Event::Leave { .. } => heard.under = None,
     _ => {}
 });
+hears!(WlDataSource, |heard, _, event| {
+    if let wl_data_source::Event::Cancelled = event {
+        heard.cancelled = true;
+    }
+});
+hears!(WlDataOffer, |heard, _, event| {
+    if let wl_data_offer::Event::Offer { mime_type } = event {
+        heard.offered.push(mime_type);
+    }
+});
+impl Dispatch<WlDataDevice, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        _: &WlDataDevice,
+        event: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The types of an offer come after it, and then that it can be pasted.
+        match event {
+            wl_data_device::Event::DataOffer { .. } | wl_data_device::Event::Selection { id: None } => {
+                heard.offered.clear()
+            }
+            _ => {}
+        }
+    }
+    event_created_child!(Heard, WlDataDevice, [0 => (WlDataOffer, ())]);
+}
 /// Of all windows together. Each is on one, as there is only one.
 impl Dispatch<WlSurface, ()> for Heard {
     fn event(heard: &mut Self, _: &WlSurface, event: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
@@ -304,5 +362,14 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Heard {
 }
 
 macro_rules! ignore { ($($t:ty),*) => { $(delegate_noop!(Heard: ignore $t);)* } }
-ignore!(WlBuffer, WlCompositor, WlOutput, WlSeat, WpSinglePixelBufferManagerV1, WpViewport, WpViewporter);
+ignore!(
+    WlBuffer,
+    WlCompositor,
+    WlDataDeviceManager,
+    WlOutput,
+    WlSeat,
+    WpSinglePixelBufferManagerV1,
+    WpViewport,
+    WpViewporter
+);
 ignore!(XdgPositioner, XdgToplevel, ZxdgDecorationManagerV1, ZxdgToplevelDecorationV1);

@@ -431,12 +431,10 @@ impl Dispatch<WlDataDevice, ()> for State {
         _: &mut DataInit<'_, Self>,
     ) {
         let (kind, source, allowed) = match request {
-            // Only the app in use may change the clipboard, and only one that
-            // the user presses a button on may start a drag. The compositor
-            // knows no more than which layer it was.
-            wl_data_device::Request::SetSelection { source, .. } => {
-                (Kind::Copied, source, state.keyboard_client().is_some_and(|c| c.id() == client.id()))
-            }
+            // Any app may copy, but only one that the user presses a button on
+            // may start a drag. The compositor knows no more than which layer
+            // it was.
+            wl_data_device::Request::SetSelection { source, .. } => (Kind::Copied, source, true),
             wl_data_device::Request::StartDrag { source, origin, icon, .. } => {
                 if let Some(icon) = icon.and_then(|i| i.data::<Id>().copied()) {
                     if !state.not_a_window(icon) {
@@ -453,7 +451,7 @@ impl Dispatch<WlDataDevice, ()> for State {
             _ => return,
         };
         let Some(source) = source else {
-            // An app may always clear what it has put there, also while it isn't in use: password managers do.
+            // Only what it has put there itself.
             state.take_back(kind, client);
             return;
         };
@@ -599,9 +597,7 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for State {
         _: &mut DataInit<'_, Self>,
     ) {
         let primary_device::Request::SetSelection { source, .. } = request else { return };
-        let allowed = state.keyboard_client().is_some_and(|c| c.id() == client.id());
         match source {
-            Some(s) if !allowed => s.cancelled(),
             Some(s) => {
                 let names = s.data::<Mutex<Types>>().map(|t| t.lock().unwrap().names.clone()).unwrap_or_default();
                 state.publish(Kind::Selected, Source::Primary(s), &names);

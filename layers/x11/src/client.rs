@@ -53,8 +53,6 @@ pub struct Client {
     wine: Option<PathBuf>,
     /// What its program is called, for the log.
     pub name: String,
-    /// Its program, if that is known.
-    pub program: Option<PathBuf>,
     /// Where its program is, if that is a folder of its own and not one for all
     /// kinds of programs.
     folder: Option<PathBuf>,
@@ -65,7 +63,7 @@ pub struct Client {
 keep!(
     struct Client {
         stream, open, long, keyboard, input, used, output, handles, enclosed, waits_for, sequence, process, session,
-        session_is_ours, wine, name, program, folder, starters, knows_gestures = false, disconnect = 0
+        session_is_ours, wine, name, folder, starters, knows_gestures = false, disconnect = 0
     }
 );
 
@@ -105,7 +103,6 @@ impl Client {
             session_is_ours,
             name: program.as_deref().and_then(Path::file_name).map_or("?".into(), |n| n.to_string_lossy().into()),
             folder,
-            program: program.clone(),
             wine: program.filter(|p| is_wine(p)).and_then(|p| Some(p.parent()?.into())),
             starters: starters_of(process),
         }
@@ -114,6 +111,16 @@ impl Client {
     /// Whether this one was started by that one, maybe not directly.
     pub fn is_from(&self, other: &Client) -> bool {
         self.starters.contains(&other.process)
+    }
+
+    /// Whether the same program started both, such as a password manager that runs `xclip` to copy and to look at that.
+    /// BlackWind starts all kinds of apps, so that doesn't count.
+    pub fn has_starter_of(&self, other: &Client) -> bool {
+        let Some(starter) = self.starters.iter().find(|s| other.starters.contains(s)) else { return false };
+        let is_ours = starters_of(std::process::id()).contains(starter)
+            || program_of(*starter)
+                .is_none_or(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"bw-")));
+        !is_ours
     }
 
     /// Whether both belong to the same app. Some have a process for drawing, for

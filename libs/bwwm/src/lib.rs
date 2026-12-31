@@ -41,8 +41,6 @@ use wire::*;
 
 pub const VERSION: u32 = 9;
 pub const MAX_WINDOWS: usize = 256;
-/// For how long an app may still copy something after its window closed.
-pub const COPIES_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 /// With no formats and this as the source, a layer that [watches the clipboard](Request::WatchClipboard) clears it,
 /// whoever offered what is there.
 pub const ANY_SOURCE: u32 = u32::MAX;

@@ -7,7 +7,7 @@ fail() { title "failed: $1"; read -r _; exit 1; }
 many() { seq 1 400000; }
 
 # works WHAT COPY PASTE RESULT: copying and pasting with these commands gives
-# this. Only the app in use may copy, and wl-paste is that for a moment, with a
+# this. Only the app in use may paste, and wl-paste is that for a moment, with a
 # window of its own. Both also copy in the background and don't say when they
 # have. So this is patient, and copies again after a while.
 works() {

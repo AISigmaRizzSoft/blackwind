@@ -1,0 +1,27 @@
+version: 1
+programs:
+  compositor:
+    run: bw-compositor
+    args: ["800x600"]
+    essential: true
+  x11:
+    run: bw-x11
+    args: [":87"]
+    after: [compositor]
+    grants: [layer]
+  terminal:
+    run: xterm
+    args:
+      - -T
+      - Terminal
+      - -e
+      - sh
+      - -c
+      - 'title() { printf "\033]2;%s\007" "$1"; }; for s in clipboard primary; do echo theirs | xclip -i -selection $s; done; title copied; read a; title "pasted $(xclip -o -selection clipboard)"; read b'
+    after: [x11]
+    env: {DISPLAY: ":87", LC_ALL: C.UTF-8}
+  # Never in use
+  unseen:
+    run: testing/apps/copy-unseen.sh
+    after: [x11]
+    env: {DISPLAY: ":87", LC_ALL: C.UTF-8}

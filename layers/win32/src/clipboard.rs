@@ -112,7 +112,6 @@ impl Layer {
         self.transfers.last_source = self.transfers.last_source.wrapping_add(1).max(1);
         let source = self.transfers.last_source;
         self.sessions.get_mut(&session).unwrap().clipboard.copied = Some((source, formats));
-        // The compositor says no if the user is doing something elsewhere.
         let r = self.display.offer(Kind::Copied, source, &media);
         self.sent(r);
     }

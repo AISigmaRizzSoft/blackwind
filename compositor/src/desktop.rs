@@ -374,8 +374,6 @@ pub struct Desktop {
     /// Super went down, and nothing else has happened since.
     tapped: bool,
     focus: Option<Key>,
-    /// The layer whose window had the keyboard until it closed, and when that was.
-    left: Option<(u32, Instant)>,
     /// The last window in use on each workspace.
     used: BTreeMap<u32, Key>,
     /// And on all of them.
@@ -1002,19 +1000,16 @@ impl Desktop {
 
     fn offer(&mut self, layer: u32, kind: Kind, source: u32, formats: String) {
         let old = self.offers[kind as usize].as_ref();
-        // Its tools for the clipboard needn't be in use. Nothing does that while the screen is locked.
-        let tool = kind != Kind::Dragged && !self.locked && self.watches(layer);
+        let tool = kind != Kind::Dragged && self.watches(layer);
         if formats.is_empty() {
             if old.is_some_and(|o| (o.layer, o.source) == (layer, source) || (tool && source == bwwm::ANY_SOURCE)) {
                 self.withdraw(kind);
             }
             return;
         }
-        // Only the app that the user is doing something with.
-        let by = if kind == Kind::Dragged { self.grab } else { self.focus };
-        // Some close their window and then copy what was in it.
-        let left = self.left.filter(|l| kind != Kind::Dragged && l.1.elapsed() < bwwm::COPIES_AFTER);
-        if !tool && by.is_none_or(|k| k.0 != layer) && left.is_none_or(|l| l.0 != layer) {
+        // Any app may copy, also while another is in use: password managers do, for example. Dragging takes a button that
+        // is held on the app.
+        if kind == Kind::Dragged && self.grab.is_none_or(|k| k.0 != layer) {
             return self.send((layer, 0), Event::Cancelled { kind, source });
         }
         let replaced = old.map(|o| (o.layer, o.source)).filter(|o| *o != (layer, source));
@@ -1781,9 +1776,6 @@ impl Desktop {
         }
         if !self.focus.as_ref().is_some_and(exists) {
             let gone = self.focus.take();
-            if let Some(k) = gone {
-                self.left = Some((k.0, Instant::now()));
-            }
             // After a menu of the shell, back to what it was opened from.
             let is_below = |w: &&Window| {
                 gone.is_some_and(|k| k.0 == w.key.0)

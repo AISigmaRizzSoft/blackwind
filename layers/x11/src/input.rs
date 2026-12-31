@@ -631,8 +631,6 @@ impl Server {
     pub fn focus_top(&mut self, top: u32, focused: bool) {
         if focused {
             self.input.active = Some(top);
-            let c = Self::owner(top);
-            self.selections.used = (c, self.clients.get(&c).and_then(|c| c.program.clone()));
             self.mark(top);
             self.tell_state();
             self.raise(top);

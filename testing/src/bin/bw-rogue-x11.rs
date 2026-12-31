@@ -166,13 +166,13 @@ fn spy(seconds: u64) -> Res {
     let (kind, none) = (xkb::EventType::STATE_NOTIFY, xkb::EventType::from(0u16));
     let nothing = xkb::MapPart::from(0u16);
     c.xkb_select_events(xkb::ID::USE_CORE_KBD.into(), none, kind, nothing, nothing, &Default::default())?.check()?;
-    // Nor can it put something on the clipboard.
+    // Copying is for all.
     let own = c.generate_id()?;
     c.create_window(0, own, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &Default::default())?.check()?;
     let clipboard = c.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
     c.set_selection_owner(own, clipboard, 0u32)?.check()?;
-    if c.get_selection_owner(clipboard)?.reply()?.owner == own {
-        return Err("the clipboard can be taken".into());
+    if c.get_selection_owner(clipboard)?.reply()?.owner != own {
+        return Err("nothing can be copied".into());
     }
     // Typing into the other window.
     let e = KeyPressEvent {
@@ -210,8 +210,11 @@ fn spy(seconds: u64) -> Res {
             return Err("sees modifiers or buttons".into());
         }
         while let Some(e) = c.poll_for_event()? {
-            // Only this, about its own window.
-            if !matches!(e, Event::Error(_) | Event::MappingNotify(_) | Event::CreateNotify(_)) {
+            // Only this, about its own window and what it copied.
+            if !matches!(
+                e,
+                Event::Error(_) | Event::MappingNotify(_) | Event::CreateNotify(_) | Event::SelectionRequest(_)
+            ) {
                 return Err(format!("got {e:?}").into());
             }
         }

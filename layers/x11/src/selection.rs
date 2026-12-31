@@ -12,7 +12,6 @@ use bw_abi::{keep, In, Keep, Out, State};
 use bw_native::{Incoming, Kind, Outgoing, Paste};
 use bwos::Handle;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use x11rb_protocol::protocol::xfixes;
@@ -123,15 +122,11 @@ pub struct Selections {
     offered: [Option<(u32, Vec<String>)>; 3],
     arrivals: Vec<Arrival>,
     pub outgoing: Outgoing,
-    /// The app that the user is using or used last, and its program.
-    pub used: (u32, Option<PathBuf>),
-    /// When it closed its window while that was in use.
-    pub left: Option<Instant>,
 }
 
 keep!(
     struct Selections {
-        owners, watchers, given, last_source, requests, last_property, offered, arrivals, outgoing, used, left
+        owners, watchers, given, last_source, requests, last_property, offered, arrivals, outgoing
     }
 );
 
@@ -168,21 +163,21 @@ impl Server {
         })
     }
 
-    /// Copying and pasting is for the app that the user is using, and for what
-    /// was started from it, such as `xclip` in a terminal.
-    fn may_paste(&self, c: u32) -> bool {
-        let Some(owner) = self.input.active.map(Self::owner) else { return false };
-        let both = (self.clients.get(&c), self.clients.get(&owner));
-        c == owner || matches!(both, (Some(a), Some(b)) if a.is_same_app(b) || a.is_from(b))
+    /// Pasting is for the app that the user is using, and for what was started from it, such as `xclip` in a terminal.
+    /// Any app may see what it has copied itself: password managers look whether that is still there before they clear
+    /// it. Copying is for all.
+    fn may_paste(&self, c: u32, selection: u32) -> bool {
+        if self.input.active.is_some_and(|top| self.belongs_to(c, Self::owner(top))) {
+            return true;
+        }
+        let Some(copied) = self.selections.owners.get(&selection).map(|s| s.client) else { return false };
+        let both = (self.clients.get(&c), self.clients.get(&copied));
+        self.belongs_to(c, copied) || matches!(both, (Some(a), Some(b)) if a.has_starter_of(b))
     }
 
-    /// Some close their window and then copy what was in it. Flameshot even leaves that
-    /// to another process of the same program.
-    fn may_copy(&self, c: u32) -> bool {
-        let (app, program) = &self.selections.used;
-        let same = || program.is_some() && self.clients.get(&c).is_some_and(|c| c.program == *program);
-        let just_left = self.selections.left.is_some_and(|l| l.elapsed() < bwwm::COPIES_AFTER);
-        self.may_paste(c) || just_left && (c == *app || same())
+    fn belongs_to(&self, c: u32, owner: u32) -> bool {
+        let both = (self.clients.get(&c), self.clients.get(&owner));
+        c == owner || matches!(both, (Some(a), Some(b)) if a.is_same_app(b) || a.is_from(b))
     }
 
     /// Whether an app has to wait for its turn with a selection.
@@ -262,13 +257,6 @@ impl Server {
         if after(since, now) || old.is_some_and(|o| after(o.since, since) || ours(o)) {
             return Ok(());
         }
-        // An app may always give it up. As for taking it, X11 has no error for
-        // that: apps look who the owner is afterwards.
-        let gives_up = r.owner == 0 && old.is_some_and(|o| o.client == c);
-        if shared.is_some() && !gives_up && !self.may_copy(c) {
-            self.say(c, "copied something while another app was in use, which doesn't count".into());
-            return Ok(());
-        }
         if old.is_some_and(|o| o.client != c || r.owner == 0) {
             self.clear_owner(r.selection, since);
         }
@@ -294,7 +282,7 @@ impl Server {
         self.window(r.requestor)?;
         self.check_atom(r.selection)?;
         self.check_atom(r.target)?;
-        let allowed = self.is_shared(r.selection).is_none() || self.may_paste(c);
+        let allowed = self.is_shared(r.selection).is_none() || self.may_paste(c, r.selection);
         match self.selections.owners.get(&r.selection).filter(|_| allowed) {
             Some(s) if s.client != 0 => {
                 let e = SelectionRequestEvent {

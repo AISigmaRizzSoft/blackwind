@@ -15,7 +15,6 @@ use bwwm::{Area, BOTTOM, FULLSCREEN, LEFT, MAX_ICON, MINIMIZED, RIGHT, TOP};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Instant;
 use x11rb_protocol::protocol::xproto::*;
 
 /// Around windows with our title bar, for resizing with the pointer.
@@ -558,7 +557,6 @@ impl Server {
             self.open_slot(p);
         }
         if self.input.active == Some(id) {
-            self.selections.left = Some(Instant::now());
             self.focus_top(id, false);
         }
         if !self.windows[&id].free {
