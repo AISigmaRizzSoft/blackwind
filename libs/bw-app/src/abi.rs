@@ -87,7 +87,7 @@ pub struct Functions {
 
 impl bw_abi::Library for Functions {
     const NAME: &'static str = "bw_app";
-    const MAJOR: u32 = 21;
+    const MAJOR: u32 = 22;
 }
 
 pub(crate) fn functions() -> &'static Functions {

@@ -541,8 +541,24 @@ The buttons below the area are undo, redo, the list of steps, save and copy. In 
 goes one by one, and pointing at a step shows what it was about. Moving, resizing, coloring and deleting are steps too. Ctrl+Z is undo, and Ctrl+Y or
 Ctrl+Shift+Z is redo.
 
+### One window, or all but some
+
+![Only one window](testing/scenarios/screenshot-windows-isolated.png)
+
+The two buttons above the area are for windows. They are there before you choose an area, too.
+
+- *Select window* is a list of all windows in the picture, with the taskbar and the wallpaper. Point at one to see where it is, and click it to
+  choose its place.
+- *Show and hide windows* is a list of all windows there are. A click on one hides it, so that you see what is behind it, or shows it
+  again. That also brings in windows that were minimized or on another workspace. The button with the corners leaves only
+  this window, and another click on that brings back the others.
+
+Where no window is left, not even the wallpaper, the picture is transparent. The tool shows that as squares, and the PNG has real transparency. Menus
+go with their window. All of this can be undone, and what you drew stays.
+
 The tool doesn't ask for permission, because it is part of BlackWind: the session grants it `screenshot`, which lets a program take pictures,
-know where windows are, and cover the screen, and nothing more. A window is chosen as it is on the screen, with what covers it.
+get the picture of every single window, and cover the screen, and nothing more. A window is chosen as it is on the screen, with what covers it,
+until you hide that.
 
 ### Apps that take screenshots
 

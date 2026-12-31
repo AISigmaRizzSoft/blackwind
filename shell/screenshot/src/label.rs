@@ -74,6 +74,31 @@ impl Labels {
         })
     }
 
+    /// A window in a list, with room for its picture
+    pub fn window(&mut self, text: &str, shows: bool, hovered: bool, (w, h): (i32, i32)) -> &Picture {
+        let color = if hovered { "rgba(255, 255, 255, 0.1)" } else { "rgba(0, 0, 0, 0)" };
+        let faint = if shows { "" } else { "text { opacity: 0.45 }" };
+        let css = format!("window {{ background: {color}; border-radius: 7px; padding: 0px 8px 0px 74px }}\n{faint}");
+        let key = format!("window {shows} {hovered} {w} {text}");
+        self.picture(&key, 5, &css, Some((w as f32, h as f32)), |ui| {
+            let text = ui.text(text);
+            ui.set_expand(text, true, true);
+            ui.set_align(text, Align::Start, Align::Center);
+            ui.add(ui.root(), text);
+        })
+    }
+
+    /// Something to click in a list. Without a color, only the symbol shows.
+    pub fn switch(&mut self, symbol: Symbol, color: Option<u32>, side: i32) -> &Picture {
+        let back = color.map_or("rgba(0, 0, 0, 0)".into(), |c| format!("#{:06x}", c & 0xff_ffff));
+        let css = format!("window {{ background: {back}; border-radius: 7px }}\n.symbol {{ image-color: #ffffff }}");
+        self.picture(&format!("switch {symbol:?}"), color.unwrap_or(0), &css, Some((side as f32, side as f32)), |ui| {
+            let symbol = symbol.show(ui, 18.0);
+            ui.set_expand(symbol, true, true);
+            ui.add(ui.root(), symbol);
+        })
+    }
+
     /// The same on something else.
     pub fn plain(&mut self, text: &str) -> &Picture {
         self.lines(text, 4, "window { background: rgba(0, 0, 0, 0); padding: 0px }")

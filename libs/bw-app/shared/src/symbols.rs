@@ -37,6 +37,8 @@ fn shapes(symbol: Symbol) -> Vec<Shape> {
             Line(&[(8.5, 21.0), (15.5, 21.0)]),
         ]
     };
+    // Two arcs that meet at the corners of the eye
+    let eye = || vec![Arc(12.0, 18.0, 10.8, 0.594, 0.906), Arc(12.0, 6.0, 10.8, 0.094, 0.406), Circle(12.0, 12.0, 2.6)];
     match symbol {
         Symbol::Speaker => vec![SPEAKER, Arc(11.5, 12.0, 4.5, 0.86, 1.14), Arc(11.5, 12.0, 8.5, 0.86, 1.14)],
         Symbol::SpeakerOff => vec![SPEAKER, Line(&[(15.5, 9.5), (20.5, 14.5)]), Line(&[(20.5, 9.5), (15.5, 14.5)])],
@@ -182,6 +184,15 @@ fn shapes(symbol: Symbol) -> Vec<Shape> {
             Frame(13.5, 4.0, 6.5, 6.5, 1.5),
             Frame(4.0, 13.5, 6.5, 6.5, 1.5),
             Frame(13.5, 13.5, 6.5, 6.5, 1.5),
+        ],
+        Symbol::Eye => eye(),
+        Symbol::EyeOff => eye().into_iter().chain([Line(&[(4.5, 4.5), (19.5, 19.5)])]).collect(),
+        Symbol::Alone => vec![
+            Line(&[(3.5, 8.5), (3.5, 3.5), (8.5, 3.5)]),
+            Line(&[(15.5, 3.5), (20.5, 3.5), (20.5, 8.5)]),
+            Line(&[(20.5, 15.5), (20.5, 20.5), (15.5, 20.5)]),
+            Line(&[(8.5, 20.5), (3.5, 20.5), (3.5, 15.5)]),
+            Frame(8.5, 8.5, 7.0, 7.0, 1.0),
         ],
         Symbol::History => vec![Circle(12.0, 12.0, 8.5), Line(&[(12.0, 7.0), (12.0, 12.0), (15.5, 14.0)])],
         Symbol::Undo => vec![

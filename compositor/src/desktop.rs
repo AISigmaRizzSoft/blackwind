@@ -30,6 +30,7 @@ mod earlier;
 mod holding;
 mod keep;
 mod keys;
+pub mod separate;
 pub mod shortcuts;
 
 use crate::memory::Memory;
@@ -536,6 +537,17 @@ impl Window {
         all
     }
 
+    /// The same, on the way behind its edge if it is a panel that hides
+    fn moved_parts(&self) -> Vec<Part> {
+        let mut parts = self.parts();
+        if self.hides() != 0 && self.seen < 1.0 {
+            let (dx, dy) = self.outwards();
+            let far = |by: i32| (by as f32 * (1.0 - self.seen)).round() as i32;
+            parts.iter_mut().for_each(|p| (p.rect.x, p.rect.y) = (p.rect.x + far(dx), p.rect.y + far(dy)));
+        }
+        parts
+    }
+
     /// The edges that a place just outside is at, for a window that can be resized
     /// there. 0 if it isn't.
     fn edges(&self, x: i32, y: i32) -> u32 {
@@ -631,15 +643,6 @@ impl Desktop {
     pub fn windows(&self, all: bool) -> impl Iterator<Item = (&Window, bool)> {
         let there = move |w: &&Window| all || !self.locked || self.is_present(w.key.0);
         self.windows.iter().filter(there).map(|w| (w, self.focus == Some(w.key)))
-    }
-
-    /// Where those are that somebody may want a picture of, front to back: windows of apps with their menus, and panels.
-    pub fn pictured(&self) -> Vec<Rect> {
-        let is_one = |w: &&Window| {
-            let is_ours = w.record.shell.is_none_or(|s| s.level == Level::Panel);
-            is_ours && !w.record.passive && !self.is_away(w)
-        };
-        self.windows.iter().rev().filter(is_one).map(|w| w.rect).collect()
     }
 
     // The lock.
@@ -3236,16 +3239,7 @@ impl Desktop {
     /// The same, just to look at it.
     pub fn parts(&self) -> Vec<Part> {
         let shown = self.windows.iter().filter(|w| !self.is_away(w));
-        let moved = |w: &Window| {
-            let mut parts = w.parts();
-            if w.hides() != 0 && w.seen < 1.0 {
-                let (dx, dy) = w.outwards();
-                let far = |by: i32| (by as f32 * (1.0 - w.seen)).round() as i32;
-                parts.iter_mut().for_each(|p| (p.rect.x, p.rect.y) = (p.rect.x + far(dx), p.rect.y + far(dy)));
-            }
-            parts
-        };
-        let mut parts: Vec<_> = shown.flat_map(moved).collect();
+        let mut parts: Vec<_> = shown.flat_map(Window::moved_parts).collect();
         if self.debug_window {
             if let Some(debug) = self.debug_part() {
                 parts.push(debug);

@@ -70,6 +70,21 @@ impl Rect {
     }
 }
 
+/// A pixel as it shows here on the screen. What is transparent shows as squares, as in other programs for pictures.
+fn solid(p: u32, (x, y): (i32, i32)) -> u32 {
+    if p >> 24 == 0xff {
+        return p;
+    }
+    over(p, if (x >> 3 ^ y >> 3) & 1 == 0 { 0xffff_ffff } else { 0xffcc_cccc })
+}
+
+/// Put a premultiplied color on another one, in the same way as the compositor.
+fn over(top: u32, under: u32) -> u32 {
+    let rest = 255 - (top >> 24);
+    let part = |s: u32| ((top >> s & 255) + ((under >> s & 255) * rest + 127) / 255).min(255) << s;
+    part(24) | part(16) | part(8) | part(0)
+}
+
 fn darkened(p: u32) -> u32 {
     0xff00_0000 | (p >> 1 & 0x7f_7f7f)
 }
@@ -163,17 +178,46 @@ impl Picture {
         Picture { w: r.w, h: r.h, pixels }
     }
 
-    pub fn darker(&self) -> Picture {
-        let pixels = self.pixels.iter().map(|p| darkened(*p)).collect();
-        Picture { pixels, ..*self }
+    /// Put a line of premultiplied pixels on it, which has to be inside.
+    pub fn blend(&mut self, line: &[u32], (x, y): (i32, i32)) {
+        for (d, s) in self.row(x, y, line.len() as i32).iter_mut().zip(line) {
+            *d = match *s >> 24 {
+                0 if *s == 0 => *d,
+                255 => *s,
+                _ => over(*s, *d),
+            };
+        }
+    }
+
+    /// A pixel as it shows on the screen
+    pub fn solid_at(&self, (x, y): (i32, i32)) -> u32 {
+        solid(self.pixels[(y * self.w + x) as usize], (x, y))
+    }
+
+    /// This part of it on the screen, darker
+    pub fn darker(&self, r: Rect) -> Picture {
+        let mut dark = Picture::empty(r.w, r.h);
+        dark.shade(self, dark.whole(), (r.x, r.y));
+        dark
     }
 
     /// Make this part ours darker, as `from` has it at `(dx, dy)` further on.
     pub fn shade(&mut self, from: &Picture, r: Rect, (dx, dy): (i32, i32)) {
-        self.show(from, r, (dx, dy));
+        self.show_solid(from, r, (dx, dy));
         let Some(r) = self.whole().overlap(r) else { return };
         for y in r.y..r.bottom() {
             self.row(r.x, y, r.w).iter_mut().for_each(|p| *p = darkened(*p));
+        }
+    }
+
+    /// Like [`Picture::show`], as it shows on the screen
+    pub fn show_solid(&mut self, from: &Picture, r: Rect, (dx, dy): (i32, i32)) {
+        self.show(from, r, (dx, dy));
+        let Some(r) = self.whole().overlap(r) else { return };
+        for y in r.y..r.bottom() {
+            for (x, p) in (r.x..).zip(self.row(r.x, y, r.w)) {
+                *p = solid(*p, (x + dx, y + dy));
+            }
         }
     }
 
@@ -209,7 +253,7 @@ impl Picture {
                         let (new, old) = ((color >> shift & 0xff) as f32, (*under >> shift & 0xff) as f32);
                         ((old + (new - old) * cover).round() as u32) << shift
                     };
-                    *under = 0xff00_0000 | mix(16) | mix(8) | mix(0);
+                    *under = mix(24) | mix(16) | mix(8) | mix(0);
                 }
             }
         }
@@ -264,17 +308,17 @@ impl Picture {
             for left in (corner.0..r.right()).step_by(side as usize) {
                 let block = Rect { x: left, y: top, w: side, h: side };
                 let there = from.whole().overlap(block.from(corner)).expect("it begins there");
-                let (mut sums, count) = ([0u64; 3], (there.w * there.h) as u64);
+                let (mut sums, count) = ([0u64; 4], (there.w * there.h) as u64);
                 for y in there.y..there.bottom() {
                     let at = (y * from.w + there.x) as usize;
                     for p in &from.pixels[at..at + there.w as usize] {
-                        [16, 8, 0].iter().zip(&mut sums).for_each(|(shift, s)| *s += u64::from(p >> shift & 0xff));
+                        [24, 16, 8, 0].iter().zip(&mut sums).for_each(|(shift, s)| *s += u64::from(p >> shift & 0xff));
                     }
                 }
-                let [red, green, blue] = sums.map(|s| (s / count) as u32);
+                let [alpha, red, green, blue] = sums.map(|s| (s / count) as u32);
                 self.fill(
                     block.overlap(r).unwrap_or(Rect { w: 0, ..block }),
-                    0xff00_0000 | red << 16 | green << 8 | blue,
+                    alpha << 24 | red << 16 | green << 8 | blue,
                 );
             }
         }
@@ -410,12 +454,25 @@ impl Picture {
         }
     }
 
-    /// As a PNG, without transparency.
+    /// As a PNG, with transparency only if there is any.
     pub fn png(&self) -> std::io::Result<Vec<u8>> {
-        let bytes: Vec<u8> = self.pixels.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+        let is_solid = self.pixels.iter().all(|p| p >> 24 == 0xff);
+        let color = |p: &u32| [(p >> 16) as u8, (p >> 8) as u8, *p as u8];
+        let bytes: Vec<u8> = if is_solid {
+            self.pixels.iter().flat_map(color).collect()
+        } else {
+            let whole = |p: &u32| {
+                let alpha = p >> 24;
+                // Not premultiplied there
+                let [r, g, b] = color(p)
+                    .map(|v| (u32::from(v) * 255 + alpha / 2).checked_div(alpha).map_or(0, |v| v.min(255) as u8));
+                [r, g, b, alpha as u8]
+            };
+            self.pixels.iter().flat_map(whole).collect()
+        };
         let mut out = vec![];
         let mut e = png::Encoder::new(&mut out, self.w as u32, self.h as u32);
-        e.set_color(png::ColorType::Rgb);
+        e.set_color(if is_solid { png::ColorType::Rgb } else { png::ColorType::Rgba });
         e.set_compression(png::Compression::Fast);
         let mut writer = e.write_header().map_err(std::io::Error::other)?;
         writer.write_image_data(&bytes).map_err(std::io::Error::other)?;
@@ -465,7 +522,7 @@ mod tests {
         let mut p = Picture::empty(20, 10);
         p.line((5, 5), (14, 5), 4, 0xffff_ffff);
         let at = |x: usize, y: usize| p.pixels[y * 20 + x];
-        assert_eq!((at(5, 5), at(10, 6), at(3, 5), at(10, 9)), (0xffff_ffff, 0xffff_ffff, 0xff80_8080, 0));
+        assert_eq!((at(5, 5), at(10, 6), at(3, 5), at(10, 9)), (0xffff_ffff, 0xffff_ffff, 0x8080_8080, 0));
         // Off the picture, nothing happens.
         p.line((-50, -50), (-40, -40), 8, 0xffff_ffff);
     }
@@ -477,6 +534,24 @@ mod tests {
         // Twice the average of a whole square, and nothing outside.
         assert_eq!(p.pixels[..8], [0, 8, 16, 24, 32, 40, 48, 56].map(|v| 0xff00_0000 | v));
         assert_eq!(p.pixels[8..16], [0, 8, 12, 12, 44, 40, 48, 56].map(|v| 0xff00_0000 | v));
+    }
+
+    #[test]
+    fn transparency() {
+        let mut p = Picture { w: 2, h: 1, pixels: vec![0, 0x8080_0000] };
+        // The squares are only on the screen.
+        assert_eq!((p.solid_at((0, 0)), p.solid_at((1, 0))), (0xffff_ffff, 0xffff_7f7f));
+        assert_eq!(p.darker(p.whole()).pixels, [0xff7f_7f7f, 0xff7f_3f3f]);
+        let read = |p: &Picture| {
+            let png = p.png().unwrap();
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+            let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
+            let info = reader.next_frame(&mut bytes).unwrap();
+            (info.color_type, bytes)
+        };
+        assert_eq!(read(&p), (png::ColorType::Rgba, vec![0, 0, 0, 0, 255, 0, 0, 128]));
+        p.blend(&[0xff01_0203, 0xff04_0506], (0, 0));
+        assert_eq!(read(&p), (png::ColorType::Rgb, vec![1, 2, 3, 4, 5, 6]));
     }
 
     #[test]

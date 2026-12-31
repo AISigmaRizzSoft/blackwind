@@ -475,7 +475,7 @@ impl Output {
 
     /// Let the program copy pictures that we can't read, so that we have them
     /// for a moment. Those that don't work stay black.
-    pub fn read_for_us(&mut self, parts: &[Part]) {
+    pub fn read_for_us(&mut self, parts: &[&Part]) {
         let Some(s) = &mut self.scenes else { return };
         let (mut messages, mut copies) = (vec![], vec![]);
         for p in parts.iter().filter(|p| p.pixels.is_closed()) {

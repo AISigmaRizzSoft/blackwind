@@ -36,6 +36,9 @@ fn ungranted(bus: &mut Bus) -> Res {
             Ok(_) => return Err(format!("{to} {member} was allowed").into()),
         }
     }
+    if bus.call("compositor", "screenshot", map([("separate", true.into())]), &[]).is_ok() {
+        return Err("it got the pictures of all windows".into());
+    }
     // Fits when sent, but not once systemb adds who sent it.
     let size = (bwos::MAX_MESSAGE - 200..bwos::MAX_MESSAGE).rev();
     for n in size {

@@ -43,6 +43,8 @@
 //! - `screenshot {pointer}` (true to have the pointer in it), `pointer`, `button`, `scroll`, `key`, `close` (need
 //!   `debug`): inspect and drive the desktop. Input takes the same path that
 //!   real devices will. While the screen is locked, only the lock can be seen and used this way too.
+//! - `screenshot {separate: true}` (the same, or `screenshot`): all windows back to front with a picture of each, also
+//!   those that can't be seen now, and those of the shell. See `desktop/separate.rs`.
 mod desktop;
 mod memory;
 mod output;
@@ -56,6 +58,7 @@ use bwbus::{map, until_session_ends, Bus, Call, Value, HAND_OVER, SYSTEMB};
 use bwos::{wait, Handle, SharedMemory, Wait};
 use bwwm::monitors::{are_possible, Monitors};
 use bwwm::Area;
+use desktop::separate::together;
 use desktop::{Desktop, Habits, Hover, Workspace};
 use output::Output;
 use screen::Screen;
@@ -196,6 +199,22 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             });
             return Ok((Value::List(list.collect()), vec![]));
         }
+        "screenshot" if call.body.get("separate").and_then(Value::bool) == Some(true) => {
+            let all = desktop.separate();
+            let parts: Vec<_> = all.iter().flat_map(|s| s.parts()).collect();
+            output.iter_mut().for_each(|o| o.read_for_us(&parts));
+            let taken = together(&all).and_then(|(list, m)| Ok((list, m.handle()?)));
+            parts.iter().for_each(|p| p.pixels.set_copy(None));
+            let (list, handle) = taken.map_err(|e| e.to_string())?;
+            let (x, y) = desktop.pointer().0;
+            let mut about =
+                map([("width", screen.w), ("height", screen.h), ("x", x), ("y", y)]
+                    .map(|(k, v)| (k, i64::from(v).into())));
+            if let Value::Map(about) = &mut about {
+                about.insert("windows".into(), list);
+            }
+            return Ok((about, vec![handle]));
+        }
         "screenshot" => {
             if output.as_ref().is_some_and(|o| o.takes_scenes()) {
                 // Nobody else draws here, and this doesn't count as shown.
@@ -208,23 +227,14 @@ fn serve(call: &Call, desktop: &mut Desktop, screen: &mut Screen, output: &mut O
             let handle = screen.capture(pointer).and_then(|m| m.handle()).map_err(|e| e.to_string())?;
             let (x, y) = desktop.pointer().0;
             let about = [("width", screen.w), ("height", screen.h), ("x", x), ("y", y)];
-            let mut about = map(about.map(|(k, v)| (k, i64::from(v).into())));
-            if let (Value::Map(about), true) = (&mut about, call.granted("shell") || call.granted("screenshot")) {
-                // Where the windows on it are, front to back.
-                let place = |r: screen::Rect| {
-                    map([("x", r.x), ("y", r.y), ("width", r.w), ("height", r.h)]
-                        .map(|(k, v)| (k, i64::from(v).into())))
-                };
-                about.insert("windows".into(), Value::List(desktop.pictured().into_iter().map(place).collect()));
-            }
-            return Ok((about, vec![handle]));
+            return Ok((map(about.map(|(k, v)| (k, i64::from(v).into()))), vec![handle]));
         }
         "thumbnail" => {
             let side = |key| unsigned(key).map(|v| v.clamp(1, 1024));
             let (id, width, height) = (unsigned("id")?, side("width")?, side("height")?);
             let mut parts = desktop.parts_of(id);
             parts.retain(|p| p.pixels.is_closed());
-            output.iter_mut().for_each(|o| o.read_for_us(&parts));
+            output.iter_mut().for_each(|o| o.read_for_us(&parts.iter().collect::<Vec<_>>()));
             let thumbnail = desktop.thumbnail(id, width, height);
             parts.iter().for_each(|p| p.pixels.set_copy(None));
             let (w, h, pixels) = thumbnail?;
@@ -354,7 +364,7 @@ fn monitors(mut args: Vec<String>) -> Result<Vec<Area>, String> {
 /// Draw what somebody else draws on the screen.
 fn draw_all(desktop: &Desktop, screen: &mut Screen, output: &mut Option<Output>) {
     let parts = desktop.parts();
-    output.iter_mut().for_each(|o| o.read_for_us(&parts));
+    output.iter_mut().for_each(|o| o.read_for_us(&parts.iter().collect::<Vec<_>>()));
     screen.draw(&parts);
     parts.iter().for_each(|p| p.pixels.set_copy(None));
 }

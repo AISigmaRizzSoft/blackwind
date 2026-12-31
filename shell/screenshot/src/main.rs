@@ -15,9 +15,11 @@
 //! - `forget-shot {id}` when nobody wants it any more.
 mod history;
 mod label;
+mod layers;
 mod marks;
 mod options;
 mod view;
+mod windows;
 
 use bw_app::keyboard::Keyboard;
 use bw_app::settings::ACCENTS;
@@ -27,8 +29,9 @@ use bw_native::monitors::Monitors;
 use bw_native::{Display, Event, Incoming, Kind, Level, Outgoing, Shape, Shell};
 use bwbus::{Bus, Call};
 use bwos::{Access, SharedMemory};
-use history::{Deed, Item, Look, Steps};
+use history::{Click, Deed, Item, Look, Steps};
 use label::{Labels, BUTTON};
+use layers::{Hidden, Layers};
 use marks::{Go, Grip, Kind as Figure, Mark, Piece, Text};
 use options::{Choice, Picker, Popup, Shown};
 use std::collections::{BTreeMap, VecDeque};
@@ -37,6 +40,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use view::{Hold, Picture, Rect, HANDLE, REACH};
+use windows::THUMBNAIL;
 
 /// How thick lines can be, how large letters, and how wide the squares that hide something.
 const WIDTHS: std::ops::RangeInclusive<u32> = 1..=96;
@@ -76,7 +80,7 @@ struct Monitor {
 
 /// What the user is working on. Positions are on the screen.
 struct Shot {
-    /// The screen as it was.
+    /// The screen as it was, but for the windows that are left out.
     clean: Picture,
     /// The same with what was put on it.
     whole: Picture,
@@ -87,8 +91,11 @@ struct Shot {
     is_new: bool,
     /// The same without the last one, while that still changes.
     before: Option<Picture>,
-    /// Where windows are, front to back.
-    windows: Vec<Rect>,
+    layers: Layers,
+    /// The windows that are left out
+    hidden: Rc<Hidden>,
+    /// Small pictures of all windows, once they are needed
+    thumbnails: BTreeMap<i64, Picture>,
     /// Where the pointer was.
     pointer: (i32, i32),
     monitors: Vec<Monitor>,
@@ -138,8 +145,7 @@ impl Shot {
 
     /// The window here, or the monitor if there is none, and whether it is a window.
     fn target(&self, at: (i32, i32)) -> Option<(Rect, bool)> {
-        let window =
-            self.windows.iter().find(|w| w.has(at)).and_then(|w| self.whole.whole().overlap(*w)).map(|w| (w, true));
+        let window = self.layers.target(&self.hidden, at).map(|w| (w, true));
         window.or_else(|| self.monitors.iter().map(|m| m.area).find(|a| a.has(at)).map(|a| (a, false)))
     }
 
@@ -164,8 +170,43 @@ impl Shot {
 
     /// Undo or redo until this step.
     fn go(&mut self, to: usize) {
-        self.marks = self.steps.go(to);
+        let (marks, hidden) = self.steps.go(to);
+        self.marks = marks;
+        self.leave_out(hidden);
         self.again(self.whole.whole());
+    }
+
+    /// Make the picture from all other windows.
+    fn leave_out(&mut self, hidden: Rc<Hidden>) {
+        if hidden != self.hidden {
+            self.clean = self.layers.picture(&hidden);
+            self.hidden = hidden;
+        }
+    }
+
+    /// The same as a step of the user, who did something to this window.
+    fn show_only(&mut self, hidden: Hidden, symbol: Symbol, name: String, id: i64) {
+        self.leave_out(Rc::new(hidden));
+        self.steps.add_windows(symbol, name, self.layers.place(id), self.hidden.clone());
+        self.again(self.whole.whole());
+    }
+
+    /// Show this window, or what is behind it.
+    fn toggle(&mut self, id: i64) {
+        let mut hidden = Hidden::clone(&self.hidden);
+        let shows = hidden.remove(&id) || !hidden.insert(id);
+        let (symbol, did) = if shows { (Symbol::Eye, "Showed") } else { (Symbol::EyeOff, "Hid") };
+        self.show_only(hidden, symbol, format!("{did} {}", self.layers.name(id)), id);
+    }
+
+    /// Leave out all but this window, or show again what could be seen at first if that is so already.
+    fn isolate(&mut self, id: i64) {
+        let others = self.layers.others(id);
+        if *self.hidden == others {
+            self.show_only(self.layers.hidden(), Symbol::Window, "All windows again".into(), id);
+        } else {
+            self.show_only(others, Symbol::Alone, format!("Only {}", self.layers.name(id)), id);
+        }
     }
 
     /// Put all marks on this part again.
@@ -176,8 +217,7 @@ impl Shot {
 
     /// As bright as it will be, also where the screen is darker.
     fn color_at(&self, (x, y): (i32, i32)) -> u32 {
-        let (x, y) = (x.clamp(0, self.whole.w - 1), y.clamp(0, self.whole.h - 1));
-        0xff00_0000 | self.whole.pixels[(y * self.whole.w + x) as usize]
+        self.whole.solid_at((x.clamp(0, self.whole.w - 1), y.clamp(0, self.whole.h - 1)))
     }
 
     /// The one in front here.
@@ -280,8 +320,10 @@ struct Open {
     clicked: Option<(usize, Instant)>,
     /// The key that types again and when, if it is still down.
     held: Option<(u32, Instant)>,
-    /// What is on the screen of the steps, and around marks.
+    /// What is on the screen of the open list, and around marks.
     history: Vec<Item>,
+    /// The first window in the list of them
+    scrolled: usize,
     /// The mark that the user clicked
     selected: Option<usize>,
     /// The selected one, or what this grip holds, goes with the pointer: from here, where it was like that.
@@ -337,6 +379,7 @@ impl Open {
     /// What a click would choose, if that would choose something.
     fn target(&self) -> Option<(Rect, bool)> {
         let is_free = self.shot.part.is_none() && self.hold.is_none() && self.confirms.is_none();
+        let is_free = is_free && self.on_history().is_none();
         is_free.then(|| self.shot.target(self.pointer)).flatten()
     }
 
@@ -410,14 +453,61 @@ impl Open {
         here.filter(|i| self.tool == Button::Move || matches!(*self.shot.marks[*i], Mark::Text(_)))
     }
 
-    /// The step that a click on the list goes to, if any, if the pointer is on the list.
-    fn on_history(&self) -> Option<Option<usize>> {
+    /// What a click on the list does, if anything, if the pointer is on the list.
+    fn on_history(&self) -> Option<Option<Click>> {
         let mut here = self
             .history
             .iter()
             .rev()
             .filter(|i| !matches!(i.look, Look::Around(_) | Look::Handle) && i.at.has(self.pointer));
-        here.next().map(|i| i.step)
+        here.next().map(|i| i.click)
+    }
+
+    /// The user clicked this in a list.
+    fn click(&mut self, click: Click) {
+        if let Click::Step(step) = click {
+            return self.go(step);
+        }
+        self.stop_writing();
+        match click {
+            Click::Step(_) => {}
+            Click::Choose(id) => self.shot.part = self.shot.layers.place(id),
+            Click::Toggle(id) => self.shot.toggle(id),
+            Click::Isolate(id) => {
+                self.shot.isolate(id);
+                // There is nothing else to choose.
+                self.shot.part = self.shot.part.or_else(|| self.shot.layers.place(id));
+            }
+        }
+        self.changed();
+    }
+
+    /// The window in the list that the pointer is at, if a click chooses it.
+    fn looks_at(&self) -> Option<Rect> {
+        match self.on_history()?? {
+            Click::Choose(id) => self.shot.layers.place(id),
+            _ => None,
+        }
+    }
+
+    fn window_list(&self, list: List) -> Option<windows::List<'_>> {
+        let switches = match list {
+            List::Steps => return None,
+            List::Select => false,
+            List::Windows => true,
+        };
+        let (layers, hidden, part) = (&self.shot.layers, &self.shot.hidden, self.shot.part);
+        Some(windows::List { layers, hidden, switches, from: self.scrolled, part })
+    }
+
+    /// The row that this list belongs to, if that shows, and its monitor.
+    fn list_row(&self, list: List, buttons: &[(Button, Rect)]) -> Option<(Rect, Rect)> {
+        let own = if list == List::Steps { self.commons() } else { &MAGIC };
+        let mut own = buttons.iter().filter(|(b, _)| own.contains(b)).map(|(_, r)| *r);
+        let first = own.next()?;
+        let monitors = &self.shot.monitors;
+        let area = monitors.iter().map(|m| m.area).find(|a| a.has((first.x, first.y)));
+        Some((own.fold(first, |a, r| a.with(r)), area.unwrap_or(monitors[self.shot.first].area)))
     }
 
     /// Do something to the text that the user is writing.
@@ -492,6 +582,9 @@ enum Button {
     Undo,
     Redo,
     History,
+    /// The lists of windows
+    Select,
+    Windows,
     Save,
     Copy,
     /// Let the app have it, or not.
@@ -506,6 +599,19 @@ enum Button {
 
 /// From top to bottom.
 const TOOLS: [Button; 5] = [Button::Move, Button::Draw, Button::Text, Button::Shape, Button::Pixelate];
+
+/// Above the part, from left to right
+const MAGIC: [Button; 2] = [Button::Select, Button::Windows];
+
+/// A list that a button opens and closes. There is only one at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum List {
+    Steps,
+    /// Of windows to choose one
+    Select,
+    /// Of windows to show and hide
+    Windows,
+}
 
 /// The common controls, from left to right.
 const COMMONS: [Button; 5] = [Button::Undo, Button::Redo, Button::History, Button::Save, Button::Copy];
@@ -544,6 +650,8 @@ impl Button {
             Button::Undo => (Symbol::Undo, "Undo"),
             Button::Redo => (Symbol::Redo, "Redo"),
             Button::History => (Symbol::History, "History"),
+            Button::Select => (Symbol::Window, "Select window"),
+            Button::Windows => (Symbol::Eye, "Show and hide windows"),
             Button::Save => (Symbol::Save, "Save"),
             Button::Copy => (Symbol::Clipboard, "Copy"),
             Button::Give => (Symbol::Check, "Give"),
@@ -551,6 +659,15 @@ impl Button {
             Button::Never => (Symbol::Never, "Never"),
             Button::Confirm | Button::Back | Button::Choice(_) => return None,
         })
+    }
+
+    fn list(self) -> Option<List> {
+        match self {
+            Button::History => Some(List::Steps),
+            Button::Select => Some(List::Select),
+            Button::Windows => Some(List::Windows),
+            _ => None,
+        }
     }
 }
 
@@ -596,8 +713,8 @@ struct Tool {
     /// Those that the user is choosing a file for.
     saving: BTreeMap<i64, Shot>,
     asked: i64,
-    /// The list of steps is there.
-    lists: bool,
+    /// The one that is there
+    lists: Option<List>,
     /// What was copied, and its number.
     copied: (u32, Rc<Vec<u8>>),
     outgoing: Outgoing,
@@ -654,31 +771,28 @@ fn accent(settings: &Settings) -> u32 {
 impl Tool {
     /// The screen as it is now.
     fn take(&mut self) -> Result<Shot> {
-        let (about, handles) = self.bus.call("compositor", "screenshot", map([]), &[])?;
+        let (about, handles) = self.bus.call("compositor", "screenshot", map([("separate", true.into())]), &[])?;
         let number = |key: &str| about.get(key).and_then(Value::int).and_then(|n| i32::try_from(n).ok()).unwrap_or(0);
         let (w, h) = (number("width"), number("height"));
         let handle = handles.into_iter().next().ok_or_else(|| Error::other("the compositor sent no picture"))?;
         let memory = SharedMemory::open(handle, Access::ReadOnly)?;
-        let mut whole = Picture::empty(w, h);
-        if whole.pixels.is_empty() || memory.words() < whole.pixels.len() {
-            return Err(Error::other("the compositor sent a part of a picture"));
+        if w <= 0 || h <= 0 {
+            return Err(Error::other("the compositor sent no size"));
         }
-        memory.copy_out(0, &mut whole.pixels);
-        whole.pixels.iter_mut().for_each(|p| *p |= 0xff00_0000);
+        let windows = about.get("windows").and_then(Value::list).unwrap_or_default();
+        let layers = Layers::new(memory, windows, (w, h))
+            .ok_or_else(|| Error::other("the compositor sent windows that don't fit"))?;
+        let hidden = Rc::new(layers.hidden());
+        let whole = layers.picture(&hidden);
         let pointer = (number("x"), number("y"));
         let first = self.monitors.at(pointer.0, pointer.1);
-        let place = |w: &Value| {
-            let number = |key: &str| i32::try_from(w.get(key).and_then(Value::int)?).ok();
-            Some(Rect { x: number("x")?, y: number("y")?, w: number("width")?, h: number("height")? })
-        };
-        let windows = about.get("windows").and_then(Value::list).unwrap_or_default().iter().filter_map(place).collect();
         let areas = self.monitors.all().iter().map(|m| {
             let (x, y, w, h) = m.place();
             Rect { x, y, w, h }
         });
         let monitors = areas
             .filter(|a| whole.whole().overlap(*a) == Some(*a))
-            .map(|area| Monitor { area, dark: whole.cut(area).darker(), version: 0 })
+            .map(|area| Monitor { area, dark: whole.darker(area), version: 0 })
             .collect::<Vec<_>>();
         if monitors.is_empty() {
             return Err(Error::other("the picture doesn't fit the monitors"));
@@ -689,10 +803,12 @@ impl Tool {
             clean,
             whole,
             marks: vec![],
-            steps: Steps::new(),
+            steps: Steps::new(hidden.clone()),
             is_new: false,
             before: None,
-            windows,
+            layers,
+            hidden,
+            thumbnails: BTreeMap::new(),
             pointer,
             monitors,
             first,
@@ -730,6 +846,7 @@ impl Tool {
             clicked: None,
             held,
             history: vec![],
+            scrolled: 0,
             selected: None,
             moves: None,
             chooses: None,
@@ -752,6 +869,7 @@ impl Tool {
         }
         self.shape = Pointer::Shape(Shape::Arrow);
         self.turned = 0;
+        self.lists.take_if(|l| *l != List::Steps);
         Ok(Some(open.shot))
     }
 
@@ -773,7 +891,8 @@ impl Tool {
         self.tell_shell(asker.id, false, true)
     }
 
-    /// Where the buttons are: the common controls below the part, the tools left of it. Inside of it if there is no room.
+    /// Where the buttons are: the common controls below the part, the tools left of it, and what is for windows above it.
+    /// Inside of it if there is no room.
     fn buttons(open: &Open) -> Vec<(Button, Rect)> {
         let shot = &open.shot;
         const GAP: i32 = 10;
@@ -789,13 +908,16 @@ impl Tool {
             // Under the question. Without an app, there is none.
             let (x, y) = middle(shot.first);
             let at = |x| Rect { x, y: y + 56, w: BUTTON, h: BUTTON };
-            return match &open.asker {
+            let mut buttons = match &open.asker {
                 Some(a) if a.rules => {
                     vec![(Button::Never, at(x - GAP / 2 - BUTTON)), (Button::Refuse, at(x + GAP / 2))]
                 }
                 Some(_) => vec![(Button::Refuse, at(x - BUTTON / 2))],
                 None => vec![],
             };
+            let above = |i: i32| Rect { y: y - 56 - BUTTON, ..at(x - BUTTON - GAP / 2 + i * (BUTTON + GAP)) };
+            buttons.extend((0..).zip(MAGIC).map(|(i, b)| (b, above(i))));
+            return buttons;
         };
         let commons = open.commons();
         // The monitor that has this point of the part.
@@ -829,13 +951,30 @@ impl Tool {
             let by = both.w + GAP;
             buttons[..COMMONS.len()].iter_mut().for_each(|(_, r)| r.x += by);
         }
+        let row = Rect { x: buttons[0].1.x, ..row };
+        let mut taken = buttons.iter().map(|(_, r)| *r).collect::<Vec<_>>();
         if open.sizes().is_some() {
-            let row = Rect { x: buttons[0].1.x, ..row };
             let area = on((p.right() - 1, p.y + p.h / 2));
-            let options = options::place(p, area, row, tools, open.has_color(), open.popup);
+            let place = |popup| options::place(p, area, row, tools, open.has_color(), popup);
+            taken.extend(place(None).into_iter().map(|(_, at)| at));
             // The picker can be on others.
-            buttons.splice(..0, options.into_iter().map(|(choice, at)| (Button::Choice(choice), at)));
+            buttons.splice(..0, place(open.popup).into_iter().map(|(choice, at)| (Button::Choice(choice), at)));
         }
+
+        let wide = long(MAGIC.len());
+        let area = on((p.x + p.w / 2, p.y));
+        let most = (area.right() - wide).max(area.x);
+        let middle = (p.x + (p.w - wide) / 2).clamp(area.x, most);
+        let rows = [p.y - GAP - BUTTON, p.y + GAP, p.bottom() + 2 * GAP + BUTTON].into_iter();
+        // As near to the middle as the others let it be
+        let steps =
+            (0..=area.w / 8).flat_map(|i| [middle + 8 * i, middle - 8 * i]).filter(|x| (area.x..=most).contains(x));
+        let places = rows.flat_map(|y| steps.clone().map(move |x| Rect { w: wide, ..at(x, y) }));
+        let is_free = |r: &Rect| {
+            r.y >= area.y && r.bottom() <= area.bottom() && taken.iter().all(|t| t.grown(GAP / 2).overlap(*r).is_none())
+        };
+        let first = places.into_iter().find(is_free).unwrap_or(at(middle, p.y.max(area.y)));
+        buttons.extend((0..).zip(MAGIC).map(|(i, b)| (b, at(first.x + i * (BUTTON + GAP), first.y))));
         buttons
     }
 
@@ -844,12 +983,15 @@ impl Tool {
         const GAP: i32 = 8;
         let hovered = buttons.iter().find(|(_, r)| r.has(open.pointer));
         // Who gets the picture shows all the time, unless something else is there.
-        let give = buttons.iter().find(|(b, _)| *b == Button::Give).filter(|_| !open.has_popup() && !self.lists);
+        let give =
+            buttons.iter().find(|(b, _)| *b == Button::Give).filter(|_| !open.has_popup() && self.lists.is_none());
         let (button, r) = hovered.or(give)?;
         let area = open.shot.monitors.iter().map(|m| m.area).find(|a| a.overlap(*r).is_some())?;
         let name = match button {
             Button::Confirm | Button::Back => return None,
             _ if open.slides.is_some() => return None,
+            // It would be on the list.
+            _ if button.list().is_some() && button.list() == self.lists => return None,
             // They could be on what is open.
             Button::Choice(_) if open.popup.is_some() => return None,
             Button::Choice(Choice::Color) => "Color",
@@ -875,6 +1017,9 @@ impl Tool {
         } else if matches!(button, Button::Choice(_)) {
             let right = r.right() + GAP;
             (if right + w <= area.right() { right } else { r.x - GAP - w }, r.y + (r.h - h) / 2)
+        } else if MAGIC.contains(button) {
+            let above = r.y - GAP - h;
+            (r.x + (r.w - w) / 2, if above >= area.y { above } else { r.bottom() + GAP })
         } else {
             let below = r.bottom() + GAP;
             (r.x + (r.w - w) / 2, if below + h <= area.bottom() { below } else { r.y - GAP - h })
@@ -1054,10 +1199,14 @@ impl Tool {
         let samples = open.samples.is_some();
         let is_free = open.hold.is_none() && open.moves.is_none() && !samples;
         let buttons = if is_free { Self::buttons(&open) } else { vec![] };
+        if self.lists.is_some_and(|l| l != List::Steps) && open.shot.thumbnails.is_empty() {
+            open.shot.thumbnails = open.shot.layers.thumbnails(THUMBNAIL);
+        }
         open.history = if samples { vec![] } else { self.history(&open, &buttons) };
         let name = self.name(&open, &buttons);
         // Without a part, the one that a click would choose. Only the move tool takes hold of it.
         let part = open.shot.part.map(|p| (p, true, open.tool == Button::Move && !samples));
+        let part = part.or(open.looks_at().map(|p| (p, true, false)));
         let part = part.or(open
             .target()
             .filter(|_| !buttons.iter().any(|(_, r)| r.has(open.pointer)))
@@ -1096,7 +1245,7 @@ impl Tool {
                 let color = match button {
                     Button::Undo if !open.shot.steps.can_undo() && open.writes.is_none() => OFF,
                     Button::Redo if !open.shot.steps.can_redo() => OFF,
-                    Button::History if self.lists => selected(self.accent),
+                    _ if button.list().is_some() && button.list() == self.lists => selected(self.accent),
                     _ if *button == open.tool => selected(self.accent),
                     _ => self.accent,
                 };
@@ -1132,7 +1281,7 @@ impl Tool {
             let mut frame = m.dark.clone();
             if let Some((part, is_bright, handles)) = shows.part {
                 if is_bright {
-                    frame.show(&open.shot.whole, part, corner);
+                    frame.show_solid(&open.shot.whole, part, corner);
                 }
                 frame.frame(part, self.accent, handles);
             }
@@ -1160,6 +1309,18 @@ impl Tool {
                     Look::Back => frame.put(self.labels.back(at.w, at.h), (at.x, at.y)),
                     Look::Row(symbol, text, state) => {
                         frame.put(self.labels.row(*symbol, text, *state, self.accent, (at.w, at.h)), (at.x, at.y));
+                    }
+                    Look::Window(text, shows, hovered) => {
+                        frame.put(self.labels.window(text, *shows, *hovered, (at.w, at.h)), (at.x, at.y));
+                    }
+                    Look::Thumbnail(id) => {
+                        if let Some(p) = open.shot.thumbnails.get(id) {
+                            frame.put(p, (at.x + (at.w - p.w) / 2, at.y + (at.h - p.h) / 2));
+                        }
+                    }
+                    Look::Switch(symbol, on) => {
+                        let color = on.then_some(self.accent);
+                        frame.put(self.labels.switch(*symbol, color, at.w), (at.x, at.y));
                     }
                     Look::Around(_) | Look::Handle => {}
                 }
@@ -1203,7 +1364,7 @@ impl Tool {
         Ok(())
     }
 
-    /// What the list of steps shows, and what is around marks. `row` is the common controls.
+    /// What the open list shows, and what is around marks.
     fn history(&self, open: &Open, buttons: &[(Button, Rect)]) -> Vec<Item> {
         let marks = &open.shot.marks;
         let around = |i: usize, color| marks.get(i).map(|m| (Look::Around(color), m.outline()));
@@ -1220,14 +1381,16 @@ impl Tool {
             let side = 2 * HANDLE + 1;
             (Look::Handle, Rect { x: x - HANDLE, y: y - HANDLE, w: side, h: side })
         });
-        let items = hovered.into_iter().chain(selected).chain(handles).map(|(look, at)| Item { look, at, step: None });
+        let items = hovered.into_iter().chain(selected).chain(handles).map(|(look, at)| Item { look, at, click: None });
         let mut items = items.collect::<Vec<_>>();
-        let mut commons = buttons.iter().filter(|(b, _)| open.commons().contains(b)).map(|(_, r)| *r);
-        if let (true, Some(first)) = (self.lists && open.shot.part.is_some(), commons.next()) {
-            let monitors = &open.shot.monitors;
-            let area = monitors.iter().map(|m| m.area).find(|a| a.has((first.x, first.y)));
-            let area = area.unwrap_or(monitors[open.shot.first].area);
-            items.extend(history::list(&open.shot.steps, commons.fold(first, |a, r| a.with(r)), area, open.pointer));
+        let place = self.lists.and_then(|list| Some((list, open.list_row(list, buttons)?)));
+        if let Some((list, (row, area))) = place {
+            items.extend(match open.window_list(list) {
+                Some(windows) => windows.items(row, area, open.pointer),
+                // Without a part, one of the buttons can be there, but nothing was done yet.
+                None if open.shot.part.is_none() => vec![],
+                None => history::list(&open.shot.steps, row, area, open.pointer),
+            });
         }
         items
     }
@@ -1385,14 +1548,18 @@ impl Tool {
             self.open = Some(open);
             return if clicked == Some(Button::Confirm) { self.never() } else { self.show_pointer() };
         }
-        if let Some(step) = open.on_history().filter(|_| pressed) {
-            if let Some(step) = step {
-                open.go(step);
+        if let Some(click) = open.on_history().filter(|_| pressed) {
+            if let Some(click) = click {
+                open.click(click);
+                self.lists.take_if(|l| *l == List::Select);
             }
             self.open = Some(open);
             return self.show_pointer();
         }
         let on = buttons.iter().find(|(_, r)| r.has(open.pointer)).map(|(b, _)| *b);
+        if pressed && on != Some(Button::Select) {
+            self.lists.take_if(|l| *l == List::Select);
+        }
         if let (true, Some(Button::Choice(choice))) = (pressed, on) {
             let at = buttons.iter().find(|(b, _)| Some(*b) == on).map(|(_, r)| *r);
             self.open = Some(open);
@@ -1507,8 +1674,11 @@ impl Tool {
         match clicked {
             Some(Button::Undo) => open.go(open.shot.steps.now().saturating_sub(1)),
             Some(Button::Redo) => open.go(open.shot.steps.now() + 1),
-            Some(Button::History) => self.lists = !self.lists,
             _ => {}
+        }
+        if let Some(list) = clicked.and_then(Button::list) {
+            self.lists = if self.lists == Some(list) { None } else { Some(list) };
+            open.scrolled = 0;
         }
         open.changed();
         self.open = Some(open);
@@ -1536,6 +1706,12 @@ impl Tool {
             return Ok(());
         }
         if open.on_history().is_some() {
+            let list = self.lists.filter(|l| *l != List::Steps);
+            if let Some((list, (row, area))) = list.and_then(|l| Some((l, open.list_row(l, &Self::buttons(open))?))) {
+                open.scrolled = open.window_list(list).map_or(0, |l| l.scrolled(notches, row, area));
+                open.changed();
+                return self.show_pointer();
+            }
             open.stop_writing();
             open.go(open.shot.steps.now().saturating_add_signed(notches as isize));
             return Ok(());
@@ -1710,6 +1886,12 @@ impl Tool {
         if let Some(open) = self.open.as_mut().filter(|o| escapes && o.has_popup()) {
             open.popup = None;
             open.changed();
+            self.keyboard.update(code, true);
+            return self.show_pointer();
+        }
+        if escapes && self.lists.is_some_and(|l| l != List::Steps) {
+            self.lists = None;
+            self.open.iter_mut().for_each(Open::changed);
             self.keyboard.update(code, true);
             return self.show_pointer();
         }
@@ -2010,7 +2192,7 @@ fn start() -> Result<()> {
         turned: 0,
         saving: BTreeMap::new(),
         asked: 0,
-        lists: false,
+        lists: None,
         copied: (0, Rc::default()),
         outgoing: Outgoing::default(),
         ours: None,

@@ -6,15 +6,17 @@ The larger plan is in [docs/implementation-plan.md](docs/implementation-plan.md)
 
 The design is in [design/screenshot-tool.png](design/screenshot-tool.png).
 
-- [x] Shape tool. Until there are tool properties, another click on its button changes the shape
+- [x] Shape tool. Another click on its button changes the shape
 - [x] Text tool
 - [x] Pixelate tool
-- [ ] Tool properties, on the right of the selection (to be designed)
-- [ ] "Magic" operations such as window isolation, above the selection (to be designed)
+- [x] Tool properties, on the right of the selection
+- [x] "Magic" operations above the selection: choose a window from a list; show, hide and isolate windows
+- [ ] Get what windows are drawn from instead of their pixels, once there is lazy drawing. Then a picture can have any
+      size
 - [x] Window selector
 - [x] Icons for the tools and for Save and Copy
 - [x] Undo, redo and a list of the steps. The move tool also selects, moves, resizes and deletes what is on the picture
-- [ ] Use the same interface for the portal's question to Linux apps
+- [x] Use the same interface for the portal's question to Linux apps
 
 ## Flexible widgets
 

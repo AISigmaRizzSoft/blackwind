@@ -1,0 +1,69 @@
+# The screenshot tool's lists of windows: choosing one, and leaving some out of the picture.
+session: ../sessions/screenshot-tools.yaml
+steps:
+  - wait-window: One
+  - wait-window: Two
+  - pause: 1200
+  - move: [380, 370]
+  - key: 99
+  - wait-window: Screenshot
+  - pause: 300
+  # Before a part is chosen
+  - move: [427, 226]
+  - click: left
+  - pause: 100
+  - expect-screen: list
+  - move: [450, 128]
+  - pause: 100
+  - expect-screen: pointed
+  # It is chosen, with what covers it.
+  - click: left
+  - move: [40, 40]
+  - pause: 100
+  - expect-screen: chosen
+  # The other list
+  - move: [473, 187]
+  - expect-screen: name
+  - click: left
+  - pause: 100
+  - expect-screen: switches
+  # Without the one in front, what was behind it shows.
+  - move: [873, 236]
+  - click: left
+  - move: [40, 40]
+  - pause: 100
+  - expect-screen: hidden
+  # Only this one. All else is transparent.
+  - move: [839, 280]
+  - click: left
+  - move: [40, 40]
+  - pause: 100
+  - expect-screen: isolated
+  # Marks go on what is transparent too. This one begins inside and ends outside of the window.
+  - move: [302, 233]
+  - click: left
+  - move: [500, 250]
+  - press: left
+  - move: [540, 460]
+  - release: left
+  - pause: 100
+  - expect-screen: drawn
+  # The wallpaper again
+  - move: [873, 324]
+  - click: left
+  - pause: 100
+  - expect-screen: wallpaper
+  # All of that are steps. This undoes the wallpaper, the line and being alone.
+  - key-down: 29
+  - key: 44
+  - key: 44
+  - key: 44
+  - key-up: 29
+  # Esc closes the list first.
+  - key: 1
+  - move: [450, 377]
+  - click: left
+  - pause: 100
+  - expect-screen: steps
+  - key: 1
+  - wait-no-window: Screenshot

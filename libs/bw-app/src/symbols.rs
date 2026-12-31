@@ -45,15 +45,19 @@ pub enum Symbol {
     Keys,
     Window,
     Apps,
+    Eye,
+    EyeOff,
+    /// Only this one
+    Alone,
 }
 
 impl Symbol {
     #[rustfmt::skip]
-    pub const ALL: [Symbol; 40] = {
+    pub const ALL: [Symbol; 43] = {
         use Symbol::*;
         [Speaker, SpeakerOff, Microphone, MicrophoneOff, More, Sliders, Tiles, Moon, Camera, Clipboard, Gear, Pencil, Lock, Restart, Leave,
          Move, Text, Rectangle, Ellipse, Arrow, Line, Pixels, Save, Undo, Redo, History, Eyedropper, Check, Cross, Never,
-         Menu, Search, Palette, Monitor, Keyboard, Plug, Session, Keys, Window, Apps]
+         Menu, Search, Palette, Monitor, Keyboard, Plug, Session, Keys, Window, Apps, Eye, EyeOff, Alone]
     };
 
     /// In white, and larger than it is shown.
