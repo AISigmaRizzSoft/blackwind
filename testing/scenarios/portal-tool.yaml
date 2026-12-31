@@ -21,7 +21,7 @@ steps:
   - press: left
   - move: [220, 305]
   - release: left
-  - move: [319, 409]
+  - move: [203, 455]
   - pause: 100
   - expect-screen: drawn
   - click: left
@@ -33,7 +33,7 @@ steps:
   - press: left
   - move: [280, 380]
   - release: left
-  - move: [273, 409]
+  - move: [157, 455]
   - pause: 100
   - expect-screen: refuse
   - click: left
@@ -58,6 +58,6 @@ steps:
   - click: left
   - pause: 100
   - expect-screen: window
-  - move: [338, 398]
+  - move: [200, 444]
   - click: left
   - wait-program: {name: asks, state: exited, code: 0}

@@ -22,8 +22,8 @@ pub struct List<'a> {
     pub switches: bool,
     /// The first row
     pub from: usize,
-    /// What the user wants to see while it is open
-    pub part: Option<Rect>,
+    /// What the user wants to see while it is open, and the same with the buttons next to it
+    pub part: Option<(Rect, Rect)>,
 }
 
 impl List<'_> {
@@ -37,9 +37,9 @@ impl List<'_> {
         let (above, below) = (row.y - GAP - area.y, area.bottom() - row.bottom() - GAP);
         let wanted = count.min(ROWS) * ROW.1 + 2 * EDGE;
         let w = ROW.0 + 2 * EDGE;
-        if let Some(p) = self.part.filter(|_| above < wanted && wanted <= area.h) {
-            // With and without a column of buttons in between
-            let places = [p.right() + GAP + 46, p.x - GAP - 46 - w, p.right() + 2 * GAP];
+        if let Some((p, all)) = self.part.filter(|_| above < wanted && wanted <= area.h) {
+            // It can be on the buttons, but not on the part.
+            let places = [all.right() + GAP, all.x - GAP - w, p.right() + 2 * GAP, p.x - 2 * GAP - w];
             if let Some(x) = places.into_iter().find(|x| *x >= area.x && x + w <= area.right()) {
                 let y = row.y.clamp(area.y, area.bottom() - wanted);
                 return (Rect { x, y, w, h: wanted }, (wanted / ROW.1) as usize);

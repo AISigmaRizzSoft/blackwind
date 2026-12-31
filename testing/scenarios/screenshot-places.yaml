@@ -43,3 +43,11 @@ steps:
   - move: [20, 20]
   - pause: 80
   - expect-screen: edge
+  # In a corner of the screen, and with a tool that has options
+  - move: [0, 599]
+  - press: left
+  - move: [90, 520]
+  - release: left
+  - move: [300, 20]
+  - pause: 80
+  - expect-screen: corner

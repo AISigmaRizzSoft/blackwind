@@ -44,8 +44,11 @@ impl Labels {
     pub fn turned(&mut self, text: &str) -> &Picture {
         let key = (text.to_string(), 6);
         if !self.drawn.contains_key(&key) {
-            let css = "window { background: rgba(0, 0, 0, 0.65); padding: 5px 12px; border-radius: 10px }";
-            let turned = self.lines(text, 7, css).turned();
+            // It is in a column that is as wide as a button.
+            let edge = if text.contains('\n') { 1 } else { 5 };
+            let css =
+                format!("window {{ background: rgba(0, 0, 0, 0.65); padding: {edge}px 12px; border-radius: 10px }}");
+            let turned = self.lines(text, 7, &css).turned();
             self.drawn.insert(key.clone(), turned);
         }
         &self.drawn[&key]

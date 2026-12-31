@@ -133,25 +133,12 @@ pub enum Popup {
     Slider,
 }
 
-/// The place for something with this size right of the part, or as near to that as the others let it be.
-pub fn column(part: Rect, area: Rect, row: Rect, tools: Rect, others: &[Rect], (w, h): (i32, i32)) -> Rect {
-    let y = (part.y + (part.h - h) / 2).clamp(area.y, (area.bottom() - h).max(area.y));
-    let column = |x: i32| Rect { x, y, w, h };
-    let is_in = |r: &Rect| area.overlap(*r) == Some(*r);
-    let (outside, inside) = (column(part.right() + GAP), column(part.right() - GAP - w));
-    let after = column(row.right() + GAP);
-    let second = if is_in(&outside) { after } else { inside };
-    let all = [outside, second, inside, after, column(tools.x - GAP - w)];
-    let is_free = |r: &Rect| is_in(r) && [row, tools].iter().chain(others).all(|o| r.overlap(*o).is_none());
-    all.into_iter().find(is_free).unwrap_or(Rect { x: area.right() - w, ..outside })
-}
-
-/// Where everything is, what is in front first. The buttons are right of the part if they can be, and not on the
-/// others: the row below the part and the tools.
-pub fn place(part: Rect, area: Rect, row: Rect, tools: Rect, color: bool, popup: Option<Popup>) -> Vec<(Choice, Rect)> {
+/// Where everything is in this column on this monitor, what is in front first.
+pub fn place(column: Rect, area: Rect, color: bool, popup: Option<Popup>) -> Vec<(Choice, Rect)> {
     let buttons = if color { &[Choice::Color, Choice::Eyedropper, Choice::Size][..] } else { &[Choice::Size] };
     let high = buttons.len() as i32 * (BUTTON + GAP) - GAP;
-    let column = column(part, area, row, tools, &[], (BUTTON, high));
+    let y = (column.y + (column.h - high) / 2).clamp(area.y, (area.bottom() - high).max(area.y));
+    let column = Rect { y, h: high, ..column };
 
     // Next to the buttons, with its middle there if it can be.
     let beside = |w: i32, h: i32, middle: i32| {
@@ -285,27 +272,18 @@ mod tests {
     #[test]
     fn placing() {
         let area = Rect { x: 0, y: 0, w: 900, h: 600 };
-        let column = |part, row, tools| {
+        // Next to the part, inside of it at the edge of the screen, and next to a small one in its corner
+        for (x, y, h) in [(710, 100, 340), (854, 0, 600), (128, 0, 118)] {
+            let column = Rect { x, y, w: BUTTON, h };
             for popup in [Popup::Picker, Popup::Slider] {
-                let all = place(part, area, row, tools, true, Some(popup));
+                let all = place(column, area, true, Some(popup));
                 assert!(all.iter().all(|(_, r)| area.overlap(*r) == Some(*r)), "{all:?}");
             }
             // Pixels have no color, and only the size is there.
-            assert_eq!(place(part, area, row, tools, false, None).len(), 1);
-            let all = place(part, area, row, tools, true, None);
+            assert_eq!(place(column, area, false, None).len(), 1);
+            let all = place(column, area, true, None);
             let [color, _, size] = all[..] else { panic!("{all:?}") };
-            assert!(color.0 == Choice::Color && size.0 == Choice::Size && color.1.x == size.1.x);
-            size.1.x
-        };
-        let row = Rect { x: 340, y: 450, w: 220, h: BUTTON };
-        let tools = Rect { x: 154, y: 150, w: BUTTON, h: 220 };
-        let part = Rect { x: 200, y: 100, w: 500, h: 340 };
-        assert_eq!(column(part, row, tools), part.right() + GAP);
-        // The whole monitor: inside of it.
-        let part = Rect { x: 0, y: 0, w: 900, h: 600 };
-        assert_eq!(column(part, Rect { y: 554, ..row }, Rect { x: 10, ..tools }), 854);
-        // A small one, where the row is wider: after that.
-        let part = Rect { x: 400, y: 400, w: 60, h: 40 };
-        assert_eq!(column(part, Rect { x: 354, ..row }, Rect { x: 354, y: 210, ..tools }), 354 + 220 + GAP);
+            assert!(color.0 == Choice::Color && size.0 == Choice::Size && color.1.x == x && size.1.x == x);
+        }
     }
 }

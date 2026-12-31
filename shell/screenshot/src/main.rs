@@ -16,6 +16,7 @@
 mod history;
 mod label;
 mod layers;
+mod layout;
 mod marks;
 mod options;
 mod view;
@@ -32,6 +33,7 @@ use bwos::{Access, SharedMemory};
 use history::{Click, Deed, Item, Look, Steps};
 use label::{Labels, BUTTON};
 use layers::{Hidden, Layers};
+use layout::Layout;
 use marks::{Go, Grip, Kind as Figure, Mark, Piece, Text};
 use options::{Choice, Picker, Popup, Shown};
 use std::collections::{BTreeMap, VecDeque};
@@ -266,7 +268,9 @@ struct Shows {
     name: Option<(String, Rect)>,
     /// The color and size of what the tool makes
     options: Vec<Shown>,
-    /// Or what is there instead
+    /// Between groups of buttons
+    lines: Vec<Rect>,
+    /// Or what is there instead of options
     no_options: Option<(&'static str, Rect)>,
     /// And its color
     cursor: Option<(Rect, u32)>,
@@ -492,13 +496,28 @@ impl Open {
         }
     }
 
+    fn layout(&self, part: Rect) -> Layout {
+        let monitors: Vec<_> = self.shot.monitors.iter().map(|m| m.area).collect();
+        layout::around(part, &monitors, [TOOLS.len(), MAGIC.len(), self.commons().len()])
+    }
+
+    /// The monitor that has this, or most of it
+    fn area_of(&self, r: Rect) -> Rect {
+        let monitors = self.shot.monitors.iter().map(|m| m.area);
+        monitors.max_by_key(|a| a.overlap(r).map_or(0, |o| o.w * o.h)).expect("there is one")
+    }
+
     fn window_list(&self, list: List) -> Option<windows::List<'_>> {
         let switches = match list {
             List::Steps => return None,
             List::Select => false,
             List::Windows => true,
         };
-        let (layers, hidden, part) = (&self.shot.layers, &self.shot.hidden, self.shot.part);
+        let (layers, hidden) = (&self.shot.layers, &self.shot.hidden);
+        let part = self.shot.part.map(|p| {
+            let l = self.layout(p);
+            (p, l.tools.into_iter().fold(p.with(l.options), |all, r| all.with(r)))
+        });
         Some(windows::List { layers, hidden, switches, from: self.scrolled, part })
     }
 
@@ -925,64 +944,16 @@ impl Tool {
             buttons.extend((0..).zip(MAGIC).map(|(i, b)| (b, above(i))));
             return buttons;
         };
-        let commons = open.commons();
-        // The monitor that has this point of the part.
-        let on = |point: (i32, i32)| {
-            let monitors = &shot.monitors;
-            let under = monitors.iter().find(|m| m.area.has(point));
-            let area = under.or_else(|| monitors.iter().find(|m| m.area.overlap(p).is_some()));
-            area.unwrap_or(&monitors[shot.first]).area
-        };
-
-        // As many as that in a row.
-        let long = |n: usize| n as i32 * (BUTTON + GAP) - GAP;
-        let area = on((p.x + p.w / 2, p.bottom() - 1));
-        let x = (p.x + (p.w - long(commons.len())) / 2).clamp(area.x, (area.right() - long(commons.len())).max(area.x));
-        let below = p.bottom() + GAP;
-        let y = if below + BUTTON <= area.bottom() { below } else { (p.bottom() - GAP - BUTTON).max(area.y) };
-        let at = |x, y| Rect { x, y, w: BUTTON, h: BUTTON };
-        let common = commons.iter().enumerate().map(|(i, b)| (*b, at(x + i as i32 * (BUTTON + GAP), y)));
-        let mut buttons = common.collect::<Vec<_>>();
-        let row = Rect { w: long(commons.len()), ..at(x, y) };
-
-        let high = long(TOOLS.len());
-        let area = on((p.x, p.y + p.h / 2));
-        let left = p.x - GAP - BUTTON;
-        let x = if left >= area.x { left } else { p.x + GAP };
-        let y = (p.y + (p.h - high) / 2).clamp(area.y, (area.bottom() - high).max(area.y));
-        buttons.extend(TOOLS.iter().enumerate().map(|(i, tool)| (*tool, at(x, y + i as i32 * (BUTTON + GAP)))));
-        // With a small part, or in a corner of the screen, both can be in the same place.
-        let tools = Rect { h: high, ..at(x, y) };
-        if tools.overlap(row).is_some() {
-            let right = tools.right() + GAP;
-            let x = if right + row.w <= area.right() { right } else { tools.x - GAP - row.w };
-            let by = x - row.x;
-            buttons[..commons.len()].iter_mut().for_each(|(_, r)| r.x += by);
-        }
-        let row = Rect { x: buttons[0].1.x, ..row };
-        let mut taken = buttons.iter().map(|(_, r)| *r).collect::<Vec<_>>();
+        let layout = open.layout(p);
+        let mut buttons = vec![];
         if open.sizes().is_some() {
-            let area = on((p.right() - 1, p.y + p.h / 2));
-            let place = |popup| options::place(p, area, row, tools, open.has_color(), popup);
-            taken.extend(place(None).into_iter().map(|(_, at)| at));
             // The picker can be on others.
-            buttons.splice(..0, place(open.popup).into_iter().map(|(choice, at)| (Button::Choice(choice), at)));
+            let options = options::place(layout.options, open.area_of(layout.options), open.has_color(), open.popup);
+            buttons.extend(options.into_iter().map(|(choice, at)| (Button::Choice(choice), at)));
         }
-
-        let wide = long(MAGIC.len());
-        let area = on((p.x + p.w / 2, p.y));
-        let most = (area.right() - wide).max(area.x);
-        let middle = (p.x + (p.w - wide) / 2).clamp(area.x, most);
-        let rows = [p.y - GAP - BUTTON, p.y + GAP, p.bottom() + 2 * GAP + BUTTON].into_iter();
-        // As near to the middle as the others let it be
-        let steps =
-            (0..=area.w / 8).flat_map(|i| [middle + 8 * i, middle - 8 * i]).filter(|x| (area.x..=most).contains(x));
-        let places = rows.flat_map(|y| steps.clone().map(move |x| Rect { w: wide, ..at(x, y) }));
-        let is_free = |r: &Rect| {
-            r.y >= area.y && r.bottom() <= area.bottom() && taken.iter().all(|t| t.grown(GAP / 2).overlap(*r).is_none())
-        };
-        let first = places.into_iter().find(is_free).unwrap_or(at(middle, p.y.max(area.y)));
-        buttons.extend((0..).zip(MAGIC).map(|(i, b)| (b, at(first.x + i * (BUTTON + GAP), first.y))));
+        buttons.extend(open.commons().iter().copied().zip(layout.commons));
+        buttons.extend(TOOLS.into_iter().zip(layout.tools));
+        buttons.extend(MAGIC.into_iter().zip(layout.magic));
         buttons
     }
 
@@ -1019,41 +990,41 @@ impl Tool {
             _ => name.to_string(),
         };
         let (w, h) = { (self.labels.name(&name).w, self.labels.name(&name).h) };
-        let (x, y) = if TOOLS.contains(button) {
-            let left = r.x - GAP - w;
-            (if left >= area.x { left } else { r.right() + GAP }, r.y + (r.h - h) / 2)
-        } else if matches!(button, Button::Choice(_)) {
-            let right = r.right() + GAP;
-            (if right + w <= area.right() { right } else { r.x - GAP - w }, r.y + (r.h - h) / 2)
-        } else if MAGIC.contains(button) {
-            let above = r.y - GAP - h;
-            (r.x + (r.w - w) / 2, if above >= area.y { above } else { r.bottom() + GAP })
+        // Beyond all buttons on the same side
+        let part = open.shot.part.unwrap_or(area);
+        let (cx, cy) = (part.x + part.w / 2, part.y + part.h / 2);
+        let is_beside = |b: &Button| TOOLS.contains(b) || matches!(b, Button::Choice(_));
+        let is_first = |r: &Rect| if is_beside(button) { r.x < cx } else { r.y < cy };
+        let same = buttons.iter().filter(|(b, _)| !matches!(b, Button::Choice(Choice::Picker | Choice::Slider)));
+        let same = same.filter(|(b, at)| is_beside(b) == is_beside(button) && is_first(at) == is_first(r));
+        let all = same.fold(*r, |all, (_, at)| all.with(*at));
+        let (x, y) = if is_beside(button) {
+            let (left, right) = (all.x - GAP - w, all.right() + GAP);
+            let is_left = if is_first(r) { left >= area.x } else { right + w > area.right() };
+            (if is_left { left } else { right }, r.y + (r.h - h) / 2)
         } else {
-            let below = r.bottom() + GAP;
-            (r.x + (r.w - w) / 2, if below + h <= area.bottom() { below } else { r.y - GAP - h })
+            let (above, below) = (all.y - GAP - h, all.bottom() + GAP);
+            let is_above = if is_first(r) { above >= area.y } else { below + h > area.bottom() };
+            (r.x + (r.w - w) / 2, if is_above { above } else { below })
         };
         Some((name, Rect { x: x.clamp(area.x, (area.right() - w).max(area.x)), y, w, h }))
     }
 
     /// What to say instead of showing options, and where
     fn no_options(&mut self, open: &Open, buttons: &[(Button, Rect)]) -> Option<(&'static str, Rect)> {
-        let part = open.shot.part.filter(|_| open.sizes().is_none())?;
-        let (row, _) = open.list_row(List::Steps, buttons)?;
-        let mut tools = buttons.iter().filter(|(b, _)| TOOLS.contains(b)).map(|(_, r)| *r);
-        let tools = tools.next().map(|first| tools.fold(first, |a, r| a.with(r)))?;
-        let others = buttons.iter().map(|(_, r)| *r).collect::<Vec<_>>();
-        let right = (part.right() - 1, part.y + part.h / 2);
-        let mut areas = open.shot.monitors.iter().map(|m| m.area);
-        let area = areas.clone().find(|a| a.has(right)).or_else(|| areas.find(|a| a.overlap(part).is_some()))?;
+        let is_free = open.sizes().is_none() && !buttons.is_empty() && open.confirms.is_none();
+        let part = open.shot.part.filter(|_| is_free)?;
+        let layout = open.layout(part);
+        let (column, area) = (layout.options, open.area_of(layout.options));
         let mut size = |text| {
             let p = self.labels.turned(text);
             (p.w, p.h)
         };
-        let text = NO_OPTIONS.into_iter().find(|t| size(t).1 <= part.h).unwrap_or(NO_OPTIONS[3]);
+        let text = NO_OPTIONS.into_iter().find(|t| size(t).1 <= layout.middle.h).unwrap_or(NO_OPTIONS[3]);
         let (w, h) = size(text);
         // In the middle of where buttons would be
-        let at = options::column(part, area, row, tools, &others, (w.max(BUTTON), h));
-        Some((text, Rect { x: at.x + (at.w - w) / 2, w, ..at }))
+        let y = (column.y + (column.h - h) / 2).clamp(area.y, (area.bottom() - h).max(area.y));
+        Some((text, Rect { x: column.x + (column.w - w) / 2, y, w, h }))
     }
 
     /// The color of what is selected, or of what the tool makes.
@@ -1234,6 +1205,8 @@ impl Tool {
         open.history = if samples { vec![] } else { self.history(&open, &buttons) };
         let name = self.name(&open, &buttons);
         let no_options = self.no_options(&open, &buttons);
+        let lines = open.shot.part.filter(|_| !buttons.is_empty() && open.confirms.is_none());
+        let lines = lines.map_or(vec![], |p| open.layout(p).lines);
         // Without a part, the one that a click would choose. Only the move tool takes hold of it.
         let part = open.shot.part.map(|p| (p, true, open.tool == Button::Move && !samples));
         let part = part.or(open.looks_at().map(|p| (p, true, false)));
@@ -1296,6 +1269,7 @@ impl Tool {
                 options: (options.iter().filter(|o| m.area.overlap(o.at).is_some()))
                     .map(|o| Shown { at: o.at.from(corner), ..o.clone() })
                     .collect(),
+                lines: lines.iter().filter(|l| m.area.overlap(**l).is_some()).map(|l| l.from(corner)).collect(),
                 no_options: no_options
                     .filter(|(_, at)| m.area.overlap(*at).is_some())
                     .map(|(text, at)| (text, at.from(corner))),
@@ -1329,6 +1303,7 @@ impl Tool {
                     _ => {}
                 }
             }
+            shows.lines.iter().for_each(|l| frame.fill(*l, self.accent));
             if let Some((text, at)) = shows.no_options {
                 frame.put(self.labels.turned(text), (at.x, at.y));
             }

@@ -526,6 +526,9 @@ until you pick another one.
 
 While nothing has options, a text says that this is where they will be.
 
+Around a small area, the buttons go on in more rows and columns, away from it. At the edge of the screen, those that have no room are on
+the other side, behind a line.
+
 The picker is a libknight widget. The **+** at the accent colors in *Settings* shows the same one for a color of your own. There the
 arrow keys work too, and Page Up and Page Down change the hue.
 
