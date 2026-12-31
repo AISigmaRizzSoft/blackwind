@@ -868,11 +868,14 @@ impl Desktop {
             Request::Move { window } => {
                 if self.holds((id, window)) {
                     self.start_move((id, window));
+                    // The app hears that now, and not when something else happens.
+                    self.update_pointer(false);
                 }
             }
             Request::Resize { window, edges } => {
                 if self.holds((id, window)) {
                     self.start_resize((id, window), edges);
+                    self.update_pointer(false);
                 }
             }
             Request::SetState { window, state } if state & MINIMIZED != 0 => self.minimize((id, window)),
