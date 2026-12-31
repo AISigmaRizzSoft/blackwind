@@ -90,7 +90,10 @@ impl Group {
         let start = if side == Side::Other { after(other.deep() + 2 * GAP + LINE) } else { from };
         let in_row = |w: i32| (middle.x + (middle.w - w) / 2).clamp(area.x, (area.right() - w).max(area.x));
         let place = |i: usize| {
-            let row = (i / self.most) as i32 * (BUTTON + GAP);
+            // Rows are read from top to bottom, also above the part.
+            let last = self.count.div_ceil(self.most) - 1;
+            let row = if goes_up && self.is_row { last - i / self.most } else { i / self.most };
+            let row = row as i32 * (BUTTON + GAP);
             let here = (self.count - i / self.most * self.most).min(self.most);
             let x = in_row(long(here)) + (i % self.most) as i32 * (BUTTON + GAP);
             let y = if goes_up { start - row - BUTTON } else { start + row };
@@ -213,6 +216,11 @@ mod tests {
         assert!(l.tools[3].x > l.tools[0].x);
         // In a corner, two of them are somewhere else.
         let l = on(1140, 580, 140, 140);
-        assert!(l.lines.len() == 2 && l.commons[0].y < l.magic[0].y && l.options.x < l.tools[4].x);
+        assert!(
+            l.lines.len() == 2
+                && l.commons[0].y < l.commons[3].y
+                && l.commons[3].y < l.magic[0].y
+                && l.options.x < l.tools[4].x
+        );
     }
 }
