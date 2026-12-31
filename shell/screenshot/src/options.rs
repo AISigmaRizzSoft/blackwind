@@ -133,20 +133,25 @@ pub enum Popup {
     Slider,
 }
 
+/// The place for something with this size right of the part, or as near to that as the others let it be.
+pub fn column(part: Rect, area: Rect, row: Rect, tools: Rect, others: &[Rect], (w, h): (i32, i32)) -> Rect {
+    let y = (part.y + (part.h - h) / 2).clamp(area.y, (area.bottom() - h).max(area.y));
+    let column = |x: i32| Rect { x, y, w, h };
+    let is_in = |r: &Rect| area.overlap(*r) == Some(*r);
+    let (outside, inside) = (column(part.right() + GAP), column(part.right() - GAP - w));
+    let after = column(row.right() + GAP);
+    let second = if is_in(&outside) { after } else { inside };
+    let all = [outside, second, inside, after, column(tools.x - GAP - w)];
+    let is_free = |r: &Rect| is_in(r) && [row, tools].iter().chain(others).all(|o| r.overlap(*o).is_none());
+    all.into_iter().find(is_free).unwrap_or(Rect { x: area.right() - w, ..outside })
+}
+
 /// Where everything is, what is in front first. The buttons are right of the part if they can be, and not on the
 /// others: the row below the part and the tools.
 pub fn place(part: Rect, area: Rect, row: Rect, tools: Rect, color: bool, popup: Option<Popup>) -> Vec<(Choice, Rect)> {
     let buttons = if color { &[Choice::Color, Choice::Eyedropper, Choice::Size][..] } else { &[Choice::Size] };
     let high = buttons.len() as i32 * (BUTTON + GAP) - GAP;
-    let y = (part.y + (part.h - high) / 2).clamp(area.y, (area.bottom() - high).max(area.y));
-    let column = |x: i32| Rect { x, y, w: BUTTON, h: high };
-    let is_in = |r: &Rect| area.overlap(*r) == Some(*r);
-    let (outside, inside) = (column(part.right() + GAP), column(part.right() - GAP - BUTTON));
-    let after = column(row.right() + GAP);
-    let second = if is_in(&outside) { after } else { inside };
-    let all = [outside, second, inside, after, column(tools.x - GAP - BUTTON)];
-    let is_free = |r: &Rect| is_in(r) && r.overlap(row).is_none() && r.overlap(tools).is_none();
-    let column = all.into_iter().find(is_free).unwrap_or(Rect { x: area.right() - BUTTON, ..outside });
+    let column = column(part, area, row, tools, &[], (BUTTON, high));
 
     // Next to the buttons, with its middle there if it can be.
     let beside = |w: i32, h: i32, middle: i32| {

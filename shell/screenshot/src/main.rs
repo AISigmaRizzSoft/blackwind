@@ -266,6 +266,8 @@ struct Shows {
     name: Option<(String, Rect)>,
     /// The color and size of what the tool makes
     options: Vec<Shown>,
+    /// Or what is there instead
+    no_options: Option<(&'static str, Rect)>,
     /// And its color
     cursor: Option<(Rect, u32)>,
     /// Chosen text
@@ -623,6 +625,10 @@ const FOR_APP: [Button; 5] = [Button::Undo, Button::Redo, Button::History, Butto
 const WITH_NEVER: [Button; 6] =
     [Button::Undo, Button::Redo, Button::History, Button::Never, Button::Refuse, Button::Give];
 
+/// What is where the options would be while there are none. The first one that isn't longer than the part, or the last.
+const NO_OPTIONS: [&str; 4] =
+    ["Use a tool to see its properties here", "Tool properties here", "Tool properties", "Tool\nproperties"];
+
 /// The buttons with text are this large.
 const WIDE: (i32, i32) = (110, 36);
 
@@ -931,13 +937,13 @@ impl Tool {
         // As many as that in a row.
         let long = |n: usize| n as i32 * (BUTTON + GAP) - GAP;
         let area = on((p.x + p.w / 2, p.bottom() - 1));
-        let x = (p.x + (p.w - long(COMMONS.len())) / 2).clamp(area.x, (area.right() - long(COMMONS.len())).max(area.x));
+        let x = (p.x + (p.w - long(commons.len())) / 2).clamp(area.x, (area.right() - long(commons.len())).max(area.x));
         let below = p.bottom() + GAP;
         let y = if below + BUTTON <= area.bottom() { below } else { (p.bottom() - GAP - BUTTON).max(area.y) };
         let at = |x, y| Rect { x, y, w: BUTTON, h: BUTTON };
         let common = commons.iter().enumerate().map(|(i, b)| (*b, at(x + i as i32 * (BUTTON + GAP), y)));
         let mut buttons = common.collect::<Vec<_>>();
-        let row = Rect { w: long(COMMONS.len()), ..at(x, y) };
+        let row = Rect { w: long(commons.len()), ..at(x, y) };
 
         let high = long(TOOLS.len());
         let area = on((p.x, p.y + p.h / 2));
@@ -945,11 +951,13 @@ impl Tool {
         let x = if left >= area.x { left } else { p.x + GAP };
         let y = (p.y + (p.h - high) / 2).clamp(area.y, (area.bottom() - high).max(area.y));
         buttons.extend(TOOLS.iter().enumerate().map(|(i, tool)| (*tool, at(x, y + i as i32 * (BUTTON + GAP)))));
-        // In a corner of the screen, both can be in the same place.
+        // With a small part, or in a corner of the screen, both can be in the same place.
         let tools = Rect { h: high, ..at(x, y) };
-        if let Some(both) = tools.overlap(row) {
-            let by = both.w + GAP;
-            buttons[..COMMONS.len()].iter_mut().for_each(|(_, r)| r.x += by);
+        if tools.overlap(row).is_some() {
+            let right = tools.right() + GAP;
+            let x = if right + row.w <= area.right() { right } else { tools.x - GAP - row.w };
+            let by = x - row.x;
+            buttons[..commons.len()].iter_mut().for_each(|(_, r)| r.x += by);
         }
         let row = Rect { x: buttons[0].1.x, ..row };
         let mut taken = buttons.iter().map(|(_, r)| *r).collect::<Vec<_>>();
@@ -1025,6 +1033,27 @@ impl Tool {
             (r.x + (r.w - w) / 2, if below + h <= area.bottom() { below } else { r.y - GAP - h })
         };
         Some((name, Rect { x: x.clamp(area.x, (area.right() - w).max(area.x)), y, w, h }))
+    }
+
+    /// What to say instead of showing options, and where
+    fn no_options(&mut self, open: &Open, buttons: &[(Button, Rect)]) -> Option<(&'static str, Rect)> {
+        let part = open.shot.part.filter(|_| open.sizes().is_none())?;
+        let (row, _) = open.list_row(List::Steps, buttons)?;
+        let mut tools = buttons.iter().filter(|(b, _)| TOOLS.contains(b)).map(|(_, r)| *r);
+        let tools = tools.next().map(|first| tools.fold(first, |a, r| a.with(r)))?;
+        let others = buttons.iter().map(|(_, r)| *r).collect::<Vec<_>>();
+        let right = (part.right() - 1, part.y + part.h / 2);
+        let mut areas = open.shot.monitors.iter().map(|m| m.area);
+        let area = areas.clone().find(|a| a.has(right)).or_else(|| areas.find(|a| a.overlap(part).is_some()))?;
+        let mut size = |text| {
+            let p = self.labels.turned(text);
+            (p.w, p.h)
+        };
+        let text = NO_OPTIONS.into_iter().find(|t| size(t).1 <= part.h).unwrap_or(NO_OPTIONS[3]);
+        let (w, h) = size(text);
+        // In the middle of where buttons would be
+        let at = options::column(part, area, row, tools, &others, (w.max(BUTTON), h));
+        Some((text, Rect { x: at.x + (at.w - w) / 2, w, ..at }))
     }
 
     /// The color of what is selected, or of what the tool makes.
@@ -1204,6 +1233,7 @@ impl Tool {
         }
         open.history = if samples { vec![] } else { self.history(&open, &buttons) };
         let name = self.name(&open, &buttons);
+        let no_options = self.no_options(&open, &buttons);
         // Without a part, the one that a click would choose. Only the move tool takes hold of it.
         let part = open.shot.part.map(|p| (p, true, open.tool == Button::Move && !samples));
         let part = part.or(open.looks_at().map(|p| (p, true, false)));
@@ -1266,6 +1296,9 @@ impl Tool {
                 options: (options.iter().filter(|o| m.area.overlap(o.at).is_some()))
                     .map(|o| Shown { at: o.at.from(corner), ..o.clone() })
                     .collect(),
+                no_options: no_options
+                    .filter(|(_, at)| m.area.overlap(*at).is_some())
+                    .map(|(text, at)| (text, at.from(corner))),
                 cursor: cursor.map(|c| (c.from(corner), color)),
                 chosen: chosen.iter().map(|r| r.from(corner)).collect(),
                 history: (open.history.iter().filter(|i| m.area.overlap(i.at).is_some()))
@@ -1295,6 +1328,9 @@ impl Tool {
                     Look::Handle => frame.dot((at.x + at.w / 2, at.y + at.h / 2), 0xffff_ffff),
                     _ => {}
                 }
+            }
+            if let Some((text, at)) = shows.no_options {
+                frame.put(self.labels.turned(text), (at.x, at.y));
             }
             for (symbol, color, at) in &shows.buttons {
                 frame.put(self.labels.button(*symbol, *color), (at.x, at.y));

@@ -524,6 +524,8 @@ write, a color is for the letters that you have chosen, or for the next ones, so
 color or the size opens and closes the color picker or a slider. The first of the small colors is your accent color, which everything has
 until you pick another one.
 
+While nothing has options, a text says that this is where they will be.
+
 The picker is a libknight widget. The **+** at the accent colors in *Settings* shows the same one for a color of your own. There the
 arrow keys work too, and Page Up and Page Down change the hue.
 

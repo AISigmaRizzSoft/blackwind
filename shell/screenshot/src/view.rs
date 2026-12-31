@@ -178,6 +178,12 @@ impl Picture {
         Picture { w: r.w, h: r.h, pixels }
     }
 
+    /// Turned to the right
+    pub fn turned(&self) -> Picture {
+        let from = |i: i32| self.pixels[((self.h - 1 - i % self.h) * self.w + i / self.h) as usize];
+        Picture { w: self.h, h: self.w, pixels: (0..self.w * self.h).map(from).collect() }
+    }
+
     /// Put a line of premultiplied pixels on it, which has to be inside.
     pub fn blend(&mut self, line: &[u32], (x, y): (i32, i32)) {
         for (d, s) in self.row(x, y, line.len() as i32).iter_mut().zip(line) {
@@ -534,6 +540,12 @@ mod tests {
         // Twice the average of a whole square, and nothing outside.
         assert_eq!(p.pixels[..8], [0, 8, 16, 24, 32, 40, 48, 56].map(|v| 0xff00_0000 | v));
         assert_eq!(p.pixels[8..16], [0, 8, 12, 12, 44, 40, 48, 56].map(|v| 0xff00_0000 | v));
+    }
+
+    #[test]
+    fn turning() {
+        let p = Picture { w: 3, h: 2, pixels: vec![1, 2, 3, 4, 5, 6] }.turned();
+        assert_eq!((p.w, p.h, p.pixels), (2, 3, vec![4, 1, 5, 2, 6, 3]));
     }
 
     #[test]

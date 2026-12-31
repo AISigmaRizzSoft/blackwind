@@ -40,6 +40,17 @@ impl Labels {
         self.lines(text, 1, "window { background: rgba(0, 0, 0, 0.8); padding: 4px 10px; border-radius: 8px }")
     }
 
+    /// Lines of text that go down instead of to the right
+    pub fn turned(&mut self, text: &str) -> &Picture {
+        let key = (text.to_string(), 6);
+        if !self.drawn.contains_key(&key) {
+            let css = "window { background: rgba(0, 0, 0, 0.65); padding: 5px 12px; border-radius: 10px }";
+            let turned = self.lines(text, 7, css).turned();
+            self.drawn.insert(key.clone(), turned);
+        }
+        &self.drawn[&key]
+    }
+
     /// A size, on something else.
     pub fn number(&mut self, number: u32) -> &Picture {
         self.lines(&number.to_string(), 3, "window { background: rgba(0, 0, 0, 0); padding: 0px; font-size: 13px }")

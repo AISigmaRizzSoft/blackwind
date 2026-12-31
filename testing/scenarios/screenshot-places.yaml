@@ -1,0 +1,45 @@
+# Where the buttons go around parts of any size, and what is on the right while there are no options.
+session: ../sessions/screenshot-tools.yaml
+steps:
+  - wait-window: One
+  - wait-window: Two
+  - pause: 1200
+  - move: [380, 370]
+  - key: 99
+  - wait-window: Screenshot
+  - pause: 300
+  - move: [200, 100]
+  - press: left
+  - move: [700, 500]
+  - release: left
+  - move: [20, 20]
+  - pause: 80
+  - expect-screen: long
+  - move: [120, 520]
+  - press: left
+  - move: [400, 330]
+  - release: left
+  - move: [20, 20]
+  - pause: 80
+  - expect-screen: middle
+  - move: [700, 60]
+  - press: left
+  - move: [860, 190]
+  - release: left
+  - move: [20, 20]
+  - pause: 80
+  - expect-screen: short
+  - move: [100, 30]
+  - press: left
+  - move: [160, 80]
+  - release: left
+  - move: [20, 20]
+  - pause: 80
+  - expect-screen: tiny
+  - move: [800, 300]
+  - press: left
+  - move: [890, 520]
+  - release: left
+  - move: [20, 20]
+  - pause: 80
+  - expect-screen: edge
