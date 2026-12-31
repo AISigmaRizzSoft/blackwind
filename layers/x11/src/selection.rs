@@ -10,6 +10,7 @@
 use crate::server::*;
 use bw_abi::{keep, In, Keep, Out, State};
 use bw_native::{Incoming, Kind, Outgoing, Paste};
+use bwbus::Bus;
 use bwos::Handle;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -122,12 +123,14 @@ pub struct Selections {
     offered: [Option<(u32, Vec<String>)>; 3],
     arrivals: Vec<Arrival>,
     pub outgoing: Outgoing,
+    /// Apps that aren't in use and want to see what others copied, until [`Server::paste_unseen`].
+    unseen: Vec<(u32, ConvertSelectionRequest)>,
 }
 
 keep!(
     struct Selections {
         owners, watchers, given, last_source, requests, last_property, offered, arrivals, outgoing
-    }
+    } new { unseen: vec![] }
 );
 
 impl Selections {
@@ -164,6 +167,7 @@ impl Server {
     }
 
     /// Pasting is for the app that the user is using, and for what was started from it, such as `xclip` in a terminal.
+    /// Others need a permission.
     /// Any app may see what it has copied itself: password managers look whether that is still there before they clear
     /// it. Copying is for all.
     fn may_paste(&self, c: u32, selection: u32) -> bool {
@@ -230,6 +234,7 @@ impl Server {
         self.selections.watchers.retain(|w| w.0 != c);
         self.selections.requests.retain(|r| r.client != c);
         self.selections.arrivals.retain(|a| a.client != c);
+        self.selections.unseen.retain(|u| u.0 != c);
     }
 
     /// Tell an owner that it isn't any more.
@@ -282,8 +287,38 @@ impl Server {
         self.window(r.requestor)?;
         self.check_atom(r.selection)?;
         self.check_atom(r.target)?;
-        let allowed = self.is_shared(r.selection).is_none() || self.may_paste(c, r.selection);
-        match self.selections.owners.get(&r.selection).filter(|_| allowed) {
+        if self.is_shared(r.selection).is_none() || self.may_paste(c, r.selection) {
+            self.convert(c, r);
+        } else if self.selections.unseen.iter().filter(|u| u.0 == c).count() < MAX_TRANSFERS {
+            self.selections.unseen.push((c, r));
+        } else {
+            self.answer(c, &r, None);
+        }
+        Ok(())
+    }
+
+    pub fn has_unseen(&self) -> bool {
+        !self.selections.unseen.is_empty()
+    }
+
+    /// Answer apps that aren't in use. The user is never asked about it: many look at everything that is copied without
+    /// need, such as Wine. So only those can see it that the user has allowed that in Settings.
+    pub fn paste_unseen(&mut self, bus: &mut Bus) {
+        for (c, r) in std::mem::take(&mut self.selections.unseen) {
+            let process = self.clients.get(&c).map_or(0, |c| c.process);
+            match self.used.permits.is_decided(bus, c, process, "clipboard") {
+                Ok(Some(true)) => self.convert(c, r),
+                Ok(_) => self.answer(c, &r, None),
+                Err(e) => {
+                    self.sent::<()>(Err(e));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn convert(&mut self, c: u32, r: ConvertSelectionRequest) {
+        match self.selections.owners.get(&r.selection) {
             Some(s) if s.client != 0 => {
                 let e = SelectionRequestEvent {
                     response_type: SELECTION_REQUEST_EVENT,
@@ -300,7 +335,6 @@ impl Server {
             Some(s) if s.window == BRIDGE => self.fetch(c, r),
             _ => self.answer(c, &r, None),
         }
-        Ok(())
     }
 
     /// Say that the data is there, or that there won't be any.

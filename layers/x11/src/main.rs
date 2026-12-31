@@ -292,6 +292,9 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         }
         None => begin()?,
     };
+    // For apps that may see what is copied while they aren't in use. Said after an update too, since the version before
+    // may not have.
+    server.display.watch_clipboard()?;
     loop {
         let mut hands_over = None;
         while let Some(call) = bus.next_call()? {
@@ -308,6 +311,7 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         while let Some(p) = server.display.next_paste() {
             server.paste(p);
         }
+        server.paste_unseen(&mut bus);
         // Now nothing more waits in the display.
         if let Some(call) = hands_over {
             let framed = server.prepare();
@@ -359,8 +363,11 @@ fn run(earlier: Option<Whole>) -> Result<()> {
         let next =
             next.chain(server.wake_up_at()).chain(server.keys_at()).chain(server.saver_at()).chain(pictures_at).min();
         let until = next.map(|at| at.saturating_duration_since(now));
-        let until =
-            if ids.iter().any(|i| i.1) || !server.leaving.is_empty() { Some(Default::default()) } else { until };
+        let until = if ids.iter().any(|i| i.1) || !server.leaving.is_empty() || server.has_unseen() {
+            Some(Default::default())
+        } else {
+            until
+        };
         let ready = wait(&sources, until)?;
         drop(sources);
         if ready[2] {

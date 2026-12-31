@@ -17,7 +17,7 @@ programs:
       - -e
       - sh
       - -c
-      - 'title() { printf "\033]2;%s\007" "$1"; }; for s in clipboard primary; do echo theirs | xclip -i -selection $s; done; title copied; read a; title "pasted $(xclip -o -selection clipboard)"; read b'
+      - 'title() { printf "\033]2;%s\007" "$1"; }; for s in clipboard primary; do echo theirs | xclip -i -selection $s; done; title copied; read a; title "pasted $(xclip -o -selection clipboard)"; read b; printf later | xclip -i -selection clipboard; title "copied more"; read c'
     after: [x11]
     env: {DISPLAY: ":87", LC_ALL: C.UTF-8}
   # Never in use
